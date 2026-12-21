@@ -49,47 +49,7 @@ def open_wal_sqlite(
 ParseCachePolicy = declare_record('ParseCachePolicy', [('use_parse_cache', 'bool', True)], kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class ParseCacheDirectory(ParseCachePolicy):
-    """Filesystem authority for parse-cache backed analysis."""
-
-    _COLLECTED_FAMILY_DIR_NAME: ClassVar[str] = "collected-family-v2"
-
-    parse_cache_dir: Path | None = None
-
-    @classmethod
-    def from_collected_family_cache_dir(
-        cls,
-        family_cache_dir: Path,
-    ) -> ParseCacheDirectory:
-        """Reconstruct the owning parse-cache directory from a collected-family cache path."""
-
-        parse_cache_dir = (
-            family_cache_dir.parent
-            if family_cache_dir.name == cls._COLLECTED_FAMILY_DIR_NAME
-            else family_cache_dir
-        )
-        return cls(parse_cache_dir=parse_cache_dir, use_parse_cache=True)
-
-    @property
-    def collected_family_cache_dir(self) -> Path | None:
-        return None if not self.use_parse_cache or self.parse_cache_dir is None else self.parse_cache_dir / self._COLLECTED_FAMILY_DIR_NAME
-
-    @property
-    def inheritance_amortization_cache_dir(self) -> Path | None:
-        return None if not self.use_parse_cache or self.parse_cache_dir is None else self.parse_cache_dir / 'inheritance-amortization'
-
-    @property
-    def analysis_cache_dir(self) -> Path | None:
-        return None if not self.use_parse_cache else advisor_cache_layout.analysis_sibling(self.parse_cache_dir) if self.parse_cache_dir is not None else advisor_cache_layout.analysis_cache_dir()
-
-    @property
-    def semantic_descent_cache_dir(self) -> Path | None:
-        return None if not self.use_parse_cache or self.parse_cache_dir is None else advisor_cache_layout.semantic_descent_sibling(self.parse_cache_dir)
-
-    def semantic_hash_store(self, *, schema_version: int) -> SemanticHashStore:
-        """Return the active semantic-hash store for this parse-cache policy."""
-        return DISABLED_SEMANTIC_HASH_STORE if not self.use_parse_cache or self.parse_cache_dir is None else SqliteSemanticHashStore(cache_dir=self.parse_cache_dir, schema_version=schema_version)
+ParseCacheDirectory = declare_record('ParseCacheDirectory', [('_COLLECTED_FAMILY_DIR_NAME', 'ClassVar[str]', 'collected-family-v2'), ('parse_cache_dir', 'Path | None', None)], _bases=(ParseCachePolicy,), kw_only=True, namespace={'from_collected_family_cache_dir': classmethod(lambda cls, family_cache_dir: cls(parse_cache_dir=family_cache_dir.parent if family_cache_dir.name == cls._COLLECTED_FAMILY_DIR_NAME else family_cache_dir, use_parse_cache=True)), 'collected_family_cache_dir': property(lambda self: None if not self.use_parse_cache or self.parse_cache_dir is None else self.parse_cache_dir / self._COLLECTED_FAMILY_DIR_NAME), 'inheritance_amortization_cache_dir': property(lambda self: None if not self.use_parse_cache or self.parse_cache_dir is None else self.parse_cache_dir / 'inheritance-amortization'), 'analysis_cache_dir': property(lambda self: None if not self.use_parse_cache else advisor_cache_layout.analysis_sibling(self.parse_cache_dir) if self.parse_cache_dir is not None else advisor_cache_layout.analysis_cache_dir()), 'semantic_descent_cache_dir': property(lambda self: None if not self.use_parse_cache or self.parse_cache_dir is None else advisor_cache_layout.semantic_descent_sibling(self.parse_cache_dir)), 'semantic_hash_store': lambda self, *, schema_version: DISABLED_SEMANTIC_HASH_STORE if not self.use_parse_cache or self.parse_cache_dir is None else SqliteSemanticHashStore(cache_dir=self.parse_cache_dir, schema_version=schema_version)})
 
 
 class SemanticHashStore(ABC):
@@ -416,14 +376,13 @@ class AdvisorCacheRetention:
     def _acquire_lock(self) -> int | None:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
         try:
-            return os.open(self._maintenance_lock_path, flags, 0o600)
+            return os.open(self._maintenance_lock_path, flags, 384)
         except FileExistsError:
             try:
-                lock_age = time() - self._maintenance_lock_path.stat().st_mtime
-                if lock_age < self.policy.active_lock_seconds:
+                if time() - self._maintenance_lock_path.stat().st_mtime < self.policy.active_lock_seconds:
                     return None
                 self._maintenance_lock_path.unlink()
-                return os.open(self._maintenance_lock_path, flags, 0o600)
+                return os.open(self._maintenance_lock_path, flags, 384)
             except (FileExistsError, FileNotFoundError, OSError):
                 return None
         except OSError:

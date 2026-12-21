@@ -33,15 +33,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.dispatch_receiver import DispatchReceiver
@@ -205,28 +198,21 @@ class FunctionFacts:
             self.mutates = True
 
 
-class _Arguments(ShallowAstNodeProbe):
-    """The plain expressions a call hands over: its receiver and its name or attribute arguments."""
+def _arguments(call: ast.Call) -> tuple[tuple[str, ...], bool]:
+    (texts): list[str] = []
 
-    def __init__(self) -> None:
-        self.texts: list[str] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.texts.append(node.id)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.texts.append(ast.unparse(node))
-
-    @classmethod
-    def of(cls, call: ast.Call) -> tuple[tuple[str, ...], bool]:
-        """The expressions, receiver first, and whether the call has a receiver."""
-        probe = cls()
-        receiver = ExpressionReference.decoded(call.func).attribute_projection
-        for projection in filter(None, (receiver,)):
-            probe.texts.append(projection[0])
-        for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
-            probe.visit(argument)
-        return tuple(dict.fromkeys(probe.texts)), receiver is not None
+    def _visit(_node):
+        match _node:
+            case ast.Name() as node:
+                texts.append(node.id)
+            case ast.Attribute() as node:
+                texts.append(ast.unparse(node))
+    receiver = ExpressionReference.decoded(call.func).attribute_projection
+    for projection in filter(None, (receiver,)):
+        texts.append(projection[0])
+    for argument in (*call.args, *(keyword.value for keyword in call.keywords)):
+        _visit(argument)
+    return (tuple(dict.fromkeys(texts)), receiver is not None)
 
 
 def _function_collector(_root: ast.AST, file: str, module_name: str):
@@ -356,7 +342,7 @@ def _function_collector(_root: ast.AST, file: str, module_name: str):
                 if not name:
                     return
                 owner = chain[0] if len(chain) == 2 and chain[0][:1].isupper() else ''
-                arguments, has_receiver = _Arguments.of(_node)
+                arguments, has_receiver = _arguments(_node)
                 call = CallEvent(_node.lineno, _short(ast.unparse(_node)), tuple(_path), name, owner, arguments, has_receiver, _classes[-1] if _classes else '', file)
                 facts = _current[-1]
                 _calls_by_node[_node] = call
@@ -554,12 +540,9 @@ def repeated_measurements(
     return repeats
 
 
-def _from_one_earlier_call(
-    handed: tuple[str, ...], last: Mapping[str, tuple[Event, frozenset[str]]]
-) -> bool:
+def _from_one_earlier_call(handed: tuple[str, ...], last: Mapping[str, tuple[Event, frozenset[str]]]) -> bool:
     """Whether every argument a call hands over was last measured by one and the same call."""
-    sources = {last[argument][0] for argument in handed if argument in last}
-    return len(sources) == 1 and set(handed) <= set(last)
+    return len({last[argument][0] for argument in handed if argument in last}) == 1 and set(handed) <= set(last)
 
 
 
@@ -665,71 +648,42 @@ def _reachable_measurement_facts(
     return facts, frozenset(loaded_paths)
 
 
-def repeated_measurements_written(
-    modules: Iterable[tuple[str, ParsedModule]],
-    changed: frozenset[str],
-    base_sources: Mapping[str, str],
-) -> tuple[RepeatedMeasurement, ...]:
+def repeated_measurements_written(modules: Iterable[tuple[str, ParsedModule]], changed: frozenset[str], base_sources: Mapping[str, str]) -> tuple[RepeatedMeasurement, ...]:
     """The repeats in changed files where either call's line is absent from the base copy: the
     measurement graph is built over every module, the report kept to what the diff wrote."""
-
     parsed = list(modules)
     if not changed:
         return ()
-    inference_candidates = [
-        (path, module)
-        for path, module in parsed
-        if any(marker in module.source for marker in _INFERENCE_SOURCE_MARKERS)
-    ]
+    inference_candidates = [(path, module) for path, module in parsed if any((marker in module.source for marker in _INFERENCE_SOURCE_MARKERS))]
     if not inference_candidates:
         return ()
-    candidate_facts = _cached_module_function_facts(
-        module for _, module in inference_candidates
-    )
-    if not any(facts.measures for facts in candidate_facts):
+    candidate_facts = _cached_module_function_facts((module for _, module in inference_candidates))
+    if not any((facts.measures for facts in candidate_facts)):
         return ()
-    candidate_paths = frozenset(path for path, _ in inference_candidates)
-    changed_mod_names = frozenset(
-        module.module_name for path, module in parsed if path in changed
-    )
+    candidate_paths = frozenset((path for path, _ in inference_candidates))
+    changed_mod_names = frozenset((module.module_name for path, module in parsed if path in changed))
     if not changed_mod_names:
         return ()
-
-    narrow_facts, loaded_paths = _reachable_measurement_facts(
-        parsed, changed, candidate_paths, candidate_facts
-    )
+    narrow_facts, loaded_paths = _reachable_measurement_facts(parsed, changed, candidate_paths, candidate_facts)
     narrow_graph = MeasurementGraph(narrow_facts)
     narrow_repeats = repeated_measurements(narrow_graph, only_files=changed_mod_names)
     if not narrow_repeats:
         return ()
-
     if len(loaded_paths) < len(parsed):
-        remaining_facts = _cached_module_function_facts(
-            module for path, module in parsed if path not in loaded_paths
-        )
+        remaining_facts = _cached_module_function_facts((module for path, module in parsed if path not in loaded_paths))
         graph = MeasurementGraph((*narrow_facts, *remaining_facts))
         candidates = repeated_measurements(graph, only_files=changed_mod_names)
     else:
         candidates = narrow_repeats
-
     mod_to_rel = {module.module_name: path for path, module in parsed}
     lines = {path: module.source.splitlines() for path, module in parsed if path in changed}
-    base_lines = {
-        path: frozenset(line.strip() for line in source.splitlines())
-        for path, source in base_sources.items()
-    }
+    base_lines = {path: frozenset((line.strip() for line in source.splitlines())) for path, source in base_sources.items()}
 
     def written(path: str, line: int) -> bool:
-        text = lines[path][line - 1].strip()
-        return text not in base_lines.get(path, frozenset())
-
+        return lines[path][line - 1].strip() not in base_lines.get(path, frozenset())
     results: list[RepeatedMeasurement] = []
     for repeat in candidates:
         rel_path = mod_to_rel.get(repeat.file, repeat.file)
-        if rel_path in lines and (
-            written(rel_path, repeat.first.line) or written(rel_path, repeat.second.line)
-        ):
-            results.append(
-                repeat if repeat.file == rel_path else replace(repeat, file=rel_path)
-            )
+        if rel_path in lines and (written(rel_path, repeat.first.line) or written(rel_path, repeat.second.line)):
+            results.append(repeat if repeat.file == rel_path else replace(repeat, file=rel_path))
     return tuple(results)

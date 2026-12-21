@@ -32,46 +32,21 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Self, cast
 
-from nominal_refactor_advisor.assignment_projection import (
-    SingleAssignmentAndValueNameProjection,
-)
-from nominal_refactor_advisor.ast_field_decoders import (
-    statement_start_line,
-    end_column_offsets,
-    end_line_numbers,
-)
+from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line, end_column_offsets, end_line_numbers
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceLineSpan,
-    SourceSpanDeletion,
-    SourceSpanReplacement,
-    SourceTargetEditor,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceLineSpan, SourceSpanDeletion, SourceSpanReplacement, SourceTargetEditor
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.authority_extraction import (
-    SourceDerivedAuthorityProjectionOperation,
-)
-from nominal_refactor_advisor.refactors.class_family_collection import (
-    ClassFamilyCollectionCandidate,
-    ClassFamilyCollectionMembershipProjection,
-    ClassFamilyCollectionProjection,
-    ClassFamilyCollectionSemanticMirrorRecipeBuilder,
-    ClassFamilyCollectionSite,
-    require_none,
-)
-from nominal_refactor_advisor.refactors.class_overlap import (
-    DeclaredIntermediateBaseMixin,
-)
+from nominal_refactor_advisor.refactors.authority_extraction import SourceDerivedAuthorityProjectionOperation
+from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionCandidate, ClassFamilyCollectionMembershipProjection, ClassFamilyCollectionProjection, ClassFamilyCollectionSemanticMirrorRecipeBuilder, ClassFamilyCollectionSite, require_none
+from nominal_refactor_advisor.refactors.class_overlap import DeclaredIntermediateBaseMixin
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 
 
@@ -94,127 +69,44 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
     hoisted: tuple[HoistedAttribute, ...]
 
     @classmethod
-    def from_context(
-        cls,
-        context: CodemodSelectorContext,
-        authority_reference: SourceRewriteTarget,
-        projection_reference: SourceRewriteTarget,
-        base_name: str,
-        docstring: str,
-    ) -> SubsetFamilyBase:
+    def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget, base_name: str, docstring: str) -> SubsetFamilyBase:
         if not base_name.isidentifier():
-            raise NeedsInput(
-                f"`{base_name}` is not a class name: the pick names the base",
-                NeededInput.OWNER_PICK,
-            )
+            raise NeedsInput(f'`{base_name}` is not a class name: the pick names the base', NeededInput.OWNER_PICK)
         if not docstring.strip():
-            raise NeedsInput(
-                f"`{base_name}` needs a one-line docstring saying what its members share",
-                NeededInput.OWNER_PICK,
-            )
-        site = ClassFamilyCollectionSite.from_context(
-            context, authority_reference, projection_reference
-        )
+            raise NeedsInput(f'`{base_name}` needs a one-line docstring saying what its members share', NeededInput.OWNER_PICK)
+        site = ClassFamilyCollectionSite.from_context(context, authority_reference, projection_reference)
         proof = site.proof
         statement, collection = cls.roster(site)
         index = proof.class_index
-        indexed = tuple(index.class_for(symbol) for symbol in collection.projected_symbols)
-        if any(member is None for member in indexed):
-            raise ValueError("a roster member has no indexed declaration")
-        members = tuple(
-            sorted((member for member in indexed if member is not None), key=lambda m: m.line)
-        )
+        indexed = tuple((index.class_for(symbol) for symbol in collection.projected_symbols))
+        if any((member is None for member in indexed)):
+            raise ValueError('a roster member has no indexed declaration')
+        members = tuple(sorted((member for member in indexed if member is not None), key=lambda m: m.line))
         paths = {member.file_path for member in members}
         if len(paths) != 1:
-            raise NeedsInput(
-                "the roster's members are declared in more than one module, so no one "
-                "place declares their base before all of them",
-                NeededInput.SOURCE_CHANGE,
-            )
-        (module_path,) = paths
+            raise NeedsInput("the roster's members are declared in more than one module, so no one place declares their base before all of them", NeededInput.SOURCE_CHANGE)
+        module_path, = paths
         if module_path != site.projection_module.file_path:
-            raise NeedsInput(
-                "the roster sits in another module than its members: declaring their "
-                "base there also needs the roster's import of it",
-                NeededInput.OPERATION,
-            )
-        declared_order = tuple(member.symbol for member in members)
-        if not collection.factory.preserves_member_sequence(
-            collection.projected_symbols, declared_order
-        ):
-            raise NeedsInput(
-                f"`{SingleAssignmentAndValueNameProjection(statement).required_name}` lists "
-                "its members out of declaration order, and the base's members come in "
-                "declaration order: the order is its own fact, so reorder the roster or "
-                "the declarations first",
-                NeededInput.SOURCE_CHANGE,
-            )
-        if any("." in member.qualname for member in members):
-            raise ValueError("a roster member is nested in another class")
+            raise NeedsInput("the roster sits in another module than its members: declaring their base there also needs the roster's import of it", NeededInput.OPERATION)
+        declared_order = tuple((member.symbol for member in members))
+        if not collection.factory.preserves_member_sequence(collection.projected_symbols, declared_order):
+            raise NeedsInput(f"`{SingleAssignmentAndValueNameProjection(statement).required_name}` lists its members out of declaration order, and the base's members come in declaration order: the order is its own fact, so reorder the roster or the declarations first", NeededInput.SOURCE_CHANGE)
+        if any(('.' in member.qualname for member in members)):
+            raise ValueError('a roster member is nested in another class')
         cls.require_no_direct_subclass_reads(context, site.authority.name)
-        last = max(member.node.end_lineno or member.line for member in members)
-        if statement.lineno <= last:
-            raise ValueError(
-                "the roster runs before its last member is declared, so the base's "
-                "members at that point are not all of them"
-            )
+        if statement.lineno <= max((member.node.end_lineno or member.line for member in members)):
+            raise ValueError("the roster runs before its last member is declared, so the base's members at that point are not all of them")
         module = context.module_nodes_by_file_path[module_path]
         if base_name in cls.module_bindings(module):
-            raise NeedsInput(
-                f"`{base_name}` is already bound in {module_path}", NeededInput.OWNER_PICK
-            )
+            raise NeedsInput(f'`{base_name}` is already bound in {module_path}', NeededInput.OWNER_PICK)
         authority_node = site.authority.node
-        creation_keywords = tuple(
-            keyword.name
-            for keyword in CallKeywords.of(
-                authority_node.keywords
-            ).named
-            if isinstance(keyword.value, ast.Constant)
-            and keyword.value.value is None
-        )
-        if proof.authority_declaration.declares_autoregister_meta and not creation_keywords:
-            raise NeedsInput(
-                f"`{site.authority.name}` registers each class its creation makes, and its "
-                "header declares no keyword that keeps an unnamed base out",
-                NeededInput.PROOF,
-            )
-        require_none(
-            context,
-            ClassFamilyCollectionCandidate(
-                statement=statement,
-                collection=collection,
-                membership=ClassFamilyCollectionMembershipProjection.DIRECT_SUBCLASSES,
-            ),
-        )
+        creation_keywords = tuple((keyword.name for keyword in CallKeywords.of(authority_node.keywords).named if isinstance(keyword.value, ast.Constant) and keyword.value.value is None))
+        if proof.authority_declaration.declares_autoregister_meta and (not creation_keywords):
+            raise NeedsInput(f'`{site.authority.name}` registers each class its creation makes, and its header declares no keyword that keeps an unnamed base out', NeededInput.PROOF)
+        require_none(context, ClassFamilyCollectionCandidate(statement=statement, collection=collection, membership=ClassFamilyCollectionMembershipProjection.DIRECT_SUBCLASSES))
         source_lines = tuple(context.sources_by_file_path[module_path].splitlines())
         insertion_line = statement_start_line(members[0].node)
-        return cls(
-            site=site,
-            statement=statement,
-            collection=collection,
-            members=members,
-            member_bases=tuple(cls.authority_base(member, proof.authority_symbol) for member in members),
-            module_path=module_path,
-            source_lines=source_lines,
-            base_name=base_name,
-            docstring=docstring.strip(),
-            creation_keywords=creation_keywords,
-            hoisted=cls.hoisted_attributes(
-                members,
-                tuple(
-                    sibling
-                    for symbol in proof.class_index.children_by_symbol.get(
-                        proof.authority_symbol, ()
-                    )
-                    if symbol not in declared_order
-                    and (sibling := index.class_for(symbol)) is not None
-                ),
-                index,
-                proof.authority_symbol,
-                module,
-                insertion_line,
-            ),
-        )
+        return cls(site=site, statement=statement, collection=collection, members=members, member_bases=tuple((cls.authority_base(member, proof.authority_symbol) for member in members)), module_path=module_path, source_lines=source_lines, base_name=base_name, docstring=docstring.strip(), creation_keywords=creation_keywords, hoisted=cls.hoisted_attributes(members, tuple((sibling for symbol in proof.class_index.children_by_symbol.get(proof.authority_symbol, ()) if symbol not in declared_order and (sibling := index.class_for(symbol)) is not None)), index, proof.authority_symbol, module, insertion_line))
 
     @staticmethod
     def roster(

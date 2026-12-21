@@ -6,13 +6,8 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import (
-    PhysicalSourceEdit,
-    SourceTextGeometry,
-)
-from nominal_refactor_advisor.declaration_authority_rename import (
-    DeclarationAuthorityRenameProof,
-)
+from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit, SourceTextGeometry
+from nominal_refactor_advisor.declaration_authority_rename import DeclarationAuthorityRenameProof
 
 
 @dataclass(frozen=True, kw_only=True)

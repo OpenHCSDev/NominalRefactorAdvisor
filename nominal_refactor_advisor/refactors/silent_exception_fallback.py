@@ -18,6 +18,7 @@ When `SilentExceptionFallbackDetector` flags a silent exception handler:
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import keyword
@@ -27,33 +28,16 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.direct_attribute_access import (
-    name_is_shadowed_in_scope,
-    verify_guaranteed_receiver_attribute,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    PrewarmTypeCheckerMixin,
-)
+from nominal_refactor_advisor.refactors.direct_attribute_access import name_is_shadowed_in_scope, verify_guaranteed_receiver_attribute
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
@@ -97,30 +81,15 @@ def _locate_try_and_handler(
     return matches[0]
 
 
-def _scope_for_target(
-    snapshot: CodemodSourceSnapshot,
-    target: SourceRewriteTarget,
-) -> tuple[str, ast.Module, str, ast.FunctionDef | ast.AsyncFunctionDef | None, Iterable[ast.AST]]:
+def _scope_for_target(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget) -> tuple[str, ast.Module, str, ast.FunctionDef | ast.AsyncFunctionDef | None, Iterable[ast.AST]]:
     _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
     file_path = digest.file_path
     module_node = snapshot.module_nodes_by_file_path.get(file_path)
     source_text = snapshot.sources_by_file_path.get(file_path)
     if module_node is None or source_text is None:
-        raise NeedsInput(
-            f"source for {file_path} is unavailable",
-            NeededInput.PROOF,
-        )
-    enclosing_func = (
-        target_node
-        if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        else None
-    )
-    scope_nodes: Iterable[ast.AST] = (
-        walk_function_body_nodes(enclosing_func.body)
-        if enclosing_func is not None
-        else ast.walk(module_node)
-    )
-    return file_path, module_node, source_text, enclosing_func, scope_nodes
+        raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
+    enclosing_func = target_node if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+    return (file_path, module_node, source_text, enclosing_func, walk_function_body_nodes(enclosing_func.body) if enclosing_func is not None else ast.walk(module_node))
 
 
 def _is_pure_import_try_body(try_node: ast.Try) -> bool:
@@ -164,26 +133,7 @@ def _single_attribute_read_hops(
     return tuple(hops_reversed)
 
 
-@dataclass(frozen=True)
-class _SingleSpanTryProof:
-    """Shared single-span source edit carrier for `try`/`except` rewrites."""
-
-    file_path: str
-    replacement: SourceTextSpanReplacement
-
-    def edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.file_path])
-        return (
-            geometry.nominal_edit(
-                file_path=self.file_path,
-                replacements=(self.replacement,),
-                rationale=rationale,
-            ),
-        )
+_SingleSpanTryProof = declare_record('_SingleSpanTryProof', [('file_path', 'str'), ('replacement', 'SourceTextSpanReplacement')], namespace={'edits': lambda self, snapshot, rationale: (SourceTextGeometry(snapshot.sources_by_file_path[self.file_path]).nominal_edit(file_path=self.file_path, replacements=(self.replacement,), rationale=rationale),)})
 
 
 @dataclass(frozen=True)
@@ -319,8 +269,7 @@ class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
             replace_end = end_of_last_line
         replacement = SourceTextSpanReplacement.from_offsets(start_offset=try_start, end_offset=replace_end, replacement_source=replacement_source)
         root_expr = ast.unparse(hops[0][0])
-        attr_chain_source = '.'.join((root_expr, *(attr for _, attr in hops)))
-        return cls(file_path=file_path, try_line=try_node.lineno, attr_chain_source=attr_chain_source, replacement=replacement)
+        return cls(file_path=file_path, try_line=try_node.lineno, attr_chain_source='.'.join((root_expr, *(attr for _, attr in hops))), replacement=replacement)
 
     def rationale(self) -> str:
         return (

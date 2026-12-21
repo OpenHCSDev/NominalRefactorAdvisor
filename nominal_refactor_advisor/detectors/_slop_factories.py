@@ -23,21 +23,10 @@ from functools import singledispatch
 from enum import Enum, IntEnum, StrEnum
 from typing import Protocol
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.class_index import (
-    NoDataclassDeclaration,
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
-from nominal_refactor_advisor.detectors._base import (
-    SingleProjectionSpecDetector,
-    path_outside_scope as _path_outside_scope,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.class_index import NoDataclassDeclaration, CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, path_outside_scope as _path_outside_scope, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
@@ -45,15 +34,10 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registration_facets import _string_constant
-from nominal_refactor_advisor.refactors.collapse_mixin import (
-    evaluate_collapse_mixin_finding,
-)
+from nominal_refactor_advisor.refactors.collapse_mixin import evaluate_collapse_mixin_finding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.collapse_mixin import evaluate_collapse_mixin_finding
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
@@ -101,14 +85,9 @@ def _decorator_is_frozen_slotted_dataclass(decorators: Sequence[ast.expr]) -> bo
     for dec in decorators:
         if not isinstance(dec, ast.Call):
             continue
-        if _base_simple_name(dec.func) != "dataclass":
+        if _base_simple_name(dec.func) != 'dataclass':
             continue
-        true_flags = {
-            kw.arg
-            for kw in dec.keywords
-            if kw.arg in _REQUIRED_DATACLASS_FLAGS and _is_true_constant(kw.value)
-        }
-        if true_flags >= _REQUIRED_DATACLASS_FLAGS:
+        if {kw.arg for kw in dec.keywords if kw.arg in _REQUIRED_DATACLASS_FLAGS and _is_true_constant(kw.value)} >= _REQUIRED_DATACLASS_FLAGS:
             return True
     return False
 
@@ -387,18 +366,14 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
         return [] if not any((wrappers, instantiations, open_ext, direct_refs, substantive_classes)) else [SlopFactoryModuleProjection(file_path=parsed_module.file_path, module_name=parsed_module.module_name, wrapper_candidates=tuple(wrappers), instantiations=tuple(instantiations), open_extension_symbols=tuple(open_ext), direct_value_references=tuple(sorted(direct_refs)), substantive_class_symbols=tuple(substantive_classes))]
 
 
-def _is_declared_family_or_protocol(
-    cls: CompactIndexedClass, class_index: CompactClassFamilyIndex
-) -> bool:
-    own_bases = {base.rsplit(".", 1)[-1] for base in cls.declared_base_names}
-    if own_bases & _EXCLUDED_BASE_MARKERS:
+def _is_declared_family_or_protocol(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
+    if {base.rsplit('.', 1)[-1] for base in cls.declared_base_names} & _EXCLUDED_BASE_MARKERS:
         return True
     for anc_sym in class_index.ancestor_symbols(cls.symbol):
         anc = class_index.classes_by_symbol.get(anc_sym)
         if anc is None:
             continue
-        anc_bases = {base.rsplit(".", 1)[-1] for base in anc.declared_base_names}
-        if anc_bases & _EXCLUDED_BASE_MARKERS:
+        if {base.rsplit('.', 1)[-1] for base in anc.declared_base_names} & _EXCLUDED_BASE_MARKERS:
             return True
     return False
 
@@ -599,15 +574,8 @@ class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        substantive_symbols = frozenset(
-            sym for proj in projections for sym in proj.substantive_class_symbols
-        )
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        substantive_symbols = frozenset((sym for proj in projections for sym in proj.substantive_class_symbols))
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for sym in sorted(class_index.classes_by_symbol):
             cls = class_index.classes_by_symbol[sym]
@@ -615,44 +583,19 @@ class HorizontalSubclassExplosionDetector(_SlopFactoryDetector):
                 continue
             if _is_excluded_classitis_base(cls, class_index):
                 continue
-            direct_concrete = [
-                child_cls
-                for child_sym in class_index.children_by_symbol.get(sym, ())
-                if (child_cls := class_index.classes_by_symbol.get(child_sym)) is not None
-                and not child_cls.is_abstract
-                and not is_test_module_path(child_cls.file_path)
-            ]
+            direct_concrete = [child_cls for child_sym in class_index.children_by_symbol.get(sym, ()) if (child_cls := class_index.classes_by_symbol.get(child_sym)) is not None and (not child_cls.is_abstract) and (not is_test_module_path(child_cls.file_path))]
             if len(direct_concrete) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES:
                 continue
-            hollow = [
-                child_cls
-                for child_cls in direct_concrete
-                if _is_hollow_leaf_subclass(child_cls, class_index, substantive_symbols)
-            ]
+            hollow = [child_cls for child_cls in direct_concrete if _is_hollow_leaf_subclass(child_cls, class_index, substantive_symbols)]
             if len(hollow) < _CLASSITIS_MIN_HOLLOW_SUBCLASSES:
                 continue
-            ratio = len(hollow) / len(direct_concrete)
-            if ratio < _CLASSITIS_MIN_HOLLOW_RATIO:
+            if len(hollow) / len(direct_concrete) < _CLASSITIS_MIN_HOLLOW_RATIO:
                 continue
-            involved = (cls.file_path, *(child.file_path for child in hollow[:4]))
-            if _path_outside_scope(involved, in_scope_paths):
+            if _path_outside_scope((cls.file_path, *(child.file_path for child in hollow[:4])), in_scope_paths):
                 continue
-            sample_names = ", ".join(f"`{child.simple_name}`" for child in hollow[:4])
-            summary = (
-                f"Base class `{cls.simple_name}` has horizontal subclass explosion: "
-                f"{len(hollow)}/{len(direct_concrete)} direct concrete subclasses are tiny hollow "
-                f"wrappers (<= {_CLASSITIS_MAX_HOLLOW_METHODS} method, <= {_CLASSITIS_MAX_HOLLOW_ATTRS} "
-                f"attrs), e.g. {sample_names}. Collapse hollow subclasses via "
-                f"`nra codemod collapse-hollow-subclasses {cls.file_path} {cls.qualname}` "
-                "(or into a parameterized instance, mixin, or declarative registration on the authority)."
-            )
-            evidence = (
-                SourceLocation(cls.file_path, cls.line, cls.qualname),
-                *(
-                    SourceLocation(child.file_path, child.line, child.qualname)
-                    for child in hollow
-                ),
-            )
+            sample_names = ', '.join((f'`{child.simple_name}`' for child in hollow[:4]))
+            summary = f'Base class `{cls.simple_name}` has horizontal subclass explosion: {len(hollow)}/{len(direct_concrete)} direct concrete subclasses are tiny hollow wrappers (<= {_CLASSITIS_MAX_HOLLOW_METHODS} method, <= {_CLASSITIS_MAX_HOLLOW_ATTRS} attrs), e.g. {sample_names}. Collapse hollow subclasses via `nra codemod collapse-hollow-subclasses {cls.file_path} {cls.qualname}` (or into a parameterized instance, mixin, or declarative registration on the authority).'
+            evidence = (SourceLocation(cls.file_path, cls.line, cls.qualname), *(SourceLocation(child.file_path, child.line, child.qualname) for child in hollow))
             matches.append((summary, evidence))
         return matches
 
@@ -675,59 +618,35 @@ class CeremonyBoundWrapperDetector(_SlopFactoryDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         instantiations_by_name: dict[str, list[ClassInstantiationRecord]] = defaultdict(list)
         candidates: list[DelegatingWrapperCandidateRecord] = []
         for proj in projections:
             candidates.extend(proj.wrapper_candidates)
             for inst in proj.instantiations:
                 instantiations_by_name[inst.called_name].append(inst)
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
-        for cand in sorted(
-            candidates, key=lambda item: (item.location.file_path, item.location.line)
-        ):
+        for cand in sorted(candidates, key=lambda item: (item.location.file_path, item.location.line)):
             if cand.is_family_member or _path_outside_scope((cand.location.file_path,), in_scope_paths):
                 continue
             indexed = class_index.classes_by_symbol.get(cand.class_symbol)
             if indexed is not None and _is_declared_family_or_protocol(indexed, class_index):
                 continue
-            delegates_to_repo_owner = any(
-                bool(class_index.symbols_by_simple_name.get(ftype))
-                for fname, ftype in zip(cand.field_names, cand.field_type_names)
-                if fname in cand.delegated_owner_fields and ftype
-            )
-            if not delegates_to_repo_owner:
+            if not any((bool(class_index.symbols_by_simple_name.get(ftype)) for fname, ftype in zip(cand.field_names, cand.field_type_names) if fname in cand.delegated_owner_fields and ftype)):
                 continue
-
             call_sites = instantiations_by_name.get(cand.location.symbol, [])
-            distinct_call_sites = len(
-                {(site.location.file_path, site.location.line) for site in call_sites}
-            )
+            distinct_call_sites = len({(site.location.file_path, site.location.line) for site in call_sites})
             too_few_calls = distinct_call_sites <= _MAX_CEREMONY_CALL_SITES
             too_few_methods = cand.non_dunder_method_count <= _MAX_CEREMONY_METHODS
             if not (too_few_calls or too_few_methods):
                 continue
-
             reasons: list[str] = []
             if too_few_calls:
-                reasons.append(f"instantiated at only {distinct_call_sites} call site(s)")
+                reasons.append(f'instantiated at only {distinct_call_sites} call site(s)')
             if too_few_methods:
-                reasons.append(
-                    f"wraps only {cand.non_dunder_method_count} method(s) across {cand.class_line_span} LOC"
-                )
-            delegated = ", ".join(f"`self.{f}`" for f in cand.delegated_owner_fields)
-            summary = (
-                f"`{cand.location.symbol}` is a ceremony frozen/slotted delegating wrapper over "
-                f"{delegated} ({'; '.join(reasons)}): inline it back onto the owner or pass the "
-                "argument directly (only bind when >= 4 methods AND >= 3 distinct call sites "
-                "share the argument)."
-            )
+                reasons.append(f'wraps only {cand.non_dunder_method_count} method(s) across {cand.class_line_span} LOC')
+            delegated = ', '.join((f'`self.{f}`' for f in cand.delegated_owner_fields))
+            summary = f"`{cand.location.symbol}` is a ceremony frozen/slotted delegating wrapper over {delegated} ({'; '.join(reasons)}): inline it back onto the owner or pass the argument directly (only bind when >= 4 methods AND >= 3 distinct call sites share the argument)."
             evidence_locs = (cand.location, *(site.location for site in call_sites[:3]))
             matches.append((summary, evidence_locs))
         return matches

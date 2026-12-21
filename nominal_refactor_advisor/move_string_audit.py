@@ -124,8 +124,7 @@ def infer_module_name_for_path(file_path: Path, roots: Sequence[str]) -> str:
 
 def _build_module_pattern(old_modules: Sequence[str]) -> re.Pattern[str]:
     ordered = sorted(set(old_modules), key=len, reverse=True)
-    escaped = "|".join(re.escape(mod) for mod in ordered)
-    return re.compile(rf"(?<![A-Za-z0-9_])({escaped})(?![A-Za-z0-9_])")
+    return re.compile(f"(?<![A-Za-z0-9_])({'|'.join((re.escape(mod) for mod in ordered))})(?![A-Za-z0-9_])")
 
 
 def _string_literal_collector(_root: ast.AST):

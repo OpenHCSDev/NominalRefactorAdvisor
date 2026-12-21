@@ -42,38 +42,20 @@ from typing import ClassVar, TypeGuard
 from nominal_refactor_advisor.type_checker_session import TYPES_EXTRA
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.foreign_family import NestedScope
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_payload import OptionalStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredUse,
-    FieldWalk,
-    MethodReference,
-    NamedFamilyMember,
-    ReceiverBinding,
-    TypedReceiver,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredUse, FieldWalk, MethodReference, NamedFamilyMember, ReceiverBinding, TypedReceiver
 from nominal_refactor_advisor.read_sources import ModuleSource, ReadSource
 from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites
 from nominal_refactor_advisor.stored_records import StoredRecords
@@ -469,10 +451,9 @@ class RenamedMember(FamilyMember):
     def _is_property_declaration(self) -> bool:
         for line in ast.unparse(self.method).splitlines():
             stripped = line.strip()
-            if not stripped.startswith("@"):
+            if not stripped.startswith('@'):
                 break
-            dec_name = stripped[1:].split("(", 1)[0].rsplit(".", 1)[-1]
-            if dec_name in self._PROPERTY_DECORATOR_NAMES:
+            if stripped[1:].split('(', 1)[0].rsplit('.', 1)[-1] in self._PROPERTY_DECORATOR_NAMES:
                 return True
         return False
 
@@ -659,58 +640,26 @@ class RenamedInstanceAttribute(RenamedMember):
     })
 
     @classmethod
-    def from_constructor(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        source_class: ResolvedClassTarget,
-        member_name: str,
-        new_name: str,
-        *,
-        shadow_only: bool = False,
-    ) -> RenamedInstanceAttribute:
-        constructors = tuple(
-            statement for statement in source_class.node.body
-            if isinstance(statement, ast.FunctionDef) and statement.name == "__init__"
-        )
+    def from_constructor(cls, snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget, member_name: str, new_name: str, *, shadow_only: bool=False) -> RenamedInstanceAttribute:
+        constructors = tuple((statement for statement in source_class.node.body if isinstance(statement, ast.FunctionDef) and statement.name == '__init__'))
         if len(constructors) != 1 or constructors[0].decorator_list:
-            raise NeedsInput(
-                f"renaming {source_class.qualname}.{member_name} needs one undecorated "
-                "constructor introducing the instance member",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'renaming {source_class.qualname}.{member_name} needs one undecorated constructor introducing the instance member', NeededInput.PROOF)
         constructor = constructors[0]
         parameters = (*constructor.args.posonlyargs, *constructor.args.args)
         if not parameters:
-            raise NeedsInput("an instance constructor needs its receiver parameter", NeededInput.PROOF)
+            raise NeedsInput('an instance constructor needs its receiver parameter', NeededInput.PROOF)
         parsed = snapshot.parsed_module_for_source_path(source_class.file_path)
         index = parsed.fact(ModuleNodeIndex)
         for attribute in index.attributes_by_attr.get(member_name, ()):
-            if not (
-                isinstance(attribute.ctx, ast.Store)
-                and isinstance(attribute.value, ast.Name)
-                and attribute.value.id == parameters[0].arg
-                and index.scope_of(attribute) is constructor
-            ):
+            if not (isinstance(attribute.ctx, ast.Store) and isinstance(attribute.value, ast.Name) and (attribute.value.id == parameters[0].arg) and (index.scope_of(attribute) is constructor)):
                 continue
             declaration = index.parents.get(attribute)
             if not isinstance(declaration, (ast.Assign, ast.AnnAssign)):
-                raise NeedsInput(
-                    f"{source_class.file_path}:{attribute.lineno} needs a direct constructor assignment",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'{source_class.file_path}:{attribute.lineno} needs a direct constructor assignment', NeededInput.PROOF)
             renamed = cls(snapshot, source_class, declaration, member_name, new_name, shadow_only=shadow_only)
-            receiver = TypedReceiver(
-                parsed, attribute.value, attribute,
-                f"{source_class.file_path}:{attribute.lineno}",
-                MethodReference(source_class.file_path, attribute),
-            )
-            if renamed.reaching((receiver,)):
+            if renamed.reaching((TypedReceiver(parsed, attribute.value, attribute, f'{source_class.file_path}:{attribute.lineno}', MethodReference(source_class.file_path, attribute)),)):
                 return renamed
-        raise NeedsInput(
-            f"renaming needs {member_name!r} declared by {source_class.qualname!r} "
-            "in its class body or on its proved constructor receiver",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'renaming needs {member_name!r} declared by {source_class.qualname!r} in its class body or on its proved constructor receiver', NeededInput.SOURCE_CHANGE)
 
     @cached_property
     def is_enum(self) -> bool:
@@ -933,20 +882,17 @@ def namespace_object(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> 
     return None
 
 
-def _constructs_own_class(
-    call: ast.Call, parsed: ParsedModule, parents: dict[ast.AST, ast.AST], renamed: FamilyMember,
-) -> bool:
+def _constructs_own_class(call: ast.Call, parsed: ParsedModule, parents: dict[ast.AST, ast.AST], renamed: FamilyMember) -> bool:
     """A construction spelled through the class it runs in, inside a family class: `cls(...)`,
     `type(self)(...)`, `self.__class__(...)`, or the `__init__` reached by `super()`."""
-
     match call.func:
-        case ast.Name(id="cls"):
+        case ast.Name(id='cls'):
             pass
-        case ast.Call(func=ast.Name(id="type"), args=[ast.Name(id="self")]):
+        case ast.Call(func=ast.Name(id='type'), args=[ast.Name(id='self')]):
             pass
-        case ast.Attribute(value=ast.Name(id="self"), attr="__class__"):
+        case ast.Attribute(value=ast.Name(id='self'), attr='__class__'):
             pass
-        case ast.Attribute(value=ast.Call(func=ast.Name(id="super")), attr="__init__"):
+        case ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__init__'):
             pass
         case _:
             return False
@@ -956,8 +902,7 @@ def _constructs_own_class(
         if isinstance(current, ast.ClassDef):
             names.append(current.name)
         current = parents.get(current)
-    qualname = ".".join(reversed(names))
-    return (parsed.file_path, qualname) in renamed.family_declarations
+    return (parsed.file_path, '.'.join(reversed(names))) in renamed.family_declarations
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1003,12 +948,8 @@ def _ann_assign_field_probe(_roots: Iterable[ast.AST], member_name: str):
     return matches
 
 
-def _find_annotated_member_in_body(
-    body: ast.ClassDef,
-    member_name: str,
-) -> ast.AnnAssign | None:
-    probe = _ann_assign_field_probe(body.body, member_name)
-    return next(iter(probe), None)
+def _find_annotated_member_in_body(body: ast.ClassDef, member_name: str) -> ast.AnnAssign | None:
+    return next(iter(_ann_assign_field_probe(body.body, member_name)), None)
 
 
 def _field_annotation_replacements(

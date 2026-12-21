@@ -7,20 +7,10 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
-from nominal_refactor_advisor.detectors._base import (
-    CandidateFindingRenderer,
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.prefixed_capability_class import (
-    PrefixedCapabilityClassCandidate,
-    PrefixedCapabilityClassFindingRecipeSynthesizer,
-    prefixed_capability_candidates,
-)
+from nominal_refactor_advisor.refactors.prefixed_capability_class import PrefixedCapabilityClassCandidate, PrefixedCapabilityClassFindingRecipeSynthesizer, prefixed_capability_candidates
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 

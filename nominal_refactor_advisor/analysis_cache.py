@@ -23,44 +23,17 @@ from typing import BinaryIO, Generic, TypeAlias, TypeVar
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.interpreter import PythonVersion
-from nominal_refactor_advisor.ast_tools import (
-    FileStat,
-    ParsedModule,
-    PythonModuleInputs,
-    PythonSourcePathPolicy,
-    python_source_paths_for_roots,
-    semantic_python_source_hash,
-)
-from nominal_refactor_advisor.cache_checkout import (
-    CacheCheckoutPathError,
-    CheckoutRelocation,
-    checkout_relative_path,
-    inferred_checkout_roots,
-    lexical_absolute_path,
-    presentation_root_texts,
-    rebase_checkout_path,
-    semantic_root_labels,
-)
+from nominal_refactor_advisor.ast_tools import FileStat, ParsedModule, PythonModuleInputs, PythonSourcePathPolicy, python_source_paths_for_roots, semantic_python_source_hash
+from nominal_refactor_advisor.cache_checkout import CacheCheckoutPathError, CheckoutRelocation, checkout_relative_path, inferred_checkout_roots, lexical_absolute_path, presentation_root_texts, rebase_checkout_path, semantic_root_labels
 from nominal_refactor_advisor.case_root import Case
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    IssueDetector,
-)
+from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetector
 from nominal_refactor_advisor.finding_counts import FindingSummary
-from nominal_refactor_advisor.implementation_identity import (
-    ImplementationSource,
-    declaration_implementation_module_names,
-)
+from nominal_refactor_advisor.implementation_identity import ImplementationSource, declaration_implementation_module_names
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.planner import (
-    RefactorExecutionPlanReport,
-    build_refactor_execution_plan,
-)
+from nominal_refactor_advisor.planner import RefactorExecutionPlanReport, build_refactor_execution_plan
 from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.semantic_descent import (
-    SemanticDescentModuleFamilySignature,
-)
+from nominal_refactor_advisor.semantic_descent import SemanticDescentModuleFamilySignature
 from nominal_refactor_advisor.source_identity import python_source_cache_signature
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -440,16 +413,10 @@ class CachedSourceFileSignature(FileStat):
 SourceFileSignatureCachePayload = declare_record('SourceFileSignatureCachePayload', [('schema', 'SourceFileSignatureCacheSchema'), ('entries', 'tuple[CachedSourceFileSignature, ...]')], namespace={'current_entries_by_path': lambda self: None if self.schema != source_file_signature_cache_schema else {entry.path: entry for entry in self.entries}})
 
 
-def detector_implementation_module_names(
-    detector_type: type[IssueDetector],
-) -> tuple[str, ...]:
+def detector_implementation_module_names(detector_type: type[IssueDetector]) -> tuple[str, ...]:
     """The modules whose code decides one detector's findings: the detector's
     implementation closure and the projection families it reads."""
-
-    families = (
-        detector_type.implementation_projection_families()
-    )
-    return declaration_implementation_module_names((detector_type, *families))
+    return declaration_implementation_module_names((detector_type, *detector_type.implementation_projection_families()))
 
 
 _PROCESS_DETECTOR_HASH_CACHE: dict[
@@ -695,29 +662,7 @@ def semantic_module_hash(module: ParsedModule) -> str:
     return module.resolved_semantic_hash
 
 
-@dataclass(frozen=True)
-class ModuleSourceSignature(SemanticDescentModuleFamilySignature):
-    """Parsed-module identity used for per-module detector-output shards."""
-
-    source_hash: str
-    declared_python: tuple[int, int] | None
-    """The lowest Python the module's project declares, as on SourceFileSignature."""
-
-    @classmethod
-    def from_module(
-        cls,
-        module: ParsedModule,
-        roots: tuple[Path | str, ...] | None = None,
-    ) -> ModuleSourceSignature:
-        effective_roots = (
-            inferred_checkout_roots((module.path,)) if roots is None else roots
-        )
-        return cls(
-            checkout_relative_path(module.path, effective_roots),
-            module.module_name,
-            semantic_module_hash(module),
-            DeclaredInterpreter.of(module.path).lowest,
-        )
+ModuleSourceSignature = declare_record('ModuleSourceSignature', [('source_hash', 'str'), ('declared_python', 'tuple[int, int] | None')], _bases=(SemanticDescentModuleFamilySignature,), namespace={'from_module': classmethod(lambda cls, module, roots=None: cls(checkout_relative_path(module.path, inferred_checkout_roots((module.path,)) if roots is None else roots), module.module_name, semantic_module_hash(module), DeclaredInterpreter.of(module.path).lowest))})
 
 
 @dataclass(frozen=True)
@@ -832,8 +777,7 @@ class DetectorRegistrySignature:
     @classmethod
     def _detector_type_identity(cls, detector_type: type[IssueDetector], registered_key: str) -> DetectorTypeSignature:
         class_dict = vars(detector_type)
-        first_lineno = int(class_dict['__firstlineno__']) if '__firstlineno__' in class_dict else 0
-        return DetectorTypeSignature(registered_key=registered_key, implementation_import_path=detector_type.__module__, qualname=detector_type.__qualname__, first_lineno=first_lineno, implementation_source_hash=detector_implementation_hash(detector_type))
+        return DetectorTypeSignature(registered_key=registered_key, implementation_import_path=detector_type.__module__, qualname=detector_type.__qualname__, first_lineno=int(class_dict['__firstlineno__']) if '__firstlineno__' in class_dict else 0, implementation_source_hash=detector_implementation_hash(detector_type))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -867,28 +811,8 @@ class AnalysisCacheIdentity(AnalysisOrchestrationContext):
     report_filter_roots: tuple[str, ...] = field(default=(), repr=False)
 
     @classmethod
-    def from_roots(
-        cls,
-        roots: tuple[Path, ...],
-        config: DetectorConfig,
-        *,
-        source_policy: PythonSourcePathPolicy | None = None,
-        source_signature_cache: SourceFileSignatureCache | None = None,
-        report_roots: tuple[Path, ...] = (),
-        detector_types: tuple[type[IssueDetector], ...] | None = None,
-    ) -> AnalysisCacheIdentity:
-        source_paths = python_source_paths_for_roots(
-            roots,
-            source_policy=source_policy,
-        )
-        return cls.from_source_paths(
-            roots,
-            source_paths,
-            config,
-            source_signature_cache=source_signature_cache,
-            report_roots=report_roots,
-            detector_types=detector_types,
-        )
+    def from_roots(cls, roots: tuple[Path, ...], config: DetectorConfig, *, source_policy: PythonSourcePathPolicy | None=None, source_signature_cache: SourceFileSignatureCache | None=None, report_roots: tuple[Path, ...]=(), detector_types: tuple[type[IssueDetector], ...] | None=None) -> AnalysisCacheIdentity:
+        return cls.from_source_paths(roots, python_source_paths_for_roots(roots, source_policy=source_policy), config, source_signature_cache=source_signature_cache, report_roots=report_roots, detector_types=detector_types)
 
     @classmethod
     def from_source_paths(
@@ -993,9 +917,7 @@ class AnalysisCacheIdentity(AnalysisOrchestrationContext):
     @cached_property
     def source_context_token(self) -> str:
         """Repository source-set identity independent of scan orchestration."""
-
-        payload = repr((self.roots, self.source_files)).encode("utf-8")
-        return hashlib.blake2s(payload, digest_size=16).hexdigest()
+        return hashlib.blake2s(repr((self.roots, self.source_files)).encode('utf-8'), digest_size=16).hexdigest()
 
     def store_summary_and_latest_pointer(self, storage, owner, findings, latest_pointer_policy):
         owner._store_summary(self, FindingSummary.from_findings(findings), storage)
@@ -1012,24 +934,8 @@ class AnalysisCacheFamilyIdentity(AnalysisOrchestrationContext):
     report_filter_roots: tuple[str, ...] = field(default=(), repr=False)
 
     @classmethod
-    def from_roots(
-        cls,
-        roots: tuple[Path, ...],
-        config: DetectorConfig,
-        *,
-        source_policy: PythonSourcePathPolicy | None = None,
-        report_roots: tuple[Path, ...] = (),
-    ) -> AnalysisCacheFamilyIdentity:
-        source_paths = python_source_paths_for_roots(
-            roots,
-            source_policy=source_policy,
-        )
-        return cls.from_source_paths(
-            roots,
-            source_paths,
-            config,
-            report_roots=report_roots,
-        )
+    def from_roots(cls, roots: tuple[Path, ...], config: DetectorConfig, *, source_policy: PythonSourcePathPolicy | None=None, report_roots: tuple[Path, ...]=()) -> AnalysisCacheFamilyIdentity:
+        return cls.from_source_paths(roots, python_source_paths_for_roots(roots, source_policy=source_policy), config, report_roots=report_roots)
 
     @classmethod
     def from_source_paths(
@@ -1257,19 +1163,10 @@ class PerModuleDetectorFindingCachePayload:
     identity: PerModuleAnalysisCacheFamilyIdentity
     bundles: tuple[PerModuleDetectorFindingBundle, ...]
 
-    def lookup(
-        self,
-        requested_identity: PerModuleAnalysisCacheFamilyIdentity,
-        requested_registries: tuple[DetectorRegistrySignature, ...],
-    ) -> PerModuleDetectorBundleLookup:
+    def lookup(self, requested_identity: PerModuleAnalysisCacheFamilyIdentity, requested_registries: tuple[DetectorRegistrySignature, ...]) -> PerModuleDetectorBundleLookup:
         if self.identity != requested_identity:
-            return PerModuleDetectorBundleLookup(
-                Miss,
-                tuple(None for _registry in requested_registries),
-            )
-        bundles_by_registry = {
-            bundle.detector_registry: bundle for bundle in self.bundles
-        }
+            return PerModuleDetectorBundleLookup(Miss, tuple((None for _registry in requested_registries)))
+        bundles_by_registry = {bundle.detector_registry: bundle for bundle in self.bundles}
         aligned_findings: list[tuple[RefactorFinding, ...] | None] = []
         hit_count = 0
         for registry in requested_registries:
@@ -1278,18 +1175,8 @@ class PerModuleDetectorFindingCachePayload:
                 aligned_findings.append(None)
                 continue
             hit_count += 1
-            aligned_findings.append(
-                _rebase_findings(
-                    bundle.findings,
-                    self.identity.presentation_roots,
-                    requested_identity.presentation_roots,
-                )
-            )
-        status = AnalysisCacheStatus.from_reuse_coverage(
-            hit_count,
-            len(requested_registries),
-        )
-        return PerModuleDetectorBundleLookup(status, tuple(aligned_findings))
+            aligned_findings.append(_rebase_findings(bundle.findings, self.identity.presentation_roots, requested_identity.presentation_roots))
+        return PerModuleDetectorBundleLookup(AnalysisCacheStatus.from_reuse_coverage(hit_count, len(requested_registries)), tuple(aligned_findings))
 
 
 AnalysisPartialFindingCachePayload = declare_record('AnalysisPartialFindingCachePayload', [('identity', 'AnalysisCacheIdentity'), ('previous_identity', 'AnalysisCacheIdentity'), ('findings', 'tuple[RefactorFinding, ...]')], _bases=(FindingCachePayloadValidationMixin,), namespace={'from_findings': classmethod(lambda cls, identity, previous_identity, findings: cls(identity=identity, previous_identity=previous_identity, findings=require_findings(findings, cache_surface=cls.__name__))), 'lookup': lambda self, requested_identity: analysis_cache_lookup(Partial, _rebase_findings(self.findings, self.identity.presentation_roots, requested_identity.presentation_roots))})
@@ -1321,19 +1208,8 @@ class AnalysisLatestFindingCachePayload(FindingCachePayloadValidationMixin):
             findings=finding_tuple,
         )
 
-    def lookup(
-        self,
-        requested_family_identity: AnalysisCacheFamilyIdentity,
-    ) -> AnalysisLatestFindingLookup:
-        target_identity = replace(
-            self.identity,
-            presentation_roots=requested_family_identity.presentation_roots,
-        )
-        return target_identity, _rebase_findings(
-            self.findings,
-            self.identity.presentation_roots,
-            requested_family_identity.presentation_roots,
-        )
+    def lookup(self, requested_family_identity: AnalysisCacheFamilyIdentity) -> AnalysisLatestFindingLookup:
+        return (replace(self.identity, presentation_roots=requested_family_identity.presentation_roots), _rebase_findings(self.findings, self.identity.presentation_roots, requested_family_identity.presentation_roots))
 
 
 AnalysisCacheStoragePayloadT = TypeVar("AnalysisCacheStoragePayloadT")
@@ -1678,16 +1554,10 @@ class SourceFileSignatureCache:
         self.entries_by_path[cache_key] = updated_signature
         return updated_signature.source_file_signature()
 
-    def semantic_source_hash(
-        self,
-        path: Path,
-        *,
-        source: str | None = None,
-    ) -> str:
+    def semantic_source_hash(self, path: Path, *, source: str | None=None) -> str:
         """Return the comment-insensitive hash behind local detector shards."""
         self.source_file_signature(path)
-        signature = self.entries_by_path[str(lexical_absolute_path(path))]
-        return signature.resolved_semantic_hash(self, source)
+        return self.entries_by_path[str(lexical_absolute_path(path))].resolved_semantic_hash(self, source)
 
     def pending_semantic_hashes(
         self, paths: Iterable[Path],
@@ -1864,19 +1734,8 @@ class AnalysisFindingCache:
                 pass
 
     @staticmethod
-    def _validated_rebased_chunk(
-        identity: AnalysisCacheEntryIdentity,
-        findings: list[RefactorFinding],
-    ) -> tuple[RefactorFinding, ...]:
-        validated_findings = require_findings(
-            findings,
-            cache_surface=AnalysisFindingCacheEntryPayload.__name__,
-        )
-        return _rebase_findings(
-            validated_findings,
-            identity.presentation_roots,
-            identity.presentation_roots,
-        )
+    def _validated_rebased_chunk(identity: AnalysisCacheEntryIdentity, findings: list[RefactorFinding]) -> tuple[RefactorFinding, ...]:
+        return _rebase_findings(require_findings(findings, cache_surface=AnalysisFindingCacheEntryPayload.__name__), identity.presentation_roots, identity.presentation_roots)
 
     def store(
         self,

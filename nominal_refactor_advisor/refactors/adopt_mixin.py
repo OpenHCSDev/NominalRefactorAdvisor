@@ -14,65 +14,25 @@ from pathlib import Path
 from typing import ClassVar, TypeVar
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import (
-    AstNodeVisitor,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
-from nominal_refactor_advisor.codemod_payload import (
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_payload import StringArrayPayloadValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassHeaderSpanSourceAuthority,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceSpanDeletion,
-    SourceSpanEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanDeletion, SourceSpanEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.class_index import (
-    CompactIndexedClass,
-    CompactRepositoryPublicExposureIndex,
-    DataclassFrozenness,
-    NotStandardDataclass,
-)
+from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, DataclassFrozenness, NotStandardDataclass
 from nominal_refactor_advisor.class_mro import NativeMroBase
-from nominal_refactor_advisor.installed_ancestry import (
-    InstalledAncestry,
-    installed_external_ancestry,
-)
+from nominal_refactor_advisor.installed_ancestry import InstalledAncestry, installed_external_ancestry
 from nominal_refactor_advisor.refactors.answered_method import MroResolvedMember
-from nominal_refactor_advisor.refactors.class_base import (
-    BASES_READ_AT_CREATION,
-    ClassAuthorityReferenceProof,
-)
+from nominal_refactor_advisor.refactors.class_base import BASES_READ_AT_CREATION, ClassAuthorityReferenceProof
 from nominal_refactor_advisor.refactors.member_rename import RenamedMember, declares
-from nominal_refactor_advisor.refactors.import_pruning import (
-    prune_imports_for_removed_statements,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaim,
-    SemanticAuthorityKind,
-)
+from nominal_refactor_advisor.refactors.import_pruning import prune_imports_for_removed_statements
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from collections.abc import Iterable
 
 
@@ -132,8 +92,7 @@ def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
     canonical_value: str | None = ast.unparse(value)
     match value:
         case ast.Call() as node:
-            ref_name = ExpressionReference.decoded(node.func).qualified_name or ''
-            if ref_name.rpartition('.')[2] == _DATACLASS_FIELD_FN_NAME:
+            if (ExpressionReference.decoded(node.func).qualified_name or '').rpartition('.')[2] == _DATACLASS_FIELD_FN_NAME:
                 has_default = any((kw.arg in _DATACLASS_DEFAULT_KEYWORDS for kw in node.keywords))
                 kw_pairs = [(kw.arg, ast.unparse(kw.value)) for kw in node.keywords if kw.arg]
                 if not node.args and len(kw_pairs) == len(node.keywords):
@@ -142,34 +101,19 @@ def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
     return (has_default, canonical_value)
 
 
-class _ClassFieldSpecsProbe(ShallowAstNodeProbe):
-    """Collect `field_name -> _DeclaredFieldSpec` from direct `AnnAssign` statements."""
+def _class_field_specs_probe(class_node: ast.ClassDef) -> dict[str, _DeclaredFieldSpec]:
+    (specs): dict[str, _DeclaredFieldSpec] = {}
 
-    def __init__(self) -> None:
-        self.specs: dict[str, _DeclaredFieldSpec] = {}
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        name = ExpressionReference.decoded(node.target).identifier
-        if name is not None:
-            has_default, value_expr = next(
-                (
-                    _field_call_default_probe_fn(optional_value)
-                    for optional_value in optional_values(node)
-                ),
-                (False, None),
-            )
-            self.specs[name] = _DeclaredFieldSpec(
-                has_default=has_default,
-                annotation=ast.unparse(node.annotation),
-                value_expr=value_expr,
-            )
-
-    @classmethod
-    def collect(cls, class_node: ast.ClassDef) -> dict[str, _DeclaredFieldSpec]:
-        probe = cls()
-        for stmt in class_node.body:
-            probe.visit(stmt)
-        return probe.specs
+    def _visit(_node):
+        match _node:
+            case ast.AnnAssign() as node:
+                name = ExpressionReference.decoded(node.target).identifier
+                if name is not None:
+                    has_default, value_expr = next((_field_call_default_probe_fn(optional_value) for optional_value in optional_values(node)), (False, None))
+                    specs[name] = _DeclaredFieldSpec(has_default=has_default, annotation=ast.unparse(node.annotation), value_expr=value_expr)
+    for stmt in class_node.body:
+        _visit(stmt)
+    return specs
 
 
 class _QualnameClassFinder(ast.NodeVisitor):
@@ -190,7 +134,7 @@ class _QualnameClassFinder(ast.NodeVisitor):
 
     def collect_field_specs(self, tree: ast.AST) -> dict[str, _DeclaredFieldSpec]:
         self.visit(tree)
-        return {} if self._found is None else _ClassFieldSpecsProbe.collect(self._found)
+        return {} if self._found is None else _class_field_specs_probe(self._found)
 
 
 def _installed_class_field_specs(
@@ -234,7 +178,7 @@ def _effective_dataclass_field_contracts(
         except NotStandardDataclass:
             continue
         own_specs = (
-            _ClassFieldSpecsProbe.collect(family_classes[anc_sym].node)
+            _class_field_specs_probe(family_classes[anc_sym].node)
             if anc_sym in family_classes
             else _installed_class_field_specs(anc_decl)
         )
@@ -332,7 +276,7 @@ def dataclass_mro_inheritance_violation(
             continue
         frozenness_seen.append(anc_dc.frozenness)
         own_specs = (
-            _ClassFieldSpecsProbe.collect(family_classes[anc_sym].node)
+            _class_field_specs_probe(family_classes[anc_sym].node)
             if anc_sym in family_classes
             else _installed_class_field_specs(anc_decl)
         )
@@ -518,23 +462,11 @@ def _owner_transition(before_owner: str | None, after_owner: str | None) -> str:
     return f"{before_owner!r} -> {after_owner!r}" if before_owner != after_owner else ""
 
 
-def _winner_reads_described(
-    _snapshot: CodemodSourceSnapshot,
-    _adopter: ResolvedClassTarget,
-    _lineage: tuple[str, ...],
-    _proofs: dict[str, tuple[MroResolvedMember, ...]],
-    _resolving: dict[str, tuple[str, ...]],
-    member: str,
-    dropped: bool,
-    transition: str,
-) -> str:
+def _winner_reads_described(_snapshot: CodemodSourceSnapshot, _adopter: ResolvedClassTarget, _lineage: tuple[str, ...], _proofs: dict[str, tuple[MroResolvedMember, ...]], _resolving: dict[str, tuple[str, ...]], member: str, dropped: bool, transition: str) -> str:
     if dropped:
-        return f"{member!r} ({transition})" if transition else repr(member)
-    read_reason = _clean_mro_read_reason(
-        _winner_reads_resolving(_snapshot, _adopter, _lineage, _proofs, _resolving, member)[0]
-    )
-    detail = f"{transition}; resolved through the MRO: {read_reason}" if transition else f"resolved through the MRO: {read_reason}"
-    return f"{member!r} ({detail})"
+        return f'{member!r} ({transition})' if transition else repr(member)
+    read_reason = _clean_mro_read_reason(_winner_reads_resolving(_snapshot, _adopter, _lineage, _proofs, _resolving, member)[0])
+    return f"{member!r} ({(f'{transition}; resolved through the MRO: {read_reason}' if transition else f'resolved through the MRO: {read_reason}')})"
 
 
 def _parse_replace_members(
@@ -913,19 +845,10 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         StringArrayPayloadValueCodec(), default=()
     )
 
-    def current_source_authority_claims(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[AuthorityClaim, ...]:
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         snapshot = context.execution_snapshot()
         self.source_edits_from_snapshot(snapshot)
-        mixin_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-        return (
-            ast_target_authority_claim_from_target(
-                mixin_class,
-                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-            ),
-        )
+        return (ast_target_authority_claim_from_target(ResolvedClassTarget.from_rewrite_target(snapshot, self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
     def _proved_placements(
         self,

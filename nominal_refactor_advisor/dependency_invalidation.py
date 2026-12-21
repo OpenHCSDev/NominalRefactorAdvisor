@@ -45,17 +45,8 @@ from pathlib import Path
 from typing import ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-)
-from nominal_refactor_advisor.cache_checkout import (
-    checkout_relative_path,
-    checkout_relative_paths,
-    inferred_checkout_roots,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.cache_checkout import checkout_relative_path, checkout_relative_paths, inferred_checkout_roots
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.fork_point_types import CommitCodeIdentity
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
@@ -67,9 +58,8 @@ def _digest_text(text: str) -> str:
     return hashlib.blake2s(text.encode(), digest_size=12).hexdigest()
 
 
-def _digest_json(payload: object, *, hex_chars: int = 16) -> str:
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.blake2s(raw, digest_size=hex_chars // 2).hexdigest()
+def _digest_json(payload: object, *, hex_chars: int=16) -> str:
+    return hashlib.blake2s(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode(), digest_size=hex_chars // 2).hexdigest()
 
 
 def _terminal_name(expr: ast.expr) -> str | None:
@@ -98,31 +88,11 @@ class _ImportTimeCodeReducer(ast.NodeTransformer):
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.FunctionDef:
         doc_stmt = _docstring_stmt(node)
-        kept_body: list[ast.stmt] = [doc_stmt] if doc_stmt is not None else [ast.Pass()]
-        return ast.FunctionDef(
-            name=node.name,
-            args=node.args,
-            body=kept_body,
-            decorator_list=node.decorator_list,
-            returns=node.returns,
-            type_comment=node.type_comment,
-            type_params=node.type_params,
-        )
+        return ast.FunctionDef(name=node.name, args=node.args, body=[doc_stmt] if doc_stmt is not None else [ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params)
 
-    def visit_AsyncFunctionDef(
-        self, node: ast.AsyncFunctionDef
-    ) -> ast.AsyncFunctionDef:
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AsyncFunctionDef:
         doc_stmt = _docstring_stmt(node)
-        kept_body: list[ast.stmt] = [doc_stmt] if doc_stmt is not None else [ast.Pass()]
-        return ast.AsyncFunctionDef(
-            name=node.name,
-            args=node.args,
-            body=kept_body,
-            decorator_list=node.decorator_list,
-            returns=node.returns,
-            type_comment=node.type_comment,
-            type_params=node.type_params,
-        )
+        return ast.AsyncFunctionDef(name=node.name, args=node.args, body=[doc_stmt] if doc_stmt is not None else [ast.Pass()], decorator_list=node.decorator_list, returns=node.returns, type_comment=node.type_comment, type_params=node.type_params)
 
 
 def _signature_skeleton(node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST:
@@ -345,31 +315,8 @@ class ModuleDeclarationUnits:
         for stmt in tree.body:
             collector.visit(stmt)
         reduced = _ImportTimeCodeReducer().visit(tree)
-        collector.add_text(
-            WholeModuleUnit.key(""),
-            ast.dump(reduced, annotate_fields=False),
-        )
-        units = {
-            key: _digest_text("\n".join(texts))
-            for key, texts in sorted(collector.texts.items())
-        }
-        return cls(
-            module_name=module_name,
-            units=units,
-            bases={
-                qualified: tuple(bases)
-                for qualified, bases in sorted(collector.bases.items())
-            },
-            imported=tuple(sorted(collector.imported)),
-            module_imports=dict(sorted(collector.module_imports.items())),
-            name_imports=dict(sorted(collector.name_imports.items())),
-            loads={
-                key: tuple(sorted(names))
-                for key, names in sorted(collector.loads.items())
-                if names
-            },
-            unannotated_functions=frozenset(collector.unannotated_functions),
-        )
+        collector.add_text(WholeModuleUnit.key(''), ast.dump(reduced, annotate_fields=False))
+        return cls(module_name=module_name, units={key: _digest_text('\n'.join(texts)) for key, texts in sorted(collector.texts.items())}, bases={qualified: tuple(bases) for qualified, bases in sorted(collector.bases.items())}, imported=tuple(sorted(collector.imported)), module_imports=dict(sorted(collector.module_imports.items())), name_imports=dict(sorted(collector.name_imports.items())), loads={key: tuple(sorted(names)) for key, names in sorted(collector.loads.items()) if names}, unannotated_functions=frozenset(collector.unannotated_functions))
 
     @classmethod
     def from_parsed_module(cls, module: ParsedModule) -> ModuleDeclarationUnits:
@@ -661,8 +608,7 @@ class RepositoryUnitDelta:
             base_units = ModuleDeclarationUnits.empty(name) if base_mod is None else ModuleDeclarationUnits.from_parsed_module(base_mod)
             head_units = ModuleDeclarationUnits.empty(name) if head_mod is None else ModuleDeclarationUnits.from_parsed_module(head_mod)
             deltas[name] = ModuleUnitDelta.between(name, base_units, head_units)
-        compiler_set = None if compiler_interface_changed is None else frozenset(compiler_interface_changed)
-        return cls(changed_modules=candidates, added_modules=added, removed_modules=removed, module_deltas=deltas, compiler_interface_changed=compiler_set)
+        return cls(changed_modules=candidates, added_modules=added, removed_modules=removed, module_deltas=deltas, compiler_interface_changed=None if compiler_interface_changed is None else frozenset(compiler_interface_changed))
 
     @property
     def interface_changed_modules(self) -> frozenset[str]:
@@ -871,14 +817,8 @@ class SourceDependencyGraph:
     def reverse_class_hierarchy_graph(self) -> DirectedGraph[str]:
         return self.class_hierarchy_graph.reversed
 
-    def class_family_modules_for(
-        self,
-        module_names: Iterable[str],
-        *,
-        class_names: frozenset[str] | None = None,
-    ) -> frozenset[str]:
+    def class_family_modules_for(self, module_names: Iterable[str], *, class_names: frozenset[str] | None=None) -> frozenset[str]:
         """Modules holding any MRO ancestor, descendant, or sibling of touched classes."""
-
         seed_classes: set[str] = set()
         for mod_name in module_names:
             mod_classes = self.classes_by_module.get(mod_name, frozenset())
@@ -886,30 +826,16 @@ class SourceDependencyGraph:
                 seed_classes.update(mod_classes)
             else:
                 for fqn in mod_classes:
-                    short = fqn.removeprefix(f"{mod_name}.")
-                    if short in class_names or fqn in class_names:
+                    if fqn.removeprefix(f'{mod_name}.') in class_names or fqn in class_names:
                         seed_classes.add(fqn)
         if not seed_classes:
             return frozenset()
         ancestors = self.class_hierarchy_graph.closure_from(seed_classes)
         descendants = self.reverse_class_hierarchy_graph.closure_from(seed_classes)
-        # Siblings share a direct ancestor with a touched class.
-        direct_parents = {
-            parent
-            for cls_fqn in seed_classes
-            for parent in self.class_hierarchy_graph.neighbors.get(cls_fqn, ())
-        }
-        siblings = {
-            child
-            for parent in direct_parents
-            for child in self.reverse_class_hierarchy_graph.neighbors.get(parent, ())
-        }
+        direct_parents = {parent for cls_fqn in seed_classes for parent in self.class_hierarchy_graph.neighbors.get(cls_fqn, ())}
+        siblings = {child for parent in direct_parents for child in self.reverse_class_hierarchy_graph.neighbors.get(parent, ())}
         all_classes = ancestors | descendants | siblings
-        return frozenset(
-            self.module_by_class_fqn[fqn]
-            for fqn in all_classes
-            if fqn in self.module_by_class_fqn
-        )
+        return frozenset((self.module_by_class_fqn[fqn] for fqn in all_classes if fqn in self.module_by_class_fqn))
 
     def symbol_referencing_modules(
         self,
@@ -1263,22 +1189,9 @@ class FamilyProjectionSignatureCache:
         return self.context_signature(families, allow_compute_all=allow_compute_all) if not has_report_local else hashlib.blake2s(repr(('family-projection-focused-context-v1', tuple(parts))).encode(), digest_size=16).hexdigest()
 
 
-def family_projection_context_signature(
-    modules: ParsedModuleSet,
-    families: Sequence[type[CollectedFamily[object]]],
-    presentation_roots: tuple[Path | str, ...] = (),
-    *,
-    compute_missing: bool = False,
-    compute_missing_max: int = 0,
-) -> str | None:
+def family_projection_context_signature(modules: ParsedModuleSet, families: Sequence[type[CollectedFamily[object]]], presentation_roots: tuple[Path | str, ...]=(), *, compute_missing: bool=False, compute_missing_max: int=0) -> str | None:
     """Deterministic cache context signature keyed strictly by `families`' per-module content digests."""
-
-    limit = len(modules) if compute_missing else compute_missing_max
-    return FamilyProjectionSignatureCache(
-        modules,
-        presentation_roots,
-        compute_missing_max=limit,
-    ).context_signature(families, allow_compute_all=compute_missing)
+    return FamilyProjectionSignatureCache(modules, presentation_roots, compute_missing_max=len(modules) if compute_missing else compute_missing_max).context_signature(families, allow_compute_all=compute_missing)
 
 
 @dataclass(frozen=True)
@@ -1408,28 +1321,10 @@ class SerializedArtifactBundle:
             destination.write_bytes(payload)
 
     @classmethod
-    def capture_directory(
-        cls,
-        source_dir: Path,
-        *,
-        format_tag: str,
-        namespace_identity: Hashable = (),
-        mtime_generation: int = 1,
-    ) -> SerializedArtifactBundle:
+    def capture_directory(cls, source_dir: Path, *, format_tag: str, namespace_identity: Hashable=(), mtime_generation: int=1) -> SerializedArtifactBundle:
         """Capture every file under `source_dir` as sorted opaque `(relative_path, bytes)`."""
-
         root = source_dir.resolve()
-        entries = tuple(
-            (child.relative_to(root).as_posix(), child.read_bytes())
-            for child in sorted(root.rglob("*"))
-            if child.is_file()
-        )
-        return cls(
-            format_tag=format_tag,
-            entries=entries,
-            namespace_identity=namespace_identity,
-            mtime_generation=mtime_generation,
-        )
+        return cls(format_tag=format_tag, entries=tuple(((child.relative_to(root).as_posix(), child.read_bytes()) for child in sorted(root.rglob('*')) if child.is_file())), namespace_identity=namespace_identity, mtime_generation=mtime_generation)
 
 
 ForkPointArtifactKey = declare_record('ForkPointArtifactKey', [('lineage', 'CommitCodeIdentity'), ('slot_name', 'str'), ('provenance', 'Hashable')])
@@ -1448,23 +1343,10 @@ class BaselineArtifactSlot(Generic[ArtifactT]):
     module_units: Mapping[str, ModuleDeclarationUnits] = field(default_factory=dict)
     code_manifest: CodeManifest | None = None
 
-    def invalidated_modules_for(
-        self,
-        changed_modules: Iterable[str],
-        *,
-        compiler_interface_changed: Iterable[str] | None = None,
-    ) -> frozenset[str]:
+    def invalidated_modules_for(self, changed_modules: Iterable[str], *, compiler_interface_changed: Iterable[str] | None=None) -> frozenset[str]:
         """Modules whose baseline artifact must be rebuilt given changed modules and compiler signals."""
-
         changed = frozenset(changed_modules)
-        if self.dependency_graph is None:
-            return changed
-        seeds = (
-            changed
-            if compiler_interface_changed is None
-            else changed | frozenset(compiler_interface_changed)
-        )
-        return self.dependency_graph.reversed.closure_from(seeds)
+        return changed if self.dependency_graph is None else self.dependency_graph.reversed.closure_from(changed if compiler_interface_changed is None else changed | frozenset(compiler_interface_changed))
 
 
 class ForkPointArtifactRegistry:
@@ -1564,8 +1446,7 @@ ExecutedUnits = declare_record('ExecutedUnits', [('units', 'frozenset[CodeUnit]'
 
 
 def _code_loaded_names(code: types.CodeType) -> frozenset[str]:
-    names: set[str] = {str(instr.argval) for instr in dis.get_instructions(code) if instr.opname in _LOAD_OPNAMES and instr.argval is not None}
-    return frozenset(names)
+    return frozenset({str(instr.argval) for instr in dis.get_instructions(code) if instr.opname in _LOAD_OPNAMES and instr.argval is not None})
 
 
 def _code_has_unbounded_reflection(code: types.CodeType) -> bool:
@@ -1942,48 +1823,16 @@ class CodeManifest:
     families: tuple[str, ...] = ()
 
     @classmethod
-    def from_executed(
-        cls,
-        repo_root: Path,
-        executed: ExecutedUnits,
-        *,
-        prior: CodeManifest | None = None,
-    ) -> CodeManifest:
+    def from_executed(cls, repo_root: Path, executed: ExecutedUnits, *, prior: CodeManifest | None=None) -> CodeManifest:
         names = frozenset((*executed.names, *(prior.names if prior else ())))
         loaded = frozenset((*executed.loaded, *(prior.loaded if prior else ())))
         dynamic = frozenset((*executed.dynamic, *(prior.dynamic if prior else ())))
         imported = frozenset((*executed.imported, *(prior.imported if prior else ())))
         families = frozenset((*executed.families, *(prior.families if prior else ())))
         modules = _load_closure_units(repo_root, loaded)
-        used = frozenset(
-            (
-                *(FunctionUnit.key(unit.name) for unit in executed.units),
-                *(ClassHeaderUnit.key(qualname) for qualname in executed.classes),
-                *(FamilyUnit.key(qualname) for qualname in families),
-                *(prior.used_keys() if prior else ()),
-            )
-        )
-        reads = BuildReads.of(
-            repo_root,
-            modules,
-            names=names,
-            used=used,
-            imported=imported,
-            families=families,
-            dynamic=bool(dynamic),
-        )
-        selected = {
-            path: dict(sorted(reads.selected_units(path, mod).items()))
-            for path, mod in sorted(modules.items())
-        }
-        return cls(
-            units=selected,
-            names=tuple(sorted(names)),
-            loaded=tuple(sorted(modules)),
-            dynamic=tuple(sorted(dynamic)),
-            imported=tuple(sorted(imported)),
-            families=tuple(sorted(families)),
-        )
+        used = frozenset((*(FunctionUnit.key(unit.name) for unit in executed.units), *(ClassHeaderUnit.key(qualname) for qualname in executed.classes), *(FamilyUnit.key(qualname) for qualname in families), *(prior.used_keys() if prior else ())))
+        reads = BuildReads.of(repo_root, modules, names=names, used=used, imported=imported, families=families, dynamic=bool(dynamic))
+        return cls(units={path: dict(sorted(reads.selected_units(path, mod).items())) for path, mod in sorted(modules.items())}, names=tuple(sorted(names)), loaded=tuple(sorted(modules)), dynamic=tuple(sorted(dynamic)), imported=tuple(sorted(imported)), families=tuple(sorted(families)))
 
     def used_keys(self) -> Iterator[str]:
         collected: list[str] = []

@@ -10,13 +10,7 @@ from typing import Self
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_index import module_import_aliases
-from nominal_refactor_advisor.registration_facets import (
-    FamilyWalkRoot,
-    PackageWalkRoot,
-    UnresolvedWalkRoot,
-    registry_config_walk_root,
-    static_module_name,
-)
+from nominal_refactor_advisor.registration_facets import FamilyWalkRoot, PackageWalkRoot, UnresolvedWalkRoot, registry_config_walk_root, static_module_name
 
 WALKS_RECURSIVELY = {"iter_modules": False, "walk_packages": True}
 """The standard library's module walks, by name, and whether each descends into subpackages."""

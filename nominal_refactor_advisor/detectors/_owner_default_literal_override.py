@@ -9,35 +9,14 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassHeader,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.owner_default_literal_override import OwnerDefaultConstant, OwnerDefaultLiteralOverrideSite, _decode_scalar_literal, _extract_class_owner_defaults, _is_test_path, _reference_parts
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext

@@ -14,16 +14,10 @@ from collections.abc import Iterator, Sequence
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 

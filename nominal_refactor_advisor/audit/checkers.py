@@ -22,21 +22,7 @@ from functools import partial
 from pathlib import Path
 
 from nominal_refactor_advisor.audit.project import Project
-from nominal_refactor_advisor.audit.gate import (
-    Advisory,
-    BaseSide,
-    Compared,
-    Counts,
-    FileCount,
-    HeadSide,
-    InventoryMeasure,
-    MeasureCount,
-    MemberCount,
-    P,
-    Side,
-    Site,
-    processors,
-)
+from nominal_refactor_advisor.audit.gate import Advisory, BaseSide, Compared, Counts, FileCount, HeadSide, InventoryMeasure, MeasureCount, MemberCount, P, Side, Site, processors
 from nominal_refactor_advisor.audit.repository import ChangedPaths
 
 
@@ -240,33 +226,7 @@ class Unformatted(Advisory, CheckedRevision):
 LintFindings = declare_member('LintFindings', (Advisory, CheckedRevision), finding=re.compile('^(?P<path>.+?\\.py):(?P<line>\\d+):\\d+: (?P<message>.*)$', re.MULTILINE), command=staticmethod(lambda repo, tree, selected, side: ['ruff', 'check', '--no-cache', '--output-format', 'concise', *selected]), inputs=classmethod(lambda cls, repo, ref, head, root, selected: f'{repo.tree(ref)} {cls.configuration(repo, head)}'), findings=classmethod(lambda cls, repo, ref, head, root, selected, side: (side, repo.memo(partial(cls.checked, repo, ref, head, root, selected, side), cls.__name__, root, cls.inputs(repo, ref, head, root, selected), *selected))))
 
 
-class TypeErrors(CheckedRevision):
-    """Mypy errors per changed file. Mypy checks the changed files and every module they import,
-    so a file's count can change when a module it imports does."""
-
-    finding = re.compile(r"^(?P<path>.+?\.py):(?P<line>\d+): error: (?P<message>.*)$",
-                         re.MULTILINE)
-
-    @staticmethod
-    def mypy(cache: Path, *arguments: str) -> list[str]:
-        """Mypy's arguments after `python -m`, keeping its analysis in the cache directory."""
-        return ["mypy", "--explicit-package-bases", "--cache-dir", str(cache), "--no-error-summary",
-                *arguments]
-
-    @staticmethod
-    def command(repo: Project, tree: Path, selected: list[str], side: type[Side]) -> list[str]:
-        # Mypy reuses a cached module whose path, size and whole-second mtime match its file, and
-        # hashes the file otherwise. Every extracted tree has a new path, so each module is checked
-        # against its content while unchanged analysis carries from one run to the next. Each side
-        # keeps its own cache: the two revisions run at once, and a base usually matches the
-        # previous run's base.
-        cache = repo.beside("mypy") / side.family_name
-        return TypeErrors.mypy(cache, *(str(tree / path) for path in selected))
-
-    @staticmethod
-    def environment(root: str, tree: Path) -> dict[str, str]:
-        """Module names start at the source directory, as they do when the package is installed."""
-        return {**os.environ, "MYPYPATH": os.pathsep.join(Compared.source_paths(root, tree))}
+TypeErrors = declare_member('TypeErrors', (CheckedRevision,), finding=re.compile('^(?P<path>.+?\\.py):(?P<line>\\d+): error: (?P<message>.*)$', re.MULTILINE), mypy=staticmethod(lambda cache, *arguments: ['mypy', '--explicit-package-bases', '--cache-dir', str(cache), '--no-error-summary', *arguments]), command=staticmethod(lambda repo, tree, selected, side: TypeErrors.mypy(repo.beside('mypy') / side.family_name, *(str(tree / path) for path in selected))), environment=staticmethod(lambda root, tree: {**os.environ, 'MYPYPATH': os.pathsep.join(Compared.source_paths(root, tree))}))
 
 
 class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):

@@ -4,94 +4,40 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 import ast
 import copy
 import hashlib
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import (
-    Callable,
-    Iterable,
-    Mapping,
-    Sequence,
-)
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
-from typing import (
-    ClassVar,
-    Self,
-    TypeAlias,
-)
+from typing import ClassVar, Self, TypeAlias
 
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import match_guards
-from nominal_refactor_advisor.ast_projection import (
-    EFFECTFUL_EXPRESSION_NODES,
-    EXIT_STATEMENT_NODES,
-    LOOP_CONTROL_NODES,
-    SCOPE_DECLARATION_NODES,
-    YIELD_EXPRESSION_NODES,
-)
-from nominal_refactor_advisor.ast_tools import (
-    statements_without_docstring,
-    walk_function_body_nodes,
-)
+from nominal_refactor_advisor.ast_projection import EFFECTFUL_EXPRESSION_NODES, EXIT_STATEMENT_NODES, LOOP_CONTROL_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES
+from nominal_refactor_advisor.ast_tools import statements_without_docstring, walk_function_body_nodes
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
-from nominal_refactor_advisor.codemod_architecture_guards import (
-    ArchitectureGuardRule,
-    ArchitectureGuardTargetScope,
-    ForbiddenDispatchArchitectureGuardConstraint,
-)
-from nominal_refactor_advisor.codemod_declaration_source import (
-    NamedDeclarationSourceAuthority,
-)
+from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ArchitectureGuardTargetScope, ForbiddenDispatchArchitectureGuardConstraint
+from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceInsertion,
-    SourceLineSpan,
-    SourceSpanReplacement,
-    SourceTargetEditor,
-)
-from nominal_refactor_advisor.codemod_target_selectors import (
-    FindingEvidenceTargetSelector,
-    SourceIndexTargetSelector,
-    TargetSetExpressionSelector,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanReplacement, SourceTargetEditor
+from nominal_refactor_advisor.codemod_target_selectors import FindingEvidenceTargetSelector, SourceIndexTargetSelector, TargetSetExpressionSelector
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportBoundNameProjection,
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
-from nominal_refactor_advisor.quoted_reference import (
-    DeclaredInterpreter,
-    ModuleReferenceScope,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaim,
-    SemanticAuthorityKind,
-)
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNode,
-    AstTargetNodeKind,
-)
+from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter, ModuleReferenceScope
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode, AstTargetNodeKind
 from nominal_refactor_advisor.refactor_concepts import AutoRegisterConcept
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -296,15 +242,8 @@ def _definitely_bound_names_in_order(
     return tuple(ordered)
 
 
-def _analyze_arm_control_flow(
-    statements: Iterable[ast.stmt],
-    *,
-    allow_tail_return_none: bool,
-    allow_loop_continue: bool,
-    allow_loop_break: bool,
-) -> tuple[bool, bool, bool]:
+def _analyze_arm_control_flow(statements: Iterable[ast.stmt], *, allow_tail_return_none: bool, allow_loop_continue: bool, allow_loop_break: bool) -> tuple[bool, bool, bool]:
     """Return `(valid, has_continue, has_break)` for non-terminal dispatch arm control flow."""
-
     has_continue = False
     has_break = False
 
@@ -331,24 +270,13 @@ def _analyze_arm_control_flow(
                     return False
                 has_break = True
                 return True
-            case ast.For(body=body, orelse=orelse) | ast.AsyncFor(
-                body=body, orelse=orelse
-            ):
-                return all(check(child, in_nested_loop=True) for child in body) and all(
-                    check(child, in_nested_loop=in_nested_loop) for child in orelse
-                )
+            case ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse):
+                return all((check(child, in_nested_loop=True) for child in body)) and all((check(child, in_nested_loop=in_nested_loop) for child in orelse))
             case ast.While(body=body, orelse=orelse):
-                return all(check(child, in_nested_loop=True) for child in body) and all(
-                    check(child, in_nested_loop=in_nested_loop) for child in orelse
-                )
+                return all((check(child, in_nested_loop=True) for child in body)) and all((check(child, in_nested_loop=in_nested_loop) for child in orelse))
             case _:
-                return all(
-                    check(child, in_nested_loop=in_nested_loop)
-                    for child in ast.iter_child_nodes(node)
-                )
-
-    valid = all(check(statement, in_nested_loop=False) for statement in statements)
-    return valid, has_continue, has_break
+                return all((check(child, in_nested_loop=in_nested_loop) for child in ast.iter_child_nodes(node)))
+    return (all((check(statement, in_nested_loop=False) for statement in statements)), has_continue, has_break)
 
 
 def _return_expr_node(expr_source: str) -> ast.Return:
@@ -449,10 +377,7 @@ class DispatchAxis:
         while isinstance(current, ast.Attribute):
             attribute_path.append(current.attr)
             current = current.value
-        if not isinstance(current, ast.Name):
-            return None
-        allowed = root_names if isinstance(root_names, frozenset) else frozenset(root_names)
-        return None if current.id not in allowed else cls(current.id, tuple(reversed(attribute_path)), mapping_key=mapping_key)
+        return None if not isinstance(current, ast.Name) else None if current.id not in (root_names if isinstance(root_names, frozenset) else frozenset(root_names)) else cls(current.id, tuple(reversed(attribute_path)), mapping_key=mapping_key)
 
     def selects(self, expression: ast.expr) -> bool:
         return self.decoded(expression, frozenset((self.root_name,))) == self
@@ -518,16 +443,8 @@ class DispatchPolymorphismCase:
 
     def disambiguated_class_name_for(self, base_name: str) -> str:
         case_name = CLASS_NAME_ALGEBRA.pascal_identifier(str(self.registry_key))
-        digest = hashlib.blake2s(
-            self.literal_source.encode("utf-8"),
-            digest_size=3,
-        ).hexdigest()
-        prefix = (
-            case_name
-            if case_name and case_name.isidentifier()
-            else f"Case{case_name or 'Value'}"
-        )
-        return f"{prefix}{digest}{base_name}"
+        digest = hashlib.blake2s(self.literal_source.encode('utf-8'), digest_size=3).hexdigest()
+        return f"""{(case_name if case_name and case_name.isidentifier() else f"Case{case_name or 'Value'}")}{digest}{base_name}"""
 
 
 DispatchPolymorphismCases: TypeAlias = tuple[DispatchPolymorphismCase, ...]
@@ -1411,13 +1328,7 @@ class _DispatchExtractor:
             arms.append(DispatchPolymorphismArm(literals, statements))
         return None if not self.is_preservable_fallback(fallback, prefix_definitely_bound, prefix_all_bound) else self._terminal_extraction(arms, fallback, body, prefix_bound_order)
 
-    def _terminal_sequential_guard_extraction(
-        self,
-        body: tuple[ast.stmt, ...],
-        prefix_bound_order: tuple[str, ...],
-        prefix_definitely_bound: frozenset[str],
-        prefix_all_bound: frozenset[str],
-    ) -> DispatchPolymorphismExtraction | None:
+    def _terminal_sequential_guard_extraction(self, body: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str]) -> DispatchPolymorphismExtraction | None:
         arms: list[DispatchPolymorphismArm] = []
         index = 0
         fallback: tuple[ast.stmt, ...] = ()
@@ -1428,49 +1339,30 @@ class _DispatchExtractor:
                 break
             literals, guard = self.conjunctive_test_literals(statement.test)
             if literals:
-                if guard is not None and not self.preserves_bindings(
-                    (ast.Expr(value=guard),),
-                    prefix_definitely_bound,
-                    prefix_all_bound,
-                ):
+                if guard is not None and (not self.preserves_bindings((ast.Expr(value=guard),), prefix_definitely_bound, prefix_all_bound)):
                     return None
-                statements = self.case_statements(
-                    statement.body, prefix_definitely_bound, prefix_all_bound
-                )
+                statements = self.case_statements(statement.body, prefix_definitely_bound, prefix_all_bound)
                 if statements is None:
                     return None
-                arms.append(
-                    GuardedDispatchPolymorphismArm(literals, statements, guard)
-                    if guard is not None
-                    else DispatchPolymorphismArm(literals, statements)
-                )
+                arms.append(GuardedDispatchPolymorphismArm(literals, statements, guard) if guard is not None else DispatchPolymorphismArm(literals, statements))
                 index += 1
                 continue
-            if any(arm.is_guarded for arm in arms):
+            if any((arm.is_guarded for arm in arms)):
                 break
             negated_literals = self.negated_test_literals(statement.test)
             if negated_literals:
-                tail = body[index + 1 :]
+                tail = body[index + 1:]
                 negated_fallback = tuple(statement.body)
-                tail_statements = self.case_statements(
-                    list(tail), prefix_definitely_bound, prefix_all_bound
-                )
-                if (
-                    tail_statements is None
-                    or self.selects_axis_within(tail_statements)
-                    or not self.is_preservable_fallback(
-                        negated_fallback, prefix_definitely_bound, prefix_all_bound
-                    )
-                ):
+                tail_statements = self.case_statements(list(tail), prefix_definitely_bound, prefix_all_bound)
+                if tail_statements is None or self.selects_axis_within(tail_statements) or (not self.is_preservable_fallback(negated_fallback, prefix_definitely_bound, prefix_all_bound)):
                     return None
                 arms.append(DispatchPolymorphismArm(negated_literals, tail_statements))
                 fallback = negated_fallback
                 consumed_negated_final = True
                 break
             break
-        if not consumed_negated_final and arms and index < len(body):
-            if not any(arm.is_guarded for arm in arms):
-                # Support trailing pure local setup followed by `if axis in (...): <body...> else: <terminal>` + `<terminal tail>`.
+        if not consumed_negated_final and arms and (index < len(body)):
+            if not any((arm.is_guarded for arm in arms)):
                 remaining = body[index:]
                 setup_end = 0
                 while setup_end < len(remaining):
@@ -1483,64 +1375,26 @@ class _DispatchExtractor:
                     match remaining[setup_end]:
                         case ast.If(orelse=[_, *_]) as final_if:
                             setup_stmts = remaining[:setup_end]
-                            tail_stmts = remaining[setup_end + 1 :]
+                            tail_stmts = remaining[setup_end + 1:]
                             final_literals = self.test_literals(final_if.test)
                             setup_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(setup_stmts)
-                            setup_clean = (
-                                bool(final_literals)
-                                and not self.selects_axis_within(setup_stmts)
-                                and not _has_control_escape(setup_stmts)
-                            )
-                            fallback_clean = (
-                                setup_clean
-                                and self.terminal(final_if.orelse)
-                                and not (
-                                    setup_bound
-                                    & (
-                                        _free_loaded_names(final_if.orelse)
-                                        | _free_loaded_names((ast.Expr(value=final_if.test),))
-                                    )
-                                )
-                            )
-                            if fallback_clean and self.is_preservable_fallback(
-                                tuple(final_if.orelse),
-                                prefix_definitely_bound,
-                                prefix_all_bound,
-                            ):
-                                combined_body = self.case_statements(
-                                    (*setup_stmts, *final_if.body, *tail_stmts),
-                                    prefix_definitely_bound,
-                                    prefix_all_bound,
-                                )
-                                if (
-                                    combined_body is not None
-                                    and not self.selects_axis_within(combined_body)
-                                ):
-                                    arms.append(
-                                        DispatchPolymorphismArm(final_literals, combined_body)
-                                    )
+                            setup_clean = bool(final_literals) and (not self.selects_axis_within(setup_stmts)) and (not _has_control_escape(setup_stmts))
+                            if (setup_clean and self.terminal(final_if.orelse) and (not setup_bound & (_free_loaded_names(final_if.orelse) | _free_loaded_names((ast.Expr(value=final_if.test),))))) and self.is_preservable_fallback(tuple(final_if.orelse), prefix_definitely_bound, prefix_all_bound):
+                                combined_body = self.case_statements((*setup_stmts, *final_if.body, *tail_stmts), prefix_definitely_bound, prefix_all_bound)
+                                if combined_body is not None and (not self.selects_axis_within(combined_body)):
+                                    arms.append(DispatchPolymorphismArm(final_literals, combined_body))
                                     fallback = tuple(final_if.orelse)
                                     consumed_negated_final = True
         if not consumed_negated_final:
             fallback = body[index:]
             if not arms:
                 return None
-            if any(arm.is_guarded for arm in arms):
+            if any((arm.is_guarded for arm in arms)):
                 if self.selects_axis_within(fallback):
                     return None
                 arm_tuple = tuple(arms)
-                return TerminalDispatchExtraction(
-                    arms=arm_tuple,
-                    fallback_statements=(),
-                    replaced_statements=body[:index],
-                    captured_locals=self._captured_locals_for(
-                        arm_tuple, prefix_bound_order
-                    ),
-                    match_mode=GuardedMatchMode(),
-                )
-            if not self.is_preservable_fallback(
-                fallback, prefix_definitely_bound, prefix_all_bound
-            ):
+                return TerminalDispatchExtraction(arms=arm_tuple, fallback_statements=(), replaced_statements=body[:index], captured_locals=self._captured_locals_for(arm_tuple, prefix_bound_order), match_mode=GuardedMatchMode())
+            if not self.is_preservable_fallback(fallback, prefix_definitely_bound, prefix_all_bound):
                 return None
         return self._terminal_extraction(arms, fallback, body, prefix_bound_order)
 
@@ -1725,13 +1579,7 @@ class _DispatchExtractor:
         return None if not arms or (fallback and (self.selects_axis_within(fallback) or not self.preserves_bindings(fallback, prefix_definitely_bound, prefix_all_bound))) else YieldDispatchExtraction(arms=tuple(arms), fallback_statements=fallback, replaced_statements=(match_node,), captured_locals=self._captured_locals_for(arms, prefix_bound_order))
 
     def _fresh_local_name(self, base: str) -> str:
-        taken = frozenset(self.parameter_names) | self.function_locals
-        return require_fresh_declaration_name(
-            base,
-            taken,
-            kind="local variable",
-            alternatives=(f"_{base}", f"{base}_value", f"dispatched_{base}"),
-        )
+        return require_fresh_declaration_name(base, frozenset(self.parameter_names) | self.function_locals, kind='local variable', alternatives=(f'_{base}', f'{base}_value', f'dispatched_{base}'))
 
     def _finalize_non_terminal_extraction(self, arms: tuple[DispatchPolymorphismArm, ...], fallback: tuple[ast.stmt, ...], replaced_statements: tuple[ast.stmt, ...], post_statements: tuple[ast.stmt, ...], prefix_bound_order: tuple[str, ...], prefix_definitely_bound: frozenset[str], prefix_all_bound: frozenset[str], outside_loads: frozenset[str], *, in_loop: bool=False, at_function_tail: bool=False, at_loop_tail: bool=False) -> DispatchPolymorphismExtraction | None:
         if self.selects_axis_within(post_statements) or (fallback and (self.selects_axis_within(fallback) or not self.preserves_bindings(fallback, prefix_definitely_bound, prefix_all_bound))):
@@ -1945,32 +1793,18 @@ class DispatchPolymorphismFunction:
     extraction: DispatchPolymorphismExtraction
 
     @classmethod
-    def derived_from_function(
-        cls,
-        node: ast.FunctionDef,
-    ) -> tuple[Self, ...]:
+    def derived_from_function(cls, node: ast.FunctionDef) -> tuple[Self, ...]:
         """Recover supported literal dispatches from one function."""
-
         executable_body = tuple(statements_without_docstring(node.body))
         parameter_names = frozenset(_parameter_names_of_args(node.args))
-        root_names = parameter_names | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            executable_body
-        )
-        axes = dict.fromkeys(
-            axis
-            for expression in _DispatchExtractor.compared_expressions(node)
-            if (axis := DispatchAxis.decoded(expression, root_names)) is not None
-        )
+        root_names = parameter_names | LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(executable_body)
+        axes = dict.fromkeys((axis for expression in _DispatchExtractor.compared_expressions(node) if (axis := DispatchAxis.decoded(expression, root_names)) is not None))
         candidates: list[Self] = []
         for axis in axes:
             extracted = _DispatchExtractor(node=node, axis=axis).extract()
             if extracted is None:
                 continue
-            distinct_arm_bodies = {
-                ast.dump(ast.Module(body=list(arm.statements), type_ignores=[]))
-                for arm in extracted.arms
-            }
-            if len(distinct_arm_bodies) < 2:
+            if len({ast.dump(ast.Module(body=list(arm.statements), type_ignores=[])) for arm in extracted.arms}) < 2:
                 continue
             candidates.append(cls(node=node, axis=axis, extraction=extracted))
         return tuple(candidates)
@@ -2348,14 +2182,7 @@ class DispatchPolymorphismSource:
         axis_parts = [self.dispatch_function.axis.root_name, *self.dispatch_function.axis.attribute_path]
         if self.dispatch_function.axis.mapping_key is not None:
             axis_parts.append(self.dispatch_function.axis.mapping_key)
-        axis_qualified = dispatch_strategy_base_name(
-            f"{self.host.strategy_name_source}_{'_'.join(axis_parts)}"
-        )
-        return require_fresh_declaration_name(
-            axis_qualified,
-            self.existing_module_names,
-            kind="strategy base class",
-        )
+        return require_fresh_declaration_name(dispatch_strategy_base_name(f"{self.host.strategy_name_source}_{'_'.join(axis_parts)}"), self.existing_module_names, kind='strategy base class')
 
     @cached_property
     def case_class_names(self) -> dict[DispatchPolymorphismCase, str]:
@@ -2389,23 +2216,11 @@ class DispatchPolymorphismSource:
 
     @property
     def apply_signature(self) -> str:
-        parameters = ", ".join(
-            (
-                self.generated_binding_name("_dispatch_strategy"),
-                *self.call_parameter_names,
-            )
-        )
-        return f"def {self.method_name}({parameters})"
+        return f"def {self.method_name}({', '.join((self.generated_binding_name('_dispatch_strategy'), *self.call_parameter_names))})"
 
     @property
     def matches_signature(self) -> str:
-        parameters = ", ".join(
-            (
-                self.generated_binding_name("_dispatch_strategy"),
-                *self.call_parameter_names,
-            )
-        )
-        return f"def matches({parameters})"
+        return f"def matches({', '.join((self.generated_binding_name('_dispatch_strategy'), *self.call_parameter_names))})"
 
     @property
     def apply_call_arguments(self) -> str:
@@ -2482,28 +2297,7 @@ class DispatchPolymorphismSource:
         )
 
     def base_source(self, *, self_reference_resolves: bool) -> str:
-        base_reference = (
-            self.base_name if self_reference_resolves else f'"{self.base_name}"'
-        )
-        return "\n".join(
-            (
-                f"class {self.base_name}(ABC, metaclass=AutoRegisterMeta):",
-                (
-                    "    __registry__: ClassVar[dict[object, "
-                    f"type[{base_reference}]]] = {{}}"
-                ),
-                f'    __registry_key__ = "{self.case_key_attribute}"',
-                "    __skip_if_no_key__ = True",
-                f"    {self.case_key_attribute}: ClassVar[object] = None",
-                "",
-                "    @abstractmethod",
-                f"    {self.apply_signature}:",
-                "        raise NotImplementedError",
-                *self.extraction.extra_base_lines(
-                    matches_signature=self.matches_signature,
-                ),
-            )
-        )
+        return '\n'.join((f'class {self.base_name}(ABC, metaclass=AutoRegisterMeta):', f"""    __registry__: ClassVar[dict[object, type[{(self.base_name if self_reference_resolves else f'"{self.base_name}"')}]]] = {{}}""", f'    __registry_key__ = "{self.case_key_attribute}"', '    __skip_if_no_key__ = True', f'    {self.case_key_attribute}: ClassVar[object] = None', '', '    @abstractmethod', f'    {self.apply_signature}:', '        raise NotImplementedError', *self.extraction.extra_base_lines(matches_signature=self.matches_signature)))
 
     def case_source(self, dispatch_case: DispatchPolymorphismCase) -> str:
         arm_leaf = dispatch_case.arm.cases[0]
@@ -2629,54 +2423,16 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
             ).source_edits(context)
         )
 
-    def family_insertion_replacement(
-        self,
-        context: CodemodSelectorContext,
-        target_digest: AstTargetDigest,
-        source: DispatchPolymorphismSource,
-    ) -> SourceInsertion:
-        conflicts = self.class_name_conflicts(
-            context,
-            target_digest,
-            source.class_names,
-        )
+    def family_insertion_replacement(self, context: CodemodSelectorContext, target_digest: AstTargetDigest, source: DispatchPolymorphismSource) -> SourceInsertion:
+        conflicts = self.class_name_conflicts(context, target_digest, source.class_names)
         if conflicts:
-            raise NeedsInput(
-                f"Dispatch class names already exist: {conflicts!r}",
-                NeededInput.OWNER_PICK,
-            )
+            raise NeedsInput(f'Dispatch class names already exist: {conflicts!r}', NeededInput.OWNER_PICK)
         if len(frozenset(source.class_names)) != len(source.class_names):
-            raise NeedsInput(
-                f"Dispatch literals derive duplicate class names: {source.class_names!r}",
-                NeededInput.OWNER_PICK,
-            )
-        insertion_line = NamedDeclarationSourceAuthority(
-            source.host.insertion_anchor,
-            context.sources_by_file_path[target_digest.file_path],
-        ).declaration_line_span.start_line
+            raise NeedsInput(f'Dispatch literals derive duplicate class names: {source.class_names!r}', NeededInput.OWNER_PICK)
+        insertion_line = NamedDeclarationSourceAuthority(source.host.insertion_anchor, context.sources_by_file_path[target_digest.file_path]).declaration_line_span.start_line
         module_node = context.module_nodes_by_file_path[target_digest.file_path]
         declared_interpreter = DeclaredInterpreter.of(Path(target_digest.file_path))
-        self_reference_resolves = (
-            declared_interpreter.lazy_annotations
-            or _module_defers_annotations(module_node)
-            or ModuleReferenceScope(module_node).resolves(
-                source.base_name,
-                insertion_line,
-                annotation=True,
-                interpreter=declared_interpreter,
-            )
-        )
-        return SourceInsertion(
-            file_path=target_digest.file_path,
-            insertion_line=insertion_line,
-            inserted_lines=SourceTargetEditor.source_lines(
-                source.family_source(self_reference_resolves=self_reference_resolves)
-                + "\n\n\n"
-            ),
-            rationale=self.rationale_text(
-                f"Insert dispatch strategy family {source.base_name!r}."
-            ),
-        )
+        return SourceInsertion(file_path=target_digest.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(source.family_source(self_reference_resolves=declared_interpreter.lazy_annotations or _module_defers_annotations(module_node) or ModuleReferenceScope(module_node).resolves(source.base_name, insertion_line, annotation=True, interpreter=declared_interpreter)) + '\n\n\n'), rationale=self.rationale_text(f'Insert dispatch strategy family {source.base_name!r}.'))
 
     def function_body_replacement(
         self,

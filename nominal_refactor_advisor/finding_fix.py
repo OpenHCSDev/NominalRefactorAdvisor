@@ -51,21 +51,11 @@ class FixAnchor:
         location = finding.primary_evidence
         return None if location is None else cls.of(location)
 
-    def findings_at(
-        self, findings: Iterable[RefactorFinding]
-    ) -> tuple[RefactorFinding, ...]:
+    def findings_at(self, findings: Iterable[RefactorFinding]) -> tuple[RefactorFinding, ...]:
         """The findings whose primary location is here; failing any, the findings
-        with any evidence location here."""
-
+            with any evidence location here."""
         candidates = tuple(findings)
-        primary = tuple(
-            finding for finding in candidates if FixAnchor.of_finding(finding) == self
-        )
-        return primary or tuple(
-            finding
-            for finding in candidates
-            if any(FixAnchor.of(location) == self for location in finding.evidence)
-        )
+        return tuple((finding for finding in candidates if FixAnchor.of_finding(finding) == self)) or tuple((finding for finding in candidates if any((FixAnchor.of(location) == self for location in finding.evidence))))
 
     def __str__(self) -> str:
         return f"{display_path(self.file_path)}:{self.line}"
@@ -109,16 +99,8 @@ class FindingNeedPrompt:
     reason: str
 
     @classmethod
-    def of(
-        cls,
-        finding: RefactorFinding,
-        needs: tuple[NeededInput, ...],
-        reason: str,
-    ) -> FindingNeedPrompt:
-        prompt_type = (
-            OwnerPickNeedPrompt if NeededInput.OWNER_PICK in needs else FindingNeedPrompt
-        )
-        return prompt_type(finding, needs, reason)
+    def of(cls, finding: RefactorFinding, needs: tuple[NeededInput, ...], reason: str) -> FindingNeedPrompt:
+        return (OwnerPickNeedPrompt if NeededInput.OWNER_PICK in needs else FindingNeedPrompt)(finding, needs, reason)
 
     @property
     def where(self) -> str:
@@ -134,23 +116,11 @@ class FindingNeedPrompt:
     @property
     def next_step(self) -> str:
         """One line: where the fix is stuck and who moves it."""
-
-        action = self.needs[0].action if self.needs else ""
-        return f"needs {self.needs_label} at {self.where}: {self.reason} {action}".strip()
+        return f"needs {self.needs_label} at {self.where}: {self.reason} {(self.needs[0].action if self.needs else '')}".strip()
 
     def lines(self) -> tuple[str, ...]:
         """The finding's need, then each source location it rests on."""
-
-        locations = tuple(
-            f"      at {FixAnchor.of(location)} ({location.symbol})"
-            for location in self.finding.evidence[:4]
-        )
-        return (
-            f"  [{self.finding.detector_id}] {self.where} needs {self.needs_label}:",
-            f"      {self.reason}",
-            *locations,
-            *(f"      next: {need.action}" for need in self.needs[:1]),
-        )
+        return (f'  [{self.finding.detector_id}] {self.where} needs {self.needs_label}:', f'      {self.reason}', *tuple((f'      at {FixAnchor.of(location)} ({location.symbol})' for location in self.finding.evidence[:4])), *(f'      next: {need.action}' for need in self.needs[:1]))
 
 
 @dataclass(frozen=True)
@@ -187,21 +157,7 @@ class OwnerPickNeedPrompt(FindingNeedPrompt):
 
     def lines(self) -> tuple[str, ...]:
         owner, because, candidates = self.template_defaults
-        listed = ", ".join(candidates) or "none offered; name the owner yourself"
-        return (
-            f"  [{self.finding.detector_id}] {self.where} needs owner picks:",
-            f"      {self.reason}",
-            f"      --pick owner=...      {owner or self.OWNER_PLACEHOLDER}"
-            f"  (candidates: {listed}){'  [default]' if owner else ''}",
-            *(
-                (f"      --pick because=...    {because}  [default]",)
-                if because
-                else ()
-            ),
-            "      --pick name=...       the new class's name (you choose it)",
-            "      --pick judgement=...  its one-line docstring (you write it)",
-            f"      rerun: {self.rerun_command}",
-        )
+        return (f'  [{self.finding.detector_id}] {self.where} needs owner picks:', f'      {self.reason}', f"      --pick owner=...      {owner or self.OWNER_PLACEHOLDER}  (candidates: {', '.join(candidates) or 'none offered; name the owner yourself'}){('  [default]' if owner else '')}", *((f'      --pick because=...    {because}  [default]',) if because else ()), "      --pick name=...       the new class's name (you choose it)", '      --pick judgement=...  its one-line docstring (you write it)', f'      rerun: {self.rerun_command}')
 
 
 __all__ = ("FindingNeedPrompt", "FixAnchor", "OwnerPickNeedPrompt", "display_path")

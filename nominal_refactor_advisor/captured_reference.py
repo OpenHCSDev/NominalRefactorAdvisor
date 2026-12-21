@@ -12,87 +12,21 @@ import ast
 import inspect
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import (
-    Callable,
-    Iterator,
-    Mapping,
-)
-from dataclasses import (
-    InitVar,
-    dataclass,
-    field,
-    replace,
-)
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import InitVar, dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property, partial
-from types import (
-    MappingProxyType,
-    ModuleType,
-)
-from typing import (
-    ClassVar,
-    TYPE_CHECKING,
-    TypeAlias,
-    TypeVar,
-    cast,
-)
+from types import MappingProxyType, ModuleType
+from typing import ClassVar, TYPE_CHECKING, TypeAlias, TypeVar, cast
 
 from nominal_refactor_advisor.class_mro import NativeMroBase
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportedNameOrigin,
-    ImportOriginResolverABC,
-    ImportFromModuleName,
-)
-from nominal_refactor_advisor.native_compilation import (
-    CPythonClassConstructionField,
-    ExactNativeFunctionExecution,
-    NativeBindingTransfer,
-    NativeCreationBackend,
-)
-from nominal_refactor_advisor.native_declarations import (
-    NativeDeclaration,
-    NativeDictionaryKey,
-    NativeScalar,
-    NativeScalarValueABC,
-)
-from nominal_refactor_advisor.product_flow import (
-    CallResultValue,
-    CompactAttributeTarget,
-    CompactBindingResolverABC,
-    CompactBindingSource,
-    CompactBindingVisit,
-    CompactDefinitionFlowOwner,
-    CompactDefinitionResolverABC,
-    CompactDefinitionSource,
-    CompactDefinitionTarget,
-    CompactExactValueAlias,
-    CompactFlowContext,
-    CompactFlowPosition,
-    CompactFlowValue,
-    CompactFunctionCall,
-    CompactFunctionDeclaration,
-    CompactFunctionTargetResolutionViolation,
-    CompactImportTarget,
-    CompactItemTarget,
-    CompactMutation,
-    CompactMutationResolverABC,
-    CompactVariableAnnotationTarget,
-    CompactPositionedReference,
-    CompactValueResolverABC,
-    CompactValueUse,
-    CompilerStoredValue,
-    ForwardedResultValue,
-    SourceFlowEvaluation,
-    SourceFlowEvent,
-    SourceFlowOperation,
-    SourceProductFlowProjection,
-)
-from nominal_refactor_advisor.value_expression import (
-    LexicalValueReference,
-    TargetResolutionT,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportedNameOrigin, ImportOriginResolverABC, ImportFromModuleName
+from nominal_refactor_advisor.native_compilation import CPythonClassConstructionField, ExactNativeFunctionExecution, NativeBindingTransfer, NativeCreationBackend
+from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDictionaryKey, NativeScalar, NativeScalarValueABC
+from nominal_refactor_advisor.product_flow import CallResultValue, CompactAttributeTarget, CompactBindingResolverABC, CompactBindingSource, CompactBindingVisit, CompactDefinitionFlowOwner, CompactDefinitionResolverABC, CompactDefinitionSource, CompactDefinitionTarget, CompactExactValueAlias, CompactFlowContext, CompactFlowPosition, CompactFlowValue, CompactFunctionCall, CompactFunctionDeclaration, CompactFunctionTargetResolutionViolation, CompactImportTarget, CompactItemTarget, CompactMutation, CompactMutationResolverABC, CompactVariableAnnotationTarget, CompactPositionedReference, CompactValueResolverABC, CompactValueUse, CompilerStoredValue, ForwardedResultValue, SourceFlowEvaluation, SourceFlowEvent, SourceFlowOperation, SourceProductFlowProjection
+from nominal_refactor_advisor.value_expression import LexicalValueReference, TargetResolutionT
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_call import (
@@ -597,11 +531,7 @@ class OpenCapturedReference(OpaqueCapturedObjectOperations):
         return self if self.mutation is not None else replace(self, mutation=mutation)
 
     def diagnostic(self, query: str) -> str:
-        location = (
-            "" if self.mutation is None
-            else f" at {self.mutation.target.diagnostic_source(self.mutation.line)}"
-        )
-        return f"{query} remains open: {self.violation.value}{location}"
+        return f"{query} remains open: {self.violation.value}{('' if self.mutation is None else f' at {self.mutation.target.diagnostic_source(self.mutation.line)}')}"
 
     def require_closed(self) -> None:
         raise self.rejection("Object capture")
@@ -1167,13 +1097,8 @@ class SourceActivationAuthorityABC(ABC):
         raise NotImplementedError
 
     def require_original_operation(self) -> None:
-        original = self.environment.source_operation(
-            self.activation_context, self.operation.event
-        )
-        if original is not self.operation:
-            raise ValueError(
-                "Operation requires its original canonical source operation"
-            )
+        if self.environment.source_operation(self.activation_context, self.operation.event) is not self.operation:
+            raise ValueError('Operation requires its original canonical source operation')
         self.require_operation_kind()
 
     def require_condition_activation(self, entry: SourceModuleEntryPremise) -> None:
@@ -2168,8 +2093,7 @@ class InstalledValueSlotQuery(CapturedSlotQuery):
     def matching_item_write(self, resolver: CapturedReferenceKernel, occurrence: ContextualMutation) -> CapturedReferenceResolution:
         try:
             self.prefix.require_admitted(resolver.initial)
-            actual = self.prefix.require_event(occurrence.source.context, occurrence.mutation, occurrence.source.frame)
-            if actual is not occurrence.source:
+            if self.prefix.require_event(occurrence.source.context, occurrence.mutation, occurrence.source.frame) is not occurrence.source:
                 raise ValueError('Item installation has a foreign execution occurrence')
             suffix = replace(self, pending=self.pending - {CompactBindingVisit(occurrence.source.context, occurrence.mutation)}, installed=occurrence).intervening_value(resolver)
             return suffix if suffix is not None else resolver.effects.item_installation_value(occurrence)
@@ -2559,15 +2483,8 @@ class CapturedReferenceKernel(
             CapturedReferenceViolation.UNPROVED_BINDING, binding
         )
 
-    def _imported_name_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: CompactMutation,
-        pending: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> CapturedReferenceResolution:
-        origin = cast(CompactMutation[CompactImportTarget], binding).target.origin
-        return origin.resolve(self, (context, binding, pending)).at_source_mutation(binding)
+    def _imported_name_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, pending: frozenset[CompactBindingVisit[CompactFlowContext]]) -> CapturedReferenceResolution:
+        return cast(CompactMutation[CompactImportTarget], binding).target.origin.resolve(self, (context, binding, pending)).at_source_mutation(binding)
 
     def _module_import_resolution(
         self,
@@ -2632,32 +2549,15 @@ class CapturedReferenceKernel(
             CapturedReferenceViolation.UNKNOWN_RECEIVER, mutation
         )
 
-    def _attribute_mutation_resolution(
-        self,
-        context: tuple[CapturedSlotQuery, ContextualMutation],
-        mutation: CompactMutation[CompactAttributeTarget],
-    ) -> OpenCapturedReference | None:
+    def _attribute_mutation_resolution(self, context: tuple[CapturedSlotQuery, ContextualMutation], mutation: CompactMutation[CompactAttributeTarget]) -> OpenCapturedReference | None:
         query, occurrence = context
         owner = occurrence.source.capture_kernel(self)
-        receiver = owner._read_use(
-            mutation.target.receiver_use, occurrence.source.context, query.pending
-        )
-        return receiver.write_effect(owner, query, mutation)
+        return owner._read_use(mutation.target.receiver_use, occurrence.source.context, query.pending).write_effect(owner, query, mutation)
 
-    def _item_mutation_resolution(
-        self,
-        context: tuple[CapturedSlotQuery, ContextualMutation],
-        mutation: CompactMutation[CompactItemTarget],
-    ) -> CapturedReferenceResolution | None:
+    def _item_mutation_resolution(self, context: tuple[CapturedSlotQuery, ContextualMutation], mutation: CompactMutation[CompactItemTarget]) -> CapturedReferenceResolution | None:
         query, occurrence = context
         owner = occurrence.source.capture_kernel(self)
-        receiver = owner._read_use(
-            mutation.target.receiver_use, occurrence.source.context, query.pending
-        )
-        key = owner._read_use(
-            mutation.target.index_use, occurrence.source.context, query.pending
-        )
-        return receiver.item_write_effect(owner, query, occurrence, key)
+        return owner._read_use(mutation.target.receiver_use, occurrence.source.context, query.pending).item_write_effect(owner, query, occurrence, owner._read_use(mutation.target.index_use, occurrence.source.context, query.pending))
 
     def _annotation_mutation_resolution(self, context: tuple[CapturedSlotQuery, ContextualMutation], mutation: CompactMutation[CompactVariableAnnotationTarget]) -> CapturedReferenceResolution | None:
         """Resolve an entry-owned annotation store without replaying its operands."""

@@ -13,24 +13,13 @@ from typing import ClassVar, TypeAlias
 
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.sibling_override_block import (
-    NON_INSTANCE_METHOD_DECORATORS,
-)
+from nominal_refactor_advisor.refactors.sibling_override_block import NON_INSTANCE_METHOD_DECORATORS
 
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -767,60 +756,22 @@ class PassAvailableOptionalArgProof:
     replacement: SourceTextSpanReplacement
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        call_line: int,
-        param_name: str,
-    ) -> PassAvailableOptionalArgProof:
+    def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, call_line: int, param_name: str) -> PassAvailableOptionalArgProof:
         _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
         file_path = digest.file_path
         parsed = snapshot.parsed_module_for_source_path(file_path)
         class_index = snapshot.compact_class_index
-        class_resolver = CompactClassReferenceResolver.from_index(
-            snapshot.compact_class_projections,
-            class_index,
-        )
+        class_resolver = CompactClassReferenceResolver.from_index(snapshot.compact_class_projections, class_index)
         catalog = OptionalKwargMethodCatalog.from_modules(snapshot.parsed_modules)
-        matches = [
-            site
-            for site in find_omitted_optional_args_in_module(
-                parsed, catalog, class_index, class_resolver
-            )
-            if site.call_line == call_line
-            and site.omitted_param == param_name
-            and (
-                not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                or site.caller_function.lineno == target_node.lineno
-            )
-        ]
+        matches = [site for site in find_omitted_optional_args_in_module(parsed, catalog, class_index, class_resolver) if site.call_line == call_line and site.omitted_param == param_name and (not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) or site.caller_function.lineno == target_node.lineno)]
         if len(matches) != 1:
-            raise NeedsInput(
-                f"expected one omitted optional arg `{param_name}` at "
-                f"{file_path}:{call_line}, found {len(matches)}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'expected one omitted optional arg `{param_name}` at {file_path}:{call_line}, found {len(matches)}', NeededInput.PROOF)
         site = matches[0]
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-        replacement = insert_keyword_argument(
-            geometry, site.call, site.omitted_param, site.binding_source
-        )
-        return cls(site=site, replacement=replacement)
+        return cls(site=site, replacement=insert_keyword_argument(geometry, site.call, site.omitted_param, site.binding_source))
 
-    def render_edits(
-        self, snapshot: CodemodSourceSnapshot, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
-        geometry = SourceTextGeometry(
-            snapshot.sources_by_file_path[self.site.caller_file_path]
-        )
-        return (
-            geometry.nominal_edit(
-                file_path=self.site.caller_file_path,
-                replacements=(self.replacement,),
-                rationale=rationale,
-            ),
-        )
+    def render_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
+        return (SourceTextGeometry(snapshot.sources_by_file_path[self.site.caller_file_path]).nominal_edit(file_path=self.site.caller_file_path, replacements=(self.replacement,), rationale=rationale),)
 
     def rationale(self) -> str:
         return (

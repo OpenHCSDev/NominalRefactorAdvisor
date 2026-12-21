@@ -15,182 +15,33 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Generic, TypeVar
 
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    NamedKeyword,
-    StatementValues,
-    single_name_targets,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, NamedKeyword, StatementValues, single_name_targets
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
-from nominal_refactor_advisor.class_syntax_facets import (
-    CompactClosedAxisBranchFunction,
-    CompactNamedProjectionSurface,
-    CompactSortedKeyCall,
-)
+from nominal_refactor_advisor.class_syntax_facets import CompactClosedAxisBranchFunction, CompactNamedProjectionSurface, CompactSortedKeyCall
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
-from nominal_refactor_advisor.ast_tools import (
-    CompactModuleIdentity,
-    ParsedModuleSet,
-    PythonSourcePathPolicy,
-    ScanCache,
-    SourceModule,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassMappingKeyAuthority,
-    CompactIndexedClass,
-)
-from nominal_refactor_advisor.refactors.collection_projection_property import (
-    CollectionProjectionPropertyFamilyFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.enum_switch_push import (
-    evaluate_enum_switch_finding,
-)
+from nominal_refactor_advisor.ast_tools import CompactModuleIdentity, ParsedModuleSet, PythonSourcePathPolicy, ScanCache, SourceModule, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassMappingKeyAuthority, CompactIndexedClass
+from nominal_refactor_advisor.refactors.collection_projection_property import CollectionProjectionPropertyFamilyFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.enum_switch_push import evaluate_enum_switch_finding
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
-from nominal_refactor_advisor.registry_identity import (
-    INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES,
-)
-from nominal_refactor_advisor.source_location import (
-    SourceLineReference,
-    SourceLocation,
-)
+from nominal_refactor_advisor.registry_identity import INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES
+from nominal_refactor_advisor.source_location import SourceLineReference, SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 from typing import cast
-from nominal_refactor_advisor.ast_tools import (
-    _walk_nodes,
-    CollectedFamily,
-    ParsedModule,
-    statements_without_docstring,
-)
-from nominal_refactor_advisor.class_index import (
-    build_compact_class_family_index,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.ast_tools import _walk_nodes, CollectedFamily, ParsedModule, statements_without_docstring
+from nominal_refactor_advisor.class_index import build_compact_class_family_index, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.models import (
-    DispatchCountMetrics,
-    HierarchyCandidateMetrics,
-    MappingMetrics,
-    OrchestrationMetrics,
-    RefactorFinding,
-    RegistrationMetrics,
-    RepeatedMethodMetrics,
-    WitnessCarrierMetrics,
-)
+from nominal_refactor_advisor.models import DispatchCountMetrics, HierarchyCandidateMetrics, MappingMetrics, OrchestrationMetrics, RefactorFinding, RegistrationMetrics, RepeatedMethodMetrics, WitnessCarrierMetrics
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.semantic_match import as_ast, Maybe, name_id
 from nominal_refactor_advisor.semantic_shape_algebra import InjectiveTypeRegistryProof
-from nominal_refactor_advisor.detectors._base import (
-    _REGISTRY_PROJECTION_SURFACE_ANALYZER,
-    DISPATCH_ALGEBRA_AUTHORITY,
-    SYNTAX_PROJECTION_AUTHORITY,
-    CandidateCollectorBoilerplateCandidate,
-    ClassLineWitnessCandidate,
-    ClassMethodLineWitnessCandidate,
-    CollectionProjectionPropertyFamilyCandidate,
-    CompactClassIndexMultiProjectionDetector,
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    CompactModuleProjectionDetectorMixin,
-    CompactProjectionCandidateDetector,
-    CompactProjectionGroups,
-    ConcreteTypeCaseFunctionCandidate,
-    ConfiguredCrossModuleCollectorCandidateDetector,
-    ConfiguredModuleCollectorCandidateDetector,
-    CrossModuleAxisShadowFamilyCandidate,
-    DataclassNamespaceCliMirrorCandidate,
-    DeclarativeDetectorClassCandidate,
-    DerivedWrapperSpecShadowCandidate,
-    DetectorConfig,
-    DirectBuildFindingRendererCandidate,
-    EnumMetadataTableCandidate,
-    FindingSpecConstructionCandidate,
-    FindingSpecFactory,
-    FindingSpecSemanticDefaults,
-    FindingSpecSemanticField,
-    FindingSpecSemanticValue,
-    ImplicitSelfContractMixinCandidate,
-    InjectiveTypeRegistryCandidate,
-    IssueDetector,
-    KeyedRecordInfrastructureCandidate,
-    KeyedRegistryAxisFact,
-    ManualFiberTagCandidate,
-    ManualStructuralRecordMechanicsGroupCandidate,
-    ModuleCollectorCandidateDetector,
-    NonInjectiveTypeRegistryCandidate,
-    ParallelKeyedAxisFamilyCandidate,
-    ParallelKeyedTableAndFamilyCandidate,
-    RegistryProjectionPolicyAuthorityCandidate,
-    RegistryProjectionSurfaceCandidate,
-    RegistryProjectionSurfaceEvidence,
-    RegistryProjectionSurfaceKind,
-    RepeatedConcreteTypeCaseAnalysisCandidate,
-    RepeatedKeyedFamilyCandidate,
-    RepeatedResultAssemblyPipelineCandidate,
-    RequireAnyTargetProjectionMixin,
-    ResidualClosedAxisBranchingCandidate,
-    ResidualClosedAxisIndirectionCandidate,
-    SchemaAccessorFamilyCandidate,
-    SemanticMirrorIssueDetector,
-    SourceModuleCollectorCandidateDetector,
-    StaticTypedObservationDetectorCandidate,
-    StructuralConfusabilityCandidate,
-    TupleIndexSemanticOpacityCandidate,
-    TypedCandidateCastBoilerplateCandidate,
-    WitnessCarrierFamilyCandidate,
-    _attribute_family_subject_expression,
-    _compact_keyed_family_axis_specs_from_index,
-    _compact_keyed_table_axis_specs,
-    _compact_manual_selector_axis_specs,
-    _cross_module_axis_shadow_family_candidates_from_specs,
-    _derived_wrapper_spec_shadow_candidates,
-    _implicit_self_contract_mixin_candidates,
-    _keyed_record_infrastructure_candidates,
-    _KeyedFamilyAxisSpec,
-    _manual_fiber_tag_candidates,
-    _manual_structural_record_mechanics_group_candidates,
-    _module_union_type_aliases,
-    _parallel_keyed_axis_family_candidates_from_specs,
-    _parallel_keyed_table_and_family_candidates_from_specs,
-    _registry_maturity_missing_signals,
-    _repeated_concrete_type_case_analysis_candidates,
-    _residual_closed_axis_branching_candidates_from_compact_specs,
-    _residual_closed_axis_indirection_candidates,
-    _self_cast_alias_names,
-    _structural_confusability_candidates,
-    _top_level_attribute_aliases,
-    _witness_carrier_family_candidates,
-    declare_candidate_rule_detector,
-    finding_spec_factory_for_constructor_name,
-    finding_spec_factory_for_defaults,
-    high_confidence_certified_spec,
-    high_confidence_spec,
-)
-from nominal_refactor_advisor.detectors._helpers import (
-    _cli_argument_spec_fields,
-    _dataclass_config_field_names,
-    _enum_metadata_table_candidates,
-    _finding_spec_build_boilerplate_candidates,
-    _from_namespace_keyword_names,
-    _repeated_result_assembly_pipeline_candidates,
-    _schema_accessor_family_candidates,
-    _static_typed_observation_detector_candidates,
-    _typed_candidate_cast_boilerplate_candidates,
-    collect_source,
-    tuple_index_semantic_opacity_candidate_collector_collect,
-)
-from nominal_refactor_advisor.detectors._substrate_support import (
-    _camel_case,
-    _is_abstract_method,
-    CLASS_NODE_AUTHORITY,
-)
+from nominal_refactor_advisor.detectors._base import _REGISTRY_PROJECTION_SURFACE_ANALYZER, DISPATCH_ALGEBRA_AUTHORITY, SYNTAX_PROJECTION_AUTHORITY, CandidateCollectorBoilerplateCandidate, ClassLineWitnessCandidate, ClassMethodLineWitnessCandidate, CollectionProjectionPropertyFamilyCandidate, CompactClassIndexMultiProjectionDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactProjectionCandidateDetector, CompactProjectionGroups, ConcreteTypeCaseFunctionCandidate, ConfiguredCrossModuleCollectorCandidateDetector, ConfiguredModuleCollectorCandidateDetector, CrossModuleAxisShadowFamilyCandidate, DataclassNamespaceCliMirrorCandidate, DeclarativeDetectorClassCandidate, DerivedWrapperSpecShadowCandidate, DetectorConfig, DirectBuildFindingRendererCandidate, EnumMetadataTableCandidate, FindingSpecConstructionCandidate, FindingSpecFactory, FindingSpecSemanticDefaults, FindingSpecSemanticField, FindingSpecSemanticValue, ImplicitSelfContractMixinCandidate, InjectiveTypeRegistryCandidate, IssueDetector, KeyedRecordInfrastructureCandidate, KeyedRegistryAxisFact, ManualFiberTagCandidate, ManualStructuralRecordMechanicsGroupCandidate, ModuleCollectorCandidateDetector, NonInjectiveTypeRegistryCandidate, ParallelKeyedAxisFamilyCandidate, ParallelKeyedTableAndFamilyCandidate, RegistryProjectionPolicyAuthorityCandidate, RegistryProjectionSurfaceCandidate, RegistryProjectionSurfaceEvidence, RegistryProjectionSurfaceKind, RepeatedConcreteTypeCaseAnalysisCandidate, RepeatedKeyedFamilyCandidate, RepeatedResultAssemblyPipelineCandidate, RequireAnyTargetProjectionMixin, ResidualClosedAxisBranchingCandidate, ResidualClosedAxisIndirectionCandidate, SchemaAccessorFamilyCandidate, SemanticMirrorIssueDetector, SourceModuleCollectorCandidateDetector, StaticTypedObservationDetectorCandidate, StructuralConfusabilityCandidate, TupleIndexSemanticOpacityCandidate, TypedCandidateCastBoilerplateCandidate, WitnessCarrierFamilyCandidate, _attribute_family_subject_expression, _compact_keyed_family_axis_specs_from_index, _compact_keyed_table_axis_specs, _compact_manual_selector_axis_specs, _cross_module_axis_shadow_family_candidates_from_specs, _derived_wrapper_spec_shadow_candidates, _implicit_self_contract_mixin_candidates, _keyed_record_infrastructure_candidates, _KeyedFamilyAxisSpec, _manual_fiber_tag_candidates, _manual_structural_record_mechanics_group_candidates, _module_union_type_aliases, _parallel_keyed_axis_family_candidates_from_specs, _parallel_keyed_table_and_family_candidates_from_specs, _registry_maturity_missing_signals, _repeated_concrete_type_case_analysis_candidates, _residual_closed_axis_branching_candidates_from_compact_specs, _residual_closed_axis_indirection_candidates, _self_cast_alias_names, _structural_confusability_candidates, _top_level_attribute_aliases, _witness_carrier_family_candidates, declare_candidate_rule_detector, finding_spec_factory_for_constructor_name, finding_spec_factory_for_defaults, high_confidence_certified_spec, high_confidence_spec
+from nominal_refactor_advisor.detectors._helpers import _cli_argument_spec_fields, _dataclass_config_field_names, _enum_metadata_table_candidates, _finding_spec_build_boilerplate_candidates, _from_namespace_keyword_names, _repeated_result_assembly_pipeline_candidates, _schema_accessor_family_candidates, _static_typed_observation_detector_candidates, _typed_candidate_cast_boilerplate_candidates, collect_source, tuple_index_semantic_opacity_candidate_collector_collect
+from nominal_refactor_advisor.detectors._substrate_support import _camel_case, _is_abstract_method, CLASS_NODE_AUTHORITY
 from nominal_refactor_advisor.refactor_concepts import AutoRegisterMroOrderingConcept
 from nominal_refactor_advisor.refactors.autoregister import AutoRegisterMroOrderingDerivation
 from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberPromotionTargets
@@ -314,15 +165,8 @@ class FindingSpecCallSemantics:
     @classmethod
     def from_call(cls, node: ast.Call) -> FindingSpecCallSemantics | None:
         constructor_name = ExpressionReference.decoded(node.func).terminal_name
-        factory = (
-            None
-            if constructor_name is None
-            else finding_spec_factory_for_constructor_name(constructor_name)
-        )
-        if factory is None:
-            return None
-        keywords = FindingSpecSemanticKeywords.from_keywords(node.keywords)
-        return cls(constructor_name, factory, keywords)
+        factory = None if constructor_name is None else finding_spec_factory_for_constructor_name(constructor_name)
+        return None if factory is None else cls(constructor_name, factory, FindingSpecSemanticKeywords.from_keywords(node.keywords))
 
     @property
     def recommended_factory(self) -> FindingSpecFactory | None:
@@ -789,8 +633,7 @@ def _native_dataclass_namespace_cli_projections(source_module: SourceModule, syn
         dataclasses: list[_DataclassNamespaceProjection] = []
         for class_node in syntax_index.top_level_classes():
             class_source = syntax_index.source_for(class_node)
-            decorated_source = syntax_index.decorated_source_for(class_node)
-            if b'dataclass' not in decorated_source or b'from_namespace' not in class_source:
+            if b'dataclass' not in syntax_index.decorated_source_for(class_node) or b'from_namespace' not in class_source:
                 continue
             parsed_class = syntax_index.class_for(class_node)
             field_names = _dataclass_config_field_names(parsed_class)
@@ -809,46 +652,19 @@ def _native_dataclass_namespace_cli_projections(source_module: SourceModule, syn
         return None
 
 
-def _dataclass_namespace_cli_mirror_candidates_from_projections(
-    projections: Sequence[_DataclassNamespaceCliModuleProjection],
-) -> tuple[DataclassNamespaceCliMirrorCandidate, ...]:
-    cli_specs = tuple(
-        cli_spec for projection in projections for cli_spec in projection.cli_specs
-    )
+def _dataclass_namespace_cli_mirror_candidates_from_projections(projections: Sequence[_DataclassNamespaceCliModuleProjection]) -> tuple[DataclassNamespaceCliMirrorCandidate, ...]:
+    cli_specs = tuple((cli_spec for projection in projections for cli_spec in projection.cli_specs))
     candidates: list[DataclassNamespaceCliMirrorCandidate] = []
     for projection in projections:
         for dataclass_projection in projection.dataclasses:
-            mirrored_fields = tuple(
-                name
-                for name in dataclass_projection.namespace_field_names
-                if name in dataclass_projection.field_names
-            )
+            mirrored_fields = tuple((name for name in dataclass_projection.namespace_field_names if name in dataclass_projection.field_names))
             if len(mirrored_fields) < 4:
                 continue
             for cli_spec in cli_specs:
-                mirrored_cli_fields = tuple(
-                    name
-                    for name in cli_spec.field_names
-                    if name in dataclass_projection.field_names
-                )
-                shared_fields = tuple(
-                    name for name in mirrored_fields if name in mirrored_cli_fields
-                )
-                if len(shared_fields) < 4:
+                mirrored_cli_fields = tuple((name for name in cli_spec.field_names if name in dataclass_projection.field_names))
+                if len(tuple((name for name in mirrored_fields if name in mirrored_cli_fields))) < 4:
                     continue
-                candidates.append(
-                    DataclassNamespaceCliMirrorCandidate(
-                        file_path=dataclass_projection.file_path,
-                        line=dataclass_projection.line,
-                        class_name=dataclass_projection.class_name,
-                        argument_spec_name=cli_spec.name,
-                        field_names=mirrored_fields,
-                        cli_field_names=mirrored_cli_fields,
-                        from_namespace_line=dataclass_projection.from_namespace_line,
-                        argument_spec_file_path=cli_spec.file_path,
-                        argument_spec_line=cli_spec.line,
-                    )
-                )
+                candidates.append(DataclassNamespaceCliMirrorCandidate(file_path=dataclass_projection.file_path, line=dataclass_projection.line, class_name=dataclass_projection.class_name, argument_spec_name=cli_spec.name, field_names=mirrored_fields, cli_field_names=mirrored_cli_fields, from_namespace_line=dataclass_projection.from_namespace_line, argument_spec_file_path=cli_spec.file_path, argument_spec_line=cli_spec.line))
     return tuple(candidates)
 
 
@@ -1162,31 +978,9 @@ class DerivedWrapperSpecShadowDetector(
         ),
     )
 
-    def _finding_for_candidate(
-        self, shadow_candidate: DerivedWrapperSpecShadowCandidate
-    ) -> RefactorFinding:
-        primary_family_label = (
-            shadow_candidate.primary_family_name
-            or shadow_candidate.primary_constructor_name
-        )
-        constant_preview = ", ".join(shadow_candidate.primary_constant_names[:4])
-        builder_preview = ", ".join(shadow_candidate.builder_names[:3])
-        return self.build_finding(
-            (
-                f"`{shadow_candidate.derived_family_name}` re-encodes wrapper metadata over authoritative family "
-                f"`{primary_family_label}` through link field `{shadow_candidate.link_field_name}` for {constant_preview}, "
-                f"then feeds generated wrappers via {builder_preview}."
-            ),
-            shadow_candidate.evidence,
-            metrics=MappingMetrics(
-                mapping_site_count=len(shadow_candidate.primary_constant_names),
-                field_count=max(len(shadow_candidate.extra_field_names), 1),
-                mapping_name=shadow_candidate.derived_family_name,
-                field_names=shadow_candidate.extra_field_names,
-                source_name=primary_family_label,
-                identity_field_names=(shadow_candidate.link_field_name,),
-            ),
-        )
+    def _finding_for_candidate(self, shadow_candidate: DerivedWrapperSpecShadowCandidate) -> RefactorFinding:
+        primary_family_label = shadow_candidate.primary_family_name or shadow_candidate.primary_constructor_name
+        return self.build_finding(f"`{shadow_candidate.derived_family_name}` re-encodes wrapper metadata over authoritative family `{primary_family_label}` through link field `{shadow_candidate.link_field_name}` for {', '.join(shadow_candidate.primary_constant_names[:4])}, then feeds generated wrappers via {', '.join(shadow_candidate.builder_names[:3])}.", shadow_candidate.evidence, metrics=MappingMetrics(mapping_site_count=len(shadow_candidate.primary_constant_names), field_count=max(len(shadow_candidate.extra_field_names), 1), mapping_name=shadow_candidate.derived_family_name, field_names=shadow_candidate.extra_field_names, source_name=primary_family_label, identity_field_names=(shadow_candidate.link_field_name,)))
 
 
 def _compact_keyed_family_axis_specs_from_context(
@@ -1234,15 +1028,9 @@ def _target_has_residual_axis_evidence(
     ) or _target_has_closed_axis_branch(projections_by_family, config)
 
 
-@ScanCache.cached_for_families(
-    CompactRemainingSystemicModuleProjectionFamily,
-    CompactModuleClassProjectionFamily,
-)
-def _focused_keyed_family_axis_specs(
-    modules: ParsedModuleSet,
-) -> tuple[_KeyedFamilyAxisSpec, ...]:
-    class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-    return _compact_keyed_family_axis_specs_from_index(class_index)
+@ScanCache.cached_for_families(CompactRemainingSystemicModuleProjectionFamily, CompactModuleClassProjectionFamily)
+def _focused_keyed_family_axis_specs(modules: ParsedModuleSet) -> tuple[_KeyedFamilyAxisSpec, ...]:
+    return _compact_keyed_family_axis_specs_from_index(CompactClassFamilyIndex.from_modules(tuple(modules)))
 
 
 def _focused_axis_projections(
@@ -1272,30 +1060,15 @@ class CompactCrossModuleAxisShadowFamilyCandidateBase(
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[CrossModuleAxisShadowFamilyCandidate, ...]:
         return _cross_module_axis_shadow_family_candidates_from_specs(_compact_keyed_family_axis_specs_from_context(context), _compact_manual_selector_axis_specs(context.projections))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         specs = _focused_keyed_family_axis_specs(modules)
         if not specs:
             return []
-        target_paths = frozenset(
-            m.file_path for m in modules if includes_path(m.path)
-        )
+        target_paths = frozenset((m.file_path for m in modules if includes_path(m.path)))
         if not target_paths:
             return []
         projs = _focused_axis_projections(modules, specs, target_paths)
-        candidates = tuple(
-            cand
-            for cand in _cross_module_axis_shadow_family_candidates_from_specs(
-                specs,
-                _compact_manual_selector_axis_specs(projs),
-            )
-            if any(loc.file_path in target_paths for loc in cand.evidence)
-        )
-        return self._findings_for_candidates(candidates, config)
+        return self._findings_for_candidates(tuple((cand for cand in _cross_module_axis_shadow_family_candidates_from_specs(specs, _compact_manual_selector_axis_specs(projs)) if any((loc.file_path in target_paths for loc in cand.evidence)))), config)
 
 
 declare_candidate_rule_detector(
@@ -1356,29 +1129,15 @@ class ResidualClosedAxisBranchingDetector(
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ResidualClosedAxisBranchingCandidate, ...]:
         return _residual_closed_axis_branching_candidates_from_compact_specs(context.projections, _compact_keyed_family_axis_specs_from_context(context))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         specs = _focused_keyed_family_axis_specs(modules)
         if not specs:
             return []
-        target_paths = frozenset(
-            m.file_path for m in modules if includes_path(m.path)
-        )
+        target_paths = frozenset((m.file_path for m in modules if includes_path(m.path)))
         if not target_paths:
             return []
         projs = _focused_axis_projections(modules, specs, target_paths)
-        candidates = tuple(
-            cand
-            for cand in _residual_closed_axis_branching_candidates_from_compact_specs(
-                projs, specs
-            )
-            if any(loc.file_path in target_paths for loc in cand.evidence)
-        )
-        return self._findings_for_candidates(candidates, config)
+        return self._findings_for_candidates(tuple((cand for cand in _residual_closed_axis_branching_candidates_from_compact_specs(projs, specs) if any((loc.file_path in target_paths for loc in cand.evidence)))), config)
 
     def _finding_for_candidate(
         self, residual_candidate: ResidualClosedAxisBranchingCandidate
@@ -1772,43 +1531,15 @@ class ParallelKeyedAxisFamilyDetector(
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ParallelKeyedAxisFamilyCandidate, ...]:
         return _parallel_keyed_axis_family_candidates_from_specs(_compact_keyed_family_axis_specs_from_context(context))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         specs = _focused_keyed_family_axis_specs(modules)
         if not specs:
             return []
-        target_paths = frozenset(
-            m.file_path for m in modules if includes_path(m.path)
-        )
-        if not target_paths:
-            return []
-        candidates = tuple(
-            cand
-            for cand in _parallel_keyed_axis_family_candidates_from_specs(specs)
-            if any(loc.file_path in target_paths for loc in cand.evidence)
-        )
-        return self._findings_for_candidates(candidates, config)
+        target_paths = frozenset((m.file_path for m in modules if includes_path(m.path)))
+        return [] if not target_paths else self._findings_for_candidates(tuple((cand for cand in _parallel_keyed_axis_family_candidates_from_specs(specs) if any((loc.file_path in target_paths for loc in cand.evidence)))), config)
 
-    def _finding_for_candidate(
-        self, family_candidate: ParallelKeyedAxisFamilyCandidate
-    ) -> RefactorFinding:
-        shared_cases = ", ".join(family_candidate.shared_case_names[:4])
-        return self.build_finding(
-            (
-                f"Axis `{family_candidate.key_type_name}` is owned in parallel by "
-                f"`{family_candidate.left.family_name}` and `{family_candidate.right.family_name}` "
-                f"across cases {shared_cases}.{family_candidate.shared_family_label_clause}"
-            ),
-            family_candidate.evidence,
-            metrics=DISPATCH_ALGEBRA_AUTHORITY.axis_dispatch_metrics(
-                family_candidate.shared_case_names,
-                family_candidate.key_type_name,
-            ),
-        )
+    def _finding_for_candidate(self, family_candidate: ParallelKeyedAxisFamilyCandidate) -> RefactorFinding:
+        return self.build_finding(f"Axis `{family_candidate.key_type_name}` is owned in parallel by `{family_candidate.left.family_name}` and `{family_candidate.right.family_name}` across cases {', '.join(family_candidate.shared_case_names[:4])}.{family_candidate.shared_family_label_clause}", family_candidate.evidence, metrics=DISPATCH_ALGEBRA_AUTHORITY.axis_dispatch_metrics(family_candidate.shared_case_names, family_candidate.key_type_name))
 
 
 class ParallelKeyedTableAndFamilyDetector(
@@ -1840,29 +1571,15 @@ class ParallelKeyedTableAndFamilyDetector(
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ParallelKeyedTableAndFamilyCandidate, ...]:
         return _parallel_keyed_table_and_family_candidates_from_specs(_compact_keyed_family_axis_specs_from_context(context), _compact_keyed_table_axis_specs(context.projections))
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         specs = _focused_keyed_family_axis_specs(modules)
         if not specs:
             return []
-        target_paths = frozenset(
-            m.file_path for m in modules if includes_path(m.path)
-        )
+        target_paths = frozenset((m.file_path for m in modules if includes_path(m.path)))
         if not target_paths:
             return []
         projs = _focused_axis_projections(modules, specs, target_paths)
-        candidates = tuple(
-            cand
-            for cand in _parallel_keyed_table_and_family_candidates_from_specs(
-                specs, _compact_keyed_table_axis_specs(projs)
-            )
-            if any(loc.file_path in target_paths for loc in cand.evidence)
-        )
-        return self._findings_for_candidates(candidates, config)
+        return self._findings_for_candidates(tuple((cand for cand in _parallel_keyed_table_and_family_candidates_from_specs(specs, _compact_keyed_table_axis_specs(projs)) if any((loc.file_path in target_paths for loc in cand.evidence)))), config)
 
     def _finding_for_candidate(
         self, table_candidate: ParallelKeyedTableAndFamilyCandidate
@@ -1916,8 +1633,7 @@ class InheritedAutoRegisterConfigBoilerplateDetector(
     )
 
     def _findings_from_compact_projections(self, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> list[RefactorFinding]:
-        class_index = build_compact_class_family_index(projections)
-        return self._findings_from_class_index(class_index)
+        return self._findings_from_class_index(build_compact_class_family_index(projections))
 
     def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         return self._findings_from_class_index(CompactClassRepositoryContext.require(context).class_index)
@@ -1927,8 +1643,7 @@ class InheritedAutoRegisterConfigBoilerplateDetector(
         if not target_modules or all(('class ' not in m.source for m in target_modules)):
             return []
         target_paths = frozenset((m.file_path for m in target_modules))
-        class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        return self._findings_from_class_index(class_index, target_paths=target_paths)
+        return self._findings_from_class_index(CompactClassFamilyIndex.from_modules(tuple(modules)), target_paths=target_paths)
 
     def _findings_from_class_index(
         self,
@@ -1973,50 +1688,23 @@ class InheritedAutoRegisterConfigBoilerplateDetector(
             )
         return findings
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None:
-            return self.rejected_evaluation(
-                "inherited AutoRegister cleanup requires source context",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('inherited AutoRegister cleanup requires source context', (NeededInput.PROOF,))
         evidence = finding.primary_evidence
         if evidence is None:
-            return self.rejected_evaluation(
-                "inherited AutoRegister cleanup lacks class evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('inherited AutoRegister cleanup lacks class evidence', (NeededInput.PROOF,))
         try:
             snapshot = context.execution_snapshot()
-            target_ids = SourceIndexTargetSelector(
-                node_kinds=(AstTargetNodeKind.CLASS,),
-                file_paths=(evidence.file_path,),
-                qualnames=(evidence.symbol,),
-            ).target_ids(snapshot)
+            target_ids = SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(evidence.file_path,), qualnames=(evidence.symbol,)).target_ids(snapshot)
             if len(target_ids) != 1:
-                raise ValueError(
-                    "Inherited AutoRegister evidence must resolve one exact class"
-                )
+                raise ValueError('Inherited AutoRegister evidence must resolve one exact class')
             target = snapshot.source_index.target_by_id[target_ids[0]]
-            operation = DeleteInheritedAutoRegisterConfigurationOperation(
-                target=SourceRewriteTarget(target_id=target.target_id),
-                rationale="",
-            )
+            operation = DeleteInheritedAutoRegisterConfigurationOperation(target=SourceRewriteTarget(target_id=target.target_id), rationale='')
             operation.source_edits_from_snapshot(snapshot)
         except ValueError as error:
             return self.stopped_evaluation(error)
-        recipe = (
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{self.recipe_id_suffix}",
-                reason=self.recipe_reason,
-            )
-            .with_authority_claim(ast_target_authority_claim_from_target(target))
-            .with_operation(operation)
-        )
-        return self.executable_evaluation(recipe)
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{self.recipe_id_suffix}', reason=self.recipe_reason).with_authority_claim(ast_target_authority_claim_from_target(target)).with_operation(operation))
 
 
 _EXPLICIT_CLASS_ORDER_AXIS_NAMES = ("priority", "precedence", "rank", "order")
@@ -2098,8 +1786,7 @@ class AutoRegisterExplicitPriorityOrderingDetector(
             order_axis_names = tuple((axis_name for axis_name, locs in order_axis_sites.items() if locs))
             if not order_axis_names:
                 continue
-            in_scope = indexed_class.file_path in target_paths or any((loc.file_path in target_paths for locs in order_axis_sites.values() for loc in locs))
-            if in_scope:
+            if indexed_class.file_path in target_paths or any((loc.file_path in target_paths for locs in order_axis_sites.values() for loc in locs)):
                 candidate_roots.append((indexed_class, order_axis_sites, order_axis_names))
         if not candidate_roots:
             return []
@@ -2215,68 +1902,29 @@ class AutoRegisterExplicitPriorityOrderingDetector(
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         return self.rejected_evaluation('MRO ordering extraction requires a source selector context', (NeededInput.PROOF,)) if context is None else self.recipe_for_finding(finding, context)
 
-    def recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> FindingRecipeEvaluation:
+    def recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         source_path = self.source_path(finding)
         evidence = finding.primary_evidence
         if source_path is None or evidence is None:
-            return self.rejected_evaluation(
-                "MRO ordering extraction requires one source file and root",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('MRO ordering extraction requires one source file and root', (NeededInput.PROOF,))
         if not isinstance(finding.metrics, MappingMetrics):
-            return self.rejected_evaluation(
-                "MRO ordering extraction requires mapping metrics",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('MRO ordering extraction requires mapping metrics', (NeededInput.PROOF,))
         if len(finding.metrics.plan_field_names) != 1:
-            return self.rejected_evaluation(
-                "MRO ordering extraction requires one priority field",
-                (NeededInput.PROOF,),
-            )
-        root = ClassMemberPromotionTargets.optional_class_target(
-            context.source_index,
-            context.ast_target_nodes_by_id,
-            source_path=source_path,
-            class_name=evidence.symbol,
-        )
+            return self.rejected_evaluation('MRO ordering extraction requires one priority field', (NeededInput.PROOF,))
+        root = ClassMemberPromotionTargets.optional_class_target(context.source_index, context.ast_target_nodes_by_id, source_path=source_path, class_name=evidence.symbol)
         if root is None:
-            return self.rejected_evaluation(
-                "MRO ordering extraction cannot resolve the family root",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('MRO ordering extraction cannot resolve the family root', (NeededInput.PROOF,))
         root_target = root
         try:
-            derivation = AutoRegisterMroOrderingDerivation.discover(
-                context,
-                SourceRewriteTarget(target_id=root_target.target_id),
-            )
+            derivation = AutoRegisterMroOrderingDerivation.discover(context, SourceRewriteTarget(target_id=root_target.target_id))
         except ValueError as error:
             return self.stopped_evaluation(error)
         if derivation.ordering_field_name != finding.metrics.plan_field_names[0]:
-            return self.rejected_evaluation(
-                "MRO ordering extraction axis differs from finding evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('MRO ordering extraction axis differs from finding evidence', (NeededInput.PROOF,))
         if len(derivation.ordering_axis_targets) != finding.metrics.mapping_site_count:
-            return self.rejected_evaluation(
-                "MRO ordering extraction priority sites do not match finding evidence",
-                (NeededInput.PROOF,),
-            )
-        operation = DeriveAutoRegisterMroOrderingOperation(
-            target=SourceRewriteTarget(target_id=root_target.target_id),
-            rationale="Derive registered-family precedence from its nominal MRO.",
-        )
-        recipe = RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-derive-mro-ordering",
-            reason=(
-                "Derive registered-family precedence from one nominal MRO composition."
-            ),
-        ).with_operation(operation)
-        return self.executable_evaluation(recipe)
+            return self.rejected_evaluation('MRO ordering extraction priority sites do not match finding evidence', (NeededInput.PROOF,))
+        operation = DeriveAutoRegisterMroOrderingOperation(target=SourceRewriteTarget(target_id=root_target.target_id), rationale='Derive registered-family precedence from its nominal MRO.')
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-derive-mro-ordering', reason='Derive registered-family precedence from one nominal MRO composition.').with_operation(operation))
 
 
 def _class_order_axis_label(axis_names: tuple[str, ...]) -> str:
@@ -2463,8 +2111,7 @@ class RepeatedKeyedFamilyDetector(
         if not roots:
             return []
         candidates = RepeatedKeyedFamilyCandidate.from_roots(roots, scanned_roots=frozenset((mod.module_name.partition('.')[0] for mod in modules)), minimum_root_count=config.min_keyed_family_roots)
-        focused = tuple((cand for cand in candidates if any((root.file_path in target_paths for root in cand.roots[:8]))))
-        return self._findings_for_candidates(focused, config)
+        return self._findings_for_candidates(tuple((cand for cand in candidates if any((root.file_path in target_paths for root in cand.roots[:8])))), config)
 
     @staticmethod
     def _candidates_from_compact_projections(
@@ -2483,34 +2130,10 @@ class RepeatedKeyedFamilyDetector(
             minimum_root_count=config.min_keyed_family_roots,
         )
 
-    def _finding_for_candidate(
-        self, family_candidate: RepeatedKeyedFamilyCandidate
-    ) -> RefactorFinding:
-        class_names = ", ".join(
-            (root.class_name for root in family_candidate.roots[:8])
-        )
-        lookup_names = ", ".join(
-            sorted({root.lookup_method_name for root in family_candidate.roots[:8]})
-        )
-        registry_keys = ", ".join(
-            sorted({root.registry_key_attr_name for root in family_candidate.roots[:8]})
-        )
-        evidence = tuple(
-            SourceLocation(root.file_path, root.line, root.class_name)
-            for root in family_candidate.roots[:8]
-        )
-        return self.build_finding(
-            (
-                f"Registry roots {class_names} each repeat `{registry_keys}` + `_registry` + "
-                f"`{lookup_names}` "
-                + (
-                    f"over `{family_candidate.family_base_name}`."
-                    if family_candidate.family_base_name
-                    else "with no shared base."
-                )
-            ),
-            evidence,
-        )
+    def _finding_for_candidate(self, family_candidate: RepeatedKeyedFamilyCandidate) -> RefactorFinding:
+        class_names = ', '.join((root.class_name for root in family_candidate.roots[:8]))
+        lookup_names = ', '.join(sorted({root.lookup_method_name for root in family_candidate.roots[:8]}))
+        return self.build_finding(f"Registry roots {class_names} each repeat `{', '.join(sorted({root.registry_key_attr_name for root in family_candidate.roots[:8]}))}` + `_registry` + `{lookup_names}` " + (f'over `{family_candidate.family_base_name}`.' if family_candidate.family_base_name else 'with no shared base.'), tuple((SourceLocation(root.file_path, root.line, root.class_name) for root in family_candidate.roots[:8])))
 
 
 def _compact_registry_class_display_name(indexed_class: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> str:
@@ -2851,26 +2474,12 @@ def _target_has_named_registry_projection_surface(projections_by_family: dict[ty
 CompactKeyedRegistryCandidateT = TypeVar("CompactKeyedRegistryCandidateT")
 
 
-@ScanCache.cached_for_families(
-    CompactRemainingSystemicModuleProjectionFamily,
-    CompactModuleClassProjectionFamily,
-)
-def _focused_keyed_registry_state(
-    modules: ParsedModuleSet,
-    min_family_cases: int,
-    min_family_consumers: int,
-) -> tuple[
-    tuple[CompactModuleClassProjection, ...],
-    tuple[KeyedRegistryAxisFact, ...],
-]:
+@ScanCache.cached_for_families(CompactRemainingSystemicModuleProjectionFamily, CompactModuleClassProjectionFamily)
+def _focused_keyed_registry_state(modules: ParsedModuleSet, min_family_cases: int, min_family_consumers: int) -> tuple[tuple[CompactModuleClassProjection, ...], tuple[KeyedRegistryAxisFact, ...]]:
     class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-    registry_classes = tuple(
-        (indexed_class, binding)
-        for indexed_class in class_index.classes_by_symbol.values()
-        if (binding := indexed_class.keyed_registry_axis_binding) is not None
-    )
+    registry_classes = tuple(((indexed_class, binding) for indexed_class in class_index.classes_by_symbol.values() if (binding := indexed_class.keyed_registry_axis_binding) is not None))
     if not registry_classes:
-        return (), ()
+        return ((), ())
     tokens: set[str] = set()
     involved_paths: set[str] = set()
     for indexed_class, (key_type_name, _attr) in registry_classes:
@@ -2883,20 +2492,9 @@ def _focused_keyed_registry_state(
                 involved_paths.add(desc.file_path)
                 tokens.add(desc.simple_name)
     token_tuple = tuple(sorted(tokens))
-    projs = tuple(
-        proj
-        for mod in modules
-        if mod.file_path in involved_paths
-        or any(tok in mod.source for tok in token_tuple)
-        or "import *" in mod.source
-        for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)
-    )
-    cfg = DetectorConfig(
-        min_family_cases=min_family_cases,
-        min_family_consumers=min_family_consumers,
-    )
-    facts = _compact_keyed_registry_axis_facts(projs, cfg, class_index=class_index)
-    return projs, facts
+    projs = tuple((proj for mod in modules if mod.file_path in involved_paths or any((tok in mod.source for tok in token_tuple)) or 'import *' in mod.source for proj in collect_family_items(mod, CompactModuleClassProjectionFamily)))
+    cfg = DetectorConfig(min_family_cases=min_family_cases, min_family_consumers=min_family_consumers)
+    return (projs, _compact_keyed_registry_axis_facts(projs, cfg, class_index=class_index))
 
 
 class _CompactKeyedRegistryCandidateDetectorBase(
@@ -2949,132 +2547,16 @@ class _CompactKeyedRegistryCandidateDetectorBase(
         ]
 
 
-class _CompactNonInjectiveTypeRegistryDetectorBase(
-    _CompactKeyedRegistryCandidateDetectorBase[NonInjectiveTypeRegistryCandidate],
-):
-    compact_report_context_promotion_predicate = staticmethod(
-        _target_has_keyed_registry_axis_root
-    )
-
-    def _candidates_from_focused_registry_state(self, projections: Sequence[CompactModuleClassProjection], facts: tuple[KeyedRegistryAxisFact, ...]) -> Sequence[NonInjectiveTypeRegistryCandidate]:
-        return NonInjectiveTypeRegistryCandidate.from_facts(facts)
-
-    def _candidates_from_compact_projections(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> Sequence[NonInjectiveTypeRegistryCandidate]:
-        return NonInjectiveTypeRegistryCandidate.from_facts(
-            _compact_keyed_registry_axis_facts(projections, config)
-        )
-
-    def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        facts = _compact_keyed_registry_axis_facts_from_context(context)
-        return self._findings_for_candidates(NonInjectiveTypeRegistryCandidate.from_facts(facts), config)
+_CompactNonInjectiveTypeRegistryDetectorBase = declare_member('_CompactNonInjectiveTypeRegistryDetectorBase', (_CompactKeyedRegistryCandidateDetectorBase[NonInjectiveTypeRegistryCandidate],), compact_report_context_promotion_predicate=staticmethod(_target_has_keyed_registry_axis_root), _candidates_from_focused_registry_state=lambda self, projections, facts: NonInjectiveTypeRegistryCandidate.from_facts(facts), _candidates_from_compact_projections=lambda self, projections, config: NonInjectiveTypeRegistryCandidate.from_facts(_compact_keyed_registry_axis_facts(projections, config)), _findings_from_compact_context=lambda self, projections, context, config: self._findings_for_candidates(NonInjectiveTypeRegistryCandidate.from_facts(_compact_keyed_registry_axis_facts_from_context(context)), config))
 
 
-class _CompactInjectiveTypeRegistryDetectorBase(
-    _CompactKeyedRegistryCandidateDetectorBase[InjectiveTypeRegistryCandidate],
-):
-    compact_report_context_promotion_predicate = staticmethod(
-        _target_has_keyed_registry_axis_root
-    )
-
-    def _candidates_from_focused_registry_state(self, projections: Sequence[CompactModuleClassProjection], facts: tuple[KeyedRegistryAxisFact, ...]) -> Sequence[InjectiveTypeRegistryCandidate]:
-        return InjectiveTypeRegistryCandidate.from_facts(facts)
-
-    def _candidates_from_compact_projections(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> Sequence[InjectiveTypeRegistryCandidate]:
-        return InjectiveTypeRegistryCandidate.from_facts(
-            _compact_keyed_registry_axis_facts(projections, config)
-        )
-
-    def _findings_from_compact_context(self, projections: Sequence[CompactModuleClassProjection], context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        facts = _compact_keyed_registry_axis_facts_from_context(context)
-        return self._findings_for_candidates(InjectiveTypeRegistryCandidate.from_facts(facts), config)
+_CompactInjectiveTypeRegistryDetectorBase = declare_member('_CompactInjectiveTypeRegistryDetectorBase', (_CompactKeyedRegistryCandidateDetectorBase[InjectiveTypeRegistryCandidate],), compact_report_context_promotion_predicate=staticmethod(_target_has_keyed_registry_axis_root), _candidates_from_focused_registry_state=lambda self, projections, facts: InjectiveTypeRegistryCandidate.from_facts(facts), _candidates_from_compact_projections=lambda self, projections, config: InjectiveTypeRegistryCandidate.from_facts(_compact_keyed_registry_axis_facts(projections, config)), _findings_from_compact_context=lambda self, projections, context, config: self._findings_for_candidates(InjectiveTypeRegistryCandidate.from_facts(_compact_keyed_registry_axis_facts_from_context(context)), config))
 
 
-class _CompactRegistryProjectionSurfaceDetectorBase(
-    _CompactKeyedRegistryCandidateDetectorBase[RegistryProjectionSurfaceCandidate],
-):
-    compact_report_context_promotion_predicate = staticmethod(
-        _target_has_named_registry_projection_surface
-    )
-
-    def _candidates_from_focused_registry_state(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        facts: tuple[KeyedRegistryAxisFact, ...],
-    ) -> Sequence[RegistryProjectionSurfaceCandidate]:
-        return _compact_registry_projection_surface_candidates_from_facts(
-            projections, facts
-        )
-
-    def _candidates_from_compact_projections(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> Sequence[RegistryProjectionSurfaceCandidate]:
-        return _compact_registry_projection_surface_candidates(projections, config)
-
-    def _findings_from_compact_context(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        facts = _compact_keyed_registry_axis_facts_from_context(context)
-        return self._findings_for_candidates(
-            _compact_registry_projection_surface_candidates_from_facts(
-                projections, facts
-            ),
-            config,
-        )
+_CompactRegistryProjectionSurfaceDetectorBase = declare_member('_CompactRegistryProjectionSurfaceDetectorBase', (_CompactKeyedRegistryCandidateDetectorBase[RegistryProjectionSurfaceCandidate],), compact_report_context_promotion_predicate=staticmethod(_target_has_named_registry_projection_surface), _candidates_from_focused_registry_state=lambda self, projections, facts: _compact_registry_projection_surface_candidates_from_facts(projections, facts), _candidates_from_compact_projections=lambda self, projections, config: _compact_registry_projection_surface_candidates(projections, config), _findings_from_compact_context=lambda self, projections, context, config: self._findings_for_candidates(_compact_registry_projection_surface_candidates_from_facts(projections, _compact_keyed_registry_axis_facts_from_context(context)), config))
 
 
-class _CompactRegistryProjectionPolicyAuthorityDetectorBase(
-    _CompactKeyedRegistryCandidateDetectorBase[
-        RegistryProjectionPolicyAuthorityCandidate
-    ],
-):
-    compact_report_context_promotion_predicate = staticmethod(
-        _target_has_named_registry_projection_surface
-    )
-
-    def _candidates_from_focused_registry_state(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        facts: tuple[KeyedRegistryAxisFact, ...],
-    ) -> Sequence[RegistryProjectionPolicyAuthorityCandidate]:
-        return _compact_registry_projection_policy_authority_candidates_from_facts(
-            projections, facts
-        )
-
-    def _candidates_from_compact_projections(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> Sequence[RegistryProjectionPolicyAuthorityCandidate]:
-        return _compact_registry_projection_policy_authority_candidates(
-            projections, config
-        )
-
-    def _findings_from_compact_context(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        facts = _compact_keyed_registry_axis_facts_from_context(context)
-        return self._findings_for_candidates(
-            _compact_registry_projection_policy_authority_candidates_from_facts(
-                projections, facts
-            ),
-            config,
-        )
+_CompactRegistryProjectionPolicyAuthorityDetectorBase = declare_member('_CompactRegistryProjectionPolicyAuthorityDetectorBase', (_CompactKeyedRegistryCandidateDetectorBase[RegistryProjectionPolicyAuthorityCandidate],), compact_report_context_promotion_predicate=staticmethod(_target_has_named_registry_projection_surface), _candidates_from_focused_registry_state=lambda self, projections, facts: _compact_registry_projection_policy_authority_candidates_from_facts(projections, facts), _candidates_from_compact_projections=lambda self, projections, config: _compact_registry_projection_policy_authority_candidates(projections, config), _findings_from_compact_context=lambda self, projections, context, config: self._findings_for_candidates(_compact_registry_projection_policy_authority_candidates_from_facts(projections, _compact_keyed_registry_axis_facts_from_context(context)), config))
 
 
 declare_candidate_rule_detector(
@@ -3231,48 +2713,7 @@ declare_candidate_rule_detector(
 KeyedRecordInfrastructureDetector = declare_member('KeyedRecordInfrastructureDetector', (ConfiguredModuleCollectorCandidateDetector[KeyedRecordInfrastructureCandidate],), candidate_collector=_keyed_record_infrastructure_candidates, finding_spec=high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Manual keyed-record infrastructure should derive from one substrate', 'Repeated keyed records, indexes, and lookup mechanics create writable mapping authorities beside their record declarations. The docs prefer one typed keyed-record substrate whose indexes and lookup behavior are derived from declared records.', 'single authoritative typed keyed-record substrate with derived indexes', 'manual keyed-record construction or registration and lookup mechanics repeat across tables', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.PROVENANCE), (ObservationTag.BUILDER_CALL, ObservationTag.DATAFLOW_ROOT, ObservationTag.CLASS_FAMILY)), _finding_for_candidate=lambda self, candidate: self.build_finding(candidate.finding_summary, candidate.finding_evidence, metrics=candidate.finding_metrics))
 
 
-class ManualStructuralRecordMechanicsDetector(
-    ConfiguredModuleCollectorCandidateDetector[
-        ManualStructuralRecordMechanicsGroupCandidate
-    ]
-):
-    candidate_collector = _manual_structural_record_mechanics_group_candidates
-    finding_spec = high_confidence_spec(
-        PatternId.AUTHORITATIVE_SCHEMA,
-        "Repeated structural record mechanics should derive from field metadata",
-        "When several frozen dataclass records hand-write validation, tuple-style field projection, round-trip reconstruction, and fieldwise transform logic, those mechanics have become a second authority beside the field declarations. The docs prefer one metadata-driven record substrate that derives those mechanics from typed fields.",
-        "single typed structural-record substrate with derived validation, projection, and transform mechanics",
-        "same dataclass record lifecycle mechanics repeated across sibling structural record classes",
-        (
-            CapabilityTag.AUTHORITATIVE_MAPPING,
-            CapabilityTag.FAIL_LOUD_CONTRACTS,
-            CapabilityTag.PROVENANCE,
-            CapabilityTag.TYPE_LINEAGE,
-        ),
-        (
-            ObservationTag.CLASS_FAMILY,
-            ObservationTag.DATAFLOW_ROOT,
-            ObservationTag.BUILDER_CALL,
-        ),
-    )
-
-    def _finding_for_candidate(
-        self, group_candidate: ManualStructuralRecordMechanicsGroupCandidate
-    ) -> RefactorFinding:
-        class_names = ", ".join(
-            (item.class_name for item in group_candidate.classes[:6])
-        )
-        shared_methods = ", ".join(group_candidate.shared_method_names)
-        transform_methods = ", ".join(group_candidate.transform_method_names[:6])
-        base_names = ", ".join(group_candidate.base_names)
-        evidence = tuple(item.evidence for item in group_candidate.classes[:6])
-        return self.build_finding(
-            (
-                f"Dataclass records {class_names} each hand-roll `{shared_methods}` plus fieldwise transforms "
-                f"{transform_methods} on top of base family `{base_names}`."
-            ),
-            evidence,
-        )
+ManualStructuralRecordMechanicsDetector = declare_member('ManualStructuralRecordMechanicsDetector', (ConfiguredModuleCollectorCandidateDetector[ManualStructuralRecordMechanicsGroupCandidate],), candidate_collector=_manual_structural_record_mechanics_group_candidates, finding_spec=high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'Repeated structural record mechanics should derive from field metadata', 'When several frozen dataclass records hand-write validation, tuple-style field projection, round-trip reconstruction, and fieldwise transform logic, those mechanics have become a second authority beside the field declarations. The docs prefer one metadata-driven record substrate that derives those mechanics from typed fields.', 'single typed structural-record substrate with derived validation, projection, and transform mechanics', 'same dataclass record lifecycle mechanics repeated across sibling structural record classes', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY, ObservationTag.DATAFLOW_ROOT, ObservationTag.BUILDER_CALL)), _finding_for_candidate=lambda self, group_candidate: self.build_finding(f"Dataclass records {', '.join((item.class_name for item in group_candidate.classes[:6]))} each hand-roll `{', '.join(group_candidate.shared_method_names)}` plus fieldwise transforms {', '.join(group_candidate.transform_method_names[:6])} on top of base family `{', '.join(group_candidate.base_names)}`.", tuple((item.evidence for item in group_candidate.classes[:6]))))
 
 
 class RepeatedConcreteTypeCaseAnalysisDetector(
@@ -3288,31 +2729,12 @@ class RepeatedConcreteTypeCaseAnalysisDetector(
         CompactModuleClassProjectionFamily,
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        local_projections = tuple(
-            item
-            for m in modules
-            if includes_path(m.path)
-            for item in collect_family_items(
-                m, CompactRemainingSystemicModuleProjectionFamily
-            )
-            if item.concrete_type_functions
-        )
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        local_projections = tuple((item for m in modules if includes_path(m.path) for item in collect_family_items(m, CompactRemainingSystemicModuleProjectionFamily) if item.concrete_type_functions))
         if not local_projections:
             return []
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-        candidates = _compact_repeated_concrete_type_case_candidates(
-            local_projections,
-            (),
-            config,
-            class_index=class_index,
-        )
-        return self._findings_for_candidates(candidates, config)
+        return self._findings_for_candidates(_compact_repeated_concrete_type_case_candidates(local_projections, (), config, class_index=class_index), config)
     finding_spec = high_confidence_spec(
         PatternId.NOMINAL_INTERFACE_WITNESS,
         "Repeated concrete-type recovery should become nominal family behavior",
@@ -3331,19 +2753,8 @@ class RepeatedConcreteTypeCaseAnalysisDetector(
         ),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        candidates = _compact_repeated_concrete_type_case_candidates(
-            CompactRemainingSystemicModuleProjectionFamily.modules_in(projections_by_family),
-            CompactModuleClassProjectionFamily.modules_in(projections_by_family),
-            config,
-            class_index=CompactClassFamilyIndex.require(context),
-        )
-        return self._findings_for_candidates(candidates, config)
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_for_candidates(_compact_repeated_concrete_type_case_candidates(CompactRemainingSystemicModuleProjectionFamily.modules_in(projections_by_family), CompactModuleClassProjectionFamily.modules_in(projections_by_family), config, class_index=CompactClassFamilyIndex.require(context)), config)
 
     def _finding_for_candidate(
         self, case_candidate: RepeatedConcreteTypeCaseAnalysisCandidate
@@ -3468,37 +2879,14 @@ class ImplicitSelfContractMixinDetector(
         ),
     )
 
-    def _findings_from_compact_projection_groups_context(
-        self,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
-        candidates = _compact_implicit_self_contract_mixin_candidates(
-            CompactRemainingSystemicModuleProjectionFamily.modules_in(projections_by_family),
-            CompactModuleClassProjectionFamily.modules_in(projections_by_family),
-            config,
-            class_index=CompactClassFamilyIndex.require(context),
-        )
-        return self._findings_for_candidates(candidates, config)
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_for_candidates(_compact_implicit_self_contract_mixin_candidates(CompactRemainingSystemicModuleProjectionFamily.modules_in(projections_by_family), CompactModuleClassProjectionFamily.modules_in(projections_by_family), config, class_index=CompactClassFamilyIndex.require(context)), config)
 
-    def _finding_for_candidate(
-        self, mixin_candidate: ImplicitSelfContractMixinCandidate
-    ) -> RefactorFinding:
-        methods = ", ".join(mixin_candidate.method_names)
-        consumers = ", ".join(mixin_candidate.consumer_class_names[:6])
-        accessed_attributes = ", ".join(mixin_candidate.accessed_attribute_names[:6])
-        cast_types = ", ".join(mixin_candidate.cast_type_names[:6])
-        return self.build_finding(
-            (
-                f"`{mixin_candidate.mixin_name}` uses `cast(..., self)` ({cast_types}) in `{methods}` to reach consumer-owned attributes ({accessed_attributes}) across subclasses {consumers}."
-            ),
-            mixin_candidate.evidence,
-            metrics=HierarchyCandidateMetrics(
-                duplicate_group_count=len(mixin_candidate.method_names),
-                class_count=len(mixin_candidate.consumer_class_names) + 1,
-            ),
-        )
+    def _finding_for_candidate(self, mixin_candidate: ImplicitSelfContractMixinCandidate) -> RefactorFinding:
+        methods = ', '.join(mixin_candidate.method_names)
+        consumers = ', '.join(mixin_candidate.consumer_class_names[:6])
+        accessed_attributes = ', '.join(mixin_candidate.accessed_attribute_names[:6])
+        return self.build_finding(f"`{mixin_candidate.mixin_name}` uses `cast(..., self)` ({', '.join(mixin_candidate.cast_type_names[:6])}) in `{methods}` to reach consumer-owned attributes ({accessed_attributes}) across subclasses {consumers}.", mixin_candidate.evidence, metrics=HierarchyCandidateMetrics(duplicate_group_count=len(mixin_candidate.method_names), class_count=len(mixin_candidate.consumer_class_names) + 1))
 
 
 declare_candidate_rule_detector(
@@ -3737,56 +3125,7 @@ declare_candidate_rule_detector(
 )
 
 
-class FindingSpecConstructionBoilerplateDetector(
-    ModuleCollectorCandidateDetector[FindingSpecConstructionCandidate]
-):
-    candidate_collector = finding_spec_construction_candidate_collector_collect
-    finding_spec = high_confidence_spec(
-        PatternId.AUTHORITATIVE_SCHEMA,
-        "FindingSpec construction should use its typed semantic factory",
-        "FindingSpec factories own semantic tier defaults and canonical coordinate order. Calling the record constructor directly repeats either that schema, those defaults, or both at every detector declaration.",
-        "one typed FindingSpec factory per semantic tier",
-        "FindingSpec record is constructed directly instead of through its semantic-tier factory",
-        (
-            CapabilityTag.AUTHORITATIVE_MAPPING,
-            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-            CapabilityTag.NOMINAL_IDENTITY,
-        ),
-        (
-            ObservationTag.DATAFLOW_ROOT,
-            ObservationTag.NORMALIZED_AST,
-        ),
-    )
-
-    def _finding_for_candidate(
-        self, field_candidate: FindingSpecConstructionCandidate
-    ) -> RefactorFinding:
-        redundant_defaults = (
-            ", ".join(
-                (
-                    f"{name}={value}"
-                    for name, value in zip(
-                        field_candidate.redundant_keyword_names,
-                        field_candidate.redundant_keyword_values,
-                        strict=True,
-                    )
-                )
-            )
-            or "no explicit semantic defaults"
-        )
-        return self.build_finding(
-            (
-                f"`{field_candidate.constructor_name}` constructs FindingSpec directly "
-                f"with {redundant_defaults}; use the semantic-tier factory "
-                f"`{field_candidate.recommended_builder_name}`."
-            ),
-            (field_candidate.evidence,),
-            metrics=MappingMetrics.from_field_names(
-                mapping_site_count=len(field_candidate.redundant_keyword_names),
-                mapping_name=field_candidate.constructor_name,
-                field_names=field_candidate.redundant_keyword_names,
-            ),
-        )
+FindingSpecConstructionBoilerplateDetector = declare_member('FindingSpecConstructionBoilerplateDetector', (ModuleCollectorCandidateDetector[FindingSpecConstructionCandidate],), candidate_collector=finding_spec_construction_candidate_collector_collect, finding_spec=high_confidence_spec(PatternId.AUTHORITATIVE_SCHEMA, 'FindingSpec construction should use its typed semantic factory', 'FindingSpec factories own semantic tier defaults and canonical coordinate order. Calling the record constructor directly repeats either that schema, those defaults, or both at every detector declaration.', 'one typed FindingSpec factory per semantic tier', 'FindingSpec record is constructed directly instead of through its semantic-tier factory', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.DATAFLOW_ROOT, ObservationTag.NORMALIZED_AST)), _finding_for_candidate=lambda self, field_candidate: self.build_finding(f"`{field_candidate.constructor_name}` constructs FindingSpec directly with {', '.join((f'{name}={value}' for name, value in zip(field_candidate.redundant_keyword_names, field_candidate.redundant_keyword_values, strict=True))) or 'no explicit semantic defaults'}; use the semantic-tier factory `{field_candidate.recommended_builder_name}`.", (field_candidate.evidence,), metrics=MappingMetrics.from_field_names(mapping_site_count=len(field_candidate.redundant_keyword_names), mapping_name=field_candidate.constructor_name, field_names=field_candidate.redundant_keyword_names)))
 
 
 declare_candidate_rule_detector(
@@ -3999,37 +3338,7 @@ declare_candidate_rule_detector(
 )
 
 
-class StructuralConfusabilityDetector(
-    ModuleCollectorCandidateDetector[StructuralConfusabilityCandidate]
-):
-    candidate_collector = staticmethod(_structural_confusability_candidates)
-    finding_spec = high_confidence_spec(
-        PatternId.NOMINAL_INTERFACE_WITNESS,
-        "Consumer observes a confusable duck-typed family",
-        "A consumer only observes a partial structural view, and several unrelated classes are confusable under that view. Without a nominal witness, the distortion floor stays above zero and the family boundary remains implicit.",
-        "ABC-backed nominal witness for a structurally confusable implementation family",
-        "consumer depends on a partial structural view shared by several unrelated classes",
-        (
-            CapabilityTag.NOMINAL_IDENTITY,
-            CapabilityTag.FAIL_LOUD_CONTRACTS,
-            CapabilityTag.PROVENANCE,
-        ),
-    )
-
-    def _finding_for_candidate(
-        self, confusability_candidate: StructuralConfusabilityCandidate
-    ) -> RefactorFinding:
-        evidence = (
-            SourceLocation(
-                confusability_candidate.file_path,
-                confusability_candidate.line,
-                confusability_candidate.function_name,
-            ),
-        )
-        return self.build_finding(
-            f"`{confusability_candidate.function_name}` observes `{confusability_candidate.parameter_name}` only through methods {confusability_candidate.observed_method_names}, but classes {confusability_candidate.class_names} are confusable under that view.",
-            evidence,
-        )
+StructuralConfusabilityDetector = declare_member('StructuralConfusabilityDetector', (ModuleCollectorCandidateDetector[StructuralConfusabilityCandidate],), candidate_collector=staticmethod(_structural_confusability_candidates), finding_spec=high_confidence_spec(PatternId.NOMINAL_INTERFACE_WITNESS, 'Consumer observes a confusable duck-typed family', 'A consumer only observes a partial structural view, and several unrelated classes are confusable under that view. Without a nominal witness, the distortion floor stays above zero and the family boundary remains implicit.', 'ABC-backed nominal witness for a structurally confusable implementation family', 'consumer depends on a partial structural view shared by several unrelated classes', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE)), _finding_for_candidate=lambda self, confusability_candidate: self.build_finding(f'`{confusability_candidate.function_name}` observes `{confusability_candidate.parameter_name}` only through methods {confusability_candidate.observed_method_names}, but classes {confusability_candidate.class_names} are confusable under that view.', (SourceLocation(confusability_candidate.file_path, confusability_candidate.line, confusability_candidate.function_name),)))
 
 
 declare_candidate_rule_detector(

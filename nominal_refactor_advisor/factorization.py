@@ -16,11 +16,7 @@ from typing import Generic, Hashable, TypeAlias, TypeVar
 
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.semantic_algebra import (
-    FiniteAxisSystem,
-    ObjectFamilyShape,
-    structural_key,
-)
+from nominal_refactor_advisor.semantic_algebra import FiniteAxisSystem, ObjectFamilyShape, structural_key
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 
 AxisName: TypeAlias = str
@@ -171,8 +167,7 @@ class FormalConceptLattice(FiniteCoverRelation[FormalConcept]):
 
     def galois_closure(self, object_names: Iterable[str]) -> FormalConcept:
         intent = self.abstraction_of(object_names)
-        extent = self.concretization_of(intent)
-        return FormalConcept(extent=extent, intent=intent)
+        return FormalConcept(extent=self.concretization_of(intent), intent=intent)
 
     @property
     def compression_concepts(self) -> tuple[FormalConcept, ...]:
@@ -366,17 +361,8 @@ class OwnershipClosure:
             )
         )
 
-    def projection_diagram(
-        self, source_name: str, target_name: str
-    ) -> ProjectionDiagram:
-        paths = frozenset(
-            (
-                path[: path.index(target_name) + 1]
-                for path in self.paths_from(source_name)
-                if target_name in path
-            )
-        )
-        return ProjectionDiagram(source_name, target_name, sorted_tuple(paths))
+    def projection_diagram(self, source_name: str, target_name: str) -> ProjectionDiagram:
+        return ProjectionDiagram(source_name, target_name, sorted_tuple(frozenset((path[:path.index(target_name) + 1] for path in self.paths_from(source_name) if target_name in path))))
 
     def commuting_projection_pairs(
         self,
@@ -419,21 +405,10 @@ class OwnershipClosure:
             postdominators = postdominators - {source_name}
         return None if not postdominators else sorted_tuple(postdominators, key=lambda node: (min((path.index(node) for path in self.paths_from(source_name) if node in path), default=0), node))[0]
 
-    def boundary_edges(
-        self, owner_name: str, target_names: Iterable[str]
-    ) -> tuple[OwnershipProjection, ...]:
+    def boundary_edges(self, owner_name: str, target_names: Iterable[str]) -> tuple[OwnershipProjection, ...]:
         targets = frozenset(target_names)
         reachable = self.transitive_targets(owner_name) | {owner_name}
-        boundary = tuple(
-            (
-                projection
-                for projection in self.projections
-                if projection.owner_name in reachable
-                and projection.owner_name in targets
-                and projection.target_name not in targets
-            )
-        )
-        return sorted_tuple(boundary, key=repr)
+        return sorted_tuple(tuple((projection for projection in self.projections if projection.owner_name in reachable and projection.owner_name in targets and (projection.target_name not in targets))), key=repr)
 
     def canonical_owner(self, target_name: str) -> str | None:
         dominator = self.nearest_dominator(target_name)

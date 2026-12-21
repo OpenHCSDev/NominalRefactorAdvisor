@@ -14,22 +14,11 @@ from dataclasses import dataclass
 from functools import cached_property, singledispatch
 from pathlib import Path
 
-from nominal_refactor_advisor.analysis import (
-    DetectorConfig,
-    default_detector_types_for_analysis,
-)
+from nominal_refactor_advisor.analysis import DetectorConfig, default_detector_types_for_analysis
 from nominal_refactor_advisor.analysis_cache import PythonVersion
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-)
-from nominal_refactor_advisor.cache_checkout import (
-    checkout_relative_paths,
-    semantic_root_labels,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.cache_checkout import checkout_relative_paths, semantic_root_labels
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.diff_report_inputs import AnalysisTargetFields
@@ -347,24 +336,12 @@ def _have_same_carry_forward_formatting(source_module: ParsedModule, target_modu
     return False if not _non_comment_code_lines_might_match(source_module.source, target_module.source) else _carry_forward_formatting_hash_for_module(source_module) == _carry_forward_formatting_hash_for_module(target_module)
 
 
-def _pair_check_priority(
-    family: type[CollectedFamily],
-    pair: tuple[ParsedModule | None, ParsedModule | None],
-) -> tuple[int, int]:
+def _pair_check_priority(family: type[CollectedFamily], pair: tuple[ParsedModule | None, ParsedModule | None]) -> tuple[int, int]:
     head_module, base_module = pair
     if head_module is None or base_module is None:
         present = head_module if head_module is not None else base_module
-        if present is None:
-            return (0, 0)
-        in_mem = 0 if present.in_memory_family_batch(family) is not None else 1
-        return (in_mem, len(present.source))
-    both_in_mem = (
-        0
-        if head_module.in_memory_family_batch(family) is not None
-        and base_module.in_memory_family_batch(family) is not None
-        else 1
-    )
-    return (both_in_mem, len(head_module.source) + len(base_module.source))
+        return (0, 0) if present is None else (0 if present.in_memory_family_batch(family) is not None else 1, len(present.source))
+    return (0 if head_module.in_memory_family_batch(family) is not None and base_module.in_memory_family_batch(family) is not None else 1, len(head_module.source) + len(base_module.source))
 
 
 _FamilyDiffMatchResult = declare_record('_FamilyDiffMatchResult', [('is_clean', 'bool'), ('is_exact', 'bool')], slots=True)
@@ -512,52 +489,20 @@ def _normalize_dict_for_line_shift(
     )
 
 
-def _family_items_match_status_across_diff(
-    family: type[CollectedFamily],
-    differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]],
-    *,
-    skip_disk_cache_read: bool = False,
-) -> _FamilyDiffMatchResult:
-    ordered_pairs = (
-        differing_pairs
-        if len(differing_pairs) <= 1
-        else sorted(
-            differing_pairs,
-            key=lambda pair: _pair_check_priority(family, pair),
-        )
-    )
+def _family_items_match_status_across_diff(family: type[CollectedFamily], differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]], *, skip_disk_cache_read: bool=False) -> _FamilyDiffMatchResult:
+    ordered_pairs = differing_pairs if len(differing_pairs) <= 1 else sorted(differing_pairs, key=lambda pair: _pair_check_priority(family, pair))
     status = _FAMILY_MATCH_EXACT
     for head_module, base_module in ordered_pairs:
         if head_module is not None and base_module is not None:
-            head_batch = head_module.family_batch(
-                family, skip_disk_cache_read=skip_disk_cache_read
-            )
-            base_batch = base_module.family_batch(
-                family, skip_disk_cache_read=skip_disk_cache_read
-            )
+            head_batch = head_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read)
+            base_batch = base_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read)
             if head_batch.matches_batch(base_batch):
                 continue
-            if _normalize_value_for_line_shift(
-                head_batch.items
-            ) == _normalize_value_for_line_shift(base_batch.items):
+            if _normalize_value_for_line_shift(head_batch.items) == _normalize_value_for_line_shift(base_batch.items):
                 status = _FAMILY_MATCH_MODULO_LINES
                 continue
             return _FAMILY_MATCH_DIFFER
-        head_items = (
-            ()
-            if head_module is None
-            else head_module.family_batch(
-                family, skip_disk_cache_read=skip_disk_cache_read
-            ).items
-        )
-        base_items = (
-            ()
-            if base_module is None
-            else base_module.family_batch(
-                family, skip_disk_cache_read=skip_disk_cache_read
-            ).items
-        )
-        if head_items != base_items:
+        if (() if head_module is None else head_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read).items) != (() if base_module is None else base_module.family_batch(family, skip_disk_cache_read=skip_disk_cache_read).items):
             return _FAMILY_MATCH_DIFFER
     return status
 

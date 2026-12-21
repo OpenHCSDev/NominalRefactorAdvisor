@@ -20,11 +20,7 @@ from nominal_refactor_advisor.foreign_family import ClassDefinition
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.audit.checkers import GodClassExcess
-from nominal_refactor_advisor.audit.dispatch import (
-    DispatchMeasure,
-    StringDispatch as LiteralDispatch,
-    TypeSwitch,
-)
+from nominal_refactor_advisor.audit.dispatch import DispatchMeasure, StringDispatch as LiteralDispatch, TypeSwitch
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.measures import AttributeByName, LongFunction
 from nominal_refactor_advisor.audit.repository import Repository
@@ -694,8 +690,7 @@ class DeadModule(Finding, Listed):
         return (self.family_name, self.path)
 
     def line(self) -> str:
-        note = "  named in a string: check it is not launched by name" if self.named_in_strings else ""
-        return f"{self.lines:>5}  {self.path}{note}"
+        return f"{self.lines:>5}  {self.path}{('  named in a string: check it is not launched by name' if self.named_in_strings else '')}"
 
 
 # ---------------------------------------------------------------- the overlay

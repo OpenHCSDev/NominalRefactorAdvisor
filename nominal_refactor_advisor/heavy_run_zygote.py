@@ -51,31 +51,11 @@ from typing import ClassVar
 from zmqruntime.messages import ProcessIdentity
 
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs, flush_family_sqlite_stores
-from nominal_refactor_advisor.heavy_run_memory_cost import (
-    HeavyJobMemoryCost,
-    WorkloadMemoryCost,
-    repository_of,
-)
-from nominal_refactor_advisor.heavy_run_reservations import (
-    AdmissionLane,
-    HeavyAuditLane,
-    HostMemory,
-    HostMemoryReservations,
-)
-from nominal_refactor_advisor.heavy_run_progress import (
-    HeavyRunProgress, QueuedMemoryProgress, RunningProgress,
-)
+from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost, WorkloadMemoryCost, repository_of
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane, HostMemory, HostMemoryReservations
+from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedMemoryProgress, RunningProgress
 
-from nominal_refactor_advisor.fork_point_types import (
-    ForkPointBuild,
-    ForkPointKey,
-    ForkPointSeed,
-    ForkPointTypes,
-    PendingTypeComparison,
-    WarmBuildPool,
-    WarmBuildSeedRequired,
-    WarmBuildSlot,
-)
+from nominal_refactor_advisor.fork_point_types import ForkPointBuild, ForkPointKey, ForkPointSeed, ForkPointTypes, PendingTypeComparison, WarmBuildPool, WarmBuildSeedRequired, WarmBuildSlot
 from nominal_refactor_advisor.result_reuse import ProducedReuse, ResultReuse
 from nominal_refactor_advisor.type_checker_session import SourceState, TextState, TypeErrors
 from nominal_refactor_advisor.worker_plan import ProcessTreeMemory, WorkerMemoryBudget
@@ -132,28 +112,7 @@ class QueuedJob[Request]:
         return WorkloadMemoryCost.for_workload(self.repository, self.memory_workload_identity, lane=self.admission_lane, module_count=self.module_count) if self.memory_workload_identity is not None else HeavyJobMemoryCost.at(self.repository)
 
 
-@dataclass(frozen=True)
-class WarmBuildLease:
-    """A job's baseline memory contribution, retained after its borrow ends.
-
-    Ending a borrow permits eviction; it does not free resident baseline pages.
-    The slot's build owns those pages until its dropped transition releases them.
-    """
-
-    slot: WarmBuildSlot
-    initial_kib: int
-    capacity_credit_kib: int = 0
-
-    def growth_kib(self, baseline_kib: int) -> int:
-        return max(0, baseline_kib - self.initial_kib)
-
-    def borrowed(self, slot: WarmBuildSlot) -> WarmBuildLease:
-        initial = self.initial_kib if slot is self.slot else slot.build.memory_kib()
-        credit = self.capacity_credit_kib if slot is self.slot else 0
-        return BorrowedWarmBuildLease(slot, initial, credit)
-
-    def released(self, pid: int) -> WarmBuildLease:
-        return self
+WarmBuildLease = declare_record('WarmBuildLease', [('slot', 'WarmBuildSlot'), ('initial_kib', 'int'), ('capacity_credit_kib', 'int', 0)], namespace={'growth_kib': lambda self, baseline_kib: max(0, baseline_kib - self.initial_kib), 'borrowed': lambda self, slot: BorrowedWarmBuildLease(slot, self.initial_kib if slot is self.slot else slot.build.memory_kib(), self.capacity_credit_kib if slot is self.slot else 0), 'released': lambda self, pid: self})
 
 
 class BorrowedWarmBuildLease(WarmBuildLease):
@@ -1017,22 +976,15 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             self.spawn_channel = None
         self._reap_forked_residents()
 
-    def _enforce_memory_budget(
-        self, read_memory: Callable[[], HostMemory] = HostMemory.read
-    ) -> None:
+    def _enforce_memory_budget(self, read_memory: Callable[[], HostMemory]=HostMemory.read) -> None:
         """Shed idle caches under pressure and kill runaway workers before host RAM collapses."""
         try:
             memory = read_memory()
         except OSError:
             return
-
-        # 1. Shed all idle warm baselines and kept reuse results whenever below heavy-audit reserve.
-        reserve_kib = HeavyAuditLane().effective_reserve_kib(memory)
-        if memory.available_kib < reserve_kib:
+        if memory.available_kib < HeavyAuditLane().effective_reserve_kib(memory):
             shed = False
-            while self.warm_builds.evict_idle(
-                expired_only=False, before_drop=self._revoke_baseline
-            ):
+            while self.warm_builds.evict_idle(expired_only=False, before_drop=self._revoke_baseline):
                 shed = True
             if ResultReuse.clear() > 0:
                 shed = True
@@ -1042,60 +994,31 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
                     memory = read_memory()
                 except OSError:
                     return
-
-        # 2. Hard per-worker PSS ceiling catches runaway leaks even on an otherwise empty host.
         worker_cap_kib = memory.max_worker_kib()
         if worker_cap_kib > 0:
             for running in list(self.admission.running.values()):
                 if running.current_kib > worker_cap_kib:
-                    self._terminate_for_memory(
-                        running,
-                        f"worker PSS {running.current_kib / 1_048_576:.2f} GiB exceeded "
-                        f"per-worker ceiling {worker_cap_kib / 1_048_576:.2f} GiB "
-                        f"(host MemAvailable {memory.available_kib / 1_048_576:.2f} GiB)",
-                    )
+                    self._terminate_for_memory(running, f'worker PSS {running.current_kib / 1048576:.2f} GiB exceeded per-worker ceiling {worker_cap_kib / 1048576:.2f} GiB (host MemAvailable {memory.available_kib / 1048576:.2f} GiB)')
                     try:
                         memory = read_memory()
                     except OSError:
                         return
-
         if not self.admission.running:
             self._low_memory_ticks = 0
             return
-
-        # 3. Host safety-floor watchdog: immediate kill below emergency floor, or after
-        #    `low_memory_kill_ticks` consecutive ticks below critical floor (3.0 GiB on 16 GiB).
         emergency_kib = memory.emergency_floor_kib()
         critical_kib = memory.critical_floor_kib()
         if memory.available_kib < emergency_kib:
             self._low_memory_ticks = 0
-            victim = max(
-                self.admission.running.values(),
-                key=lambda item: (item.current_kib, item.peak_kib),
-            )
-            self._terminate_for_memory(
-                victim,
-                f"host MemAvailable {memory.available_kib / 1_048_576:.2f} GiB dropped below "
-                f"emergency floor {emergency_kib / 1_048_576:.2f} GiB "
-                f"(victim PSS {victim.current_kib / 1_048_576:.2f} GiB)",
-            )
+            victim = max(self.admission.running.values(), key=lambda item: (item.current_kib, item.peak_kib))
+            self._terminate_for_memory(victim, f'host MemAvailable {memory.available_kib / 1048576:.2f} GiB dropped below emergency floor {emergency_kib / 1048576:.2f} GiB (victim PSS {victim.current_kib / 1048576:.2f} GiB)')
             return
-
         if memory.available_kib < critical_kib:
             self._low_memory_ticks += 1
             if self._low_memory_ticks >= self.low_memory_kill_ticks:
                 self._low_memory_ticks = 0
-                victim = max(
-                    self.admission.running.values(),
-                    key=lambda item: (item.current_kib, item.peak_kib),
-                )
-                self._terminate_for_memory(
-                    victim,
-                    f"host MemAvailable {memory.available_kib / 1_048_576:.2f} GiB stayed below "
-                    f"safety floor {critical_kib / 1_048_576:.2f} GiB for "
-                    f"{self.low_memory_kill_ticks}s "
-                    f"(victim PSS {victim.current_kib / 1_048_576:.2f} GiB)",
-                )
+                victim = max(self.admission.running.values(), key=lambda item: (item.current_kib, item.peak_kib))
+                self._terminate_for_memory(victim, f'host MemAvailable {memory.available_kib / 1048576:.2f} GiB stayed below safety floor {critical_kib / 1048576:.2f} GiB for {self.low_memory_kill_ticks}s (victim PSS {victim.current_kib / 1048576:.2f} GiB)')
         else:
             self._low_memory_ticks = 0
 

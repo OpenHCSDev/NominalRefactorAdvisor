@@ -25,21 +25,12 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 
-from nominal_refactor_advisor.ast_tools import (
-    CompactModuleIdentity,
-    DomainSourcePathPolicy,
-    ParsedModule,
-    PythonSourcePathDiscovery,
-    PythonSourcePathPolicy,
-)
+from nominal_refactor_advisor.ast_tools import CompactModuleIdentity, DomainSourcePathPolicy, ParsedModule, PythonSourcePathDiscovery, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.codemod_import_bindings import DirectModuleImportBindingIdentity
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodOperationPreflightReport,
-)
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -47,12 +38,7 @@ from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.models import PackageDestinationMetrics
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.refactors.module_move import (
-    BatchModuleMove,
-    DissolveModuleOperation,
-    RelocateSymbolsToModuleOperation,
-    RelocateSymbolsToNewModuleOperation,
-)
+from nominal_refactor_advisor.refactors.module_move import BatchModuleMove, DissolveModuleOperation, RelocateSymbolsToModuleOperation, RelocateSymbolsToNewModuleOperation
 
 _ROW = re.compile(r"^\s*\|\s*`(?P<package>[A-Za-z_][\w./]*)`\s*\|(?P<owners>[^|]*)\|")
 _MODULE_FILE = re.compile(r"`(?P<name>[A-Za-z_]\w*)\.py`")
@@ -430,14 +416,8 @@ class TableDomain:
         )
 
     def policy(self) -> DomainSourcePathPolicy:
-        stems = tuple(seed.stem.encode() for seed in self.seeds)
-        spellers = frozenset(
-            path for path, text in self.candidates.items() if any(stem in text for stem in stems)
-        )
-        return DomainSourcePathPolicy(
-            include_tests=self.policy_base.include_tests,
-            admitted=spellers | self.import_closure | self.packages,
-        )
+        stems = tuple((seed.stem.encode() for seed in self.seeds))
+        return DomainSourcePathPolicy(include_tests=self.policy_base.include_tests, admitted=frozenset((path for path, text in self.candidates.items() if any((stem in text for stem in stems)))) | self.import_closure | self.packages)
 
 
 FlatModuleDestination = declare_record('FlatModuleDestination', [('source_path', 'str'), ('destination_path', 'str'), ('cluster_paths', 'tuple[str, ...]'), ('cluster_destination_paths', 'tuple[str, ...]'), ('cluster_merge_source_paths', 'tuple[str, ...]')], namespace={'metrics': lambda self: PackageDestinationMetrics(destination_path=self.destination_path, cluster_paths=self.cluster_paths, cluster_destination_paths=self.cluster_destination_paths, cluster_merge_source_paths=self.cluster_merge_source_paths)})
@@ -534,8 +514,7 @@ class ClusterLayers:
         return self.destinations[path] == self.destinations[other]
 
     def imports(self, importer: str, imported: str) -> bool:
-        module_name = self.context.module_import_graph.module_name_for_file_path(imported)
-        return module_name in self.imported_module_names(importer)
+        return self.context.module_import_graph.module_name_for_file_path(imported) in self.imported_module_names(importer)
 
     def upper_importers(self, path: str) -> tuple[str, ...]:
         """Flat modules of the cluster that still declare names, import `path`

@@ -6,33 +6,18 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 import ast
 from abc import ABC, abstractmethod
 import hashlib
-from collections import (
-    defaultdict,
-    deque,
-)
+from collections import defaultdict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
-from typing import (
-    Callable,
-    Self,
-    TypeAlias,
-)
+from typing import Callable, Self, TypeAlias
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    statement_start_line,
-    ParameterAnnotations,
-    declared_annotations,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line, ParameterAnnotations, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_tools import ParsedModule, fast_ast_dump
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR_IDENTITIES
-from nominal_refactor_advisor.class_symbols import (
-    ClassSymbolResolutionAuthority,
-    _terminal_reference_name,
-)
+from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _terminal_reference_name
 from nominal_refactor_advisor.class_syntax_facets import _trim_leading_docstring
 from nominal_refactor_advisor.declaration_dependencies import ClassScopeDependency
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
@@ -379,11 +364,8 @@ def _has_attached_leading_comment(inspection: MethodPromotionInspection) -> bool
         return False
     method_line = inspection.source_lines[start_line - 1]
     preceding_line = inspection.source_lines[start_line - 2]
-    method_indent = method_line[: len(method_line) - len(method_line.lstrip())]
-    preceding_indent = preceding_line[
-        : len(preceding_line) - len(preceding_line.lstrip())
-    ]
-    return preceding_indent == method_indent and preceding_line.lstrip().startswith("#")
+    method_indent = method_line[:len(method_line) - len(method_line.lstrip())]
+    return preceding_line[:len(preceding_line) - len(preceding_line.lstrip())] == method_indent and preceding_line.lstrip().startswith('#')
 
 
 class MethodPromotionHazard(AttributedStrEnum):
@@ -433,13 +415,7 @@ class ClassMethodPromotionSafetyProfile:
 
     def failure_at(self, *, qualname: str, file_path: str, line: int) -> str:
         """Explain present hazards at the original declaration, not another owner."""
-        requirements = "; ".join(
-            f"{hazard.value}: {hazard.promotion_requirement}" for hazard in self.hazards
-        )
-        return (
-            f"Class method {qualname} at {file_path}:{line} "
-            f"needs promotion evidence: {requirements}"
-        )
+        return f"Class method {qualname} at {file_path}:{line} needs promotion evidence: {'; '.join((f'{hazard.value}: {hazard.promotion_requirement}' for hazard in self.hazards))}"
 
     @classmethod
     def from_method(
@@ -522,8 +498,7 @@ _CompactClassMethodSemanticSkeletonNormalizer = declare_member('_CompactClassMet
 
 
 def _compact_class_method_statement_skeleton(statement: ast.stmt) -> str:
-    normalized = _CompactClassMethodSemanticSkeletonNormalizer().visit(statement)
-    return fast_ast_dump(normalized)
+    return fast_ast_dump(_CompactClassMethodSemanticSkeletonNormalizer().visit(statement))
 
 
 def _compact_class_method_coordinates(

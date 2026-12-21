@@ -16,17 +16,8 @@ from pathlib import Path
 from typing import ClassVar, Self
 
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
-from nominal_refactor_advisor.query_records import (
-    CallSiteTuple,
-    FieldAccessTuple,
-    QueryModuleRecord,
-    ReferenceSiteTuple,
-)
-from nominal_refactor_advisor.query_syntax import (
-    QuerySourceSnapshot,
-    QuerySourceText,
-    QuerySyntaxInput,
-)
+from nominal_refactor_advisor.query_records import CallSiteTuple, FieldAccessTuple, QueryModuleRecord, ReferenceSiteTuple
+from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -99,9 +90,7 @@ class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInp
 
     @cached_property
     def cache_key(self) -> str:
-        # Addresses depend on declared values, not pickle's object-sharing memo.
-        payload = json.dumps(self._cache_key_values(), ensure_ascii=True, separators=(",", ":"))
-        return hashlib.sha256(payload.encode("ascii")).hexdigest()
+        return hashlib.sha256(json.dumps(self._cache_key_values(), ensure_ascii=True, separators=(',', ':')).encode('ascii')).hexdigest()
 
     @classmethod
     def bind_source(
@@ -286,9 +275,8 @@ class SourceModuleSummaryRequest(PendingModuleSummary):
 
     def prepare(self) -> tuple[SourceSummaryInput, QuerySourceText, bytes, ast.Module]:
         if query_runtime_identity() != self.inputs.interpreter:
-            raise ValueError("Worker interpreter differs from admitted source context")
-        tree = self.source_text.parse(self.source_path)
-        return self.inputs, self.source_text, b"", tree
+            raise ValueError('Worker interpreter differs from admitted source context')
+        return (self.inputs, self.source_text, b'', self.source_text.parse(self.source_path))
 
 
 class ModuleCompilationOutcome(ABC):
@@ -313,8 +301,7 @@ class ForeignSyntaxSkip(ModuleCompilationOutcome):
     reason: str
 
     def format_notice(self) -> str:
-        location = f"{self.source_path}:{self.lineno}" if self.lineno is not None else self.source_path
-        return f"{location} ({self.reason})"
+        return f"{(f'{self.source_path}:{self.lineno}' if self.lineno is not None else self.source_path)} ({self.reason})"
 
     def record_into(
         self,

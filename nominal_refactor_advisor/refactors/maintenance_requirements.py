@@ -10,20 +10,11 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import AstParentIndex
 from nominal_refactor_advisor.codemod_call_source import DeclaredCallAuthority
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodOperationPreflightReport,
-)
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
-from nominal_refactor_advisor.codemod_selector_models import (
-    DeclaredCallSelection,
-    SourceRewriteTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
+from nominal_refactor_advisor.codemod_selector_models import DeclaredCallSelection, SourceRewriteTarget
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonReport
@@ -99,21 +90,11 @@ class RequireDeclaredCallOperation(
 ):
     """Require one consumer to call one provider through resolved declarations."""
 
-    def requirement_resolution(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> DeclaredCallRequirementResolution:
+    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> DeclaredCallRequirementResolution:
         _consumer_id, consumer = self.target_digest(snapshot)
         provider_id = self.callee.required_target_id(snapshot.source_index)
         provider = snapshot.source_index.target_by_id[provider_id]
-        calls = DeclaredCallAuthority(snapshot, consumer, provider).calls(
-            self.selection_count
-        )
-        return DeclaredCallRequirementResolution(
-            consumer=consumer.qualname,
-            provider=provider.qualname,
-            call_count=len(calls),
-        )
+        return DeclaredCallRequirementResolution(consumer=consumer.qualname, provider=provider.qualname, call_count=len(DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -129,8 +110,7 @@ class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
         target = self.forbidden.optional_target_id(snapshot.source_index)
         if target is not None:
             raise ValueError(f'Competing declaration still exists: {snapshot.source_index.target_by_id[target].qualname!r}')
-        candidates = self.forbidden.candidate_targets(snapshot.source_index, self.forbidden.optional_file_path(snapshot.source_index))
-        if candidates:
+        if self.forbidden.candidate_targets(snapshot.source_index, self.forbidden.optional_file_path(snapshot.source_index)):
             raise ValueError('Competing declaration target is ambiguous')
         return AbsentDeclarationRequirementResolution(scope=scope.file_path, absent_qualname=self.forbidden.qualname or '')
 
@@ -141,22 +121,10 @@ class InheritanceRequirementOperation(MaintenanceRequirementOperation):
 
     provider: SourceRewriteTarget
 
-    def resolved_inheritance(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> InheritanceRequirementResolution:
+    def resolved_inheritance(self, snapshot: CodemodSourceSnapshot) -> InheritanceRequirementResolution:
         consumer = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         provider = ResolvedClassTarget.from_rewrite_target(snapshot, self.provider)
-        inherited = provider.required_symbol(
-            snapshot
-        ) in snapshot.required_class_family_index.ancestor_symbols(
-            consumer.required_symbol(snapshot)
-        )
-        return InheritanceRequirementResolution(
-            consumer=consumer.qualname,
-            provider=provider.qualname,
-            inherited=inherited,
-        )
+        return InheritanceRequirementResolution(consumer=consumer.qualname, provider=provider.qualname, inherited=provider.required_symbol(snapshot) in snapshot.required_class_family_index.ancestor_symbols(consumer.required_symbol(snapshot)))
 
 
 @dataclass(frozen=True, kw_only=True)

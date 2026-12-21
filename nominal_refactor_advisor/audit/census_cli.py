@@ -129,6 +129,4 @@ if __name__ == "__main__":
 
 
 def count_table_render(label: str, tally: Tally) -> str:
-    rows = [f"  {measure.family_name:<24}{tally[measure]:>+8}" for measure in NodeCount.members()]
-    return "\n".join([f"change in counts ({label}): read these first when code was deleted as well as added",
-                      *rows, f"  {'code lines':<24}{tally.code_lines:>+8}"])
+    return '\n'.join([f'change in counts ({label}): read these first when code was deleted as well as added', *[f'  {measure.family_name:<24}{tally[measure]:>+8}' for measure in NodeCount.members()], f"  {'code lines':<24}{tally.code_lines:>+8}"])

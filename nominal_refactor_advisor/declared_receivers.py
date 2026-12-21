@@ -39,54 +39,15 @@ from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from typing import ClassVar, Self, cast
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    AstParentIndex,
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    ScanCache,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.class_index import (
-    ClassMemberAnswersABC,
-    CompactAnnotatedFunctionReturn,
-    CompactAnnotatedMethod,
-    CompactAnnotatedProperty,
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactIndexedClass,
-    CompactModuleClassHeader,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-    CompactRepositoryPublicExposureIndex,
-    CompactUnannotatedCallable,
-    _module_type_aliases,
-    _module_type_variable_names,
-    build_compact_class_family_index,
-    import_aliases_map,
-    is_nominal_non_protocol_class,
-    native_identity,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import AstParentIndex, CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ScanCache, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.class_index import ClassMemberAnswersABC, CompactAnnotatedFunctionReturn, CompactAnnotatedMethod, CompactAnnotatedProperty, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, CompactUnannotatedCallable, _module_type_aliases, _module_type_variable_names, build_compact_class_family_index, import_aliases_map, is_nominal_non_protocol_class, native_identity
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
-from nominal_refactor_advisor.typeshed_stubs import (
-    AnswerT,
-    StubAnswers,
-    StubRoot,
-    installed_stub_root,
-)
+from nominal_refactor_advisor.typeshed_stubs import AnswerT, StubAnswers, StubRoot, installed_stub_root
 from functools import singledispatch
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import is_ast

@@ -14,29 +14,13 @@ from typing import ClassVar, Self
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
-from nominal_refactor_advisor.ast_tools import (
-    FocusedSiteModuleFamilyMixin,
-    ParsedModule,
-)
+from nominal_refactor_advisor.ast_tools import FocusedSiteModuleFamilyMixin, ParsedModule
 from nominal_refactor_advisor.refactors.cases_family import handback
-from nominal_refactor_advisor.codemod_declaration_source import (
-    PythonExpressionSourceFormatter,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceLineSpan,
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_declaration_source import PythonExpressionSourceFormatter
+from nominal_refactor_advisor.codemod_source_edits import SourceLineSpan, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.foreign_family import ForeignFamily, FunctionDefinition
-from nominal_refactor_advisor.observation_families import (
-    ShapeFamily,
-    TypeArgumentResolver,
-)
-from nominal_refactor_advisor.observation_shapes import (
-    ForeignFamilySiteModule,
-    ForeignFamilySiteShape,
-)
+from nominal_refactor_advisor.observation_families import ShapeFamily, TypeArgumentResolver
+from nominal_refactor_advisor.observation_shapes import ForeignFamilySiteModule, ForeignFamilySiteShape
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -61,18 +45,10 @@ class ImportedClassReference:
 
     def require_declared_in_modules(self, known_module_names: frozenset[str]) -> None:
         """Refuse importing an advisor-internal or undeclared family into a target repository."""
-
         if self.module_name in known_module_names:
             return
-        family_root = self.module_name.partition(".")[0]
-        scanned_roots = frozenset(
-            name.partition(".")[0] for name in known_module_names
-        )
-        if family_root not in scanned_roots:
-            raise NeedsInput(
-                f"Foreign family `{self.import_path}` is not declared in this repository",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if self.module_name.partition('.')[0] not in frozenset((name.partition('.')[0] for name in known_module_names)):
+            raise NeedsInput(f'Foreign family `{self.import_path}` is not declared in this repository', NeededInput.SOURCE_CHANGE)
 
 
 @dataclass(frozen=True)
@@ -215,20 +191,10 @@ class FilterSiteABC(ABC):
                 return subject == name
         return False
 
-    def within_replacement(
-        self, fit: RewrittenLineFit, family_name: str, end_offset: int
-    ) -> SourceTextSpanReplacement:
+    def within_replacement(self, fit: RewrittenLineFit, family_name: str, end_offset: int) -> SourceTextSpanReplacement:
         """Replace the iterable through `end_offset` by its family-filtered form."""
-
         start_offset, iterable_end = fit.geometry.required_node_offsets(self.iterable)
-        candidate = (
-            f"{family_name}.within({fit.geometry.source[start_offset:iterable_end]})"
-        )
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=start_offset,
-            end_offset=end_offset,
-            replacement_source=fit.fitted(candidate, start_offset, end_offset),
-        )
+        return SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=fit.fitted(f'{family_name}.within({fit.geometry.source[start_offset:iterable_end]})', start_offset, end_offset))
 
 
 @dataclass(frozen=True)
@@ -291,38 +257,14 @@ class ContinueFilterSite(FilterSiteABC):
                 return (target, call, iterable, partial(cls, statement=statement))
         return None
 
-    def _replacement_end_and_extra(
-        self, fit: RewrittenLineFit
-    ) -> tuple[int, tuple[SourceTextSpanReplacement, ...]]:
+    def _replacement_end_and_extra(self, fit: RewrittenLineFit) -> tuple[int, tuple[SourceTextSpanReplacement, ...]]:
         geometry = fit.geometry
-        statement_span = SourceTextSpan(
-            *geometry.line_span_offsets(
-                self.statement.lineno,
-                self.statement.end_lineno or self.statement.lineno,
-            )
-        )
-        if geometry.span_contains_comment(statement_span):
-            raise ValueError("Loop filter rewrite would discard a comment")
-        deleted = geometry.statement_deletion_span(
-            SourceLineSpan(
-                self.statement.lineno,
-                self.statement.end_lineno or self.statement.lineno,
-            )
-        )
-        start_offset, end_offset = geometry.line_span_offsets(
-            deleted.start_line, deleted.end_line
-        )
+        if geometry.span_contains_comment(SourceTextSpan(*geometry.line_span_offsets(self.statement.lineno, self.statement.end_lineno or self.statement.lineno))):
+            raise ValueError('Loop filter rewrite would discard a comment')
+        deleted = geometry.statement_deletion_span(SourceLineSpan(self.statement.lineno, self.statement.end_lineno or self.statement.lineno))
+        start_offset, end_offset = geometry.line_span_offsets(deleted.start_line, deleted.end_line)
         _, iterable_end = geometry.required_node_offsets(self.iterable)
-        return (
-            iterable_end,
-            (
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start_offset,
-                    end_offset=end_offset,
-                    replacement_source="",
-                ),
-            ),
-        )
+        return (iterable_end, (SourceTextSpanReplacement.from_offsets(start_offset=start_offset, end_offset=end_offset, replacement_source=''),))
 
 
 @dataclass(frozen=True)
@@ -416,23 +358,11 @@ class ForeignFamilyFilterModuleFamily(
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
         source = parsed_module.source
-        if "isinstance" not in source or "for " not in source:
-            return [
-                ForeignFamilySiteModule(
-                    module_name=parsed_module.module_name,
-                    sites=(),
-                )
-            ]
-        families_by_members = _foreign_families_by_members(
-            ForeignFamily.concrete_families()
-        )
+        if 'isinstance' not in source or 'for ' not in source:
+            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
+        families_by_members = _foreign_families_by_members(ForeignFamily.concrete_families())
         if not families_by_members:
-            return [
-                ForeignFamilySiteModule(
-                    module_name=parsed_module.module_name,
-                    sites=(),
-                )
-            ]
+            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         candidates: list[tuple[ast.Call, ast.expr, tuple[FunctionNode, ...]]] = []
         enclosing: list[FunctionNode] = []
         skip_types = _SKIP_SUBTREE_TYPES
@@ -452,86 +382,30 @@ class ForeignFamilyFilterModuleFamily(
                 return
             if node_type is ast.comprehension:
                 match node:
-                    case ast.comprehension(
-                        target=ast.Name(id=target_name),
-                        ifs=[ast.Call() as call, *_],
-                    ):
+                    case ast.comprehension(target=ast.Name(id=target_name), ifs=[ast.Call() as call, *_]):
                         match BuiltinCallName.isinstance_arguments(call):
-                            case (
-                                ast.Name(id=subject),
-                                type_argument,
-                            ) if subject == target_name:
-                                candidates.append(
-                                    (call, type_argument, tuple(reversed(enclosing)))
-                                )
+                            case [ast.Name(id=subject), type_argument] if subject == target_name:
+                                candidates.append((call, type_argument, tuple(reversed(enclosing))))
             elif node_type is ast.For:
                 match node:
-                    case ast.For(
-                        target=ast.Name(id=target_name),
-                        body=[
-                            ast.If(
-                                test=ast.UnaryOp(
-                                    op=ast.Not(), operand=ast.Call() as call
-                                ),
-                                body=[ast.Continue()],
-                                orelse=[],
-                            ),
-                            _,
-                            *_,
-                        ],
-                    ):
+                    case ast.For(target=ast.Name(id=target_name), body=[ast.If(test=ast.UnaryOp(op=ast.Not(), operand=ast.Call() as call), body=[ast.Continue()], orelse=[]), _, *_]):
                         match BuiltinCallName.isinstance_arguments(call):
-                            case (
-                                ast.Name(id=subject),
-                                type_argument,
-                            ) if subject == target_name:
-                                candidates.append(
-                                    (call, type_argument, tuple(reversed(enclosing)))
-                                )
+                            case [ast.Name(id=subject), type_argument] if subject == target_name:
+                                candidates.append((call, type_argument, tuple(reversed(enclosing))))
             for child in iter_children(node):
                 _walk(child)
-
         _walk(parsed_module.module)
         if not candidates:
-            return [
-                ForeignFamilySiteModule(
-                    module_name=parsed_module.module_name,
-                    sites=(),
-                )
-            ]
+            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         resolver = TypeArgumentResolver(parsed_module)
         matched_sites: list[tuple[ast.Call, str]] = []
         for call, type_argument, ancestors in candidates:
-            tested = resolver.qualified_names(
-                type_argument, resolver.scope_at(ancestors)
-            )
+            tested = resolver.qualified_names(type_argument, resolver.scope_at(ancestors))
             family = families_by_members.get(frozenset(tested or ()))
             if family is not None:
                 matched_sites.append((call, family.import_path()))
         if not matched_sites:
-            return [
-                ForeignFamilySiteModule(
-                    module_name=parsed_module.module_name,
-                    sites=(),
-                )
-            ]
+            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         index = parsed_module.syntax_index
-        node_indices = {
-            call: node_index
-            for node_index, call in index.indexed_nodes_of_type(ast.Call)
-        }
-        shapes = [
-            ForeignFamilySiteShape(
-                file_path=parsed_module.file_path,
-                lineno=call.lineno,
-                symbol=index.lexical_symbol(node_indices[call]),
-                family=family_path,
-            )
-            for call, family_path in matched_sites
-        ]
-        return [
-            ForeignFamilySiteModule(
-                module_name=parsed_module.module_name,
-                sites=tuple(sorted(shapes, key=lambda shape: shape.lineno)),
-            )
-        ]
+        node_indices = {call: node_index for node_index, call in index.indexed_nodes_of_type(ast.Call)}
+        return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=tuple(sorted([ForeignFamilySiteShape(file_path=parsed_module.file_path, lineno=call.lineno, symbol=index.lexical_symbol(node_indices[call]), family=family_path) for call, family_path in matched_sites], key=lambda shape: shape.lineno)))]

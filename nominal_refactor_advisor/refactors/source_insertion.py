@@ -5,39 +5,18 @@ import ast
 from abc import abstractmethod
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.codemod_declaration_source import (
-    NamedDeclarationSourceAuthority,
-)
-from nominal_refactor_advisor.codemod_imports import (
-    ImportBoundNameProjection,
-    ModuleImportInsertionPoint,
-    ModuleImportMutation,
-)
+from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
+from nominal_refactor_advisor.codemod_imports import ImportBoundNameProjection, ModuleImportInsertionPoint, ModuleImportMutation
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_operations import (
-    RefactorRecipeOperation,
-    SourcePayloadOperation,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation, SourcePayloadOperation
+from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_source_edits import (
-    PhysicalSourceEdit,
-    SourceFileCreation,
-    SourceInsertion,
-    SourceLineSpan,
-    SourceTargetEditor,
-)
+from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit, SourceFileCreation, SourceInsertion, SourceLineSpan, SourceTargetEditor
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_spacing import (
-    DestinationInsertionSpacing,
-    SourceInsertionBoundary,
-)
+from nominal_refactor_advisor.codemod_spacing import DestinationInsertionSpacing, SourceInsertionBoundary
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
@@ -78,41 +57,23 @@ class CreateAuthoredModuleOperation(CreateFileOperation):
     package_home: str = ""
     source_provenance: str = ""
 
-    def source_file_creations(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[SourceFileCreation, ...]:
+    def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
         if self.target.file_path is None:
-            raise ValueError("create_authored_module requires file_path")
+            raise ValueError('create_authored_module requires file_path')
         file_path = self.target.file_path
         existing_paths = {sf.file_path for sf in context.source_index.files}
-
         try:
             ast.parse(self.source, filename=file_path)
         except SyntaxError as exc:
-            raise NeedsInput(
-                f"authored module source for {file_path!r} has syntax error: {exc}",
-                NeededInput.SOURCE_CHANGE,
-            ) from exc
-        parent_dir = file_path.rpartition("/")[0]
+            raise NeedsInput(f'authored module source for {file_path!r} has syntax error: {exc}', NeededInput.SOURCE_CHANGE) from exc
+        parent_dir = file_path.rpartition('/')[0]
         if parent_dir:
-            admitted_siblings = [
-                path
-                for path in existing_paths
-                if path.rpartition("/")[0] == parent_dir
-            ]
-            if not admitted_siblings:
-                raise NeedsInput(
-                    f"package home directory {parent_dir!r} for {file_path!r} is not an admitted package in the repository",
-                    NeededInput.SOURCE_CHANGE,
-                )
+            if not [path for path in existing_paths if path.rpartition('/')[0] == parent_dir]:
+                raise NeedsInput(f'package home directory {parent_dir!r} for {file_path!r} is not an admitted package in the repository', NeededInput.SOURCE_CHANGE)
         if self.package_home:
-            expected_suffix = self.package_home.replace(".", "/")
-            if not (parent_dir == expected_suffix or parent_dir.endswith("/" + expected_suffix)):
-                raise NeedsInput(
-                    f"target path {file_path!r} does not match declared package_home {self.package_home!r}",
-                    NeededInput.SOURCE_CHANGE,
-                )
+            expected_suffix = self.package_home.replace('.', '/')
+            if not (parent_dir == expected_suffix or parent_dir.endswith('/' + expected_suffix)):
+                raise NeedsInput(f'target path {file_path!r} does not match declared package_home {self.package_home!r}', NeededInput.SOURCE_CHANGE)
         return super().source_file_creations(context)
 
 
@@ -129,8 +90,7 @@ class TargetAdjacentInsertionOperationABC(SourceReprovedOperation):
         insertion_line = self.insertion_line(declaration.declaration_line_span)
         boundary = SourceInsertionBoundary.from_declaration_line(declaration.geometry.lines[target.line - 1])
         spacing = DestinationInsertionSpacing.from_source(source, insertion_line, inserted_source_is_import_block=False, boundary=boundary)
-        inserted_source = self.source.strip('\r\n')
-        return (SourceInsertion(file_path=target.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(f'{spacing.leading_separator}{inserted_source}{spacing.trailing_separator}'), leading_boundary=boundary, rationale=self.rationale or f'Insert source adjacent to {target.qualname!r}.'),)
+        return (SourceInsertion(file_path=target.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(f"{spacing.leading_separator}{self.source.strip('\r\n')}{spacing.trailing_separator}"), leading_boundary=boundary, rationale=self.rationale or f'Insert source adjacent to {target.qualname!r}.'),)
 
     @abstractmethod
     def insertion_line(self, declaration_span: SourceLineSpan) -> int:
@@ -151,8 +111,7 @@ class InsertAfterImportsOperation(SourcePayloadOperation):
 
     def source_edits(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
         source_path = self.required_source_path(context, 'insert_after_imports')
-        insertion_line = ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number
-        return (SourceInsertion(file_path=source_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(self.source), rationale=self.rationale or f'Insert source imports into {source_path!r}.'),)
+        return (SourceInsertion(file_path=source_path, insertion_line=ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number, inserted_lines=SourceTargetEditor.source_lines(self.source), rationale=self.rationale or f'Insert source imports into {source_path!r}.'),)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -247,30 +206,7 @@ class DeclaredNameImport:
         ).source_edits(snapshot)
 
 
-@dataclass(frozen=True, kw_only=True)
-class RemoveImportNamesOperation(RefactorRecipeOperation):
-    """Remove selected names from a from-import statement."""
-
-    module_name: str
-    import_names: tuple[str, ...]
-
-    def source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[ModuleImportMutation, ...]:
-        source_path = self.required_source_path(
-            context,
-            "remove_import_names",
-        )
-        return (
-            ModuleImportMutation.remove_names(
-                file_path=source_path,
-                module_name=self.module_name,
-                names=self.import_names,
-                rationale=self.rationale
-                or f"Remove imports {self.import_names!r} from {self.module_name!r}.",
-            ),
-        )
+RemoveImportNamesOperation = declare_record('RemoveImportNamesOperation', [('module_name', 'str'), ('import_names', 'tuple[str, ...]')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (ModuleImportMutation.remove_names(file_path=self.required_source_path(context, 'remove_import_names'), module_name=self.module_name, names=self.import_names, rationale=self.rationale or f'Remove imports {self.import_names!r} from {self.module_name!r}.'),)})
 
 
 @dataclass(frozen=True, kw_only=True)

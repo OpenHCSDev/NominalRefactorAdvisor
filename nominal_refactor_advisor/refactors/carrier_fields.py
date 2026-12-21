@@ -6,41 +6,21 @@ import builtins
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_tools import (
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    PythonSourcePathPolicy,
-)
+from nominal_refactor_advisor.ast_tools import LEXICAL_SCOPE_BINDING_AUTHORITY, PythonSourcePathPolicy
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.ast_projection import CallKeyword, CallKeywords
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.refactors.class_member_authority import (
-    ClassDeclarationPromotionStatement,
-    _class_base_source_names,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
+from nominal_refactor_advisor.refactors.class_member_authority import ClassDeclarationPromotionStatement, _class_base_source_names
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.stored_records import StoredRecords
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredField,
-    AnsweredMethod,
-    TypedReceiver,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredField, AnsweredMethod, TypedReceiver
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceTargetEditor,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceNodeSpan, SourceTargetEditor, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -151,9 +131,9 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
 
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         """Every construction of the class, in any module, passes the projected
-            fields off one carrier value and becomes `carrier=value`; every read of a
-            projected field on a receiver typed to the class becomes a read through
-            the carrier. A construction or a read this proof cannot rewrite refuses."""
+                fields off one carrier value and becomes `carrier=value`; every read of a
+                projected field on a receiver typed to the class becomes a read through
+                the carrier. A construction or a read this proof cannot rewrite refuses."""
         _target_identifier, target, class_node = self.target_node_from_context(context)
         if not isinstance(class_node, ast.ClassDef):
             raise ValueError('Field carrier replacement requires a class target')
@@ -196,8 +176,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             parents = parsed.fact(ModuleNodeIndex).parents
             own_class_ids = family_class_nodes.get(parsed.file_path, frozenset())
             for call in (node for node in ast.walk(parsed.module) if isinstance(node, ast.Call)):
-                is_target_call = fields[0].class_symbol(parsed.file_path, call.func, parents) == target_symbol or (bool(own_class_ids) and self._is_own_class_construction(call, parents, own_class_ids))
-                if not is_target_call:
+                if not (fields[0].class_symbol(parsed.file_path, call.func, parents) == target_symbol or (bool(own_class_ids) and self._is_own_class_construction(call, parents, own_class_ids))):
                     continue
                 call_replacements, carrier_attr = self.construction_replacements(call, geometry(parsed.file_path), parsed.file_path)
                 replacements.setdefault(parsed.file_path, []).extend(call_replacements)
@@ -285,7 +264,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
 
     def resolve_carrier_and_import(self, context: CodemodSourceSnapshot, field: AnsweredField, file_path: str, target_symbol: str, rationale: str) -> tuple[str | None, ModuleImportMutation | None]:
         """Resolve the declared carrier annotation in `file_path`, emit a cross-module
-            import when needed and acyclic, and prove the carrier class is concrete."""
+                import when needed and acyclic, and prove the carrier class is concrete."""
         declaration = self.carrier_field.parsed_field_statement
         assert isinstance(declaration, ast.AnnAssign)
         annotation = declaration.annotation
@@ -311,8 +290,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             introduced = context.module_import_graph.introduced_external_roots(importing_file_path=file_path, imported_file_path=carrier_cls.file_path)
             if introduced:
                 raise NeedsInput(f'importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into `{file_path}` would introduce third-party dependency {introduced!r}', NeededInput.SOURCE_CHANGE)
-            bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.parsed_module_for_source_path(file_path).module.body)
-            if carrier_name in bound:
+            if carrier_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.parsed_module_for_source_path(file_path).module.body):
                 raise NeedsInput(f'carrier name `{carrier_name}` is already bound to another declaration in `{file_path}`', NeededInput.SOURCE_CHANGE)
             import_edit = ModuleImportMutation.from_source(file_path=file_path, import_source=context.module_import_graph.required_import_source(importing_file_path=file_path, imported_file_path=carrier_cls.file_path, imported_name=carrier_name), rationale=rationale)
         if carrier_symbol == target_symbol:
@@ -371,54 +349,29 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
                     NeededInput.PROOF,
                 )
 
-    def construction_replacements(
-        self, call: ast.Call, geometry: SourceTextGeometry, file_path: str
-    ) -> tuple[tuple[SourceTextSpanReplacement, ...], ast.Attribute]:
+    def construction_replacements(self, call: ast.Call, geometry: SourceTextGeometry, file_path: str) -> tuple[tuple[SourceTextSpanReplacement, ...], ast.Attribute]:
         """One construction with its projected keywords replaced by the carrier: line
-        by line when each keyword owns its line, else the argument list in place."""
-
-        where = f"{file_path}:{call.lineno}"
+            by line when each keyword owns its line, else the argument list in place."""
+        where = f'{file_path}:{call.lineno}'
         if call.args:
-            raise NeedsInput(f"{where} constructs the class by position; keyword it first", NeededInput.SOURCE_CHANGE)
-        projected = tuple(keyword for keyword in call.keywords if keyword.arg in self.field_projection_map)
+            raise NeedsInput(f'{where} constructs the class by position; keyword it first', NeededInput.SOURCE_CHANGE)
+        projected = tuple((keyword for keyword in call.keywords if keyword.arg in self.field_projection_map))
         if len(projected) != len(self.field_projection_map):
-            raise NeedsInput(f"{where} does not pass every projected field", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput(f'{where} does not pass every projected field', NeededInput.SOURCE_CHANGE)
         carrier = self.projected_keyword_carrier_source(projected, geometry)
         if carrier is None:
-            raise NeedsInput(f"{where} does not read every projected field off one carrier value", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput(f'{where} does not read every projected field off one carrier value', NeededInput.SOURCE_CHANGE)
         carrier_attr = projected[0].value
         assert isinstance(carrier_attr, ast.Attribute)
-        all_single_line = all(
-            keyword.lineno is not None
-            and keyword.end_lineno is not None
-            and keyword.lineno == keyword.value.lineno == keyword.end_lineno
-            for keyword in call.keywords
-        )
+        all_single_line = all((keyword.lineno is not None and keyword.end_lineno is not None and (keyword.lineno == keyword.value.lineno == keyword.end_lineno) for keyword in call.keywords))
         lines = [keyword.lineno for keyword in call.keywords]
-        if (
-            all_single_line
-            and len(set(lines)) == len(lines)
-            and call.lineno not in lines
-            and all(
-                self._keyword_line_is_self_contained(keyword, geometry)
-                for keyword in projected
-            )
-        ):
+        if all_single_line and len(set(lines)) == len(lines) and (call.lineno not in lines) and all((self._keyword_line_is_self_contained(keyword, geometry) for keyword in projected)):
             first, *rest = projected
-            indent = geometry.line_indent(self.node_start_offset(geometry, first.value))
-            return (
-                (
-                    self.line_span_replacement(
-                        geometry, first.value, f"{indent}{self.carrier_field_name}={carrier},\n"
-                    ),
-                    *(self.line_span_replacement(geometry, keyword.value, "") for keyword in rest),
-                ),
-                carrier_attr,
-            )
+            return ((self.line_span_replacement(geometry, first.value, f'{geometry.line_indent(self.node_start_offset(geometry, first.value))}{self.carrier_field_name}={carrier},\n'), *(self.line_span_replacement(geometry, keyword.value, '') for keyword in rest)), carrier_attr)
         replacement = self.carrier_argument_list(call, projected, carrier, geometry)
         if replacement is None:
-            raise NeedsInput(f"{where} has an argument whose source this edit cannot keep", NeededInput.OPERATION)
-        return (replacement,), carrier_attr
+            raise NeedsInput(f'{where} has an argument whose source this edit cannot keep', NeededInput.OPERATION)
+        return ((replacement,), carrier_attr)
 
     def class_field_replacements(
         self,

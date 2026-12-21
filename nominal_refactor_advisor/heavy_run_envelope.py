@@ -27,15 +27,9 @@ from zmqruntime.messages import ExecutionRecord, ProcessIdentity
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.exit_status import ExitStatus
-from nominal_refactor_advisor.heavy_run_reservations import (
-    AdmissionLane,
-    HeavyAuditLane,
-)
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.resident_store import (
-    ExecutionCancelled,
-    ContextStreamCapture,
-)
+from nominal_refactor_advisor.resident_store import ExecutionCancelled, ContextStreamCapture
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment, with_virtual_env
 from nominal_refactor_advisor.sdk_environment import current_virtual_env
@@ -214,8 +208,7 @@ class HeavyRequest(AdmittedInLane, ABC):
     def invoke(self) -> int:
         """Execute this request once inside its admitted worker."""
         with with_virtual_env(self.virtual_env):
-            cli = import_module('.cli', __package__)
-            return cli.main(hard_exit_on_deadline=False)
+            return import_module('.cli', __package__).main(hard_exit_on_deadline=False)
 
     def source(self) -> str:
         """This request as Python source, which the server executes to rebuild it."""
@@ -251,13 +244,7 @@ class ExecutionOptions(AdmittedInLane, ABC):
 NativeExecutionOptions = declare_member('NativeExecutionOptions', (ExecutionOptions,), memory_workload_identity=lambda self: generate_python_source(Assignment('environment', (RuntimeRef.running().manifest, SdkEnvironment.running()))))
 
 
-@dataclass(frozen=True)
-class ThinCliExecutionOptions(NativeExecutionOptions):
-    """Defer full CLI/detector import until execution inside the already-warm server."""
-
-    def invoke(self) -> int:
-        cli = import_module(f"{__package__}.cli")
-        return cli.main(hard_exit_on_deadline=False)
+ThinCliExecutionOptions = declare_record('ThinCliExecutionOptions', _bases=(NativeExecutionOptions,), namespace={'invoke': lambda self: import_module(f'{__package__}.cli').main(hard_exit_on_deadline=False)})
 
 
 

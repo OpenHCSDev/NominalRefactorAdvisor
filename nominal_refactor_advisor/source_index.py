@@ -13,33 +13,12 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar, Generic, TypeAlias, TypeVar
 
-from nominal_refactor_advisor.ast_tools import (
-    ClassFunctionStackNodeVisitor,
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleFact,
-    PythonModulePathAuthority,
-    flush_family_sqlite_stores,
-    frozen_gc_scope,
-    release_process_heap_pages,
-)
-from nominal_refactor_advisor.collection_algebra import (
-    UniqueIdentityIndexAuthority,
-    sorted_tuple,
-)
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_field,
-    json_report_field_metadata,
-    json_report_property,
-)
+from nominal_refactor_advisor.ast_tools import ClassFunctionStackNodeVisitor, CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, PythonModulePathAuthority, flush_family_sqlite_stores, frozen_gc_scope, release_process_heap_pages
+from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_field_metadata, json_report_property
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.source_location import (
-    SourceLocation,
-    stable_source_location_id,
-)
+from nominal_refactor_advisor.source_location import SourceLocation, stable_source_location_id
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 SourceTargetIdentityValueT = TypeVar(
@@ -66,30 +45,7 @@ StableIdPart: TypeAlias = str | int | bool | None | tuple[str, ...]
 TupleIndexItems: TypeAlias = dict[IndexKeyT, tuple[IndexValueT, ...]]
 
 
-@dataclass(frozen=True)
-class StableIdAuthority:
-    """Stable short identifiers for source-index rows."""
-
-    def build(self, namespace: str, parts: Iterable[StableIdPart]) -> str:
-        payload = "|".join((namespace, *(str(part) for part in parts)))
-        return hashlib.blake2s(payload.encode("utf-8"), digest_size=5).hexdigest()
-
-    def file_id(self, file_path: str) -> str:
-        return self.build("file", (file_path,))
-
-    def ast_target_id(
-        self,
-        *,
-        file_path: str,
-        node_kind: AstTargetNodeKind,
-        qualname: str,
-        line: int,
-        end_line: int,
-    ) -> str:
-        return self.build(
-            "ast-target",
-            (file_path, node_kind.value, qualname, line, end_line),
-        )
+StableIdAuthority = declare_record('StableIdAuthority', namespace={'build': lambda self, namespace, parts: hashlib.blake2s('|'.join((namespace, *(str(part) for part in parts))).encode('utf-8'), digest_size=5).hexdigest(), 'file_id': lambda self, file_path: self.build('file', (file_path,)), 'ast_target_id': lambda self, *, file_path, node_kind, qualname, line, end_line: self.build('ast-target', (file_path, node_kind.value, qualname, line, end_line))})
 
 
 STABLE_ID_AUTHORITY = StableIdAuthority()

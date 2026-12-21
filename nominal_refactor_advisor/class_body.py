@@ -21,15 +21,7 @@ from itertools import combinations
 from typing import NamedTuple
 
 from nominal_refactor_advisor.ast_tools import suspend_cyclic_gc
-from nominal_refactor_advisor.class_index import (
-    ClassBodyDeclarationDigest,
-    ClassBodyDeclarationKind,
-    CompactIndexedClass,
-    CompactModuleClassHeader,
-    CompactRepositoryPublicExposureIndex,
-    FieldDeclarationIndex,
-    StarSettlements,
-)
+from nominal_refactor_advisor.class_index import ClassBodyDeclarationDigest, ClassBodyDeclarationKind, CompactIndexedClass, CompactModuleClassHeader, CompactRepositoryPublicExposureIndex, FieldDeclarationIndex, StarSettlements
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.scan_cache import ScanCache
 

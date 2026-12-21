@@ -10,11 +10,7 @@ from functools import cached_property
 
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.product_flow import CompactCallArguments
 from nominal_refactor_advisor.product_flow_authority import CompactResolvedFunctionCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan

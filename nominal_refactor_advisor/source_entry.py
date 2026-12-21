@@ -13,51 +13,19 @@ import dataclasses
 import typing
 
 from abc import ABC, abstractmethod
-from collections.abc import (
-    Iterable,
-    Mapping,
-)
+from collections.abc import Iterable, Mapping
 from dataclasses import InitVar, dataclass, field
 from functools import cached_property, cache
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
 from types import MappingProxyType
 
-from nominal_refactor_advisor.captured_reference import (
-    AdmittedExecutionPrefixABC,
-    CapturedNativeObject,
-    CapturedReferenceResolution,
-    CreatedNamespaceDictionary,
-    InitialNativeFrame,
-    InitialNativeIsland,
-    NamespaceEvidenceABC,
-    NativeNamespace,
-    NativeTypePremise,
-    OpenCapturedReference,
-    RecordedNamespace,
-    CapturedFlowPrefix,
-    CapturedReferenceKernel,
-    SourceActivationAuthorityABC,
-)
+from nominal_refactor_advisor.captured_reference import AdmittedExecutionPrefixABC, CapturedNativeObject, CapturedReferenceResolution, CreatedNamespaceDictionary, InitialNativeFrame, InitialNativeIsland, NamespaceEvidenceABC, NativeNamespace, NativeTypePremise, OpenCapturedReference, RecordedNamespace, CapturedFlowPrefix, CapturedReferenceKernel, SourceActivationAuthorityABC
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.native_compilation import (
-    NativeCaptureSite,
-    NativeImportValue,
-)
-from nominal_refactor_advisor.native_declarations import (
-    NativeDeclaration,
-    NativeDeclarationFamily,
-    NativeLanguageFeature,
-    NativeDictionaryKey,
-    OwnerIndependentMethodDecorator,
-)
-from nominal_refactor_advisor.product_flow import (
-    CompactFlowContext,
-    CompactFlowPosition,
-    SourceFlowOperation,
-    SourceProductFlowProjection,
-)
+from nominal_refactor_advisor.native_compilation import NativeCaptureSite, NativeImportValue
+from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDeclarationFamily, NativeLanguageFeature, NativeDictionaryKey, OwnerIndependentMethodDecorator
+from nominal_refactor_advisor.product_flow import CompactFlowContext, CompactFlowPosition, SourceFlowOperation, SourceProductFlowProjection
 
 
 @cache

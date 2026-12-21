@@ -28,16 +28,9 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_annotation_types import (
-    _dotted_name,
-    _extract_imports,
-    _parse_annotation_expr,
-)
+from nominal_refactor_advisor.ast_annotation_types import _dotted_name, _extract_imports, _parse_annotation_expr
 from nominal_refactor_advisor.ast_field_decoders import match_guards, match_patterns
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    PresenceSiteModuleFamilyMixin,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, PresenceSiteModuleFamilyMixin
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin
@@ -141,13 +134,12 @@ class _StdlibAstModuleContext:
         resolved = _parse_annotation_expr(expr)
         match resolved:
             case ast.Subscript(value=base, slice=inner):
-                leaf = (_dotted_name(base) or "").rpartition(".")[2]
-                if leaf in _AST_SEQUENCE_TYPES:
+                if (_dotted_name(base) or '').rpartition('.')[2] in _AST_SEQUENCE_TYPES:
                     match inner:
                         case ast.Tuple(elts=[first, ast.Constant(value=val)]) if val is Ellipsis:
                             return self.is_ast_class_expr(first)
                         case ast.Tuple(elts=elts) if elts:
-                            return all(self.is_ast_class_expr(elt) for elt in elts)
+                            return all((self.is_ast_class_expr(elt) for elt in elts))
                     return self.is_ast_class_expr(inner)
         return False
 
@@ -706,16 +698,8 @@ class StringFamily:
     @property
     def confidence(self) -> float:
         """How likely the strings are a hand-kept identity rather than a wire boundary,
-        uncalibrated: more sites and a closed set raise it; decoder sites lower it."""
-
-        log_odds = (
-            1.0 * math.log(len(self.sites))
-            + 0.5 * math.log(len(self.literals))
-            + (0.5 if any(site.closed for site in self.sites) else 0.0)
-            + (0.5 if self.merges else 0.0)
-            - 3.0 * self.boundary_share
-        )
-        return 1.0 / (1.0 + math.exp(-log_odds))
+            uncalibrated: more sites and a closed set raise it; decoder sites lower it."""
+        return 1.0 / (1.0 + math.exp(-(1.0 * math.log(len(self.sites)) + 0.5 * math.log(len(self.literals)) + (0.5 if any((site.closed for site in self.sites)) else 0.0) + (0.5 if self.merges else 0.0) - 3.0 * self.boundary_share)))
 
     @property
     def weight(self) -> int:

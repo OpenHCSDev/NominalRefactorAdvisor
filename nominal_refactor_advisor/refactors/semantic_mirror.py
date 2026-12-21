@@ -2,50 +2,25 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import (
-    ClassVar,
-    Self,
-    TypeVar,
-    cast,
-)
+from typing import ClassVar, Self, TypeVar, cast
 
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    ExecutableRecipeEvaluation,
-    FindingRecipeEvaluation,
-    FindingRecipeProofObstacle,
-    RefactorRecipe,
-    RejectedRecipeEvaluation,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, ExecutableRecipeEvaluation, FindingRecipeEvaluation, FindingRecipeProofObstacle, RefactorRecipe, RejectedRecipeEvaluation
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.models import (
-    FindingMetrics,
-    MappingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import FindingMetrics, MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.registry_identity import mro_registry_value
 from nominal_refactor_advisor.semantic_descent import PresentationProjectionKind
 from nominal_refactor_advisor.semantic_match import loaded_concrete_nominal_descendants
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNodeKind,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 

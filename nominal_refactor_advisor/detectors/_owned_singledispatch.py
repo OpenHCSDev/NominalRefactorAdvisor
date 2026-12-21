@@ -11,29 +11,13 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassHeader,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryContext,
-    CompactMultiProjectionCandidateDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryContext, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.owned_single_dispatch import (
-    OwnedSingleDispatchFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.refactors.owned_single_dispatch import OwnedSingleDispatchFindingRecipeSynthesizer
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -195,8 +179,7 @@ class OwnedSingleDispatchDetector(
         site_modules = OwnedSingleDispatchProjectionFamily.modules_in(projections_by_family)
         class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         index = CompactClassFamilyIndex.require(context)
-        resolver = CompactClassReferenceResolver.from_index(class_projections, index)
-        return self._candidates_from_sites(site_modules, index, resolver)
+        return self._candidates_from_sites(site_modules, index, CompactClassReferenceResolver.from_index(class_projections, index))
 
     @staticmethod
     def _candidates_from_sites(

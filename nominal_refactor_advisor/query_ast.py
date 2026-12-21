@@ -10,73 +10,19 @@ from collections.abc import Mapping, Sequence
 from functools import partial
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    capture_names,
-    declared_annotations,
-    end_line_numbers,
-    import_modules,
-    optional_values,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import capture_names, declared_annotations, end_line_numbers, import_modules, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.class_index import ModuleNominalBindingTimeline
-from nominal_refactor_advisor.class_creation_store import (
-    CreatedClassStore,
-    module_callees,
-)
-from nominal_refactor_advisor.import_cycle_cuts import (
-    collect_module_lightweight_declarations,
-)
+from nominal_refactor_advisor.class_creation_store import CreatedClassStore, module_callees
+from nominal_refactor_advisor.import_cycle_cuts import collect_module_lightweight_declarations
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
-from nominal_refactor_advisor.query_compilation import (
-    ModuleSummary,
-    CompiledModuleSummary,
-    ForeignSyntaxSkip,
-    ModuleCompilationOutcome,
-    PendingModuleSummary,
-    SummaryInput,
-)
+from nominal_refactor_advisor.query_compilation import ModuleSummary, CompiledModuleSummary, ForeignSyntaxSkip, ModuleCompilationOutcome, PendingModuleSummary, SummaryInput
 from nominal_refactor_advisor.query_syntax import QuerySourceText
 from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
-from nominal_refactor_advisor.query_ast_probes import (
-    _bare_name_id,
-    _CallFuncUnwrapProbe,
-    _collect_bound_targets,
-    _constant_str_values,
-    _ConstantValueAdapter,
-    _CtxModeProbe,
-    _DeclaredNameKwProbe,
-    _dotted_name,
-    _is_property_decorator,
-    _FirstUseIndex,
-    _ModuleSyntaxProbe,
-    _name_or_attr_tail,
-)
-from nominal_refactor_advisor.query_collector import (
-    _ReferenceAndFieldCollector,
-    first_docstring_line,
-)
-from nominal_refactor_advisor.query_records import (
-    _BUILTIN_NAMES,
-    _ENUM_BASE_NAMES,
-    _MEMBER_ROSTER_ATTR_NAMES,
-    _STDLIB_ROOTS,
-    AssignmentDecl,
-    AsyncFunctionDecl,
-    ClassDecl,
-    ClassMemberTuple,
-    DataclassFieldTuple,
-    DefaultFactoryTuple,
-    FamilyKeySpecTuple,
-    InstanceFieldTuple,
-    FunctionDecl,
-    ImportEdgeTuple,
-    QueryClassRecord,
-    QueryModuleRecord,
-    QuerySymbolRecord,
-    TypeAliasDecl,
-)
+from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _CallFuncUnwrapProbe, _collect_bound_targets, _constant_str_values, _ConstantValueAdapter, _CtxModeProbe, _DeclaredNameKwProbe, _dotted_name, _is_property_decorator, _FirstUseIndex, _ModuleSyntaxProbe, _name_or_attr_tail
+from nominal_refactor_advisor.query_collector import _ReferenceAndFieldCollector, first_docstring_line
+from nominal_refactor_advisor.query_records import _BUILTIN_NAMES, _ENUM_BASE_NAMES, _MEMBER_ROSTER_ATTR_NAMES, _STDLIB_ROOTS, AssignmentDecl, AsyncFunctionDecl, ClassDecl, ClassMemberTuple, DataclassFieldTuple, DefaultFactoryTuple, FamilyKeySpecTuple, InstanceFieldTuple, FunctionDecl, ImportEdgeTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, TypeAliasDecl
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
@@ -119,12 +65,8 @@ def _function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     _probe_prefix, _probe_decl_kind = _async_fn_prefix_probe_fn(node)
     args_src = ast.unparse(node.args)
     ret_anns = declared_annotations(node)
-    ret_src = f" -> {ast.unparse(ret_anns[0])}" if ret_anns else ""
-    type_params = (
-        f"[{', '.join(ast.unparse(parameter) for parameter in node.type_params)}]"
-        if node.type_params else ""
-    )
-    return f"{_probe_prefix}{node.name}{type_params}({args_src}){ret_src}"
+    ret_src = f' -> {ast.unparse(ret_anns[0])}' if ret_anns else ''
+    return f"""{_probe_prefix}{node.name}{(f"[{', '.join((ast.unparse(parameter) for parameter in node.type_params))}]" if node.type_params else '')}({args_src}){ret_src}"""
 
 
 def _decorator_label_probe(node: ast.AST):
@@ -189,11 +131,9 @@ def _single_dispatch_attr_probe(node: ast.AST):
 
 def _singledispatch_register_owner(decorator: ast.expr) -> str:
     """Return `<owner>` if decorator is `@<owner>.register(...)`, else empty string."""
-
     unwrap = _CallFuncUnwrapProbe()
     unwrap.visit(decorator)
-    target = unwrap.funcs[0] if unwrap.funcs else decorator
-    return _single_dispatch_attr_probe(target)
+    return _single_dispatch_attr_probe(unwrap.funcs[0] if unwrap.funcs else decorator)
 
 
 def _is_abstractmethod_decorator(decorator: ast.expr) -> bool:
@@ -274,42 +214,29 @@ def _factory_name(value: ast.expr) -> str:
     return ExpressionReference.decoded(value).qualified_name or ""
 
 
-class _DataclassFieldStmtProbe(ShallowAstNodeProbe):
-    def __init__(
-        self,
-        items: list[DataclassFieldTuple],
-        factories: list[DefaultFactoryTuple],
-        init_vars: list[str],
-        class_vars: list[str],
-    ) -> None:
-        self._items = items
-        self._factories = factories
-        self._init_vars = init_vars
-        self._class_vars = class_vars
+def _dataclass_field_stmt_probe(_roots, items: list[DataclassFieldTuple], factories: list[DefaultFactoryTuple], init_vars: list[str], class_vars: list[str]):
+    _items = items
+    _factories = factories
+    _init_vars = init_vars
+    _class_vars = class_vars
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        field_name = _bare_name_id(node.target)
-        if not field_name:
-            return
-        if _is_classvar_annotation(node.annotation):
-            self._class_vars.append(field_name)
-            return
-        if _is_initvar_annotation(node.annotation):
-            self._init_vars.append(field_name)
-            return
-        defaults = tuple(_FieldDefaultProbe.of(value) for value in optional_values(node))
-        self._items.append(
-            (
-                field_name,
-                ast.unparse(node.annotation),
-                "".join(default.summary for default in defaults),
-            )
-        )
-        self._factories.extend(
-            (field_name, factory.lineno, _factory_name(factory))
-            for default in defaults
-            for factory in default.default_factories
-        )
+    def _visit(_node):
+        match _node:
+            case ast.AnnAssign() as node:
+                field_name = _bare_name_id(node.target)
+                if not field_name:
+                    return
+                if _is_classvar_annotation(node.annotation):
+                    _class_vars.append(field_name)
+                    return
+                if _is_initvar_annotation(node.annotation):
+                    _init_vars.append(field_name)
+                    return
+                defaults = tuple((_FieldDefaultProbe.of(value) for value in optional_values(node)))
+                _items.append((field_name, ast.unparse(node.annotation), ''.join((default.summary for default in defaults))))
+                _factories.extend(((field_name, factory.lineno, _factory_name(factory)) for default in defaults for factory in default.default_factories))
+    for _item in _roots:
+        _visit(_item)
 
 
 def _extract_dataclass_fields(
@@ -326,9 +253,7 @@ def _extract_dataclass_fields(
     factories: list[DefaultFactoryTuple] = []
     init_vars: list[str] = []
     class_vars: list[str] = []
-    probe = _DataclassFieldStmtProbe(items, factories, init_vars, class_vars)
-    for stmt in class_node.body:
-        probe.visit(stmt)
+    _dataclass_field_stmt_probe(class_node.body, items, factories, init_vars, class_vars)
     return tuple(items), tuple(factories), tuple(init_vars), tuple(class_vars)
 
 
@@ -380,9 +305,7 @@ def _method_digests(class_node: ast.ClassDef) -> tuple[tuple[str, str], ...]:
     """Each member's full-AST digest (methods: decorators, parameters and body without docstring;
     fields/attributes: full annotation and value AST): equal digests are one declaration written
     twice (`nra query shared-members`)."""
-
-    probe = _method_digest_probe(class_node.body)
-    return tuple(probe)
+    return tuple(_method_digest_probe(class_node.body))
 
 
 def _method_digest_probe(_roots: Iterable[ast.AST]):
@@ -406,8 +329,7 @@ def _method_digest_probe(_roots: Iterable[ast.AST]):
 
 def _implementation_digest(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     body = function.body[1:] if ast.get_docstring(function) is not None else function.body
-    shape = "\n".join(ast.dump(node) for node in (*function.decorator_list, function.args, *body))
-    return hashlib.sha256(shape.encode()).hexdigest()[:16]
+    return hashlib.sha256('\n'.join((ast.dump(node) for node in (*function.decorator_list, function.args, *body))).encode()).hexdigest()[:16]
 
 
 def _field_declaration_digest(node: ast.AnnAssign) -> str:
@@ -667,8 +589,7 @@ def _is_nominal_family_class(class_node: ast.ClassDef, raw_bases: tuple[str, ...
         tail = base.rsplit('.', 1)[-1]
         if tail.endswith('Family') or tail == 'Case':
             return True
-    kw_names = {kw.arg for kw in class_node.keywords if kw.arg}
-    return True if not kw_names.isdisjoint({'affix', 'declared_name'}) else any((_dotted_name(kw.value).rsplit('.', 1)[-1] == 'AutoRegisterMeta' for kw in class_node.keywords))
+    return True if not {kw.arg for kw in class_node.keywords if kw.arg}.isdisjoint({'affix', 'declared_name'}) else any((_dotted_name(kw.value).rsplit('.', 1)[-1] == 'AutoRegisterMeta' for kw in class_node.keywords))
 
 
 def _class_bases_with_pep695_generic(cls_node: ast.ClassDef, raw_bases: tuple[str, ...], resolved_bases: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -1359,13 +1280,8 @@ def compile_summary_request(request: PendingModuleSummary) -> ModuleCompilationO
     try:
         inputs, source_text, syntax, tree = request.prepare()
     except SyntaxError as error:
-        return ForeignSyntaxSkip(
-            source_path=error.filename or request.display_source_path,
-            lineno=error.lineno,
-            reason=error.msg or "invalid syntax",
-        )
-    summary = _summarize_module(inputs, tree, source_text)
-    return CompiledModuleSummary(summary=summary, syntax=syntax)
+        return ForeignSyntaxSkip(source_path=error.filename or request.display_source_path, lineno=error.lineno, reason=error.msg or 'invalid syntax')
+    return CompiledModuleSummary(summary=_summarize_module(inputs, tree, source_text), syntax=syntax)
 
 
 def _build_class_record(
@@ -1438,17 +1354,10 @@ def _build_class_record(
     )
 
 
-def _summarize_module(
-    inputs: SummaryInput, tree: ast.Module, source_text: QuerySourceText,
-) -> ModuleSummary:
+def _summarize_module(inputs: SummaryInput, tree: ast.Module, source_text: QuerySourceText) -> ModuleSummary:
     module_name = inputs.import_name
-    import_edges, top_bindings, type_checking_imports, symbol_local_imports = (
-        _collect_imports(tree, inputs)
-    )
-    top_internal, all_internal, top_external, all_external = _classify_import_roots(
-        import_edges, inputs.repo_roots
-    )
-
+    import_edges, top_bindings, type_checking_imports, symbol_local_imports = _collect_imports(tree, inputs)
+    top_internal, all_internal, top_external, all_external = _classify_import_roots(import_edges, inputs.repo_roots)
     free_name_facts = _DeclarationFreeNames()
     top_level_decls = _iter_top_level_declaration_statements(tree.body, free_name_facts)
     local_top_level_names: set[str] = set()
@@ -1456,28 +1365,16 @@ def _summarize_module(
     for stmt, _guard_names in top_level_decls:
         name_probe.visit(stmt)
     local_top_level = frozenset(local_top_level_names)
-
     top_class_probe = _ClassDefListProbe()
     for stmt, _guard in top_level_decls:
         top_class_probe.visit(stmt)
-    local_class_names = frozenset(cls_node.name for cls_node in top_class_probe.class_defs)
-
+    local_class_names = frozenset((cls_node.name for cls_node in top_class_probe.class_defs))
     runtime_bases = _ModuleSyntaxFacts.of(tree)
-    collector = _ReferenceAndFieldCollector(
-        module_name=module_name,
-        module_bindings=ModuleNominalBindingTimeline.from_syntax(tree, inputs),
-        top_bindings=top_bindings,
-        local_top_level=local_top_level,
-        local_class_names=local_class_names,
-        first_uses=runtime_bases,
-    )
+    collector = _ReferenceAndFieldCollector(module_name=module_name, module_bindings=ModuleNominalBindingTimeline.from_syntax(tree, inputs), top_bindings=top_bindings, local_top_level=local_top_level, local_class_names=local_class_names, first_uses=runtime_bases)
     collector.precollect_module(tree)
     collector.visit(tree)
-    free_name_facts.request_functions(
-        tuple(declaration.node for declaration in collector.nested_functions)
-    )
+    free_name_facts.request_functions(tuple((declaration.node for declaration in collector.nested_functions)))
     callees = module_callees(tree.body)
-
     classes: list[QueryClassRecord] = []
 
     def _collect_classes(stmts: Sequence[ast.stmt], prefix: str) -> None:
@@ -1485,85 +1382,19 @@ def _summarize_module(
         for stmt in stmts:
             cls_probe.visit(stmt)
         for cls_node in cls_probe.class_defs:
-            qual = f"{prefix}.{cls_node.name}" if prefix else cls_node.name
-            fqn = f"{module_name}.{qual}"
+            qual = f'{prefix}.{cls_node.name}' if prefix else cls_node.name
+            fqn = f'{module_name}.{qual}'
             creation_store = CreatedClassStore.of_module_callees(cls_node, callees)
-            classes.append(
-                _build_class_record(
-                    cls_node,
-                    module_name=module_name,
-                    qual=qual,
-                    top_bindings=top_bindings,
-                    local_top_level=local_top_level,
-                    free_names=free_name_facts.for_node(cls_node),
-                    member_types=collector.class_member_type_rows(fqn),
-                    subclass_hook_computes=(
-                        creation_store.subclass_hook_bindings().computed
-                        or creation_store.instance_new_computes()
-                    ),
-                    method_digests=_method_digests(cls_node),
-                )
-            )
+            classes.append(_build_class_record(cls_node, module_name=module_name, qual=qual, top_bindings=top_bindings, local_top_level=local_top_level, free_names=free_name_facts.for_node(cls_node), member_types=collector.class_member_type_rows(fqn), subclass_hook_computes=creation_store.subclass_hook_bindings().computed or creation_store.instance_new_computes(), method_digests=_method_digests(cls_node)))
             _collect_classes(cls_node.body, qual)
-
-    _collect_classes(tuple(stmt for stmt, _guard in top_level_decls), "")
-
+    _collect_classes(tuple((stmt for stmt, _guard in top_level_decls)), '')
     symbols: list[QuerySymbolRecord] = []
     seen_symbol_names: set[str] = set()
     handler_ordinals: dict[str, int] = defaultdict(int)
-    symbol_probe = _LexicalSymbolProbe(
-        module_name=module_name,
-        symbols=symbols,
-        seen_names=seen_symbol_names,
-        handler_ordinals=handler_ordinals,
-        free_names=free_name_facts,
-        source=source_text.text,
-    )
+    symbol_probe = _LexicalSymbolProbe(module_name=module_name, symbols=symbols, seen_names=seen_symbol_names, handler_ordinals=handler_ordinals, free_names=free_name_facts, source=source_text.text)
     for stmt, guard_free_names in top_level_decls:
         symbol_probe.visit_stmt(stmt, guard_free_names)
     for declaration in collector.nested_functions:
         symbol_probe.visit_stmt(declaration.node, (), scope=declaration.scope)
-
     lightweight = collect_module_lightweight_declarations(tree)
-    record_factory = partial(
-        QueryModuleRecord,
-        import_name=module_name,
-        import_edges=import_edges,
-        internal_imports=top_internal,
-        all_internal_imports=all_internal,
-        external_roots=top_external,
-        all_external_roots=all_external,
-        classes=tuple(classes),
-        symbols=tuple(symbols),
-        type_aliases=lightweight.type_aliases,
-        marker_classes=lightweight.marker_classes,
-        rosters=tuple(collector.rosters),
-        func_return_types=collector.module_func_type_rows(),
-        argv_builders=tuple(collector.argv_builders),
-        namespace_dests=tuple(filter(None, collector.namespace_dests)),
-        param_signatures=tuple(collector.param_signatures),
-        call_args=tuple(collector.call_args),
-        member_bindings=tuple(collector.member_bindings),
-        signatures=tuple(collector.signatures),
-        call_shapes=tuple(collector.call_shapes),
-        class_calls=tuple(collector.class_calls),
-        constructions=tuple(collector.constructions),
-        receiver_constructions=tuple(collector.receiver_constructions),
-        super_calls=tuple(collector.super_calls),
-        runtime_class_bases=tuple(
-            _resolve_expr_to_symbol(base, top_bindings, module_name, local_top_level)
-            for base in runtime_bases.bases
-        ),
-        docstrings=tuple(collector.docstrings),
-        top_import_bindings=tuple(sorted(top_bindings.items())),
-        type_checking_imports=type_checking_imports,
-        symbol_local_imports=symbol_local_imports,
-    )
-    return ModuleSummary(
-        inputs=inputs,
-        source_text=source_text,
-        record_factory=record_factory,
-        references=tuple(collector.references),
-        field_accesses=tuple(collector.field_accesses),
-        call_sites=tuple(collector.call_sites),
-    )
+    return ModuleSummary(inputs=inputs, source_text=source_text, record_factory=partial(QueryModuleRecord, import_name=module_name, import_edges=import_edges, internal_imports=top_internal, all_internal_imports=all_internal, external_roots=top_external, all_external_roots=all_external, classes=tuple(classes), symbols=tuple(symbols), type_aliases=lightweight.type_aliases, marker_classes=lightweight.marker_classes, rosters=tuple(collector.rosters), func_return_types=collector.module_func_type_rows(), argv_builders=tuple(collector.argv_builders), namespace_dests=tuple(filter(None, collector.namespace_dests)), param_signatures=tuple(collector.param_signatures), call_args=tuple(collector.call_args), member_bindings=tuple(collector.member_bindings), signatures=tuple(collector.signatures), call_shapes=tuple(collector.call_shapes), class_calls=tuple(collector.class_calls), constructions=tuple(collector.constructions), receiver_constructions=tuple(collector.receiver_constructions), super_calls=tuple(collector.super_calls), runtime_class_bases=tuple((_resolve_expr_to_symbol(base, top_bindings, module_name, local_top_level) for base in runtime_bases.bases)), docstrings=tuple(collector.docstrings), top_import_bindings=tuple(sorted(top_bindings.items())), type_checking_imports=type_checking_imports, symbol_local_imports=symbol_local_imports), references=tuple(collector.references), field_accesses=tuple(collector.field_accesses), call_sites=tuple(collector.call_sites))

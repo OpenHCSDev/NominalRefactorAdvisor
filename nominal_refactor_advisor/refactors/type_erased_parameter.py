@@ -9,20 +9,11 @@ from dataclasses import dataclass
 from typing import ClassVar, TypeAlias
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
@@ -46,15 +37,7 @@ def _is_dunder_name(name: str) -> bool:
 
 
 def _function_erased_parameters(function: FunctionNode) -> dict[str, ast.arg]:
-    erased: dict[str, ast.arg] = {}
-    for arg in (
-        *function.args.posonlyargs,
-        *function.args.args,
-        *function.args.kwonlyargs,
-    ):
-        if _annotation_is_erased(arg.annotation):
-            erased[arg.arg] = arg
-    return erased
+    return {arg.arg: arg for arg in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs) if _annotation_is_erased(arg.annotation)}
 
 
 def _is_docstring_expr(stmt: ast.stmt) -> bool:
@@ -186,29 +169,14 @@ def find_type_erased_parameters_in_module(
     return sites
 
 
-def _full_line_delete_replacement(
-    geometry: SourceTextGeometry,
-    assert_stmt: ast.Assert,
-    function: FunctionNode,
-) -> SourceTextSpanReplacement:
+def _full_line_delete_replacement(geometry: SourceTextGeometry, assert_stmt: ast.Assert, function: FunctionNode) -> SourceTextSpanReplacement:
     start, end = geometry.required_node_offsets(assert_stmt)
-    line_start = geometry.source.rfind("\n", 0, start) + 1
-    non_doc_stmts = [
-        s for idx, s in enumerate(function.body) if not (idx == 0 and _is_docstring_expr(s))
-    ]
+    line_start = geometry.source.rfind('\n', 0, start) + 1
+    non_doc_stmts = [s for idx, s in enumerate(function.body) if not (idx == 0 and _is_docstring_expr(s))]
     if len(non_doc_stmts) == 1 and non_doc_stmts[0] is assert_stmt:
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=start,
-            end_offset=end,
-            replacement_source="pass",
-        )
-    line_end = geometry.source.find("\n", end)
-    delete_end = line_end + 1 if line_end != -1 else end
-    return SourceTextSpanReplacement.from_offsets(
-        start_offset=line_start,
-        end_offset=delete_end,
-        replacement_source="",
-    )
+        return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='pass')
+    line_end = geometry.source.find('\n', end)
+    return SourceTextSpanReplacement.from_offsets(start_offset=line_start, end_offset=line_end + 1 if line_end != -1 else end, replacement_source='')
 
 
 @dataclass(frozen=True)
@@ -219,77 +187,24 @@ class TightenTypeErasedParameterProof:
     span_replacements: tuple[SourceTextSpanReplacement, ...]
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        param_name: str,
-        assert_line: int,
-    ) -> TightenTypeErasedParameterProof:
+    def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, param_name: str, assert_line: int) -> TightenTypeErasedParameterProof:
         _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
         file_path = digest.file_path
         parsed = snapshot.parsed_module_for_source_path(file_path)
         class_index = snapshot.compact_class_index
-        class_resolver = CompactClassReferenceResolver.from_index(
-            snapshot.compact_class_projections,
-            class_index,
-        )
-        matches = [
-            site
-            for site in find_type_erased_parameters_in_module(
-                parsed, class_index, class_resolver
-            )
-            if site.param_name == param_name
-            and site.assert_stmt.lineno == assert_line
-            and (
-                not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                or site.function.lineno == target_node.lineno
-            )
-        ]
+        class_resolver = CompactClassReferenceResolver.from_index(snapshot.compact_class_projections, class_index)
+        matches = [site for site in find_type_erased_parameters_in_module(parsed, class_index, class_resolver) if site.param_name == param_name and site.assert_stmt.lineno == assert_line and (not isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) or site.function.lineno == target_node.lineno)]
         if len(matches) != 1:
-            raise NeedsInput(
-                f"expected one type-erased parameter `{param_name}` asserted at "
-                f"{file_path}:{assert_line}, found {len(matches)}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'expected one type-erased parameter `{param_name}` asserted at {file_path}:{assert_line}, found {len(matches)}', NeededInput.PROOF)
         site = matches[0]
-        if (
-            site.enclosing_class_symbol is not None
-            and _ancestor_declares_method(
-                class_index, site.enclosing_class_symbol, site.function.name
-            )
-        ):
-            raise NeedsInput(
-                f"`{site.function_symbol}` overrides a base method declaring `{param_name}`; "
-                f"tighten the base and override signatures together to `{site.asserted_type_source}`",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if site.enclosing_class_symbol is not None and _ancestor_declares_method(class_index, site.enclosing_class_symbol, site.function.name):
+            raise NeedsInput(f'`{site.function_symbol}` overrides a base method declaring `{param_name}`; tighten the base and override signatures together to `{site.asserted_type_source}`', NeededInput.SOURCE_CHANGE)
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
         ann_start, ann_end = geometry.required_node_offsets(site.annotation)
-        ann_replacement = SourceTextSpanReplacement.from_offsets(
-            start_offset=ann_start,
-            end_offset=ann_end,
-            replacement_source=site.asserted_type_source,
-        )
-        assert_replacement = _full_line_delete_replacement(
-            geometry, site.assert_stmt, site.function
-        )
-        return cls(
-            site=site,
-            span_replacements=(ann_replacement, assert_replacement),
-        )
+        return cls(site=site, span_replacements=(SourceTextSpanReplacement.from_offsets(start_offset=ann_start, end_offset=ann_end, replacement_source=site.asserted_type_source), _full_line_delete_replacement(geometry, site.assert_stmt, site.function)))
 
-    def render_edits(
-        self, snapshot: CodemodSourceSnapshot, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
-        geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.site.file_path])
-        return (
-            geometry.nominal_edit(
-                file_path=self.site.file_path,
-                replacements=self.span_replacements,
-                rationale=rationale,
-            ),
-        )
+    def render_edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
+        return (SourceTextGeometry(snapshot.sources_by_file_path[self.site.file_path]).nominal_edit(file_path=self.site.file_path, replacements=self.span_replacements, rationale=rationale),)
 
     def rationale(self) -> str:
         return (

@@ -12,5 +12,4 @@ class ReprCacheTokenMixin:
 
     @property
     def cache_token(self) -> str:
-        payload = repr(self).encode("utf-8")
-        return hashlib.blake2s(payload, digest_size=16).hexdigest()
+        return hashlib.blake2s(repr(self).encode('utf-8'), digest_size=16).hexdigest()

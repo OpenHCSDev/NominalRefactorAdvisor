@@ -13,25 +13,17 @@ from functools import cached_property
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.captured_reference import OpenCapturedReference
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-    ResolvableCodemodPayloadRecord,
-)
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, ResolvableCodemodPayloadRecord
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
-from nominal_refactor_advisor.codemod_source_correspondence import (
-    SourceReadCorrespondence,
-)
+from nominal_refactor_advisor.codemod_source_correspondence import SourceReadCorrespondence
 from nominal_refactor_advisor.codemod_source_edits import CodemodSourceRevision
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.product_flow import (
-    CompactDefinitionTarget,
-    CompactMutation,
-)
+from nominal_refactor_advisor.product_flow import CompactDefinitionTarget, CompactMutation
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum

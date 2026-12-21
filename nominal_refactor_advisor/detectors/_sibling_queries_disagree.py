@@ -15,34 +15,14 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
-from nominal_refactor_advisor.restated_fact_observations import (
-    COMPREHENSION_NODES,
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import COMPREHENSION_NODES, RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _OWN_RECEIVERS = frozenset(kind.receiver for kind in DispatchKind.__subclasses__())
@@ -554,7 +534,5 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
         return findings
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.require(context)
-        modules = FunctionCallsProjectionFamily.modules_in(projections_by_family)
-        return self._findings_for_modules(class_index, modules)
+        return self._findings_for_modules(CompactClassFamilyIndex.require(context), FunctionCallsProjectionFamily.modules_in(projections_by_family))
 

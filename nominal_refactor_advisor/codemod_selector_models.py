@@ -6,40 +6,15 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 import os
 import re
 from abc import abstractmethod
-from collections.abc import (
-    Iterable,
-    Mapping,
-)
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import (
-    ClassVar,
-    Self,
-    cast,
-)
+from typing import ClassVar, Self, cast
 
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-    FlattenedPayloadRecordValueCodec,
-    IntegerPayloadValueCodec,
-    OptionalStringArrayPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
-    PayloadRecordValueCodec,
-    PayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.json_reports import (
-    JsonValue,
-    json_report_object,
-)
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, FlattenedPayloadRecordValueCodec, IntegerPayloadValueCodec, OptionalStringArrayPayloadValueCodec, OptionalStringPayloadValueCodec, PayloadRecordValueCodec, PayloadValueCodec, RequiredStringPayloadValueCodec, codemod_payload_field
+from nominal_refactor_advisor.json_reports import JsonValue, json_report_object
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNodeKind,
-    SourceIndex,
-    SourceTargetIdentity,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind, SourceIndex, SourceTargetIdentity
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrigin
 

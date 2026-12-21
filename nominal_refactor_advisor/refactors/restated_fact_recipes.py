@@ -3,27 +3,15 @@
 from __future__ import annotations
 
 
-from nominal_refactor_advisor.codemod_runtime import (
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.class_overlap import (
-    FoldSharedDeclarationsIntoBaseOperation,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    PrewarmTypeCheckerMixin,
-)
+from nominal_refactor_advisor.refactors.class_overlap import FoldSharedDeclarationsIntoBaseOperation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
-from nominal_refactor_advisor.refactors.sibling_overrides import (
-    SiblingOverrideFindingRecipeSynthesizer,
-    sibling_override_candidates,
-)
+from nominal_refactor_advisor.refactors.sibling_overrides import SiblingOverrideFindingRecipeSynthesizer, sibling_override_candidates
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
@@ -111,92 +99,31 @@ class AttributeAliasMethodFindingRecipeSynthesizer(
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
-    def _evaluate_repeated_alias(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> FindingRecipeEvaluation:
+    def _evaluate_repeated_alias(self, finding: RefactorFinding, context: CodemodSelectorContext) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
-        evidence_keys = frozenset(
-            (location.file_path, location.symbol) for location in finding.evidence
-        )
-        override_candidate = next(
-            (
-                cand
-                for cand in sibling_override_candidates(snapshot.class_overlap_verdicts)
-                if frozenset(
-                    (indexed.file_path, f"{indexed.qualname}.{cand.name}")
-                    for indexed, _line in cand.answering
-                )
-                == evidence_keys
-            ),
-            None,
-        )
+        evidence_keys = frozenset(((location.file_path, location.symbol) for location in finding.evidence))
+        override_candidate = next((cand for cand in sibling_override_candidates(snapshot.class_overlap_verdicts) if frozenset(((indexed.file_path, f'{indexed.qualname}.{cand.name}') for indexed, _line in cand.answering)) == evidence_keys), None)
         if override_candidate is not None:
-            return override_candidate.evaluate_override_recipe(
-                finding, context, SiblingOverrideFindingRecipeSynthesizer()
-            )
+            return override_candidate.evaluate_override_recipe(finding, context, SiblingOverrideFindingRecipeSynthesizer())
         index = snapshot.overlap_class_index
-        member_names = {
-            location.symbol.rsplit(".", 1)[-1]
-            for location in finding.evidence
-            if "." in location.symbol
-        }
+        member_names = {location.symbol.rsplit('.', 1)[-1] for location in finding.evidence if '.' in location.symbol}
         if len(member_names) != 1:
-            return self.rejected_evaluation(
-                "repeated attribute-alias evidence does not name a single member",
-                (NeededInput.PROOF,),
-            )
-        (method_name,) = tuple(member_names)
+            return self.rejected_evaluation('repeated attribute-alias evidence does not name a single member', (NeededInput.PROOF,))
+        method_name, = tuple(member_names)
         declaring_classes = []
         for location in finding.evidence:
-            class_qualname = location.symbol.rsplit(".", 1)[0]
-            class_symbol = index.symbol_for(
-                file_path=location.file_path, qualname=class_qualname
-            )
+            class_qualname = location.symbol.rsplit('.', 1)[0]
+            class_symbol = index.symbol_for(file_path=location.file_path, qualname=class_qualname)
             if class_symbol is None:
-                return self.rejected_evaluation(
-                    f"`{location.symbol}` left the source",
-                    (NeededInput.PROOF,),
-                )
+                return self.rejected_evaluation(f'`{location.symbol}` left the source', (NeededInput.PROOF,))
             declaring_classes.append(index.classes_by_symbol[class_symbol])
-        shared_direct_bases = set.intersection(
-            *(
-                {
-                    base
-                    for base in indexed.resolved_base_symbols
-                    if base in index.classes_by_symbol
-                }
-                for indexed in declaring_classes
-            )
-        )
+        shared_direct_bases = set.intersection(*({base for base in indexed.resolved_base_symbols if base in index.classes_by_symbol} for indexed in declaring_classes))
         if len(shared_direct_bases) != 1:
-            names = ", ".join(f"`{indexed.qualname}`" for indexed in declaring_classes)
-            return self.rejected_evaluation(
-                f"repeated attribute alias `{method_name}` across {names} has no single "
-                "shared direct scanned base; declare or pick a shared base",
-                (NeededInput.OWNER_PICK,),
-            )
+            return self.rejected_evaluation(f"repeated attribute alias `{method_name}` across {', '.join((f'`{indexed.qualname}`' for indexed in declaring_classes))} has no single shared direct scanned base; declare or pick a shared base", (NeededInput.OWNER_PICK,))
         base = index.classes_by_symbol[next(iter(shared_direct_bases))]
-        operation = FoldSharedDeclarationsIntoBaseOperation(
-            target=SourceRewriteTarget(
-                file_path=base.file_path,
-                qualname=base.qualname,
-            ),
-            member_names=(method_name,),
-            rationale=(
-                f"Declare `{method_name}` once on `{base.qualname}` and delete the "
-                "repeated aliases on its subclasses."
-            ),
-        )
+        operation = FoldSharedDeclarationsIntoBaseOperation(target=SourceRewriteTarget(file_path=base.file_path, qualname=base.qualname), member_names=(method_name,), rationale=f'Declare `{method_name}` once on `{base.qualname}` and delete the repeated aliases on its subclasses.')
         try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Every subclass of `{base.qualname}` declares `{method_name}` "
-                    "identically; hoist it onto the shared base."
-                ),
-            ).with_proved_operation(operation, context)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Every subclass of `{base.qualname}` declares `{method_name}` identically; hoist it onto the shared base.').with_proved_operation(operation, context)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)

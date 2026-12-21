@@ -24,107 +24,34 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    alias_names,
-    optional_values,
-    statement_start_line,
-)
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModuleSet,
-    ParsedModuleSetFact,
-    PythonSourcePathPolicy,
-)
+from nominal_refactor_advisor.ast_field_decoders import alias_names, optional_values, statement_start_line
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, ParsedModuleSetFact, PythonSourcePathPolicy
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.class_body import ClassBodyDeclaration
-from nominal_refactor_advisor.class_index import (
-    PER_CLASS_NAMES,
-    ClassBodyDeclarationKind,
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-)
+from nominal_refactor_advisor.class_index import PER_CLASS_NAMES, ClassBodyDeclarationKind, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.class_references import ClassReferenceRole
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassBodySourceAuthority,
-    ClassHeaderSpanSourceAuthority,
-)
+from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceInsertion,
-    SourceNodeSpan,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-    SourceTokenDelimiter,
-    TokenDelimiterScanState,
-)
-from nominal_refactor_advisor.codemod_statement_source import (
-    StatementDeletionSource,
-    StatementSource,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceInsertion, SourceNodeSpan, SourceTextGeometry, SourceTextSpanReplacement, SourceTokenDelimiter, TokenDelimiterScanState
+from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource, StatementSource
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.registration_facets import _direct_class_assignments
-from nominal_refactor_advisor.class_creation_store import (
-    ABSTRACT_HOOKS_META,
-    AUTO_REGISTER_META,
-)
-from nominal_refactor_advisor.refactors.class_creation import (
-    MroWalk,
-    declared_names,
-    resolve_constant_str_expr,
-    resolve_module_call_expr,
-)
-from nominal_refactor_advisor.refactors.class_member_authority import (
-    ClassMemberMoveProofContext,
-)
-from nominal_refactor_advisor.refactors.class_overlap import (
-    ClassReferenceSites,
-    DeclaredIntermediateBaseMixin,
-    KeptDocumentation,
-    OverlapClass,
-    RestatedDeclarations,
-    is_typing_self_qualified_name,
-    movable_members,
-    obsolete_import_edits,
-    require_static_c3,
-    required_name_imports,
-    source_rewrite_target,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-    PrewarmTypeCheckerMixin,
-)
-from nominal_refactor_advisor.refactors.restated_overrides import (
-    HeaderAnnotationSlot,
-    HeaderSlotAligner,
-    MemberDeletionCreationProof,
-    NamespaceReaders,
-    RETURN_ANNOTATION_SLOT,
-    RestatedOverrideDeletion,
-    ReturnAnnotationSlot,
-    method_header_annotations,
-    next_binder,
-)
+from nominal_refactor_advisor.class_creation_store import ABSTRACT_HOOKS_META, AUTO_REGISTER_META
+from nominal_refactor_advisor.refactors.class_creation import MroWalk, declared_names, resolve_constant_str_expr, resolve_module_call_expr
+from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberMoveProofContext
+from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites, DeclaredIntermediateBaseMixin, KeptDocumentation, OverlapClass, RestatedDeclarations, is_typing_self_qualified_name, movable_members, obsolete_import_edits, require_static_c3, required_name_imports, source_rewrite_target
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, PrewarmTypeCheckerMixin
+from nominal_refactor_advisor.refactors.restated_overrides import HeaderAnnotationSlot, HeaderSlotAligner, MemberDeletionCreationProof, NamespaceReaders, RETURN_ANNOTATION_SLOT, RestatedOverrideDeletion, ReturnAnnotationSlot, method_header_annotations, next_binder
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
@@ -1088,27 +1015,15 @@ class ReplaceHomeStub(HomePlacement):
             replacement_source=rendered,
         )
 
-    def _rendered_replacement(
-        self,
-        home_source: str,
-        indentation: str,
-        first: RestatedDeclarations,
-        member_sources: tuple[tuple[str, bool], ...],
-    ) -> str:
-        # Preserve an unvalued contract annotation (e.g. `kind: ClassVar[type]`) when
-        # replacing it with a plain assignment (`kind = Export`), so dataclass/type
-        # checkers keep the ClassVar or declared type contract.
+    def _rendered_replacement(self, home_source: str, indentation: str, first: RestatedDeclarations, member_sources: tuple[tuple[str, bool], ...]) -> str:
         if self._preserves_ann_assign_stub(first):
             assert isinstance(self.stub, ast.AnnAssign)
             assert isinstance(self.stub.target, ast.Name)
             assert isinstance(first.statements[0], ast.Assign)
             stub_line = home_source.splitlines(keepends=True)[self.stub.lineno - 1]
-            newline = "\r\n" if stub_line.endswith("\r\n") else "\n"
-            annotation = ast.unparse(self.stub.annotation)
-            value = ast.unparse(first.statements[0].value)
-            extras = "".join(text for text, _is_fn in member_sources[1:])
-            return f"{indentation}{self.stub.target.id}: {annotation} = {value}{newline}{extras}"
-        return "".join(text for text, _is_fn in member_sources)
+            newline = '\r\n' if stub_line.endswith('\r\n') else '\n'
+            return f"{indentation}{self.stub.target.id}: {ast.unparse(self.stub.annotation)} = {ast.unparse(first.statements[0].value)}{newline}{''.join((text for text, _is_fn in member_sources[1:]))}"
+        return ''.join((text for text, _is_fn in member_sources))
 
     def obsolete_home_edits(self, snapshot: CodemodSourceSnapshot, home: OverlapClass, lifted_statements: tuple[ast.stmt, ...], rationale: str) -> tuple[NominalSourceEdit, ...]:
         kept_nodes: list[ast.AST] = list(lifted_statements)
@@ -1567,11 +1482,7 @@ class SiblingOverrideLift(SiblingOverrideMove):
         return tuple(home_edits)
 
     def rationale(self) -> str:
-        siblings = ", ".join(f"`{child.qualname}`" for child in self.children)
-        return (
-            f"Lifts `{self.candidate.name}` onto `{self.home.qualname}` and deletes "
-            f"the identical sibling copies from {siblings}."
-        )
+        return f"Lifts `{self.candidate.name}` onto `{self.home.qualname}` and deletes the identical sibling copies from {', '.join((f'`{child.qualname}`' for child in self.children))}."
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1811,24 +1722,9 @@ class _AutoRegisterScanState:
     def resolved_registry_key(self) -> str | None:
         return self.registry_key if self.skip_if_no_key is True else None
 
-    def inspect_ancestor(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        ancestor: OverlapClass,
-        *,
-        keyword_registry_key_params: frozenset[str] = frozenset(),
-        flag_registry_key_exprs: Mapping[str, tuple[OverlapClass, ast.expr]] = {},
-    ) -> bool:
+    def inspect_ancestor(self, snapshot: CodemodSourceSnapshot, ancestor: OverlapClass, *, keyword_registry_key_params: frozenset[str]=frozenset(), flag_registry_key_exprs: Mapping[str, tuple[OverlapClass, ast.expr]]={}) -> bool:
         """Apply one ancestor's direct `AutoRegisterMeta` settings; False if disqualified."""
-
-        attrs = _AutoRegisterClassAttributes.from_class_node(ancestor.node)
-        return attrs.apply_to(
-            self,
-            snapshot,
-            ancestor,
-            keyword_registry_key_params=keyword_registry_key_params,
-            flag_registry_key_exprs=flag_registry_key_exprs,
-        )
+        return _AutoRegisterClassAttributes.from_class_node(ancestor.node).apply_to(self, snapshot, ancestor, keyword_registry_key_params=keyword_registry_key_params, flag_registry_key_exprs=flag_registry_key_exprs)
 
 
 @dataclass
@@ -2070,8 +1966,7 @@ def _autoregister_skips_unkeyed_intermediate(snapshot: CodemodSourceSnapshot, pa
     if registry_key is None or registry_key in moved_members:
         return False
     for ancestor in ancestors:
-        assignments = _direct_class_assignments(ancestor.node)
-        if (value := assignments.get(registry_key)) is not None:
+        if (value := _direct_class_assignments(ancestor.node).get(registry_key)) is not None:
             match value:
                 case ast.Constant(value=None):
                     return True
@@ -2508,8 +2403,7 @@ class NewBasePlacement(ABC):
         indent_line, insertion_line = self._placement_lines()
         header = lines[indent_line - 1]
         indentation = header[:len(header) - len(header.lstrip())]
-        class_lines = _rendered_class_lines(snapshot, indentation, base_name, parent_spelling, creation_keywords, docstring, first, documentation, annotation_plan)
-        return SourceInsertion(file_path=self.file_path, insertion_line=insertion_line, inserted_lines=self._wrap_class_lines(class_lines), rationale=rationale)
+        return SourceInsertion(file_path=self.file_path, insertion_line=insertion_line, inserted_lines=self._wrap_class_lines(_rendered_class_lines(snapshot, indentation, base_name, parent_spelling, creation_keywords, docstring, first, documentation, annotation_plan)), rationale=rationale)
 
     @abstractmethod
     def extra_imports(
@@ -2708,8 +2602,7 @@ class SiblingOverrideBaseExtraction(
     @staticmethod
     def _select_placement(snapshot: CodemodSourceSnapshot, rebase: SiblingBaseRebase, children: tuple[OverlapClass, ...], base_name: str) -> tuple[NewBasePlacement, str]:
         parent = rebase.parent
-        sibling_files = {child.file_path for child in children}
-        if len(sibling_files) == 1:
+        if len({child.file_path for child in children}) == 1:
             first_index, first_sibling = min(enumerate(children), key=lambda pair: pair[1].node.lineno)
             direct_spelling = rebase.direct_base_spelling_for(first_index)
             if direct_spelling is not None:
@@ -2885,12 +2778,7 @@ class SiblingOverrideBaseExtraction(
         )
 
     def rationale(self) -> str:
-        siblings = ", ".join(f"`{child.qualname}`" for child in self.children)
-        return (
-            f"Declares `{self.base_name}` beneath `{self.rebase.parent.qualname}` "
-            f"holding `{self.candidate.name}` once and deletes the identical sibling "
-            f"copies from {siblings}."
-        )
+        return f"Declares `{self.base_name}` beneath `{self.rebase.parent.qualname}` holding `{self.candidate.name}` once and deletes the identical sibling copies from {', '.join((f'`{child.qualname}`' for child in self.children))}."
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3105,14 +2993,7 @@ class SiblingOverrideRebaseOntoHolder:
         )
 
     def rationale(self) -> str:
-        siblings = ", ".join(
-            f"`{other.restating.qualname}`" for other in self.copies.restated
-        )
-        return (
-            f"Rebases {siblings} onto `{self.holder.qualname}`, which already holds "
-            f"`{self.member_name}` over `{self.copies.rebase.parent.qualname}` and "
-            "nothing else, and deletes their identical copies."
-        )
+        return f"Rebases {', '.join((f'`{other.restating.qualname}`' for other in self.copies.restated))} onto `{self.holder.qualname}`, which already holds `{self.member_name}` over `{self.copies.rebase.parent.qualname}` and nothing else, and deletes their identical copies."
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -21,28 +21,15 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.direct_attribute_access import _class_def_for_symbol
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.semantic_match import is_docstring_stmt as _is_docstring_stmt
 
@@ -67,30 +54,20 @@ def _derived_declared_name(class_name: str, affix: str | None) -> str:
     return _camel_to_snake(stem)
 
 
-def _statement_delete_offsets(
-    geometry: SourceTextGeometry,
-    stmt: ast.stmt,
-    containing_body: Sequence[ast.stmt],
-    deleted_ids: frozenset[int],
-) -> tuple[int, int, str]:
+def _statement_delete_offsets(geometry: SourceTextGeometry, stmt: ast.stmt, containing_body: Sequence[ast.stmt], deleted_ids: frozenset[int]) -> tuple[int, int, str]:
     start, end = geometry.required_node_offsets(stmt)
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.decorator_list:
         first_dec = geometry.node_offsets(stmt.decorator_list[0])
         if first_dec is not None:
-            at_pos = geometry.source.rfind("@", 0, first_dec[0] + 1)
+            at_pos = geometry.source.rfind('@', 0, first_dec[0] + 1)
             if at_pos != -1:
                 start = min(start, at_pos)
-    remaining = [
-        item
-        for idx, item in enumerate(containing_body)
-        if id(item) not in deleted_ids and not (idx == 0 and _is_docstring_stmt(item))
-    ]
-    line_start = geometry.source.rfind("\n", 0, start) + 1
+    remaining = [item for idx, item in enumerate(containing_body) if id(item) not in deleted_ids and (not (idx == 0 and _is_docstring_stmt(item)))]
+    line_start = geometry.source.rfind('\n', 0, start) + 1
     if not remaining:
-        return (start, end, "pass")
-    line_end = geometry.source.find("\n", end)
-    delete_end = line_end + 1 if line_end != -1 else end
-    return (line_start, delete_end, "")
+        return (start, end, 'pass')
+    line_end = geometry.source.find('\n', end)
+    return (line_start, line_end + 1 if line_end != -1 else end, '')
 
 
 def _class_header_offsets(
@@ -158,86 +135,35 @@ def _has_exact_two_positional_args(args: ast.arguments) -> bool:
     return False
 
 
-def _extract_raising_lookup_shape(
-    func: ast.FunctionDef,
-    key_attr: str,
-) -> tuple[str, str]:
+def _extract_raising_lookup_shape(func: ast.FunctionDef, key_attr: str) -> tuple[str, str]:
     """Verify `func` is a pure `@classmethod` scanning `cls.__subclasses__()` and raising on miss.
 
     Returns `(param_name, raised_exception_name)`.
     """
-
-    has_cm = any(
-        isinstance(dec, ast.Name) and dec.id == "classmethod"
-        for dec in func.decorator_list
-    )
-    if not has_cm or not _has_exact_two_positional_args(func.args):
-        raise NeedsInput(
-            f"lookup `{func.name}` has unsupported signature for `DeclaredFamily.member_named`",
-            NeededInput.SOURCE_CHANGE,
-        )
+    if not any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in func.decorator_list)) or not _has_exact_two_positional_args(func.args):
+        raise NeedsInput(f'lookup `{func.name}` has unsupported signature for `DeclaredFamily.member_named`', NeededInput.SOURCE_CHANGE)
     param_name = func.args.args[1].arg
-    body = [
-        stmt
-        for idx, stmt in enumerate(func.body)
-        if not (idx == 0 and _is_docstring_stmt(stmt))
-    ]
+    body = [stmt for idx, stmt in enumerate(func.body) if not (idx == 0 and _is_docstring_stmt(stmt))]
     if len(body) != 2:
-        raise NeedsInput(
-            f"lookup `{func.name}` has extra statements beyond the `__subclasses__()` loop and miss raise",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'lookup `{func.name}` has extra statements beyond the `__subclasses__()` loop and miss raise', NeededInput.SOURCE_CHANGE)
     loop_stmt, miss_stmt = body
     match loop_stmt:
-        case ast.For(
-            target=ast.Name(id=loop_var),
-            iter=ast.Call(
-                func=ast.Attribute(value=ast.Name(id="cls"), attr=sub_attr),
-                args=[],
-                keywords=[],
-            ),
-            body=[
-                ast.If(
-                    test=ast.Compare(left=left_expr, ops=[ast.Eq() | ast.Is()], comparators=[right_expr]),
-                    body=[ast.Return(value=ast.Name(id=ret_var))],
-                    orelse=[],
-                )
-            ],
-            orelse=[],
-        ) if sub_attr == _SUBCLASSES_METHOD and ret_var == loop_var:
+        case ast.For(target=ast.Name(id=loop_var), iter=ast.Call(func=ast.Attribute(value=ast.Name(id='cls'), attr=sub_attr), args=[], keywords=[]), body=[ast.If(test=ast.Compare(left=left_expr, ops=[ast.Eq() | ast.Is()], comparators=[right_expr]), body=[ast.Return(value=ast.Name(id=ret_var))], orelse=[])], orelse=[]) if sub_attr == _SUBCLASSES_METHOD and ret_var == loop_var:
             matched_compare = False
             match (left_expr, right_expr):
-                case (
-                    ast.Attribute(value=ast.Name(id=lv), attr=attr),
-                    ast.Name(id=rv),
-                ) if lv == loop_var and attr == key_attr and rv == param_name:
+                case [ast.Attribute(value=ast.Name(id=lv), attr=attr), ast.Name(id=rv)] if lv == loop_var and attr == key_attr and (rv == param_name):
                     matched_compare = True
-                case (
-                    ast.Name(id=lv),
-                    ast.Attribute(value=ast.Name(id=rv), attr=attr),
-                ) if lv == param_name and rv == loop_var and attr == key_attr:
+                case [ast.Name(id=lv), ast.Attribute(value=ast.Name(id=rv), attr=attr)] if lv == param_name and rv == loop_var and (attr == key_attr):
                     matched_compare = True
             if not matched_compare:
-                raise NeedsInput(
-                    f"lookup `{func.name}` loop does not directly compare `{loop_var}.{key_attr} == {param_name}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'lookup `{func.name}` loop does not directly compare `{loop_var}.{key_attr} == {param_name}`', NeededInput.SOURCE_CHANGE)
         case _:
-            raise NeedsInput(
-                f"lookup `{func.name}` body is not a simple `cls.__subclasses__()` key scan",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'lookup `{func.name}` body is not a simple `cls.__subclasses__()` key scan', NeededInput.SOURCE_CHANGE)
     match miss_stmt:
-        case ast.Raise(
-            exc=ast.Call(func=ast.Name(id=exc_name)) | ast.Name(id=exc_name)
-        ) if exc_name in _RAISING_MISS_EXCEPTIONS:
-            return param_name, exc_name
+        case ast.Raise(exc=ast.Call(func=ast.Name(id=exc_name)) | ast.Name(id=exc_name)) if exc_name in _RAISING_MISS_EXCEPTIONS:
+            return (param_name, exc_name)
         case _:
-            raise NeedsInput(
-                f"lookup `{func.name}` does not raise KeyError/ValueError on miss "
-                "(e.g. returns a default fallback member); migrate to `DeclaredFamily.member_or_default` in source",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'lookup `{func.name}` does not raise KeyError/ValueError on miss (e.g. returns a default fallback member); migrate to `DeclaredFamily.member_or_default` in source', NeededInput.SOURCE_CHANGE)
 
 
 def _extract_subclass_string_key(
@@ -431,8 +357,7 @@ class SubclassLookupToDeclaredFamilyProof(_FileMigrationProof):
             raw_edits_by_file[root_file_path].append(_statement_delete_offsets(root_geometry, stmt, target_node.body, root_deleted_ids))
         for sub_indexed, sub_node, key_val, key_stmt in subclass_entries:
             sub_geometry = SourceTextGeometry(snapshot.sources_by_file_path[sub_indexed.file_path])
-            derived = _derived_declared_name(sub_node.name, affix)
-            if derived != key_val:
+            if _derived_declared_name(sub_node.name, affix) != key_val:
                 hdr_start, hdr_end = _class_header_offsets(sub_geometry, sub_node)
                 sub_bases = [ast.unparse(base) for base in sub_node.bases]
                 sub_keywords = [ast.unparse(kw) for kw in sub_node.keywords]
@@ -459,8 +384,7 @@ class SubclassLookupToDeclaredFamilyProof(_FileMigrationProof):
                 if id(node) in lookup_node_ids or id(node) in comp_consumed_ids:
                     continue
                 if isinstance(node, ast.Try) and miss_exc == 'KeyError':
-                    catches_key_error = any((isinstance(h.type, ast.Name) and h.type.id == 'KeyError' for h in node.handlers))
-                    if catches_key_error and any((isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and (sub.value.id == target_node.name) and (sub.attr == lookup_method_name) for stmt in node.body for sub in ast.walk(stmt))):
+                    if any((isinstance(h.type, ast.Name) and h.type.id == 'KeyError' for h in node.handlers)) and any((isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and (sub.value.id == target_node.name) and (sub.attr == lookup_method_name) for stmt in node.body for sub in ast.walk(stmt))):
                         raise NeedsInput(f'caller in {file_path}:{node.lineno} catches `KeyError` around `{target_node.name}.{lookup_method_name}`, while `DeclaredFamily.member_named` raises `UnknownFamilyMember(ValueError)`; update the handler in source', NeededInput.SOURCE_CHANGE)
                 match node:
                     case ast.Attribute(value=ast.Name(id=recv_name), attr=attr_name) if recv_name == target_node.name and attr_name == lookup_method_name:
@@ -477,8 +401,7 @@ class SubclassLookupToDeclaredFamilyProof(_FileMigrationProof):
                 if prev[1] > nxt[0]:
                     raise NeedsInput(f'overlapping edits in {file_path} while migrating `{target_node.name}`', NeededInput.PROOF)
             final_replacements.append((file_path, tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for start, end, text in edits))))
-        import_stmt = f'from {import_module} import {_DECLARED_FAMILY_NAME}' if import_module else ''
-        return cls(root_file_path=root_file_path, import_statement=import_stmt, replacements_by_file=tuple(final_replacements), root_symbol=root_indexed.symbol, root_name=target_node.name, lookup_method_name=lookup_method_name, key_attr=key_attr)
+        return cls(root_file_path=root_file_path, import_statement=f'from {import_module} import {_DECLARED_FAMILY_NAME}' if import_module else '', replacements_by_file=tuple(final_replacements), root_symbol=root_indexed.symbol, root_name=target_node.name, lookup_method_name=lookup_method_name, key_attr=key_attr)
 
     def rationale(self) -> str:
         return (

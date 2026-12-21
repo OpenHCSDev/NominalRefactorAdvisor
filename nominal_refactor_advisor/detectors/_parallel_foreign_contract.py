@@ -8,32 +8,15 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.severed_cooperative_super import _is_abstract_method
-from nominal_refactor_advisor.restated_fact_observations import (
-    NestedClassSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import NestedClassSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -57,22 +40,8 @@ class ClassContractProjectionFamily(NestedClassSiteFamily[ClassContractModule]):
     focused_report_local_only = False
 
     @classmethod
-    def build_module(
-        cls, parsed_module: ParsedModule, sites: tuple[ClassContractSite, ...]
-    ) -> ClassContractModule:
-        imported = sorted(
-            {
-                node.module
-                for node in ast.walk(parsed_module.module)
-                if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module
-            }
-        )
-        return ClassContractModule(
-            module_name=parsed_module.module_name,
-            sites=sites,
-            imported_modules=tuple(imported),
-            dispatch_copies=tuple(cls._dispatch_copies(parsed_module)),
-        )
+    def build_module(cls, parsed_module: ParsedModule, sites: tuple[ClassContractSite, ...]) -> ClassContractModule:
+        return ClassContractModule(module_name=parsed_module.module_name, sites=sites, imported_modules=tuple(sorted({node.module for node in ast.walk(parsed_module.module) if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module})), dispatch_copies=tuple(cls._dispatch_copies(parsed_module)))
 
     @staticmethod
     def _dispatch_copies(parsed_module: ParsedModule) -> Iterator[DispatchCopySite]:

@@ -10,23 +10,10 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names
-from nominal_refactor_advisor.ast_tools import (
-    AstParentIndex,
-    ParsedModule,
-    ParsedModuleFact,
-)
-from nominal_refactor_advisor.declaration_dependencies import (
-    ModuleLexicalDependencyProjection,
-    ModuleNameReferenceSurface,
-)
-from nominal_refactor_advisor.lexical_bindings import (
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ImportBoundNameProjection,
-)
-from nominal_refactor_advisor.lexical_scopes import (
-    FunctionBindingProjection,
-    ScopeBindingProjection,
-)
+from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, ParsedModuleFact
+from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection, ModuleNameReferenceSurface
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection
+from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection, ScopeBindingProjection
 
 _FUNCTION_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _COMPREHENSION_SCOPES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -427,11 +414,10 @@ class ModuleNodeIndex(ParsedModuleFact):
     @staticmethod
     def _scope_in(parents: AstParentIndex, node: ast.AST) -> ast.AST | None:
         below: ast.AST | None = None
-        child, current = node, parents.get(node)
+        child, current = (node, parents.get(node))
         while current is not None:
             if isinstance(current, _FUNCTION_SCOPES):
-                body = current.body if isinstance(current.body, list) else [current.body]
-                if child in body or (isinstance(node, ast.arg) and child is current.args):
+                if child in (current.body if isinstance(current.body, list) else [current.body]) or (isinstance(node, ast.arg) and child is current.args):
                     return current
             elif isinstance(current, ast.ClassDef):
                 if child in current.body:
@@ -440,7 +426,7 @@ class ModuleNodeIndex(ParsedModuleFact):
                 first = current.generators[0]
                 if not (child is first and below is first.iter):
                     return current
-            below, child, current = child, current, parents.get(current)
+            below, child, current = (child, current, parents.get(current))
         return None
 
 

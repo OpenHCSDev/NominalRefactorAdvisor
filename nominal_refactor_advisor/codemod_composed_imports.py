@@ -15,20 +15,13 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleFact,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.foreign_family import ImportFromStatement, ImportStatement
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.module_node_index import (
-    ModuleImportFromTargets,
-    ModuleImportStatements,
-)
+from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets, ModuleImportStatements
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily
 from nominal_refactor_advisor.source_identity import ModuleNameSite
@@ -174,16 +167,8 @@ class ModuleTree:
                     return True
         return False
 
-    def unresolved_reaching(
-        self,
-        module: ParsedModule,
-        targets: frozenset[str],
-        *,
-        stems: tuple[str, ...] | None = None,
-        prefixes: tuple[str, ...] | None = None,
-    ) -> Iterator[UnresolvedImport]:
+    def unresolved_reaching(self, module: ParsedModule, targets: frozenset[str], *, stems: tuple[str, ...] | None=None, prefixes: tuple[str, ...] | None=None) -> Iterator[UnresolvedImport]:
         """The imports of `module` naming one of `targets` that this tree leaves unbound."""
-
         if not targets:
             return
         if module.existing_fact(ModuleImportFromTargets) is None:
@@ -191,17 +176,7 @@ class ModuleTree:
             if cached_may_fail is False:
                 return
             if cached_may_fail is None:
-                resolved_stems = (
-                    tuple(dict.fromkeys(target.rsplit(".", 1)[-1] for target in targets))
-                    if stems is None
-                    else stems
-                )
-                resolved_prefixes = (
-                    tuple(f"{target}." for target in targets)
-                    if prefixes is None
-                    else prefixes
-                )
-                if not _may_import_any_target(module, resolved_stems, resolved_prefixes):
+                if not _may_import_any_target(module, tuple(dict.fromkeys((target.rsplit('.', 1)[-1] for target in targets))) if stems is None else stems, tuple((f'{target}.' for target in targets)) if prefixes is None else prefixes):
                     return
         for node, target in module.fact(ModuleImportFromTargets).entries:
             if target in targets:

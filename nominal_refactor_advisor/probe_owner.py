@@ -21,25 +21,10 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactRepositoryPublicExposureIndex,
-    PROPERTY_DECORATORS,
-    module_import_aliases,
-    installed_class_declarations_declaration,
-    is_nominal_non_protocol_class,
-)
-from nominal_refactor_advisor.declared_receivers import (
-    DeclaredReceiverTyping,
-    ReceiverPath,
-    ReceiverPathBuilder,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactRepositoryPublicExposureIndex, PROPERTY_DECORATORS, module_import_aliases, installed_class_declarations_declaration, is_nominal_non_protocol_class
+from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping, ReceiverPath, ReceiverPathBuilder
 from nominal_refactor_advisor.expression_span import ReceiverSpan
-from nominal_refactor_advisor.lexical_bindings import (
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ScopeBindingCollector,
-)
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 

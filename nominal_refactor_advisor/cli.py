@@ -33,243 +33,57 @@ from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyInde
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.git_changes import changed_python_paths
-from nominal_refactor_advisor.refactor_frontier import (
-    RefactorPlanFrontier,
-    build_refactor_search,
-    fast_local_codemod_detector_ids,
-)
-from nominal_refactor_advisor.type_checker_session import (
-    TypeCheckerTiming,
-    TypeCheckerTimingLedger,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModuleSet,
-    SourceModule,
-    flush_family_sqlite_stores,
-    parse_python_modules,
-    release_process_heap_pages,
-    suspend_cyclic_gc,
-)
+from nominal_refactor_advisor.refactor_frontier import RefactorPlanFrontier, build_refactor_search, fast_local_codemod_detector_ids
+from nominal_refactor_advisor.type_checker_session import TypeCheckerTiming, TypeCheckerTimingLedger
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, SourceModule, flush_family_sqlite_stores, parse_python_modules, release_process_heap_pages, suspend_cyclic_gc
 from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.ghost_telemetry import record_ghost_hit
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
-from nominal_refactor_advisor.resident_store import (
-    ExecutionArgv,
-    ExecutionWorkingDirectory,
-)
+from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionWorkingDirectory
 from nominal_refactor_advisor.scan_cache import ScanCache
 
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
-from nominal_refactor_advisor.analysis import (
-    NO_GRAPH_DEMAND,
-    NO_HELD_GRAPH,
-    AnalysisResultQuestion,
-    CachedGraphDemand,
-    CachedPathAnalysisRequest,
-    CompactPathAnalysisResult,
-    DetectorTypePartition,
-    EvidenceLocalPartialDetectorSelection,
-    ExactCacheHit,
-    FastCachedPathAnalysisAuthority,
-    FastCacheQuestion,
-    FastCacheReusePolicy,
-    HeldSemanticDescentGraph,
-    PartialCacheReuse,
-    PersistedAnalysisResult,
-    ReusedCacheResult,
-    SemanticDescentGraphAnalysisSource,
-    SemanticDescentGraphCacheContext,
-    SemanticDescentGraphDemand,
-    SemanticDescentGraphHolding,
-    SemanticDescentGraphQuestion,
-    UnpersistedAnalysisResult,
-    analyze_compact_roots_with_cache,
-    analyze_lean_export,
-    analyze_module_detector_types_with_cache,
-    analyze_modules,
-    analyze_modules_with_cache,
-    analyze_path,
-    analyze_paths,
-    default_detector_types_for_analysis,
-    plan_path,
-    plan_paths,
-    sort,
-)
-from nominal_refactor_advisor.analysis_cache import (
-    AnalysisCacheIdentity,
-    AnalysisCacheStatus,
-    AnalysisExecutionPlanCacheIdentity,
-    AnalysisFindingCache,
-    AnalysisFindingSummaryCachePayload,
-    Hit,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    PythonModuleInputs,
-    PythonModulePathAuthority,
-    PythonSourcePathPolicy,
-    parse_python_module_roots,
-    python_source_paths_for_roots,
-)
+from nominal_refactor_advisor.analysis import NO_GRAPH_DEMAND, NO_HELD_GRAPH, AnalysisResultQuestion, CachedGraphDemand, CachedPathAnalysisRequest, CompactPathAnalysisResult, DetectorTypePartition, EvidenceLocalPartialDetectorSelection, ExactCacheHit, FastCachedPathAnalysisAuthority, FastCacheQuestion, FastCacheReusePolicy, HeldSemanticDescentGraph, PartialCacheReuse, PersistedAnalysisResult, ReusedCacheResult, SemanticDescentGraphAnalysisSource, SemanticDescentGraphCacheContext, SemanticDescentGraphDemand, SemanticDescentGraphHolding, SemanticDescentGraphQuestion, UnpersistedAnalysisResult, analyze_compact_roots_with_cache, analyze_lean_export, analyze_module_detector_types_with_cache, analyze_modules, analyze_modules_with_cache, analyze_path, analyze_paths, default_detector_types_for_analysis, plan_path, plan_paths, sort
+from nominal_refactor_advisor.analysis_cache import AnalysisCacheIdentity, AnalysisCacheStatus, AnalysisExecutionPlanCacheIdentity, AnalysisFindingCache, AnalysisFindingSummaryCachePayload, Hit
+from nominal_refactor_advisor.ast_tools import ParsedModule, PythonModuleInputs, PythonModulePathAuthority, PythonSourcePathPolicy, parse_python_module_roots, python_source_paths_for_roots
 from nominal_refactor_advisor.installed_source import InstalledModule
-from nominal_refactor_advisor.cache_paths import (
-    ParseCacheDirectory,
-    ParseCachePolicy,
-    default_parse_cache_dir,
-    maintain_default_cache,
-)
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, ParseCachePolicy, default_parse_cache_dir, maintain_default_cache
 from nominal_refactor_advisor.heavy_run_messages import AnalysisInvocation, ExecutionOptions, NativeExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_client import heavy_run
-from nominal_refactor_advisor.cli_diff_specs import (
-    DIFF_BASE_CLI_SPECS,
-    CliArgumentSpec,
-    DiffRequestInvocation,
-)
-from nominal_refactor_advisor.calibration import (
-    CalibrationReport,
-    format_calibration_markdown,
-    run_calibration_manifest,
-)
+from nominal_refactor_advisor.cli_diff_specs import DIFF_BASE_CLI_SPECS, CliArgumentSpec, DiffRequestInvocation
+from nominal_refactor_advisor.calibration import CalibrationReport, format_calibration_markdown, run_calibration_manifest
 from nominal_refactor_advisor.diff_compression_gate import is_low_leverage_micro_finding
-from nominal_refactor_advisor.diff_compression_gate import (
-    RepoCompressionDefaults,
-    resolve_diff_base_policy,
-)
-from nominal_refactor_advisor.diff_base import (
-    ClassCompleteAuditReport,
-    _batch_fix_banner,
-    _fix_line,
-    finding_leverage_sort_key,
-    DiffBaseArgumentError,
-    DiffBaseReport,
-    codemod_detector_ids,
-    run_class_zero_audit,
-    run_diff_base_analysis,
-    write_clean_diff_base_receipt,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeClassPlanReport,
-    FindingRecipeSynthesizer,
-    codemod_class_plan_from_findings,
-)
-from nominal_refactor_advisor.codemod_architecture_guards import (
-    ArchitectureGuardReport,
-    ArchitectureGuardRule,
-    evaluate_architecture_guards,
-)
-from nominal_refactor_advisor.codemod_paths import (
-    SourcePathCandidateAuthority,
-    SourcePathCandidateSet,
-)
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodPlanPreflightReport,
-)
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodPlanDocument,
-    CodemodPlanRoot,
-    CodemodPlanSequence,
-    CodemodPlanSequenceSimulation,
-    CodemodSimulationReport,
-    CodemodSourceSnapshot,
-    FindingRecipeFrontierBudget,
-    FindingRecipePlan,
-    FindingRecipePlanPreflight,
-    FindingRecipePlanSimulation,
-    FindingRecipeSynthesisReport,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.diff_compression_gate import RepoCompressionDefaults, resolve_diff_base_policy
+from nominal_refactor_advisor.diff_base import ClassCompleteAuditReport, _batch_fix_banner, _fix_line, finding_leverage_sort_key, DiffBaseArgumentError, DiffBaseReport, codemod_detector_ids, run_class_zero_audit, run_diff_base_analysis, write_clean_diff_base_receipt
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeClassPlanReport, FindingRecipeSynthesizer, codemod_class_plan_from_findings
+from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardReport, ArchitectureGuardRule, evaluate_architecture_guards
+from nominal_refactor_advisor.codemod_paths import SourcePathCandidateAuthority, SourcePathCandidateSet
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodPlanPreflightReport
+from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocument, CodemodPlanRoot, CodemodPlanSequence, CodemodPlanSequenceSimulation, CodemodSimulationReport, CodemodSourceSnapshot, FindingRecipeFrontierBudget, FindingRecipePlan, FindingRecipePlanPreflight, FindingRecipePlanSimulation, FindingRecipeSynthesisReport, RefactorRecipe
 from nominal_refactor_advisor.codemod_target_selectors import CodemodTargetSelector
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.owner_picks import OwnerPicks
 from nominal_refactor_advisor.finding_fix import FixAnchor, display_path, findings_matching_stable_id
-from nominal_refactor_advisor.codemod_workflow import (
-    CodemodProjectedFindingReport,
-    CodemodRefactorGoalReport,
-    CodemodRefactorGoalRunner,
-    CodemodRefactorTrajectoryBudget,
-    CodemodSimulationFindingProjection,
-    CodemodWorkflowScan,
-)
-from nominal_refactor_advisor.deadline import (
-    ScanDeadline,
-    ScanDeadlineExceeded,
-    enforce_scan_deadline,
-)
-from nominal_refactor_advisor.detector_capabilities import (
-    DetectorRefactorCapabilityReport,
-)
-from nominal_refactor_advisor.detectors._base import (
-    DetectorCacheGranularity,
-    DetectorConfig,
-)
-from nominal_refactor_advisor.economics import (
-    EconomicsProofReport,
-    RefactorEvidenceEconomics,
-    RepositoryChangeBudget,
-    ScanEconomicsProof,
-    TimedScan,
-    build_economics_proof_report,
-)
-from nominal_refactor_advisor.finding_counts import (
-    FindingDetectorCount,
-    FindingPatternCount,
-    FindingSummary,
-)
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    JsonObject,
-    JsonReport,
-    JsonValue,
-    SemanticRecord,
-    json_report_field,
-    json_report_object,
-    json_report_property,
-)
+from nominal_refactor_advisor.codemod_workflow import CodemodProjectedFindingReport, CodemodRefactorGoalReport, CodemodRefactorGoalRunner, CodemodRefactorTrajectoryBudget, CodemodSimulationFindingProjection, CodemodWorkflowScan
+from nominal_refactor_advisor.deadline import ScanDeadline, ScanDeadlineExceeded, enforce_scan_deadline
+from nominal_refactor_advisor.detector_capabilities import DetectorRefactorCapabilityReport
+from nominal_refactor_advisor.detectors._base import DetectorCacheGranularity, DetectorConfig
+from nominal_refactor_advisor.economics import EconomicsProofReport, RefactorEvidenceEconomics, RepositoryChangeBudget, ScanEconomicsProof, TimedScan, build_economics_proof_report
+from nominal_refactor_advisor.finding_counts import FindingDetectorCount, FindingPatternCount, FindingSummary
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonObject, JsonReport, JsonValue, SemanticRecord, json_report_field, json_report_object, json_report_property
 from nominal_refactor_advisor.lean_export import LeanExportError
-from nominal_refactor_advisor.models import (
-    RefactorFinding,
-    RefactorPlan,
-)
+from nominal_refactor_advisor.models import RefactorFinding, RefactorPlan
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.codemod_cli import run_codemod_argv
 from nominal_refactor_advisor.query import run_query_argv
-from nominal_refactor_advisor.planner import (
-    RefactorExecutionPlanReport,
-    build_refactor_execution_plan,
-    build_refactor_plans,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    SemanticDescentGraph,
-    SemanticDescentGraphPayloadReport,
-    build_finding_backed_semantic_descent_graph,
-)
-from nominal_refactor_advisor.semantic_refactor_gate import (
-    SemanticRefactorGateReport,
-    ssot_authority_findings,
-)
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigestFamily,
-    AstTargetNodeIndex,
-    IndexedSourceAuthority,
-    build_lazy_source_index_artifacts,
-    build_source_index,
-)
-from nominal_refactor_advisor.structural_overlap import (
-    StructuralOverlapReport,
-    StructuralOverlapReportLimits,
-    build_structural_overlap_report,
-)
+from nominal_refactor_advisor.planner import RefactorExecutionPlanReport, build_refactor_execution_plan, build_refactor_plans
+from nominal_refactor_advisor.semantic_descent import SemanticDescentGraph, SemanticDescentGraphPayloadReport, build_finding_backed_semantic_descent_graph
+from nominal_refactor_advisor.semantic_refactor_gate import SemanticRefactorGateReport, ssot_authority_findings
+from nominal_refactor_advisor.source_index import AstTargetDigestFamily, AstTargetNodeIndex, IndexedSourceAuthority, build_lazy_source_index_artifacts, build_source_index
+from nominal_refactor_advisor.structural_overlap import StructuralOverlapReport, StructuralOverlapReportLimits, build_structural_overlap_report
 from nominal_refactor_advisor.amortization import IntrospectionSource
-from nominal_refactor_advisor.member_census import (
-    MemberAwarenessCensus,
-    build_member_awareness_census,
-)
-from nominal_refactor_advisor.refactor_search import (
-    ScoredMove,
-    SearchBudget,
-    SearchTurn,
-)
+from nominal_refactor_advisor.member_census import MemberAwarenessCensus, build_member_awareness_census
+from nominal_refactor_advisor.refactor_search import ScoredMove, SearchBudget, SearchTurn
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.analysis_cache import AnalysisCacheStorage
 from nominal_refactor_advisor.analysis_cache import Disabled
@@ -279,23 +93,13 @@ from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
     """One recipe as the files and declarations it targets, then its reason."""
-
     targets: dict[str, list[str]] = {}
     for operation in recipe.operations:
         for target in operation.referenced_source_targets():
-            names = targets.setdefault(target.file_path or "", [])
+            names = targets.setdefault(target.file_path or '', [])
             if target.qualname and target.qualname not in names:
                 names.append(target.qualname)
-    where = "; ".join(
-        f"{display_path(path)} ({', '.join(names)})" if names else display_path(path)
-        for path, names in targets.items()
-        if path
-    )
-    reason = recipe.reason or next(
-        (operation.rationale for operation in recipe.operations if operation.rationale),
-        recipe.recipe_id,
-    )
-    return f"  {where or recipe.recipe_id}: {reason}"
+    return f"""  {'; '.join((f"{display_path(path)} ({', '.join(names)})" if names else display_path(path) for path, names in targets.items() if path)) or recipe.recipe_id}: {recipe.reason or next((operation.rationale for operation in recipe.operations if operation.rationale), recipe.recipe_id)}"""
 
 
 def finding_recipe_plan_summary_capped(lines: Iterable[str], count: int, limit: int, noun: str) -> tuple[str, ...]:
@@ -1591,9 +1395,7 @@ class JsonDocumentInputSet:
 
 def load_codemod_plan_document(path: Path) -> CodemodPlanDocument:
     """Load caller-supplied codemod rewrites and guard invariants from JSON."""
-
-    payload = cast(JsonObject, JsonDocumentSource(path).load())
-    return CodemodPlanDocument.from_json_value(payload)
+    return CodemodPlanDocument.from_json_value(cast(JsonObject, JsonDocumentSource(path).load()))
 
 
 def load_codemod_plan_sequence(path: Path) -> CodemodPlanSequence:
@@ -3130,12 +2932,7 @@ def architecture_guard_source_evaluator_report_for_sources(modules: ParsedModule
     if not rules:
         return None
     guard_modules = architecture_guard_source_evaluator_modules_with_sources(modules, source_by_path)
-    guard_source_index = build_source_index(guard_modules, ())
-    return evaluate_architecture_guards(
-        guard_source_index,
-        source_by_path,
-        rules,
-    )
+    return evaluate_architecture_guards(build_source_index(guard_modules, ()), source_by_path, rules)
 
 
 def architecture_guard_source_evaluator_report_for_snapshot(rules: tuple[ArchitectureGuardRule, ...], snapshot: CodemodSourceSnapshot) -> ArchitectureGuardReport | None:
@@ -3350,10 +3147,7 @@ class CodemodCliExecution(
     workflow_scan: CodemodWorkflowScan | None = None
 
     def run(self) -> int | None:
-        if not self.execution_request.mode.requested:
-            return None
-        snapshot = self.required_source_snapshot()
-        return self.execution_request.execute(snapshot, self)
+        return None if not self.execution_request.mode.requested else self.execution_request.execute(self.required_source_snapshot(), self)
 
     def present_preflight(
         self,
@@ -3708,10 +3502,7 @@ class CodemodSynthesisExecutionCliCommand(
         return shlex.join(("nra", *ExecutionArgv.current(), self.apply_flag))
 
     def run(self) -> int:
-        snapshot = self.required_source_snapshot()
-        return self.synthesis_execution(
-            snapshot, self.picked_findings(tuple(self.findings))
-        ).run()
+        return self.synthesis_execution(self.required_source_snapshot(), self.picked_findings(tuple(self.findings))).run()
 
     def synthesis_execution(
         self,
@@ -4503,19 +4294,7 @@ class ColdScanAnalysis:
     def parsed(self) -> UnanalysedScan:
         """The roots parsed, with no detector run."""
         started = perf_counter()
-        modules = parse_python_module_roots(
-            self.roots,
-            cache_dir=self.parse_cache_dir,
-            use_parse_cache=self.args.use_parse_cache,
-            source_policy=self.source_policy,
-        )
-        return UnanalysedScan(
-            modules=modules,
-            findings=[],
-            parse_seconds=round(perf_counter() - started, 3),
-            analysis_seconds=0.0,
-            semantic_descent_graph=NO_HELD_GRAPH,
-        )
+        return UnanalysedScan(modules=parse_python_module_roots(self.roots, cache_dir=self.parse_cache_dir, use_parse_cache=self.args.use_parse_cache, source_policy=self.source_policy), findings=[], parse_seconds=round(perf_counter() - started, 3), analysis_seconds=0.0, semantic_descent_graph=NO_HELD_GRAPH)
 
     def full(self) -> ScanAnalysisOutcome:
         """Every detector over the parsed roots."""
@@ -4675,48 +4454,13 @@ class FastCacheScan(FastCacheQuestion[ScanAnalysisOutcome]):
     def miss(self) -> ScanAnalysisOutcome:
         return self.cold.outcome()
 
-    def _served(
-        self, result: ReusedCacheResult, scan_status: JsonScanStatus
-    ) -> ScanAnalysisOutcome:
-        served = ServedScan(
-            modules=ParsedModuleSet(()),
-            findings=self.cold.path_scope.filter_findings(result.findings),
-            parse_seconds=0.0,
-            analysis_seconds=0.0,
-            semantic_descent_graph=result.semantic_descent_graph,
-            analysis_cache_status=result.cache_status,
-            cache_identity=result.cache_identity,
-            scan_status=scan_status,
-        )
+    def _served(self, result: ReusedCacheResult, scan_status: JsonScanStatus) -> ScanAnalysisOutcome:
+        served = ServedScan(modules=ParsedModuleSet(()), findings=self.cold.path_scope.filter_findings(result.findings), parse_seconds=0.0, analysis_seconds=0.0, semantic_descent_graph=result.semantic_descent_graph, analysis_cache_status=result.cache_status, cache_identity=result.cache_identity, scan_status=scan_status)
         if not self.source_context_cache_lookup_enabled:
-            return replace(
-                served, analysis_seconds=round(perf_counter() - self.started, 3)
-            )
-        lookup = codemod_source_context_cache_load(self.cold.analysis_cache_dir, 
-            result.cache_identity
-        )
+            return replace(served, analysis_seconds=round(perf_counter() - self.started, 3))
+        lookup = codemod_source_context_cache_load(self.cold.analysis_cache_dir, result.cache_identity)
         source_context = lookup.status.cached_execution_plan(lookup.context)
-        if source_context is not None:
-            return ServedScanWithSourceContext(
-                modules=served.modules,
-                findings=served.findings,
-                parse_seconds=0.0,
-                analysis_seconds=round(perf_counter() - self.started, 3),
-                semantic_descent_graph=served.semantic_descent_graph,
-                analysis_cache_status=served.analysis_cache_status,
-                cache_identity=served.cache_identity,
-                scan_status=scan_status,
-                source_context=source_context,
-            )
-        parsed = self.cold.parsed()
-        return FullScanOutcome(
-            replace(
-                parsed,
-                analysis_seconds=round(perf_counter() - self.started, 3),
-                semantic_descent_graph=served.semantic_descent_graph,
-            ),
-            self.cold.path_scope,
-        ).reused(result)
+        return ServedScanWithSourceContext(modules=served.modules, findings=served.findings, parse_seconds=0.0, analysis_seconds=round(perf_counter() - self.started, 3), semantic_descent_graph=served.semantic_descent_graph, analysis_cache_status=served.analysis_cache_status, cache_identity=served.cache_identity, scan_status=scan_status, source_context=source_context) if source_context is not None else FullScanOutcome(replace(self.cold.parsed(), analysis_seconds=round(perf_counter() - self.started, 3), semantic_descent_graph=served.semantic_descent_graph), self.cold.path_scope).reused(result)
 
 
 @TypeCheckerTimingLedger.scope()
@@ -4794,8 +4538,7 @@ def _scan_main(invocation: CliArguments, selected_command_type: type[CliCommand]
 
         def _build_fast_cache_authority() -> FastCachedPathAnalysisAuthority:
             fast_semantic_descent_context = fast_preparse_semantic_descent_source_authority_context(preparse_cache_policy, semantic_descent_analysis_source, semantic_descent_cache_context)
-            fast_cache_request = CachedPathAnalysisRequest(roots=roots, config=config, parse_cache_dir=parse_cache_dir, use_parse_cache=args.use_parse_cache, analysis_workers=args.analysis_workers, source_policy=source_policy, report_roots=path_scope.report_roots, reuse_policy=preparse_cache_mode.reuse_policy(focused_report_filter=path_scope.has_report_filter) if preparse_cache_mode.enabled else FastCacheReusePolicy.EXACT_ONLY, semantic_descent_source=fast_semantic_descent_context.analysis_source, graph_demand=preparse_cache_policy.graph_demand(semantic_descent_cache_context, fast_semantic_descent_context.latest_graph))
-            return FastCachedPathAnalysisAuthority(fast_cache_request)
+            return FastCachedPathAnalysisAuthority(CachedPathAnalysisRequest(roots=roots, config=config, parse_cache_dir=parse_cache_dir, use_parse_cache=args.use_parse_cache, analysis_workers=args.analysis_workers, source_policy=source_policy, report_roots=path_scope.report_roots, reuse_policy=preparse_cache_mode.reuse_policy(focused_report_filter=path_scope.has_report_filter) if preparse_cache_mode.enabled else FastCacheReusePolicy.EXACT_ONLY, semantic_descent_source=fast_semantic_descent_context.analysis_source, graph_demand=preparse_cache_policy.graph_demand(semantic_descent_cache_context, fast_semantic_descent_context.latest_graph)))
 
         def _run_default_scan() -> ScanAnalysisOutcome:
             if not (scan_analysis_required and cache_lookup_enabled):

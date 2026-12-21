@@ -17,16 +17,8 @@ from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import (
-    QueryClassRecord,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
-from nominal_refactor_advisor.query_verbs.base import (
-    IndexRepoMap,
-    MergedSiblingsQueryVerbMixin,
-    SubtreeScopedQueryVerb,
-)
+from nominal_refactor_advisor.query_records import QueryClassRecord, matches_subtrees, normalize_subtree_prefixes
+from nominal_refactor_advisor.query_verbs.base import IndexRepoMap, MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb
 from nominal_refactor_advisor.query_verbs.reachers import _EntryPointKind
 from nominal_refactor_advisor.query_verbs.sinks import _InterproceduralCallResolver
 
@@ -361,113 +353,62 @@ def _downstream_callees(
     return frozenset(visited)
 
 
-def _git_touch_profile(
-    repo_map: IndexRepoMap,
-    location: str,
-    *,
-    max_commits: int,
-    cache: dict[str, _FileGitTouchProfile],
-) -> _FileGitTouchProfile:
-    rel_path = location.partition(":")[0]
+def _git_touch_profile(repo_map: IndexRepoMap, location: str, *, max_commits: int, cache: dict[str, _FileGitTouchProfile]) -> _FileGitTouchProfile:
+    rel_path = location.partition(':')[0]
     cached = cache.get(rel_path)
     if cached is not None:
         return cached
-
-    empty = _FileGitTouchProfile(
-        rel_path=rel_path,
-        total_commits=0,
-        feature_commits=0,
-        mechanical_commits=0,
-        last_feature_ts=0,
-        last_commit_ts=0,
-        first_commit_ts=0,
-        last_feature_subject="",
-    )
+    empty = _FileGitTouchProfile(rel_path=rel_path, total_commits=0, feature_commits=0, mechanical_commits=0, last_feature_ts=0, last_commit_ts=0, first_commit_ts=0, last_feature_subject='')
     resolved_git = repo_map.git_root_and_relpath(location) if rel_path else None
     if resolved_git is None:
         cache[rel_path] = empty
         return empty
     git_root, git_rel_path = resolved_git
-
     try:
-        proc = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(git_root),
-                "log",
-                "--follow",
-                f"-n{max_commits}",
-                "--format=__COMMIT__%x1f%H%x1f%ct%x1f%s",
-                "--shortstat",
-                "--",
-                git_rel_path,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
+        proc = subprocess.run(['git', '-C', str(git_root), 'log', '--follow', f'-n{max_commits}', '--format=__COMMIT__%x1f%H%x1f%ct%x1f%s', '--shortstat', '--', git_rel_path], capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         cache[rel_path] = empty
         return empty
-
     if proc.returncode != 0 or not proc.stdout.strip():
         cache[rel_path] = empty
         return empty
-
     commits: list[tuple[int, str, int]] = []
     cur_ts = 0
-    cur_subj = ""
+    cur_subj = ''
     cur_files = 1
     in_commit = False
-
     for raw_line in proc.stdout.splitlines():
         line = raw_line.strip()
-        if line.startswith("__COMMIT__\x1f"):
+        if line.startswith('__COMMIT__\x1f'):
             if in_commit:
                 commits.append((cur_ts, cur_subj, cur_files))
-            parts = line.split("\x1f", 3)
+            parts = line.split('\x1f', 3)
             cur_ts = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-            cur_subj = parts[3] if len(parts) > 3 else ""
+            cur_subj = parts[3] if len(parts) > 3 else ''
             cur_files = 1
             in_commit = True
         elif in_commit:
-            if "file" in line and "changed" in line:
-                first_tok = line.split(" ", 1)[0]
+            if 'file' in line and 'changed' in line:
+                first_tok = line.split(' ', 1)[0]
                 if first_tok.isdigit():
                     cur_files = int(first_tok)
     if in_commit:
         commits.append((cur_ts, cur_subj, cur_files))
-
     feature_count = 0
     mech_count = 0
     last_feature_ts = 0
-    last_feature_subj = ""
+    last_feature_subj = ''
     for ts, subj, files_changed in commits:
-        is_mechanical = files_changed >= _MECHANICAL_FILE_COUNT_THRESHOLD or bool(
-            _MECHANICAL_SWEEP_RE.search(subj)
-        )
-        if is_mechanical:
+        if files_changed >= _MECHANICAL_FILE_COUNT_THRESHOLD or bool(_MECHANICAL_SWEEP_RE.search(subj)):
             mech_count += 1
         else:
             feature_count += 1
             if ts > last_feature_ts:
                 last_feature_ts = ts
                 last_feature_subj = subj
-
     last_commit_ts = commits[0][0] if commits else 0
     first_commit_ts = commits[-1][0] if commits else 0
-    profile = _FileGitTouchProfile(
-        rel_path=rel_path,
-        total_commits=len(commits),
-        feature_commits=feature_count,
-        mechanical_commits=mech_count,
-        last_feature_ts=last_feature_ts,
-        last_commit_ts=last_commit_ts,
-        first_commit_ts=first_commit_ts,
-        last_feature_subject=last_feature_subj,
-    )
+    profile = _FileGitTouchProfile(rel_path=rel_path, total_commits=len(commits), feature_commits=feature_count, mechanical_commits=mech_count, last_feature_ts=last_feature_ts, last_commit_ts=last_commit_ts, first_commit_ts=first_commit_ts, last_feature_subject=last_feature_subj)
     cache[rel_path] = profile
     return profile
 
@@ -594,5 +535,4 @@ class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScoped
             lines.append(f'    older: {pair.older.location} | git: {pair.older_git.feature_commits} feature / {pair.older_git.mechanical_commits} mechanical (last feature: {_format_ts(pair.older_git.last_feature_ts)})')
             lines.append(f'    newer: {pair.newer.location} | git: {pair.newer_git.feature_commits} feature / {pair.newer_git.mechanical_commits} mechanical (last feature: {_format_ts(pair.newer_git.last_feature_ts)})')
             lines.append(f'    shared core callees: {shared_preview}')
-        payload: dict[str, object] = {'root': str(index.root), 'entrypoints_discovered': len(all_candidates), 'pair_count': len(pairs), 'cross_repo_only': cross_repo_only, 'pairs': [{'group': p.group_id, 'cross_repo': p.cross_repo, 'older_id': p.older.entry_id, 'older_location': p.older.location, 'newer_id': p.newer.entry_id, 'newer_location': p.newer.location, 'containment': round(p.overlap_containment, 4), 'jaccard': round(p.jaccard, 4), 'shared_callee_count': len(p.shared_callees), 'shared_callees': list(p.shared_callees), 'older_mechanical_only': p.older_git.only_mechanical_recently, 'older_feature_commits': p.older_git.feature_commits, 'older_mechanical_commits': p.older_git.mechanical_commits, 'older_last_feature_ts': p.older_git.last_feature_ts, 'newer_feature_commits': p.newer_git.feature_commits, 'newer_mechanical_commits': p.newer_git.mechanical_commits, 'newer_last_feature_ts': p.newer_git.last_feature_ts, 'superseded_signal': p.superseded_signal} for p in shown]}
-        return QueryResult.from_lines(lines, payload)
+        return QueryResult.from_lines(lines, {'root': str(index.root), 'entrypoints_discovered': len(all_candidates), 'pair_count': len(pairs), 'cross_repo_only': cross_repo_only, 'pairs': [{'group': p.group_id, 'cross_repo': p.cross_repo, 'older_id': p.older.entry_id, 'older_location': p.older.location, 'newer_id': p.newer.entry_id, 'newer_location': p.newer.location, 'containment': round(p.overlap_containment, 4), 'jaccard': round(p.jaccard, 4), 'shared_callee_count': len(p.shared_callees), 'shared_callees': list(p.shared_callees), 'older_mechanical_only': p.older_git.only_mechanical_recently, 'older_feature_commits': p.older_git.feature_commits, 'older_mechanical_commits': p.older_git.mechanical_commits, 'older_last_feature_ts': p.older_git.last_feature_ts, 'newer_feature_commits': p.newer_git.feature_commits, 'newer_mechanical_commits': p.newer_git.mechanical_commits, 'newer_last_feature_ts': p.newer_git.last_feature_ts, 'superseded_signal': p.superseded_signal} for p in shown]})

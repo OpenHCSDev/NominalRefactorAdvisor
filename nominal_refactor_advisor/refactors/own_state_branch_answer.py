@@ -27,81 +27,30 @@ from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.class_index import (
-    PROPERTY_DECORATORS,
-    ModuleNominalBindingAuthority,
-)
+from nominal_refactor_advisor.class_index import PROPERTY_DECORATORS, ModuleNominalBindingAuthority
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_payload import BooleanPayloadValueCodec, RequiredStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.probe_owner import (
-    ProbeOwnerResolver,
-    ReceiverType,
-)
+from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver, ReceiverType
 from nominal_refactor_advisor.refactors.class_creation import installed_class_node
 from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edits
-from nominal_refactor_advisor.refactors.constant_subtype_answer import (
-    AnswerBranchPushProofABC,
-    AnswerBranchSite,
-    _contains_super_call,
-    _indent_methods,
-    _method_header_text,
-    _parse_answer_test,
-    _render_in_place_override,
-    _statement_full_line_span,
-    _subject_allowed_for_site,
-    find_answer_dispatch_site,
-)
-from nominal_refactor_advisor.local_dataflow import (
-    escaping_local_stores,
-)
+from nominal_refactor_advisor.refactors.constant_subtype_answer import AnswerBranchPushProofABC, AnswerBranchSite, _contains_super_call, _indent_methods, _method_header_text, _parse_answer_test, _render_in_place_override, _statement_full_line_span, _subject_allowed_for_site, find_answer_dispatch_site
+from nominal_refactor_advisor.local_dataflow import escaping_local_stores
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
-from nominal_refactor_advisor.refactors.threaded_absence import (
-    _module_exports_name,
-    _module_top_level_bound_names,
-)
-from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    CapturedArgument,
-    InstanceDispatchKind,
-    OuterReceiverAlias,
-    ResolvedMethodAnnotations,
-    TypeTestDispatchProof,
-    _analyze_arm_bodies,
-    _class_append_edits,
-    _cross_module_imports_for_body,
-    _forward_unimportable_consumer_globals,
-    _has_future_annotations,
-    _outer_receiver_aliases,
-    _render_method,
-    _rewrite_subject_to_receiver,
-    _strip_cyclic_local_annotations,
-    _upgrade_dispatch_site_to_assigning,
-    require_non_trampoline_dispatch,
-)
-from nominal_refactor_advisor.relocation_observations import (
-    calls_only_pure_builtins,
-    statements_after_docstring,
-    takes_only_receiver,
-)
+from nominal_refactor_advisor.refactors.threaded_absence import _module_exports_name, _module_top_level_bound_names
+from nominal_refactor_advisor.refactors.type_test_dispatch import CapturedArgument, InstanceDispatchKind, OuterReceiverAlias, ResolvedMethodAnnotations, TypeTestDispatchProof, _analyze_arm_bodies, _class_append_edits, _cross_module_imports_for_body, _forward_unimportable_consumer_globals, _has_future_annotations, _outer_receiver_aliases, _render_method, _rewrite_subject_to_receiver, _strip_cyclic_local_annotations, _upgrade_dispatch_site_to_assigning, require_non_trampoline_dispatch
+from nominal_refactor_advisor.relocation_observations import calls_only_pure_builtins, statements_after_docstring, takes_only_receiver
 from nominal_refactor_advisor.refactors.foreign_absence_branch import PushForeignAbsenceBranchOperation
 
 
@@ -216,8 +165,7 @@ def _is_none_const(node: ast.AST) -> bool:
 
 
 def _is_kw_only_annotation(annotation: ast.expr) -> bool:
-    ref = ExpressionReference.decoded(annotation).terminal_name
-    return ref == "KW_ONLY"
+    return ExpressionReference.decoded(annotation).terminal_name == 'KW_ONLY'
 
 
 _NON_FIELD_ANNOTATION_NAMES = ("ClassVar", "InitVar")
@@ -399,9 +347,7 @@ def _extract_dataclass_fields(snapshot: CodemodSourceSnapshot, record_symbol: st
             fields_by_name[field_name] = _DataclassFieldSpec(name=field_name, annotation=stmt.annotation, default=field_state.default, kw_only=field_state.kw_only)
     if record_decorator is None:
         raise NeedsInput(f'`{record_symbol}` is not a `@dataclass(frozen=True)`', NeededInput.PROOF)
-    pos_fields = [f for f in fields_by_name.values() if not f.kw_only]
-    kw_fields = [f for f in fields_by_name.values() if f.kw_only]
-    return ((*pos_fields, *kw_fields), record_decorator)
+    return ((*[f for f in fields_by_name.values() if not f.kw_only], *[f for f in fields_by_name.values() if f.kw_only]), record_decorator)
 
 
 class _SelfFieldRewriter(ast.NodeTransformer):
@@ -1056,53 +1002,19 @@ class _ConstantFalseAncestorDecl(_AncestorMemberDecl):
         return ()
 
 
-def _apply_delete_own_state_member(
-    snapshot: CodemodSourceSnapshot,
-    record_target: ResolvedClassTarget,
-    member_stmt: ast.FunctionDef,
-    ancestor_decl: _AncestorMemberDecl,
-    record_methods_to_append: Sequence[tuple[str, str]],
-    ancestor_methods_to_append: Sequence[tuple[str, str]],
-    geometry,
-    add_span,
-    dropped_by_file: dict[str, list[ast.AST]],
-) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
+def _apply_delete_own_state_member(snapshot: CodemodSourceSnapshot, record_target: ResolvedClassTarget, member_stmt: ast.FunctionDef, ancestor_decl: _AncestorMemberDecl, record_methods_to_append: Sequence[tuple[str, str]], ancestor_methods_to_append: Sequence[tuple[str, str]], geometry, add_span, dropped_by_file: dict[str, list[ast.AST]]) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
     rem_record = tuple(record_methods_to_append)
     if rem_record:
-        line_start, end, indent = _statement_full_line_span(
-            geometry(record_target.file_path), member_stmt
-        )
-        add_span(
-            record_target.file_path,
-            line_start,
-            end,
-            _indent_methods([r for _n, r in rem_record], indent),
-        )
+        line_start, end, indent = _statement_full_line_span(geometry(record_target.file_path), member_stmt)
+        add_span(record_target.file_path, line_start, end, _indent_methods([r for _n, r in rem_record], indent))
         dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
         rem_record = ()
     else:
-        deletion = StatementDeletionSource(
-            source=snapshot.sources_by_file_path[record_target.file_path],
-            node=record_target.node,
-            file_path=record_target.file_path,
-        )
+        deletion = StatementDeletionSource(source=snapshot.sources_by_file_path[record_target.file_path], node=record_target.node, file_path=record_target.file_path)
         for span_repl in deletion.replacements_for_statements((member_stmt,)):
-            add_span(
-                record_target.file_path,
-                span_repl.start_offset,
-                span_repl.end_offset,
-                span_repl.replacement_source,
-            )
+            add_span(record_target.file_path, span_repl.start_offset, span_repl.end_offset, span_repl.replacement_source)
         dropped_by_file.setdefault(record_target.file_path, []).append(member_stmt)
-
-    rem_anc = ancestor_decl.apply_delete(
-        snapshot,
-        tuple(ancestor_methods_to_append),
-        geometry,
-        add_span,
-        dropped_by_file,
-    )
-    return rem_record, rem_anc
+    return (rem_record, ancestor_decl.apply_delete(snapshot, tuple(ancestor_methods_to_append), geometry, add_span, dropped_by_file))
 
 
 class _SwapNamesTransformer(ast.NodeTransformer):
@@ -1119,123 +1031,59 @@ class _SwapNamesTransformer(ast.NodeTransformer):
 _DoubleDispatchSecondStage = declare_record('_DoubleDispatchSecondStage', [('method_name', 'str'), ('first_param_name', 'str'), ('remaining_args', 'tuple[CapturedArgument, ...]'), ('false_body', 'tuple[ast.stmt, ...]'), ('true_body', 'tuple[ast.stmt, ...]'), ('consumed_test_node', 'ast.expr')])
 
 
-def _fold_second_stage(
-    snapshot: CodemodSourceSnapshot,
-    parsed_source: ParsedModule,
-    member_name: str,
-    receiver: str,
-    raw_body: tuple[ast.stmt, ...],
-    rewritten_body: tuple[ast.stmt, ...],
-    captured_args: tuple[CapturedArgument, ...],
-    method_name: str,
-    base_owner_target: ResolvedClassTarget,
-    record_target: ResolvedClassTarget,
-    base_owner_symbol: str,
-    record_symbol: str,
-    is_async: bool,
-) -> tuple[tuple[ast.stmt, ...], tuple[_DoubleDispatchSecondStage, ...]]:
+def _fold_second_stage(snapshot: CodemodSourceSnapshot, parsed_source: ParsedModule, member_name: str, receiver: str, raw_body: tuple[ast.stmt, ...], rewritten_body: tuple[ast.stmt, ...], captured_args: tuple[CapturedArgument, ...], method_name: str, base_owner_target: ResolvedClassTarget, record_target: ResolvedClassTarget, base_owner_symbol: str, record_symbol: str, is_async: bool) -> tuple[tuple[ast.stmt, ...], tuple[_DoubleDispatchSecondStage, ...]]:
     """Fold a residual same-predicate test on a second receiver into a second-stage method."""
-
     is_return_expr = False
     orig_test: ast.expr
     rw_test: ast.expr
     then_stmts: tuple[ast.stmt, ...]
     else_stmts: tuple[ast.stmt, ...]
     match (raw_body, rewritten_body):
-        case (
-            [ast.Return(value=ast.IfExp(test=orig_t))],
-            [ast.Return(value=ast.IfExp(test=rw_t, body=rw_then, orelse=rw_else))],
-        ):
+        case [[ast.Return(value=ast.IfExp(test=orig_t))], [ast.Return(value=ast.IfExp(test=rw_t, body=rw_then, orelse=rw_else))]]:
             is_return_expr = True
             orig_test = orig_t
             rw_test = rw_t
             then_stmts = (ast.Return(value=rw_then),)
             else_stmts = (ast.Return(value=rw_else),)
-        case (
-            [ast.If(test=orig_t)],
-            [ast.If(test=rw_t, body=rw_then_list, orelse=rw_else_list)],
-        ) if rw_then_list and rw_else_list:
+        case [[ast.If(test=orig_t)], [ast.If(test=rw_t, body=rw_then_list, orelse=rw_else_list)]] if rw_then_list and rw_else_list:
             orig_test = orig_t
             rw_test = rw_t
             then_stmts = tuple(rw_then_list)
             else_stmts = tuple(rw_else_list)
         case _:
-            return rewritten_body, ()
+            return (rewritten_body, ())
     orig_parsed = _parse_answer_test(orig_test, member_name)
     rw_parsed = _parse_answer_test(rw_test, member_name)
-    if (
-        orig_parsed is None
-        or rw_parsed is None
-        or orig_parsed.tested_value is not True
-        or not isinstance(orig_parsed.subject, ast.Name)
-        or not isinstance(rw_parsed.subject, ast.Name)
-    ):
-        return rewritten_body, ()
+    if orig_parsed is None or rw_parsed is None or orig_parsed.tested_value is not True or (not isinstance(orig_parsed.subject, ast.Name)) or (not isinstance(rw_parsed.subject, ast.Name)):
+        return (rewritten_body, ())
     other_name = rw_parsed.subject.id
-    if other_name == receiver or not any(
-        arg.param_name == other_name for arg in captured_args
-    ):
-        return rewritten_body, ()
-    # Refuse if either branch assigns or deletes `receiver` or `other_name`.
+    if other_name == receiver or not any((arg.param_name == other_name for arg in captured_args)):
+        return (rewritten_body, ())
     for stmt in (*then_stmts, *else_stmts):
         for node in ast.walk(stmt):
-            if (
-                isinstance(node, ast.Name)
-                and not isinstance(node.ctx, ast.Load)
-                and node.id in (receiver, other_name)
-            ):
-                return rewritten_body, ()
-    owner = ProbeOwnerResolver.of(parsed_source).owner(orig_parsed.subject).resolved(
-        snapshot.declared_receiver_typing
-    )
+            if isinstance(node, ast.Name) and (not isinstance(node.ctx, ast.Load)) and (node.id in (receiver, other_name)):
+                return (rewritten_body, ())
+    owner = ProbeOwnerResolver.of(parsed_source).owner(orig_parsed.subject).resolved(snapshot.declared_receiver_typing)
     allowed_symbols = frozenset((record_symbol, base_owner_symbol))
     owner_symbols = owner.class_symbols()
-    if not owner_symbols or not all(sym in allowed_symbols for sym in owner_symbols):
-        return rewritten_body, ()
-    second_name = f"_{method_name}_other"
-    if (
-        second_name in base_owner_target.bound_names
-        or second_name in record_target.bound_names
-    ):
-        return rewritten_body, ()
-    remaining_args = tuple(arg for arg in captured_args if arg.param_name != other_name)
+    if not owner_symbols or not all((sym in allowed_symbols for sym in owner_symbols)):
+        return (rewritten_body, ())
+    second_name = f'_{method_name}_other'
+    if second_name in base_owner_target.bound_names or second_name in record_target.bound_names:
+        return (rewritten_body, ())
+    remaining_args = tuple((arg for arg in captured_args if arg.param_name != other_name))
     used_params = {receiver, *(arg.param_name for arg in remaining_args)}
-    first_param_name = "_first"
+    first_param_name = '_first'
     while first_param_name in used_params:
-        first_param_name = f"{first_param_name}_receiver"
+        first_param_name = f'{first_param_name}_receiver'
     swapper = _SwapNamesTransformer({receiver: first_param_name, other_name: receiver})
-    swapped_then = tuple(swapper.visit(copy.deepcopy(s)) for s in then_stmts)
-    swapped_else = tuple(swapper.visit(copy.deepcopy(s)) for s in else_stmts)
-    true_stmts, false_stmts = (
-        (swapped_else, swapped_then) if rw_parsed.negated else (swapped_then, swapped_else)
-    )
-    second_stage = _DoubleDispatchSecondStage(
-        method_name=second_name,
-        first_param_name=first_param_name,
-        remaining_args=remaining_args,
-        false_body=false_stmts,
-        true_body=true_stmts,
-        consumed_test_node=orig_parsed.test_node,
-    )
-    dispatch_call = ast.Call(
-        func=ast.Attribute(
-            value=ast.Name(id=other_name, ctx=ast.Load()),
-            attr=second_name,
-            ctx=ast.Load(),
-        ),
-        args=[
-            ast.Name(id=receiver, ctx=ast.Load()),
-            *(ast.Name(id=arg.param_name, ctx=ast.Load()) for arg in remaining_args),
-        ],
-        keywords=[],
-    )
-    dispatch_expr: ast.expr = (
-        ast.Await(value=dispatch_call) if is_async else dispatch_call
-    )
-    call_stmt: ast.stmt = (
-        ast.Return(value=dispatch_expr) if is_return_expr else ast.Expr(value=dispatch_expr)
-    )
-    return (call_stmt,), (second_stage,)
+    swapped_then = tuple((swapper.visit(copy.deepcopy(s)) for s in then_stmts))
+    swapped_else = tuple((swapper.visit(copy.deepcopy(s)) for s in else_stmts))
+    true_stmts, false_stmts = (swapped_else, swapped_then) if rw_parsed.negated else (swapped_then, swapped_else)
+    second_stage = _DoubleDispatchSecondStage(method_name=second_name, first_param_name=first_param_name, remaining_args=remaining_args, false_body=false_stmts, true_body=true_stmts, consumed_test_node=orig_parsed.test_node)
+    dispatch_call = ast.Call(func=ast.Attribute(value=ast.Name(id=other_name, ctx=ast.Load()), attr=second_name, ctx=ast.Load()), args=[ast.Name(id=receiver, ctx=ast.Load()), *(ast.Name(id=arg.param_name, ctx=ast.Load()) for arg in remaining_args)], keywords=[])
+    dispatch_expr: ast.expr = ast.Await(value=dispatch_call) if is_async else dispatch_call
+    return ((ast.Return(value=dispatch_expr) if is_return_expr else ast.Expr(value=dispatch_expr),), (second_stage,))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1260,145 +1108,35 @@ class _OwnStateConsumerProof(AnswerBranchPushProofABC):
             if isinstance(node, ast.Attribute) and node.attr == member_name
         )
 
-    def render_methods_and_imports(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        base_owner_target: ResolvedClassTarget,
-        record_target: ResolvedClassTarget,
-        rationale: str,
-    ) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...], tuple[NominalSourceEdit, ...]]:
+    def render_methods_and_imports(self, snapshot: CodemodSourceSnapshot, base_owner_target: ResolvedClassTarget, record_target: ResolvedClassTarget, rationale: str) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...], tuple[NominalSourceEdit, ...]]:
         """Return `(base_methods_to_append, subtype_methods, cross_module_import_edits)`."""
-
         source_geom = SourceTextGeometry(snapshot.sources_by_file_path[self.source_path])
         parsed_source = snapshot.parsed_module_for_source_path(self.source_path)
         if self.in_place_base_method:
             header_text = _method_header_text(self.function, source_geom)
-            subtype_rendered = _render_in_place_override(header_text, self.true_body)
-            return (), (subtype_rendered,), ()
-
+            return ((), (_render_in_place_override(header_text, self.true_body),), ())
         site = self.branch_site.dispatch
-        param_names = tuple(arg.param_name for arg in self.captured_args)
-        destinations = (
-            (base_owner_target,)
-            if base_owner_target.file_path == record_target.file_path
-            else (base_owner_target, record_target)
-        )
-        resolved_anns = ResolvedMethodAnnotations.for_push(
-            snapshot,
-            parsed_source,
-            self.test_line,
-            self.enclosure,
-            self.function,
-            self.outer_receiver_aliases,
-            self.captured_args,
-            destinations,
-            propagates_function_return_type=site.propagates_function_return_type,
-            is_void_method=site.is_void_method,
-            constant_bool_return=site.returns_constant_bool,
-            rationale=rationale,
-        )
-        base_method = _render_method(
-            site.kind,
-            self.method_name,
-            param_names,
-            self.false_body,
-            is_async=self.is_async,
-            docstring=self.docstring,
-            param_annotations=resolved_anns.param_map,
-            return_annotation=resolved_anns.return_annotation,
-        )
-        subtype_method = _render_method(
-            site.kind,
-            self.method_name,
-            param_names,
-            self.true_body,
-            is_async=self.is_async,
-            param_annotations=resolved_anns.param_map,
-            return_annotation=resolved_anns.return_annotation,
-        )
+        param_names = tuple((arg.param_name for arg in self.captured_args))
+        destinations = (base_owner_target,) if base_owner_target.file_path == record_target.file_path else (base_owner_target, record_target)
+        resolved_anns = ResolvedMethodAnnotations.for_push(snapshot, parsed_source, self.test_line, self.enclosure, self.function, self.outer_receiver_aliases, self.captured_args, destinations, propagates_function_return_type=site.propagates_function_return_type, is_void_method=site.is_void_method, constant_bool_return=site.returns_constant_bool, rationale=rationale)
+        base_method = _render_method(site.kind, self.method_name, param_names, self.false_body, is_async=self.is_async, docstring=self.docstring, param_annotations=resolved_anns.param_map, return_annotation=resolved_anns.return_annotation)
+        subtype_method = _render_method(site.kind, self.method_name, param_names, self.true_body, is_async=self.is_async, param_annotations=resolved_anns.param_map, return_annotation=resolved_anns.return_annotation)
         base_methods: list[tuple[str, str]] = [(self.method_name, base_method)]
         subtype_methods: list[str] = [subtype_method]
         local_exclusions = frozenset((site.kind.receiver, *param_names))
-        imports: list[NominalSourceEdit] = [
-            *resolved_anns.import_edits,
-            *_cross_module_imports_for_body(
-                snapshot,
-                parsed_source,
-                self.test_line,
-                base_owner_target,
-                self.false_body,
-                local_exclusions,
-                rationale,
-            ),
-            *_cross_module_imports_for_body(
-                snapshot,
-                parsed_source,
-                self.test_line,
-                record_target,
-                self.true_body,
-                local_exclusions,
-                rationale,
-            ),
-        ]
+        imports: list[NominalSourceEdit] = [*resolved_anns.import_edits, *_cross_module_imports_for_body(snapshot, parsed_source, self.test_line, base_owner_target, self.false_body, local_exclusions, rationale), *_cross_module_imports_for_body(snapshot, parsed_source, self.test_line, record_target, self.true_body, local_exclusions, rationale)]
         for stage in self.second_stages:
-            stage_params = (
-                stage.first_param_name,
-                *(arg.param_name for arg in stage.remaining_args),
-            )
-            stage_anns: dict[str, ast.expr] = {
-                arg.param_name: resolved_anns.param_map[arg.param_name]
-                for arg in stage.remaining_args
-                if arg.param_name in resolved_anns.param_map
-            }
-            stage_anns[stage.first_param_name] = ast.parse(
-                base_owner_target.qualname, mode="eval"
-            ).body
-            stage_base = _render_method(
-                site.kind,
-                stage.method_name,
-                stage_params,
-                stage.false_body,
-                is_async=self.is_async,
-                docstring=None,
-                param_annotations=stage_anns,
-                return_annotation=resolved_anns.return_annotation,
-            )
-            stage_sub = _render_method(
-                site.kind,
-                stage.method_name,
-                stage_params,
-                stage.true_body,
-                is_async=self.is_async,
-                docstring=None,
-                param_annotations=stage_anns,
-                return_annotation=resolved_anns.return_annotation,
-            )
+            stage_params = (stage.first_param_name, *(arg.param_name for arg in stage.remaining_args))
+            stage_anns: dict[str, ast.expr] = {arg.param_name: resolved_anns.param_map[arg.param_name] for arg in stage.remaining_args if arg.param_name in resolved_anns.param_map}
+            stage_anns[stage.first_param_name] = ast.parse(base_owner_target.qualname, mode='eval').body
+            stage_base = _render_method(site.kind, stage.method_name, stage_params, stage.false_body, is_async=self.is_async, docstring=None, param_annotations=stage_anns, return_annotation=resolved_anns.return_annotation)
+            stage_sub = _render_method(site.kind, stage.method_name, stage_params, stage.true_body, is_async=self.is_async, docstring=None, param_annotations=stage_anns, return_annotation=resolved_anns.return_annotation)
             base_methods.append((stage.method_name, stage_base))
             subtype_methods.append(stage_sub)
             stage_exclusions = frozenset((site.kind.receiver, *stage_params))
-            imports.extend(
-                _cross_module_imports_for_body(
-                    snapshot,
-                    parsed_source,
-                    self.test_line,
-                    base_owner_target,
-                    stage.false_body,
-                    stage_exclusions,
-                    rationale,
-                )
-            )
-            imports.extend(
-                _cross_module_imports_for_body(
-                    snapshot,
-                    parsed_source,
-                    self.test_line,
-                    record_target,
-                    stage.true_body,
-                    stage_exclusions,
-                    rationale,
-                )
-            )
-        return tuple(base_methods), tuple(subtype_methods), tuple(imports)
+            imports.extend(_cross_module_imports_for_body(snapshot, parsed_source, self.test_line, base_owner_target, stage.false_body, stage_exclusions, rationale))
+            imports.extend(_cross_module_imports_for_body(snapshot, parsed_source, self.test_line, record_target, stage.true_body, stage_exclusions, rationale))
+        return (tuple(base_methods), tuple(subtype_methods), tuple(imports))
 
 
 def _resolve_constant_false_ancestor(
@@ -1463,231 +1201,73 @@ def _resolve_constant_false_ancestor(
     return _ConstantFalseAncestorDecl(anc_sym, anc_target, anc_stmt)
 
 
-def _prove_consumer(
-    snapshot: CodemodSourceSnapshot,
-    consumer: PushForeignAbsenceBranchOperation,
-    member_name: str,
-    base_owner_symbol: str,
-    base_owner_target: ResolvedClassTarget,
-    record_symbol: str,
-    record_target: ResolvedClassTarget,
-) -> _OwnStateConsumerProof:
+def _prove_consumer(snapshot: CodemodSourceSnapshot, consumer: PushForeignAbsenceBranchOperation, member_name: str, base_owner_symbol: str, base_owner_target: ResolvedClassTarget, record_symbol: str, record_target: ResolvedClassTarget) -> _OwnStateConsumerProof:
     method_name = consumer.method_name
-    if (
-        not method_name.isidentifier()
-        or keyword_module.iskeyword(method_name)
-        or (method_name.startswith("__") and method_name.endswith("__"))
-    ):
-        raise NeedsInput(
-            f"`{method_name}` is not a valid non-dunder method name",
-            NeededInput.OWNER_PICK,
-        )
-    source_path, enclosure, function = TypeTestDispatchProof.locate_function(
-        snapshot, consumer.target, test_line=consumer.test_line
-    )
-    raw_site = find_answer_dispatch_site(
-        function, consumer.test_line, member_name, InstanceDispatchKind()
-    )
+    if not method_name.isidentifier() or keyword_module.iskeyword(method_name) or (method_name.startswith('__') and method_name.endswith('__')):
+        raise NeedsInput(f'`{method_name}` is not a valid non-dunder method name', NeededInput.OWNER_PICK)
+    source_path, enclosure, function = TypeTestDispatchProof.locate_function(snapshot, consumer.target, test_line=consumer.test_line)
+    raw_site = find_answer_dispatch_site(function, consumer.test_line, member_name, InstanceDispatchKind())
     if raw_site is None:
-        raise NeedsInput(
-            f"branch on `{member_name}` at {source_path}:{consumer.test_line} is not a pushable dispatch shape",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'branch on `{member_name}` at {source_path}:{consumer.test_line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE)
     site = raw_site.dispatch
     if not _subject_allowed_for_site(site):
-        raise NeedsInput(
-            f"branch subject `{ast.unparse(site.subject)}` at {source_path}:{consumer.test_line} is not safely rewritable",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'branch subject `{ast.unparse(site.subject)}` at {source_path}:{consumer.test_line} is not safely rewritable', NeededInput.SOURCE_CHANGE)
     positional = (*function.args.posonlyargs, *function.args.args)
     first_param = positional[0].arg if positional else None
     enclosure_symbol = enclosure.class_receiver_symbol(snapshot)
-    in_place = (
-        enclosure_symbol == record_symbol
-        and base_owner_symbol == record_symbol
-        and isinstance(site.subject, ast.Name)
-        and site.subject.id == first_param
-        and site.is_whole_function
-        and method_name == function.name
-    )
+    in_place = enclosure_symbol == record_symbol and base_owner_symbol == record_symbol and isinstance(site.subject, ast.Name) and (site.subject.id == first_param) and site.is_whole_function and (method_name == function.name)
     if not in_place and site.checks_local_store_escapes:
         replaced_nodes = site.replaced_ast_nodes()
         if replaced_nodes:
-            escaping = escaping_local_stores(
-                function,
-                replaced_nodes,
-                (*(arm.body for arm in site.arms), site.default_body),
-            )
+            escaping = escaping_local_stores(function, replaced_nodes, (*(arm.body for arm in site.arms), site.default_body))
             if escaping:
-                upgraded = _upgrade_dispatch_site_to_assigning(
-                    function, site, escaping
-                )
+                upgraded = _upgrade_dispatch_site_to_assigning(function, site, escaping)
                 if upgraded is not None:
                     site = upgraded
                     raw_site = AnswerBranchSite(site, raw_site.arm_values)
-
     if not in_place:
         for target_cls in (base_owner_target, record_target):
             if method_name in target_cls.bound_names:
-                raise NeedsInput(
-                    f"`{target_cls.qualname}` already binds `{method_name}`",
-                    NeededInput.OWNER_PICK,
-                )
-
-    body_by_value: dict[object, tuple[ast.stmt, ...]] = {}
-    for value, arm in zip(raw_site.arm_values, site.arms, strict=True):
-        body_by_value[value] = arm.body
+                raise NeedsInput(f'`{target_cls.qualname}` already binds `{method_name}`', NeededInput.OWNER_PICK)
+    body_by_value: dict[object, tuple[ast.stmt, ...]] = {value: arm.body for value, arm in zip(raw_site.arm_values, site.arms, strict=True)}
     raw_true = body_by_value.get(True, site.default_body)
     raw_false = body_by_value.get(False, site.default_body)
-    if ast.dump(ast.Module(body=list(raw_true), type_ignores=[])) == ast.dump(
-        ast.Module(body=list(raw_false), type_ignores=[])
-    ):
-        raise NeedsInput(
-            f"both arms of `{member_name}` at {source_path}:{consumer.test_line} are identical",
-            NeededInput.PROOF,
-        )
-
+    if ast.dump(ast.Module(body=list(raw_true), type_ignores=[])) == ast.dump(ast.Module(body=list(raw_false), type_ignores=[])):
+        raise NeedsInput(f'both arms of `{member_name}` at {source_path}:{consumer.test_line} are identical', NeededInput.PROOF)
     outer_receiver_aliases: tuple[OuterReceiverAlias, ...] = ()
     second_stages: tuple[_DoubleDispatchSecondStage, ...] = ()
     if in_place:
         if _contains_super_call(raw_false) or _contains_super_call(raw_true):
-            raise NeedsInput(
-                f"`{function.name}` calls `super()`, which cannot move onto subtypes automatically",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{function.name}` calls `super()`, which cannot move onto subtypes automatically', NeededInput.SOURCE_CHANGE)
         false_body = raw_false
         if site.render_in_place_default(false_body) is None:
-            raise NeedsInput(
-                f"`{function.name}` branch shape at {source_path}:{consumer.test_line} cannot render in place",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{function.name}` branch shape at {source_path}:{consumer.test_line} cannot render in place', NeededInput.SOURCE_CHANGE)
         true_body = raw_true
         captured_args: tuple[CapturedArgument, ...] = ()
         is_async = isinstance(function, ast.AsyncFunctionDef)
     else:
         receiver = site.kind.receiver
         enclosing_locals = enclosure.enclosing_local_names()
-        outer_receiver_aliases = _outer_receiver_aliases(
-            function,
-            site,
-            (raw_false, raw_true),
-            enclosing_locals=enclosing_locals,
-        )
-        false_body = _rewrite_subject_to_receiver(
-            raw_false,
-            site.subject,
-            receiver,
-            outer_receiver_aliases=outer_receiver_aliases,
-        )
-        true_body = _rewrite_subject_to_receiver(
-            raw_true,
-            site.subject,
-            receiver,
-            outer_receiver_aliases=outer_receiver_aliases,
-        )
-        captured_args, is_async = _analyze_arm_bodies(
-            function,
-            site,
-            (false_body, true_body),
-            outer_receiver_aliases=outer_receiver_aliases,
-            enclosing_locals=enclosing_locals,
-        )
+        outer_receiver_aliases = _outer_receiver_aliases(function, site, (raw_false, raw_true), enclosing_locals=enclosing_locals)
+        false_body = _rewrite_subject_to_receiver(raw_false, site.subject, receiver, outer_receiver_aliases=outer_receiver_aliases)
+        true_body = _rewrite_subject_to_receiver(raw_true, site.subject, receiver, outer_receiver_aliases=outer_receiver_aliases)
+        captured_args, is_async = _analyze_arm_bodies(function, site, (false_body, true_body), outer_receiver_aliases=outer_receiver_aliases, enclosing_locals=enclosing_locals)
         parsed_source = snapshot.parsed_module_for_source_path(source_path)
-        captured_args, forwarded_names = _forward_unimportable_consumer_globals(
-            snapshot,
-            parsed_source,
-            consumer.test_line,
-            function,
-            receiver,
-            enclosing_locals,
-            captured_args,
-            (
-                (base_owner_target, false_body),
-                (record_target, true_body),
-            ),
-            forward_unindexed_module_globals=True,
-        )
+        captured_args, forwarded_names = _forward_unimportable_consumer_globals(snapshot, parsed_source, consumer.test_line, function, receiver, enclosing_locals, captured_args, ((base_owner_target, false_body), (record_target, true_body)), forward_unindexed_module_globals=True)
         if forwarded_names:
             false_body = _strip_cyclic_local_annotations(false_body, forwarded_names)
             true_body = _strip_cyclic_local_annotations(true_body, forwarded_names)
-        require_non_trampoline_dispatch(
-            base_owner_target.qualname,
-            (false_body, true_body),
-            captured_args,
-            receiver,
-        )
-        false_body, false_stages = _fold_second_stage(
-            snapshot,
-            parsed_source,
-            member_name,
-            receiver,
-            raw_false,
-            false_body,
-            captured_args,
-            method_name,
-            base_owner_target,
-            record_target,
-            base_owner_symbol,
-            record_symbol,
-            is_async,
-        )
+        require_non_trampoline_dispatch(base_owner_target.qualname, (false_body, true_body), captured_args, receiver)
+        false_body, false_stages = _fold_second_stage(snapshot, parsed_source, member_name, receiver, raw_false, false_body, captured_args, method_name, base_owner_target, record_target, base_owner_symbol, record_symbol, is_async)
         second_stages = false_stages
         if not second_stages:
-            true_body, true_stages = _fold_second_stage(
-                snapshot,
-                parsed_source,
-                member_name,
-                receiver,
-                raw_true,
-                true_body,
-                captured_args,
-                method_name,
-                base_owner_target,
-                record_target,
-                base_owner_symbol,
-                record_symbol,
-                is_async,
-            )
+            true_body, true_stages = _fold_second_stage(snapshot, parsed_source, member_name, receiver, raw_true, true_body, captured_args, method_name, base_owner_target, record_target, base_owner_symbol, record_symbol, is_async)
             second_stages = true_stages
-        local_exclusions = frozenset(
-            (receiver, *(arg.param_name for arg in captured_args))
-        )
-        rationale_probe = f"Push `{member_name}` branch onto `{base_owner_target.qualname}.{method_name}`."
-        _cross_module_imports_for_body(
-            snapshot,
-            parsed_source,
-            consumer.test_line,
-            base_owner_target,
-            false_body,
-            local_exclusions,
-            rationale_probe,
-        )
-        _cross_module_imports_for_body(
-            snapshot,
-            parsed_source,
-            consumer.test_line,
-            record_target,
-            true_body,
-            local_exclusions,
-            rationale_probe,
-        )
-
-    return _OwnStateConsumerProof(
-        source_path=source_path,
-        test_line=consumer.test_line,
-        function=function,
-        enclosure=enclosure,
-        branch_site=raw_site,
-        in_place_base_method=in_place,
-        false_body=false_body,
-        true_body=true_body,
-        captured_args=captured_args,
-        is_async=is_async,
-        method_name=method_name,
-        docstring=consumer.docstring.strip() if consumer.docstring else None,
-        outer_receiver_aliases=outer_receiver_aliases,
-        second_stages=second_stages,
-    )
+        local_exclusions = frozenset((receiver, *(arg.param_name for arg in captured_args)))
+        rationale_probe = f'Push `{member_name}` branch onto `{base_owner_target.qualname}.{method_name}`.'
+        _cross_module_imports_for_body(snapshot, parsed_source, consumer.test_line, base_owner_target, false_body, local_exclusions, rationale_probe)
+        _cross_module_imports_for_body(snapshot, parsed_source, consumer.test_line, record_target, true_body, local_exclusions, rationale_probe)
+    return _OwnStateConsumerProof(source_path=source_path, test_line=consumer.test_line, function=function, enclosure=enclosure, branch_site=raw_site, in_place_base_method=in_place, false_body=false_body, true_body=true_body, captured_args=captured_args, is_async=is_async, method_name=method_name, docstring=consumer.docstring.strip() if consumer.docstring else None, outer_receiver_aliases=outer_receiver_aliases, second_stages=second_stages)
 
 
 @dataclass(frozen=True)
@@ -1724,8 +1304,7 @@ class OwnStateBranchAnswerProof:
         if snapshot.overlap_class_index.descendant_symbols(record_symbol):
             raise NeedsInput(f'`{record_target.qualname}` already has subclasses; cannot split directly into one subtype', NeededInput.SOURCE_CHANGE)
         record_module = snapshot.parsed_module_for_source_path(record_target.file_path)
-        existing_top = _module_top_level_bound_names(record_module.module)
-        if subtype_name in existing_top:
+        if subtype_name in _module_top_level_bound_names(record_module.module):
             raise NeedsInput(f'`{subtype_name}` is already bound in {record_target.file_path}', NeededInput.OWNER_PICK)
         fields, record_decorator = _extract_dataclass_fields(snapshot, record_symbol)
         member_stmt: ast.FunctionDef | None = None
@@ -1749,8 +1328,7 @@ class OwnStateBranchAnswerProof:
         base_owner_symbol = ancestor_decl.owner_symbol(record_symbol)
         base_owner_target = ancestor_decl.owner_target(record_target)
         ctor_rewrites = _collect_closed_constructions(snapshot, record_target, record_symbol, fields, rewritten_pred)
-        needs_factory = any((rw.needs_factory() for rw in ctor_rewrites))
-        if needs_factory:
+        if any((rw.needs_factory() for rw in ctor_rewrites)):
             if factory_name in record_target.bound_names:
                 raise NeedsInput(f'`{record_target.qualname}` already binds `{factory_name}`', NeededInput.OWNER_PICK)
             record_module_bound = _module_top_level_bound_names(snapshot.parsed_module_for_source_path(record_target.file_path).module)
@@ -1761,8 +1339,7 @@ class OwnStateBranchAnswerProof:
             ext_file = rw.needed_cross_module_subtype_file(record_target.file_path)
             if ext_file is None:
                 continue
-            ext_mod = snapshot.parsed_module_for_source_path(ext_file)
-            if subtype_name in _module_top_level_bound_names(ext_mod.module):
+            if subtype_name in _module_top_level_bound_names(snapshot.parsed_module_for_source_path(ext_file).module):
                 raise NeedsInput(f'`{subtype_name}` is already bound in caller {ext_file}', NeededInput.OWNER_PICK)
             try:
                 import_graph.required_import_source(importing_file_path=ext_file, imported_file_path=record_target.file_path, imported_name=subtype_name)
@@ -1788,13 +1365,7 @@ class OwnStateBranchAnswerProof:
         return cls(record_symbol=record_symbol, record_target=record_target, record_decorator=record_decorator, fields=fields, member_name=member_name, member_stmt=member_stmt, is_property=is_property, rewritten_predicate=rewritten_pred, base_owner_symbol=base_owner_symbol, base_owner_target=base_owner_target, ancestor_decl=ancestor_decl, subtype_name=subtype_name, subtype_docstring=subtype_docstring, factory_name=factory_name, ctor_rewrites=ctor_rewrites, consumers=tuple(proved_consumers), delete_member=can_delete)
 
     def rationale(self) -> str:
-        methods = ", ".join(f"`{c.method_name}`" for c in self.consumers)
-        verb = "deletes" if self.delete_member else "constantizes"
-        return (
-            f"Splits `{self.record_target.qualname}` via `{self.subtype_name}`, "
-            f"pushes `{self.member_name}` branch(es) onto {methods}, "
-            f"and {verb} `{self.member_name}`."
-        )
+        return f"Splits `{self.record_target.qualname}` via `{self.subtype_name}`, pushes `{self.member_name}` branch(es) onto {', '.join((f'`{c.method_name}`' for c in self.consumers))}, and {('deletes' if self.delete_member else 'constantizes')} `{self.member_name}`."
 
     def _render_factory_method(self, future_ann: bool) -> str:
         pos_parts: list[str] = ['cls']
@@ -1814,8 +1385,7 @@ class OwnStateBranchAnswerProof:
         ret_type = self.record_target.qualname if future_ann else repr(self.record_target.qualname)
         fwd = ', '.join(fwd_parts)
         pred_src = ast.unparse(self.rewritten_predicate)
-        prelude = '\n'.join(prelude_lines) + '\n' if prelude_lines else ''
-        return f'@classmethod\ndef {self.factory_name}({sig}) -> {ret_type}:\n{prelude}    return (\n        {self.subtype_name}({fwd})\n        if {pred_src}\n        else cls({fwd})\n    )'
+        return f"@classmethod\ndef {self.factory_name}({sig}) -> {ret_type}:\n{('\n'.join(prelude_lines) + '\n' if prelude_lines else '')}    return (\n        {self.subtype_name}({fwd})\n        if {pred_src}\n        else cls({fwd})\n    )"
 
     def _render_subtype_class(
         self,
@@ -1911,8 +1481,7 @@ class OwnStateBranchAnswerProof:
             extra_edits.extend(_class_append_edits(self.base_owner_target.file_path, geometry(self.base_owner_target.file_path), self.base_owner_target.node, rendered, member_names=(method_name,), rationale=rationale))
         for file_path, dropped in dropped_by_file.items():
             extra_edits.extend(obsolete_import_edits(snapshot, file_path, tuple(dropped), rationale))
-        span_edits = tuple((geometry(file_path).nominal_edit(file_path=file_path, replacements=tuple(sorted(reps, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale) for file_path, reps in replacements_by_file.items()))
-        return (*span_edits, *extra_edits)
+        return (*tuple((geometry(file_path).nominal_edit(file_path=file_path, replacements=tuple(sorted(reps, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale) for file_path, reps in replacements_by_file.items())), *extra_edits)
 
 
 def _can_delete_own_state_member(

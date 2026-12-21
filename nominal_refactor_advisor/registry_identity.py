@@ -5,23 +5,14 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import re
-from collections.abc import (
-    Hashable,
-    Mapping,
-)
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from typing import (
-    ClassVar,
-    TYPE_CHECKING,
-    TypeVar,
-)
+from typing import ClassVar, TYPE_CHECKING, TypeVar
 
 from metaclass_registry import AutoRegisterMeta, DuplicateRegistryKeyError
 
-from nominal_refactor_advisor.assignment_projection import (
-    SingleAssignmentAndValueNameProjection,
-)
+from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
 from nominal_refactor_advisor.ast_projection import require_explicit_metaclass
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
@@ -201,11 +192,7 @@ class AutoRegisterClassAuthority:
 
     @property
     def declared_registry_shape(self) -> bool:
-        assignment_names = {name for name, _ in self.assignment_pairs}
-        return {
-            REGISTRY_ATTRIBUTE_NAME,
-            REGISTRY_KEY_ATTRIBUTE_NAME,
-        } <= assignment_names
+        return {REGISTRY_ATTRIBUTE_NAME, REGISTRY_KEY_ATTRIBUTE_NAME} <= {name for name, _ in self.assignment_pairs}
 
     @staticmethod
     def decoded(node: ast.ClassDef) -> AutoRegisterClassAuthority:

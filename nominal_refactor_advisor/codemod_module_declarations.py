@@ -1,6 +1,7 @@
 """Source-derived declarations participating in module-move plans."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
@@ -15,80 +16,25 @@ from typing import ClassVar, Self, cast
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.assignment_projection import (
-    AssignmentStatementNameProjection,
-    SingleAssignmentAndValueNameProjection,
-)
-from nominal_refactor_advisor.ast_field_decoders import (
-    exception_types,
-    optional_values,
-)
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleFact,
-    REGISTERED_TYPE_LINEAGE,
-    SharedRegistryRootBase,
-    is_docstring_statement,
-)
-from nominal_refactor_advisor.codemod_declaration_source import (
-    NamedDeclarationSourceAuthority,
-)
-from nominal_refactor_advisor.codemod_import_bindings import (
-    DirectModuleImportBindingIdentity as DirectModuleImportBindingIdentity,
-)
-from nominal_refactor_advisor.codemod_import_bindings import (
-    FromModuleImportBindingIdentity as FromModuleImportBindingIdentity,
-)
-from nominal_refactor_advisor.codemod_import_bindings import (
-    ModuleImportBinding as ModuleImportBinding,
-)
-from nominal_refactor_advisor.codemod_import_bindings import (
-    ModuleImportBindingIdentity as ModuleImportBindingIdentity,
-)
-from nominal_refactor_advisor.codemod_import_graph import (
-    SourceModuleImportGraph as SourceModuleImportGraph,
-)
-from nominal_refactor_advisor.codemod_import_scopes import (
-    ModuleImportScope as ModuleImportScope,
-)
-from nominal_refactor_advisor.codemod_import_scopes import (
-    TypeCheckingGuardProjection as TypeCheckingGuardProjection,
-)
-from nominal_refactor_advisor.codemod_imports import (
-    ModuleImportInsertionPoint as ModuleImportInsertionPoint,
-)
-from nominal_refactor_advisor.codemod_imports import (
-    RequestedImportStatement as RequestedImportStatement,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    ExtendedNodeSpan,
-    Include,
-    SourceLineSpan,
-    SourceNodeSpan,
-    SourceSpanDeletion,
-    SourceTextGeometry,
-    SourceTextSpan,
-)
+from nominal_refactor_advisor.assignment_projection import AssignmentStatementNameProjection, SingleAssignmentAndValueNameProjection
+from nominal_refactor_advisor.ast_field_decoders import exception_types, optional_values
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, REGISTERED_TYPE_LINEAGE, SharedRegistryRootBase, is_docstring_statement
+from nominal_refactor_advisor.codemod_declaration_source import NamedDeclarationSourceAuthority
+from nominal_refactor_advisor.codemod_import_bindings import DirectModuleImportBindingIdentity as DirectModuleImportBindingIdentity
+from nominal_refactor_advisor.codemod_import_bindings import FromModuleImportBindingIdentity as FromModuleImportBindingIdentity
+from nominal_refactor_advisor.codemod_import_bindings import ModuleImportBinding as ModuleImportBinding
+from nominal_refactor_advisor.codemod_import_bindings import ModuleImportBindingIdentity as ModuleImportBindingIdentity
+from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph as SourceModuleImportGraph
+from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope as ModuleImportScope
+from nominal_refactor_advisor.codemod_import_scopes import TypeCheckingGuardProjection as TypeCheckingGuardProjection
+from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint as ModuleImportInsertionPoint
+from nominal_refactor_advisor.codemod_imports import RequestedImportStatement as RequestedImportStatement
+from nominal_refactor_advisor.codemod_source_edits import ExtendedNodeSpan, Include, SourceLineSpan, SourceNodeSpan, SourceSpanDeletion, SourceTextGeometry, SourceTextSpan
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionBoundary
-from nominal_refactor_advisor.declaration_dependencies import (
-    DeclarationDependencyProjection,
-    ModuleLexicalDependencyProjection,
-    MovableDeclaration,
-)
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportAlias as ImportAlias,
-    ImportBoundNameProjection,
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-)
-from nominal_refactor_advisor.public_exports import (
-    ModulePublicExportSourceAuthority,
-    module_public_export_contract,
-)
+from nominal_refactor_advisor.declaration_dependencies import DeclarationDependencyProjection, ModuleLexicalDependencyProjection, MovableDeclaration
+from nominal_refactor_advisor.lexical_bindings import ImportAlias as ImportAlias, ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority, module_public_export_contract
 from nominal_refactor_advisor.semantic_match import single_item
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from typing import Any
@@ -687,36 +633,16 @@ class ModuleSymbolTable:
             if ImportAlias.from_alias(alias).declares_reexport
         )
 
-    def referenced_names_excluding_statements(
-        self,
-        excluded_indices: frozenset[int],
-        candidate_names: Iterable[str],
-    ) -> frozenset[str]:
+    def referenced_names_excluding_statements(self, excluded_indices: frozenset[int], candidate_names: Iterable[str]) -> frozenset[str]:
         """Conservatively retain names referenced outside `excluded_indices`."""
-
         candidates = frozenset(candidate_names)
         if not candidates:
             return frozenset()
-        retained_statements = [
-            statement
-            for stmt_idx, statement in enumerate(self.module.body)
-            if stmt_idx not in excluded_indices
-        ]
-        lexical_names = ModuleLexicalDependencyProjection.from_module(
-            self.module
-        ).referenced_names_excluding_statements(
-            excluded_indices,
-            candidates,
-        )
+        retained_statements = [statement for stmt_idx, statement in enumerate(self.module.body) if stmt_idx not in excluded_indices]
+        lexical_names = ModuleLexicalDependencyProjection.from_module(self.module).referenced_names_excluding_statements(excluded_indices, candidates)
         retained_module = ast.Module(body=retained_statements, type_ignores=[])
         public_export = ModulePublicExportSourceAuthority.from_module(retained_module)
-        public_export_names = frozenset(
-            name
-            for name in candidates
-            if public_export is not None
-            and public_export.name_references(name)
-        )
-        return lexical_names | public_export_names
+        return lexical_names | frozenset((name for name in candidates if public_export is not None and public_export.name_references(name)))
 
     def referenced_names_excluding(
         self,
@@ -1082,8 +1008,7 @@ class CarryingSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
     @cached_property
     def source_spans(self) -> tuple[SourceNodeSpan, ...]:
         base_spans = self.declaration.source_spans
-        extended_last = ExtendedNodeSpan(base_spans[-1].node, decorator_policy=Include, through=self.carried[-1])
-        return (*base_spans[:-1], extended_last)
+        return (*base_spans[:-1], ExtendedNodeSpan(base_spans[-1].node, decorator_policy=Include, through=self.carried[-1]))
 
     @property
     def statements(self) -> tuple[ast.stmt, ...]:
@@ -1524,32 +1449,27 @@ class _OptionalImportHandlerTypeVisitor(_OptionalImportErrorNameVisitor):
         self.valid = True
 
 
-class _OptionalImportBranchStmtVisitor(ast.NodeVisitor):
-    """Classify one statement inside an optional `try: import ...` block."""
+def _optional_import_branch_stmt_visitor(_root):
+    permitted = False
+    is_import = False
 
-    def __init__(self) -> None:
-        self.permitted = False
-        self.is_import = False
+    def _permit(node: ast.stmt) -> None:
+        nonlocal permitted
+        permitted = True
 
-    def visit_Import(self, node: ast.Import) -> None:
-        self.is_import = True
-        self.permitted = all(alias.name != "*" for alias in node.names)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.is_import = True
-        self.permitted = node.level == 0 and all(
-            alias.name != "*" for alias in node.names
-        )
-
-    def _permit(self, node: ast.stmt) -> None:
-        self.permitted = True
-
-    visit_Assign = _permit
-    visit_AnnAssign = _permit
-    visit_FunctionDef = _permit
-    visit_AsyncFunctionDef = _permit
-    visit_ClassDef = _permit
-    visit_Pass = _permit
+    def _visit(_node):
+        nonlocal is_import, permitted
+        match _node:
+            case ast.Import() as node:
+                is_import = True
+                permitted = all((alias.name != '*' for alias in node.names))
+            case ast.ImportFrom() as node:
+                is_import = True
+                permitted = node.level == 0 and all((alias.name != '*' for alias in node.names))
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return (permitted, is_import)
 
 
 def _optional_import_try_visitor_fn(_target: ast.AST) -> ast.Try | None:
@@ -1571,9 +1491,8 @@ def _catches_import_error_only(handler: ast.ExceptHandler) -> bool:
 def _inspect_optional_import_branch_stmt(statement: ast.stmt) -> tuple[bool, bool]:
     """Return `(permitted, is_import)` for one statement in a `try`/`except`/`else` branch."""
 
-    visitor = _OptionalImportBranchStmtVisitor()
-    visitor.visit(statement)
-    return visitor.permitted, visitor.is_import
+    _visitor_permitted, _visitor_is_import = _optional_import_branch_stmt_visitor(statement)
+    return _visitor_permitted, _visitor_is_import
 
 
 @dataclass(frozen=True)
@@ -1615,8 +1534,7 @@ class ModuleOptionalImportBlock:
         if not bound_names:
             return None
         dependency_names = DeclarationDependencyProjection.from_declarations((try_stmt,)).names
-        unresolved = dependency_names - frozenset(bound_names) - _AVAILABLE_WITHOUT_IMPORT
-        return None if unresolved else (try_stmt, bound_names)
+        return None if dependency_names - frozenset(bound_names) - _AVAILABLE_WITHOUT_IMPORT else (try_stmt, bound_names)
 
     @classmethod
     def is_optional_import_statement(cls, statement: ast.stmt) -> bool:

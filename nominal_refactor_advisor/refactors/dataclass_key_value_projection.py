@@ -4,38 +4,14 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.refactors.function_projection_targets import (
-    FunctionReturnProjectionTarget,
-    ReturnKeyValueSequenceProjectionTarget,
-    from_function_location,
-    from_return_node,
-    return_key_value_sequence_projection_target_authority_field_value,
-)
-from nominal_refactor_advisor.refactors.dataclass_projection import (
-    DataclassAuthorityMappingRecipeBuilder,
-    DataclassKeyValueElementRunProjection,
-    DataclassPayloadAuthorityTarget,
-    DataclassProjectionBoundary,
-    DataclassesModuleReference,
-    SourceDerivedDataclassProjection,
-    SourceDerivedDataclassProjectionOperation,
-    SourceDerivedDataclassProjectionRecipeParts,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    SemanticMirrorRecipeSeedLocations,
-)
+from nominal_refactor_advisor.refactors.function_projection_targets import FunctionReturnProjectionTarget, ReturnKeyValueSequenceProjectionTarget, from_function_location, from_return_node, return_key_value_sequence_projection_target_authority_field_value
+from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassKeyValueElementRunProjection, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextReplacement,
-    SourceTextSpan,
-)
-from nominal_refactor_advisor.models import (
-    MappingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextReplacement, SourceTextSpan
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 
 
@@ -128,8 +104,7 @@ class DataclassKeyValueSequenceProjectionDerivation(
         continuation_indentation = f'{indentation}    '
         nested_indentation = f'{continuation_indentation}    '
         value_indentation = f'{nested_indentation}    '
-        replacement_source = f"*(\n{continuation_indentation}(\n{nested_indentation}field.name,\n{nested_indentation}getattr(\n{value_indentation}{owner_source},\n{value_indentation}field.name,\n{nested_indentation})\n{continuation_indentation})\n{continuation_indentation}for field in {dataclasses_reference.expression}.fields(\n{nested_indentation}{authority.name}\n{continuation_indentation})\n{indentation}){('' if has_trailing_comma else ',')}"
-        return replacement_span.replacement(source, replacement_source)
+        return replacement_span.replacement(source, f"*(\n{continuation_indentation}(\n{nested_indentation}field.name,\n{nested_indentation}getattr(\n{value_indentation}{owner_source},\n{value_indentation}field.name,\n{nested_indentation})\n{continuation_indentation})\n{continuation_indentation}for field in {dataclasses_reference.expression}.fields(\n{nested_indentation}{authority.name}\n{continuation_indentation})\n{indentation}){('' if has_trailing_comma else ',')}")
 
 
 DeriveDataclassKeyValueSequenceProjectionOperation = declare_record('DeriveDataclassKeyValueSequenceProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[ReturnKeyValueSequenceProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassKeyValueSequenceProjectionDerivation})

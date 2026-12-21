@@ -64,25 +64,7 @@ class TypeQualifier(Enum):
         return any(qualified in qualifier.qualified_names for qualifier in cls)
 
 
-@dataclass(frozen=True)
-class ClassVarAnnotationAuthority:
-    """Own recognition of typing.ClassVar annotation roots."""
-
-    root_name: str = TypeQualifier.CLASS_VARIABLE.value
-
-    def matches(self, annotation: ast.AST) -> bool:
-        return self.annotation_root_name(annotation) == self.root_name
-
-    def matches_source(self, annotation_source: str) -> bool:
-        return self.annotation_source_root_name(annotation_source) == self.root_name
-
-    def annotation_root_name(self, annotation: ast.AST) -> str | None:
-        return annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else self.annotation_root_name(annotation.value) if isinstance(annotation, ast.Subscript) else None
-
-    @staticmethod
-    def annotation_source_root_name(annotation_source: str) -> str:
-        annotation_root = annotation_source.partition("[")[0].strip()
-        return annotation_root.rsplit(".", maxsplit=1)[-1]
+ClassVarAnnotationAuthority = declare_record('ClassVarAnnotationAuthority', [('root_name', 'str', TypeQualifier.CLASS_VARIABLE.value)], namespace={'matches': lambda self, annotation: self.annotation_root_name(annotation) == self.root_name, 'matches_source': lambda self, annotation_source: self.annotation_source_root_name(annotation_source) == self.root_name, 'annotation_root_name': lambda self, annotation: annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else self.annotation_root_name(annotation.value) if isinstance(annotation, ast.Subscript) else None, 'annotation_source_root_name': staticmethod(lambda annotation_source: annotation_source.partition('[')[0].strip().rsplit('.', maxsplit=1)[-1])})
 
 
 CLASSVAR_ANNOTATION_AUTHORITY = ClassVarAnnotationAuthority()
@@ -313,13 +295,4 @@ class _StringizedAnnotationLiteralCollector:
 
 
 def count(expression: ast.expr, name: str) -> int:
-    direct_count = sum(
-        isinstance(node, ast.Name) and node.id == name
-        for node in ast.walk(expression)
-    )
-    return direct_count + sum(
-        count(nested_expression, name)
-        for surface in StringizedAnnotationSurface.from_annotation(expression)
-        for nested_expression in (surface.expression,)
-        if nested_expression is not None
-    )
+    return sum((isinstance(node, ast.Name) and node.id == name for node in ast.walk(expression))) + sum((count(nested_expression, name) for surface in StringizedAnnotationSurface.from_annotation(expression) for nested_expression in (surface.expression,) if nested_expression is not None))

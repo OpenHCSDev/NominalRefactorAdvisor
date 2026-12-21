@@ -20,35 +20,14 @@ from nominal_refactor_advisor.class_creation_store import FunctionNode
 from nominal_refactor_advisor.class_index import module_import_aliases, nominal_reference_root
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
-from nominal_refactor_advisor.codemod_imports import (
-    ImportFromSource,
-    ImportLayout,
-    ModuleImportInsertionPoint,
-    ModuleImportMutation,
-)
+from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout, ModuleImportInsertionPoint, ModuleImportMutation
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-    TextFileEdit,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement, TextFileEdit
 from nominal_refactor_advisor.foreign_family import AttributeAccess, LiteralSequence, LoopIteration
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportBoundNameProjection,
-    ImportFromModuleName,
-)
-from nominal_refactor_advisor.module_node_index import (
-    ModuleImportStatements,
-    ModuleNodeIndex,
-    ScopedImportBindings,
-)
-from nominal_refactor_advisor.public_exports import (
-    CompactModulePublicExportContract,
-    module_public_export_contract,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, ImportFromModuleName
+from nominal_refactor_advisor.module_node_index import ModuleImportStatements, ModuleNodeIndex, ScopedImportBindings
+from nominal_refactor_advisor.public_exports import CompactModulePublicExportContract, module_public_export_contract
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.refactors.module_consumer_files import ModuleConsumerFiles
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -925,65 +904,32 @@ class _RunOnlyImports:
         statements = tuple((statement for statement in parsed.fact(ModuleImportStatements).plain_imports if any((not alias_names(alias) and alias.name == module_name and ((alias.lineno, alias.col_offset) not in retargeted_aliases) for alias in statement.names))))
         return cls(file_path, (), parsed.module) if not statements or _reads_dotted_path(parsed.module, module_name) else cls(file_path, statements, parsed.module)
 
-    def package_head_change_safe(
-        self,
-        old_head: str,
-        new_head: str,
-        *,
-        keeps_source_head: bool,
-    ) -> bool:
+    def package_head_change_safe(self, old_head: str, new_head: str, *, keeps_source_head: bool) -> bool:
         """Whether replacing `import old_head...` with `import new_head...` preserves
-        every lexical binding: `old_head` is unused when dropped, and `new_head`
-        neither reads nor shadows any non-package binding in the module."""
-
-        if old_head == new_head:
-            return True
-        probe = _package_head_conflict_probe(self.module, old_head, new_head, keeps_source_head=keeps_source_head)
-        return not probe
+                every lexical binding: `old_head` is unused when dropped, and `new_head`
+                neither reads nor shadows any non-package binding in the module."""
+        return True if old_head == new_head else not _package_head_conflict_probe(self.module, old_head, new_head, keeps_source_head=keeps_source_head)
 
     def edit(self, source: str, module_name: str, runs: tuple[str, ...]) -> NominalSourceEdit:
         """Each statement imports `runs`, in order, where it imported `module_name`."""
         geometry = SourceTextGeometry(source)
         replacements: list[SourceTextSpanReplacement] = []
         for statement in self.statements:
-            names = tuple(
-                dict.fromkeys(
-                    name
-                    for alias in statement.names
-                    for name in (
-                        runs
-                        if not alias_names(alias) and alias.name == module_name
-                        else (ast.unparse(alias),)
-                    )
-                )
-            )
+            names = tuple(dict.fromkeys((name for alias in statement.names for name in (runs if not alias_names(alias) and alias.name == module_name else (ast.unparse(alias),)))))
             if not names:
-                raise ValueError(
-                    f"{self.file_path!r}:{statement.lineno} imports {module_name!r} "
-                    "only to run it, and it runs nothing now"
-                )
-            original_names = tuple(ast.unparse(alias) for alias in statement.names)
-            if names == original_names:
+                raise ValueError(f'{self.file_path!r}:{statement.lineno} imports {module_name!r} only to run it, and it runs nothing now')
+            if names == tuple((ast.unparse(alias) for alias in statement.names)):
                 continue
             start, end = geometry.required_node_offsets(statement)
-            indent = " " * statement.col_offset
-            line_end = source.find("\n", end)
+            indent = ' ' * statement.col_offset
+            line_end = source.find('\n', end)
             end_with_trailing = len(source) if line_end == -1 else line_end
             trailing = source[end:end_with_trailing]
             extra_suffix = _noqa_only_suffix(trailing)
             comment_anchor = module_name if module_name in names else names[-1]
-            rendered_lines = tuple(
-                f"import {name}{trailing if name == comment_anchor else extra_suffix}"
-                for name in names
-            )
-            replacement_source = f"\n{indent}".join(rendered_lines)
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end_with_trailing,
-                    replacement_source=replacement_source,
-                )
-            )
+            rendered_lines = tuple((f'import {name}{(trailing if name == comment_anchor else extra_suffix)}' for name in names))
+            replacement_source = f'\n{indent}'.join(rendered_lines)
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end_with_trailing, replacement_source=replacement_source))
         return geometry.nominal_edit(file_path=self.file_path, replacements=tuple(replacements))
 
 
@@ -1229,8 +1175,7 @@ class _SourceModuleAliasRetargets:
     def of(cls, parsed: ParsedModule, *, source_module_name: str, owners: _AliasOwners) -> _SourceModuleAliasRetargets:
         package, _, leaf = source_module_name.rpartition('.')
         module_imports = parsed.fact(ModuleImportStatements).imports
-        has_candidate = any((isinstance(node, ast.Import) and any((_ImportedModuleAlias.for_source(alias, source_module_name) is not None for alias in node.names)) or (isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and any((alias.name == leaf for alias in node.names))) for node in module_imports))
-        if not has_candidate:
+        if not any((isinstance(node, ast.Import) and any((_ImportedModuleAlias.for_source(alias, source_module_name) is not None for alias in node.names)) or (isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and any((alias.name == leaf for alias in node.names))) for node in module_imports)):
             return cls(())
         index = parsed.fact(ModuleNodeIndex)
         candidates: tuple[_ModuleObjectBinding, ...] = (*(binding for node in index.imports if isinstance(node, ast.Import) for alias in node.names if (binding := _ImportedModuleAlias.for_source(alias, source_module_name)) is not None), *(_FromImportedModule(node.names[0], node) for node in index.imports if isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and (len(node.names) == 1) and (node.names[0].name == leaf)), *(_FromImportedModuleAmong(alias, node, scope) for node in index.imports if isinstance(node, ast.ImportFrom) and package and (not node.level) and (node.module == package) and (len(node.names) > 1) and ((scope := _module_import_scope(index, node)) is not None) for alias in node.names if alias.name == leaf))

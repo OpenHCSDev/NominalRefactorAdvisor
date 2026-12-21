@@ -6,31 +6,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassHeader,
-    CompactModuleClassProjection,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjection
 from nominal_refactor_advisor.models import ProbeCountMetrics, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    SourceDesignLeadRecipeSynthesizer,
-)
-from nominal_refactor_advisor.record_checks import (
-    DeclaredAttributeContractResolver,
-    DeclaredTypeCheckModule,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
+from nominal_refactor_advisor.record_checks import DeclaredAttributeContractResolver, DeclaredTypeCheckModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_descent import CompactSemanticModuleProjection
-from nominal_refactor_advisor.detectors._base import (
-    CompactProjectionGroups,
-    DetectorConfig,
-    high_confidence_spec,
-)
-from nominal_refactor_advisor.detectors._semantic_descent import (
-    SemanticProjectionDetector,
-)
+from nominal_refactor_advisor.detectors._base import CompactProjectionGroups, DetectorConfig, high_confidence_spec
+from nominal_refactor_advisor.detectors._semantic_descent import SemanticProjectionDetector
 
 
 @ScanCache.cached

@@ -3,90 +3,36 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 import keyword as keyword_module
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import (
-    dataclass,
-    replace,
-)
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Generic, Self, TypeVar
 
 from nominal_refactor_advisor.annotation_semantics import StringizedAnnotationSurface
-from nominal_refactor_advisor.ast_tools import (
-    EagerNameLoadCollector,
-    statements_without_docstring,
-)
+from nominal_refactor_advisor.ast_tools import EagerNameLoadCollector, statements_without_docstring
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
-from nominal_refactor_advisor.class_index import (
-    ABSTRACT_METHOD_DECORATOR,
-    ClassLineBindingSnapshots,
-    ModuleNominalBindingSnapshot,
-)
-from nominal_refactor_advisor.class_member_lookup import (
-    ClassMemberLookupProof,
-    ClassNamespaceDelta,
-)
-from nominal_refactor_advisor.class_method_facets import (
-    ClassMethodPromotionSafetyProfile,
-    ClassMethodReceiverRequirements,
-)
+from nominal_refactor_advisor.class_index import ABSTRACT_METHOD_DECORATOR, ClassLineBindingSnapshots, ModuleNominalBindingSnapshot
+from nominal_refactor_advisor.class_member_lookup import ClassMemberLookupProof, ClassNamespaceDelta
+from nominal_refactor_advisor.class_method_facets import ClassMethodPromotionSafetyProfile, ClassMethodReceiverRequirements
 from nominal_refactor_advisor.class_namespace import PROMOTABLE_METHOD_DECORATOR_IDENTITIES
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassBodySourceAuthority,
-    ClassHeaderSpanSourceAuthority,
-)
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
+from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    PhysicalSourceEdit,
-    SourceInsertion,
-    SourceLineSpan,
-    SourceNodeSpan,
-    SourceSpanDeletion,
-    SourceSpanReplacement,
-    SourceTargetEditor,
-    SourceTextGeometry,
-)
-from nominal_refactor_advisor.codemod_statement_source import (
-    StatementDeletionSource,
-    StatementSource,
-)
-from nominal_refactor_advisor.exact_field_authority import (
-    ExactDataclassFieldAuthorityComponent,
-)
-from nominal_refactor_advisor.exact_method_authority import (
-    ExactLeafMethodAncestorPromotionComponent,
-    ExactMethodRoleComponent,
-    ParallelMirroredLeafFamilyComponent,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, PhysicalSourceEdit, SourceInsertion, SourceLineSpan, SourceNodeSpan, SourceSpanDeletion, SourceSpanReplacement, SourceTargetEditor, SourceTextGeometry
+from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource, StatementSource
+from nominal_refactor_advisor.exact_field_authority import ExactDataclassFieldAuthorityComponent
+from nominal_refactor_advisor.exact_method_authority import ExactLeafMethodAncestorPromotionComponent, ExactMethodRoleComponent, ParallelMirroredLeafFamilyComponent
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaim,
-    SemanticAuthorityKind,
-)
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_match import loaded_concrete_nominal_descendants
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNode,
-    AstTargetNodeKind,
-    SourceIndex,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode, AstTargetNodeKind, SourceIndex
 from nominal_refactor_advisor.source_native_mro import SourceNativeClassMro
 from graphlib import CycleError, TopologicalSorter
 from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection
@@ -586,19 +532,8 @@ class ClassMemberPromotionReplacementPlanABC(ClassMemberSetSpec, ABC):
             ).source_edits(targets),
         )
 
-    def base_insertion_replacement(
-        self,
-        targets: ClassMemberPromotionTargets,
-    ) -> SourceInsertion:
-        class_target = targets.insertion_target
-        base_source = self.promoted_base_source(targets)
-        return SourceInsertion(
-            file_path=class_target.file_path,
-            insertion_line=targets.insertion_line,
-            inserted_lines=SourceTargetEditor.source_lines(f"{base_source}\n\n"),
-            rationale=self.rationale
-            or f"Insert promoted-member base {self.base_name!r}.",
-        )
+    def base_insertion_replacement(self, targets: ClassMemberPromotionTargets) -> SourceInsertion:
+        return SourceInsertion(file_path=targets.insertion_target.file_path, insertion_line=targets.insertion_line, inserted_lines=SourceTargetEditor.source_lines(f'{self.promoted_base_source(targets)}\n\n'), rationale=self.rationale or f'Insert promoted-member base {self.base_name!r}.')
 
 
 @dataclass(frozen=True)
@@ -696,39 +631,7 @@ class ExactDataclassFieldEvidence:
         )
 
 
-@dataclass(frozen=True)
-class _ExactDataclassFieldAuthoritySourceRewrite(
-    NamedClassMemberAuthoritySourceRewriteABC
-):
-    """Physical rewrite derived from one current repeated-field proof."""
-
-    component: ExactDataclassFieldAuthorityComponent
-
-    @classmethod
-    def required(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        component: ExactDataclassFieldAuthorityComponent,
-        *,
-        base_name: str,
-        rationale: str,
-    ) -> _ExactDataclassFieldAuthoritySourceRewrite:
-        targets = ClassMemberPromotionTargets.require_new_authority(
-            snapshot,
-            source_path=component.file_path,
-            class_names=component.participant_class_names,
-            authority_name=base_name,
-        )
-        return cls(targets, base_name, rationale, component)
-
-    def source_edits(self) -> tuple[PhysicalSourceEdit, ...]:
-        return DataclassFieldPromotionReplacementPlan(
-            base_name=self.base_name,
-            member_names=self.component.field_names,
-            statement_type=ClassDeclarationPromotionStatement,
-            rationale=self.rationale,
-            decorator_source=self.component.decorator_source,
-        ).source_edits(self.targets)
+_ExactDataclassFieldAuthoritySourceRewrite = declare_record('_ExactDataclassFieldAuthoritySourceRewrite', [('component', 'ExactDataclassFieldAuthorityComponent')], _bases=(NamedClassMemberAuthoritySourceRewriteABC,), namespace={'required': classmethod(lambda cls, snapshot, component, *, base_name, rationale: cls(ClassMemberPromotionTargets.require_new_authority(snapshot, source_path=component.file_path, class_names=component.participant_class_names, authority_name=base_name), base_name, rationale, component)), 'source_edits': lambda self: DataclassFieldPromotionReplacementPlan(base_name=self.base_name, member_names=self.component.field_names, statement_type=ClassDeclarationPromotionStatement, rationale=self.rationale, decorator_source=self.component.decorator_source).source_edits(self.targets)})
 
 
 ComponentT = TypeVar("ComponentT")
@@ -969,43 +872,19 @@ class ModuleDeclarationRelocation:
         if not self.requires_relocation:
             return
         source_lines = self.source.splitlines()
-        preceding_separator = source_lines[
-            self.span.start_line - 3 : self.span.start_line - 1
-        ]
-        if len(preceding_separator) != 2 or any(
-            line.strip() for line in preceding_separator
-        ):
-            raise ValueError(
-                f"Relocating {self.name!r} requires a complete top-level separator"
-            )
+        preceding_separator = source_lines[self.span.start_line - 3:self.span.start_line - 1]
+        if len(preceding_separator) != 2 or any((line.strip() for line in preceding_separator)):
+            raise ValueError(f'Relocating {self.name!r} requires a complete top-level separator')
         module = snapshot.module_nodes_by_file_path[self.file_path]
-        intervening_statements = tuple(
-            statement
-            for statement in module.body
-            if self.insertion_line <= statement.lineno < self.span.start_line
-        )
+        intervening_statements = tuple((statement for statement in module.body if self.insertion_line <= statement.lineno < self.span.start_line))
         if EagerNameLoadCollector.collect(module, self.name, intervening_statements):
-            raise ValueError(f"{self.name!r} is referenced before its current declaration")
-        preceding_statements = tuple(
-            statement
-            for statement in module.body
-            if statement.lineno < self.insertion_line
-        )
-        if self.name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            preceding_statements
-        ):
-            raise ValueError(f"{self.name!r} is already bound before the new position")
+            raise ValueError(f'{self.name!r} is referenced before its current declaration')
+        if self.name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(tuple((statement for statement in module.body if statement.lineno < self.insertion_line))):
+            raise ValueError(f'{self.name!r} is already bound before the new position')
         rebound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(intervening_statements)
-        read_while_declared = sorted(
-            name
-            for name in rebound
-            if EagerNameLoadCollector.collect(module, name, (self.declaration,))
-        )
+        read_while_declared = sorted((name for name in rebound if EagerNameLoadCollector.collect(module, name, (self.declaration,))))
         if read_while_declared:
-            raise ValueError(
-                f"{self.name!r} reads {read_while_declared} while declared, bound "
-                "only after the new position"
-            )
+            raise ValueError(f'{self.name!r} reads {read_while_declared} while declared, bound only after the new position')
 
     def source_edits(self, rationale: str) -> tuple[PhysicalSourceEdit, ...]:
         return () if not self.requires_relocation else (SourceInsertion(file_path=self.file_path, insertion_line=self.insertion_line, inserted_lines=(*SourceTargetEditor.source_lines(self.span.source_from(self.source)), '\n', '\n'), rationale=rationale), SourceSpanDeletion(file_path=self.file_path, span=SourceLineSpan(self.span.start_line - 2, self.span.end_line), rationale=rationale))
@@ -1025,56 +904,14 @@ class PromoteExactDataclassFieldsToExistingAuthorityOperation(
     def __post_init__(self) -> None:
         ExactDataclassFieldEvidence(self.evidence_field_name)
 
-    def _source_rewrite(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> _ExistingDataclassFieldAuthoritySourceRewrite:
+    def _source_rewrite(self, snapshot: CodemodSourceSnapshot) -> _ExistingDataclassFieldAuthoritySourceRewrite:
         _target_id, target, node = self.target_node_from_context(snapshot)
         if not isinstance(node, ast.ClassDef):
-            raise ValueError("Existing field authority target must be a class")
-        component = ExactDataclassFieldEvidence(
-            self.evidence_field_name
-        ).required_component(snapshot, target)
-        return _ExistingDataclassFieldAuthoritySourceRewrite(
-            targets=ExistingDataclassFieldAuthorityTargets.required(
-                snapshot,
-                component,
-                ResolvedClassTarget.from_digest(target, node),
-            ),
-            rationale=self.rationale,
-        )
+            raise ValueError('Existing field authority target must be a class')
+        return _ExistingDataclassFieldAuthoritySourceRewrite(targets=ExistingDataclassFieldAuthorityTargets.required(snapshot, ExactDataclassFieldEvidence(self.evidence_field_name).required_component(snapshot, target), ResolvedClassTarget.from_digest(target, node)), rationale=self.rationale)
 
 
-@dataclass(frozen=True)
-class _ExactMethodRoleSourceRewrite(NamedClassMemberAuthoritySourceRewriteABC):
-    """Physical rewrite derived from one currently proven method role."""
-
-    component: ExactMethodRoleComponent
-
-    @classmethod
-    def required(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        component: ExactMethodRoleComponent,
-        *,
-        base_name: str,
-        rationale: str,
-    ) -> _ExactMethodRoleSourceRewrite:
-        targets = ClassMemberPromotionTargets.require_new_authority(
-            snapshot,
-            source_path=component.file_path,
-            class_names=component.participant_class_names,
-            authority_name=base_name,
-        )
-        return cls(targets, base_name, rationale, component)
-
-    def source_edits(self) -> tuple[PhysicalSourceEdit, ...]:
-        return LayoutNeutralClassMemberPromotionReplacementPlan(
-            base_name=self.base_name,
-            member_names=self.component.method_names,
-            statement_type=ClassMethodPromotionStatement,
-            rationale=self.rationale,
-        ).source_edits(self.targets)
+_ExactMethodRoleSourceRewrite = declare_record('_ExactMethodRoleSourceRewrite', [('component', 'ExactMethodRoleComponent')], _bases=(NamedClassMemberAuthoritySourceRewriteABC,), namespace={'required': classmethod(lambda cls, snapshot, component, *, base_name, rationale: cls(ClassMemberPromotionTargets.require_new_authority(snapshot, source_path=component.file_path, class_names=component.participant_class_names, authority_name=base_name), base_name, rationale, component)), 'source_edits': lambda self: LayoutNeutralClassMemberPromotionReplacementPlan(base_name=self.base_name, member_names=self.component.method_names, statement_type=ClassMethodPromotionStatement, rationale=self.rationale).source_edits(self.targets)})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1751,51 +1588,8 @@ class ClassMemberMoveSelection:
         destination_source = self.context.destination_source or source
         destination = self.context.destination_class
         body_authority = ClassBodySourceAuthority(destination.node, destination_source)
-        deletion = StatementDeletionSource(
-            source=source,
-            node=self.context.source_class.node,
-            file_path=self.context.source_class.file_path,
-        )
-        import_edits: tuple[PhysicalSourceEdit, ...] = (
-            (
-                SourceInsertion(
-                    file_path=destination.file_path,
-                    insertion_line=self.destination_import_insertion_line,
-                    inserted_lines=self.required_import_lines,
-                    rationale=rationale
-                    or f"Import dependencies for promoted members into {destination.qualname!r}.",
-                ),
-            )
-            if self.required_import_lines
-            and self.destination_import_insertion_line is not None
-            else ()
-        )
-        return (
-            *import_edits,
-            *body_authority.geometry.physical_edits(
-                file_path=destination.file_path,
-                replacements=(
-                    body_authority.member_insertion_replacement(
-                        tuple(
-                            member.source_from(
-                                source, indentation=body_authority.indentation
-                            )
-                            for member in self.members
-                        )
-                    ),
-                ),
-                rationale=rationale
-                or f"Promote class members into {destination.qualname!r}.",
-            ),
-            *deletion.physical_edits(
-                file_path=deletion.file_path,
-                replacements=deletion.replacements_for_statements(
-                    tuple(member.statement for member in self.members)
-                ),
-                rationale=rationale
-                or f"Remove promoted members from {self.context.source_class.qualname!r}.",
-            ),
-        )
+        deletion = StatementDeletionSource(source=source, node=self.context.source_class.node, file_path=self.context.source_class.file_path)
+        return (*((SourceInsertion(file_path=destination.file_path, insertion_line=self.destination_import_insertion_line, inserted_lines=self.required_import_lines, rationale=rationale or f'Import dependencies for promoted members into {destination.qualname!r}.'),) if self.required_import_lines and self.destination_import_insertion_line is not None else ()), *body_authority.geometry.physical_edits(file_path=destination.file_path, replacements=(body_authority.member_insertion_replacement(tuple((member.source_from(source, indentation=body_authority.indentation) for member in self.members))),), rationale=rationale or f'Promote class members into {destination.qualname!r}.'), *deletion.physical_edits(file_path=deletion.file_path, replacements=deletion.replacements_for_statements(tuple((member.statement for member in self.members))), rationale=rationale or f'Remove promoted members from {self.context.source_class.qualname!r}.'))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1830,17 +1624,8 @@ class PromoteClassMembersToAncestorOperation(RepositorySourceReprovedOperation):
     ) -> tuple[PhysicalSourceEdit, ...]:
         return self.selection(snapshot).source_edits(self.rationale)
 
-    def current_source_authority_claims(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[AuthorityClaim, ...]:
-        selection = self.selection(context.execution_snapshot())
-        return (
-            ast_target_authority_claim_from_target(
-                selection.context.destination_class,
-                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-            ),
-        )
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
+        return (ast_target_authority_claim_from_target(self.selection(context.execution_snapshot()).context.destination_class, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
 
 def _class_base_source_names(node: ast.ClassDef) -> frozenset[str]:

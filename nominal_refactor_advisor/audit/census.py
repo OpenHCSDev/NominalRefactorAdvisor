@@ -6,19 +6,7 @@ from dataclasses import dataclass, field
 from typing import ClassVar, Iterable
 
 from nominal_refactor_advisor.json_reports import JsonObject, JsonReport
-from nominal_refactor_advisor.audit.measures import (
-    Headline,
-    Measure,
-    MeasuredRevisions,
-    MechanismOwners,
-    Measured,
-    NodeCount,
-    NodeTable,
-    ParseOutcome,
-    Tally,
-    Unparsed,
-    interpreter,
-)
+from nominal_refactor_advisor.audit.measures import Headline, Measure, MeasuredRevisions, MechanismOwners, Measured, NodeCount, NodeTable, ParseOutcome, Tally, Unparsed, interpreter
 from nominal_refactor_advisor.audit.repository import Repository
 
 

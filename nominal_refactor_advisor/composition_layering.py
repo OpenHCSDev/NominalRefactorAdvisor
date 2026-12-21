@@ -28,19 +28,9 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleSet,
-    ParsedModuleSetFact,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, ParsedModuleSetFact
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.hidden_imports import (
-    HiddenImport,
-    ImportedBinding,
-    LocalImport,
-    known_import_targets,
-    raw_import_targets,
-)
+from nominal_refactor_advisor.hidden_imports import HiddenImport, ImportedBinding, LocalImport, known_import_targets, raw_import_targets
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin
 from nominal_refactor_advisor.owner_candidates import ModuleImportGraph
@@ -100,37 +90,10 @@ class CompactCallSpec:
         if not isinstance(value, ast.Call):
             return None
         function = value.func
-        self_method = (
-            function.attr
-            if isinstance(function, ast.Attribute)
-            and isinstance(function.value, ast.Name)
-            and function.value.id == "self"
-            else ""
-        )
+        self_method = function.attr if isinstance(function, ast.Attribute) and isinstance(function.value, ast.Name) and (function.value.id == 'self') else ''
         owner = function.value if isinstance(function, ast.Attribute) else function
-        refs = tuple(
-            ref
-            for candidate in (owner, function)
-            if (ref := CompactClassReference.from_expr(candidate)) is not None
-        )
-        takes = tuple(
-            dict.fromkeys(
-                node.attr
-                for argument in (
-                    *value.args,
-                    *(keyword.value for keyword in value.keywords),
-                )
-                for node in ast.walk(argument)
-                if isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)
-                and node.value.id == "self"
-            )
-        )
-        return cls(
-            self_method=self_method,
-            target_refs=refs,
-            takes=takes,
-        )
+        refs = tuple((ref for candidate in (owner, function) if (ref := CompactClassReference.from_expr(candidate)) is not None))
+        return cls(self_method=self_method, target_refs=refs, takes=tuple(dict.fromkeys((node.attr for argument in (*value.args, *(keyword.value for keyword in value.keywords)) for node in ast.walk(argument) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id == 'self')))))
 
 
 CompactInitAssignment = declare_record('CompactInitAssignment', [('attr', 'str'), ('call', 'CompactCallSpec')])
@@ -612,18 +575,7 @@ class CompositionRoot:
         by_higher: dict[str, tuple[ComposedService, ...]] = {}
         for higher in self.services:
             higher_built_on = self.built_on[higher.name]
-            lowers: list[ComposedService] = []
-            for lower in self.layers:
-                if lower.name not in higher_built_on:
-                    continue
-                if self.by_name[lower.name].module == higher.module:
-                    continue
-                if any(
-                    self.by_name[service].module == higher.module
-                    for service in self.built_on[lower.name]
-                ):
-                    continue
-                lowers.append(lower)
+            lowers: list[ComposedService] = [lower for lower in self.layers if lower.name in higher_built_on if self.by_name[lower.name].module != higher.module if not any((self.by_name[service].module == higher.module for service in self.built_on[lower.name]))]
             by_higher[higher.name] = tuple(lowers)
         return by_higher
 
@@ -673,39 +625,16 @@ class CompositionRootLayering(ParsedModuleSetFact):
     bindings: ModuleBindings
 
     @classmethod
-    def from_module_facts(
-        cls,
-        projections: Sequence[CompositionLayeringModuleFacts],
-    ) -> CompositionRootLayering:
+    def from_module_facts(cls, projections: Sequence[CompositionLayeringModuleFacts]) -> CompositionRootLayering:
         ordered = tuple(projections)
-        declared = (
-            DeclaredRoot.composition_roots_for(Path(ordered[0].file_path))
-            if ordered
-            else frozenset()
-        )
+        declared = DeclaredRoot.composition_roots_for(Path(ordered[0].file_path)) if ordered else frozenset()
         if not declared:
             return cls((), (), ModuleBindings({}, {}, {}, {}))
-        known = frozenset(projection.module_name for projection in ordered)
-        imports = ModuleImportGraph(
-            {
-                projection.module_name: known_import_targets(
-                    projection.top_level_import_targets, known
-                )
-                for projection in ordered
-            }
-        )
+        known = frozenset((projection.module_name for projection in ordered))
+        imports = ModuleImportGraph({projection.module_name: known_import_targets(projection.top_level_import_targets, known) for projection in ordered})
         bindings = ModuleBindings.from_module_facts(ordered)
-        roots = tuple(
-            root
-            for qualified in sorted(declared)
-            if (root := cls.root(qualified, bindings, imports)) is not None
-        )
-        reads = tuple(
-            read
-            for root in roots
-            for read in cls.reads_of(root, ordered, known, bindings)
-        )
-        return cls(roots, reads, bindings)
+        roots = tuple((root for qualified in sorted(declared) if (root := cls.root(qualified, bindings, imports)) is not None))
+        return cls(roots, tuple((read for root in roots for read in cls.reads_of(root, ordered, known, bindings))), bindings)
 
     @classmethod
     def derive(cls, modules: ParsedModuleSet) -> CompositionRootLayering:
@@ -718,19 +647,16 @@ class CompositionRootLayering(ParsedModuleSetFact):
         )
 
     @staticmethod
-    def root(
-        qualified: str, bindings: ModuleBindings, imports: ModuleImportGraph
-    ) -> CompositionRoot | None:
+    def root(qualified: str, bindings: ModuleBindings, imports: ModuleImportGraph) -> CompositionRoot | None:
         module = imports.module_of(qualified)
         if module is None:
             return None
-        qualname = qualified[len(module) + 1 :]
+        qualname = qualified[len(module) + 1:]
         service_class = bindings.service_class((module, qualname))
         if service_class is None:
             return None
         services = tuple(ServiceReading(bindings, module, service_class).services())
-        closures = {service.name: imports.reachable(service.module) for service in services}
-        return CompositionRoot(module, qualname, services, closures)
+        return CompositionRoot(module, qualname, services, {service.name: imports.reachable(service.module) for service in services})
 
     @staticmethod
     def reads_of(

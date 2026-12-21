@@ -16,34 +16,16 @@ from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.class_overlap import (
-    obsolete_import_edits,
-    source_rewrite_target,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edits, source_rewrite_target
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 _SUPPORTED_CONTAINERS: frozenset[str] = frozenset({"tuple", "list", "set", "frozenset"})
@@ -71,8 +53,7 @@ def _descriptor_class_source(name: str) -> str:
 
 
 def _canonical_descriptor_ast_dump(name: str) -> str:
-    parsed = ast.parse(_descriptor_class_source(name)).body[0]
-    return ast.dump(parsed, include_attributes=False)
+    return ast.dump(ast.parse(_descriptor_class_source(name)).body[0], include_attributes=False)
 
 
 def _decorated_start_offset(
@@ -277,53 +258,20 @@ class CollectionProjectionDescriptorProof:
         )
 
     def rationale(self) -> str:
-        names = ", ".join(spec.property_name for spec in self.properties)
-        return (
-            f"Replaces repeated collection-projection properties ({names}) on "
-            f"`{self.target_class.qualname}` over `self.{self.collection_name}` with "
-            f"`{self.descriptor_name}` descriptors."
-        )
+        return f"Replaces repeated collection-projection properties ({', '.join((spec.property_name for spec in self.properties))}) on `{self.target_class.qualname}` over `self.{self.collection_name}` with `{self.descriptor_name}` descriptors."
 
-    def edits(
-        self, snapshot: CodemodSourceSnapshot, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         file_path = self.target_class.file_path
         source = snapshot.sources_by_file_path[file_path]
         geometry = SourceTextGeometry(source)
-
         replacements: list[SourceTextSpanReplacement] = []
         if self.needs_descriptor_insertion:
             class_start = _decorated_start_offset(geometry, self.target_class.node)
             insert_offset = _line_start_before(source, class_start)
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=insert_offset,
-                    end_offset=insert_offset,
-                    replacement_source=f"{_descriptor_class_source(self.descriptor_name)}\n\n",
-                )
-            )
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=insert_offset, end_offset=insert_offset, replacement_source=f'{_descriptor_class_source(self.descriptor_name)}\n\n'))
         for spec in self.properties:
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=spec.start_offset,
-                    end_offset=spec.end_offset,
-                    replacement_source=spec.rendered_binding(self.descriptor_name),
-                )
-            )
-
-        body_edit = geometry.nominal_edit(
-            file_path=file_path,
-            replacements=tuple(replacements),
-            rationale=rationale,
-        )
-        import_edits = obsolete_import_edits(
-            snapshot,
-            file_path,
-            tuple(spec.node for spec in self.properties),
-            rationale,
-            retained_names=frozenset(),
-        )
-        return (body_edit, *import_edits)
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=spec.start_offset, end_offset=spec.end_offset, replacement_source=spec.rendered_binding(self.descriptor_name)))
+        return (geometry.nominal_edit(file_path=file_path, replacements=tuple(replacements), rationale=rationale), *obsolete_import_edits(snapshot, file_path, tuple((spec.node for spec in self.properties)), rationale, retained_names=frozenset()))
 
 
 @dataclass(frozen=True, kw_only=True)

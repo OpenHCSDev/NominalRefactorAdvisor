@@ -9,45 +9,18 @@ from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.class_identity_observations import (
-    ClassNameSpelling,
-    DeclaredIdentities,
-    EnumValueSpelling,
-    IdentityPositions,
-    LookupSpelling,
-    IdentitySpelling,
-    MemberSpelling,
-    ModuleSpelling,
-    NameImport,
-    TypeSpelling,
-)
+from nominal_refactor_advisor.class_identity_observations import ClassNameSpelling, DeclaredIdentities, EnumValueSpelling, IdentityPositions, LookupSpelling, IdentitySpelling, MemberSpelling, ModuleSpelling, NameImport, TypeSpelling
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.models import (
-    DeclarationReferenceMetrics,
-    RefactorFinding,
-)
-from nominal_refactor_advisor.quoted_reference import (
-    DeclaredInterpreter,
-    ModuleReferenceScope,
-    QuotedTypeName,
-    SpelledModules,
-)
+from nominal_refactor_advisor.models import DeclarationReferenceMetrics, RefactorFinding
+from nominal_refactor_advisor.quoted_reference import DeclaredInterpreter, ModuleReferenceScope, QuotedTypeName, SpelledModules
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 
 
@@ -308,22 +281,16 @@ class UnquoteResolvedTypeNamesOperation(DeclarationReferenceOperation):
     def reference_source(cls, quoted: QuotedTypeName, parent: ast.AST | None) -> str:
         """The string's own text, parenthesized only where it lands as an operand.
 
-        An annotation, base, cast or TypeVar argument, or a subscript slice or
-        collection element, holds any expression bare, so `"A | None"` becomes
-        `A | None`. As the operand of an operator, attribute or call
-        (`None | "A | B"`), a compound expression needs its parentheses; the
-        replay proof rejects any rewrite whose parse differs.
-        """
-
+                An annotation, base, cast or TypeVar argument, or a subscript slice or
+                collection element, holds any expression bare, so `"A | None"` becomes
+                `A | None`. As the operand of an operator, attribute or call
+                (`None | "A | B"`), a compound expression needs its parentheses; the
+                replay proof rejects any rewrite whose parse differs.
+                """
         text = quoted.node.value.strip()
-        if "\n" in text:
+        if '\n' in text:
             text = ast.unparse(quoted.expression)
-        if isinstance(quoted.expression, ATOM_EXPRESSION_NODES):
-            return text
-        operand = isinstance(parent, cls.OPERAND_PARENTS) and not (
-            isinstance(parent, ast.Subscript) and parent.slice is quoted.node
-        )
-        return f"({text})" if operand else text
+        return text if isinstance(quoted.expression, ATOM_EXPRESSION_NODES) else f'({text})' if isinstance(parent, cls.OPERAND_PARENTS) and (not (isinstance(parent, ast.Subscript) and parent.slice is quoted.node)) else text
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -1,7 +1,7 @@
 """Nominal lexical lookup and ordered class namespace control-flow state."""
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_member
+from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
 
@@ -12,10 +12,7 @@ from enum import StrEnum
 from functools import cached_property
 from typing import ClassVar, Self
 
-from nominal_refactor_advisor.lexical_bindings import (
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ScopeBindingCollector,
-)
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
@@ -85,56 +82,14 @@ class ScopeBindingProjection:
     nonlocal_names: frozenset[str]
 
     @classmethod
-    def from_nodes(
-        cls,
-        nodes: Iterable[ast.AST],
-        argument_names: Iterable[str] = (),
-        *,
-        node: ast.AST,
-    ) -> Self:
+    def from_nodes(cls, nodes: Iterable[ast.AST], argument_names: Iterable[str]=(), *, node: ast.AST) -> Self:
         collector = ScopeBindingCollector()
         for statement in nodes:
             collector.visit(statement)
-        local_names = collector.bound_names.union(argument_names)
-        return cls(
-            node=node,
-            local_names=frozenset(
-                local_names - collector.global_names - collector.nonlocal_names
-            ),
-            global_names=frozenset(collector.global_names),
-            nonlocal_names=frozenset(collector.nonlocal_names),
-        )
+        return cls(node=node, local_names=frozenset(collector.bound_names.union(argument_names) - collector.global_names - collector.nonlocal_names), global_names=frozenset(collector.global_names), nonlocal_names=frozenset(collector.nonlocal_names))
 
 
-@dataclass(frozen=True)
-class FunctionBindingProjection(ScopeBindingProjection, LexicalScopeABC):
-    """Function lookup is governed by compile-time name ownership."""
-
-    @property
-    def declarations(self) -> ScopeBindingProjection:
-        return self
-
-    def local_resolution_for(self, name: str) -> LexicalNameResolution | None:
-        return LexicalNameResolution.INTERNAL if name in self.local_names else None
-
-    @classmethod
-    def from_function(
-        cls,
-        node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
-    ) -> FunctionBindingProjection:
-        nodes = (node.body,) if isinstance(node, ast.Lambda) else node.body
-        return cls.from_nodes(
-            nodes, (LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node)), node=node
-        )
-
-    @classmethod
-    def from_comprehension(
-        cls, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
-    ) -> FunctionBindingProjection:
-        """All generator targets belong to the comprehension's local frame."""
-        return cls.from_nodes(
-            (generator.target for generator in node.generators), node=node
-        )
+FunctionBindingProjection = declare_record('FunctionBindingProjection', _bases=(ScopeBindingProjection, LexicalScopeABC), namespace={'declarations': property(lambda self: self), 'local_resolution_for': lambda self, name: LexicalNameResolution.INTERNAL if name in self.local_names else None, 'from_function': classmethod(lambda cls, node: cls.from_nodes((node.body,) if isinstance(node, ast.Lambda) else node.body, LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node), node=node)), 'from_comprehension': classmethod(lambda cls, node: cls.from_nodes((generator.target for generator in node.generators), node=node))})
 
 
 TypeParameterScope = declare_member('TypeParameterScope', (FunctionBindingProjection,), hides_enclosing_class_namespace=False)
@@ -225,20 +180,15 @@ class LexicalScopeContext:
     def _resolve_name(self, name: str) -> LexicalNameResolution:
         return self._resolve_name_binding(name)[0]
 
-    def _resolve_name_binding(
-        self, name: str,
-    ) -> tuple[LexicalNameResolution, ast.AST | None]:
+    def _resolve_name_binding(self, name: str) -> tuple[LexicalNameResolution, ast.AST | None]:
         """Return the decision and its determining frame from the same lookup."""
         class_namespace_visible = True
         for scope in reversed(self.scopes):
-            resolution = scope.resolve_name(
-                name, class_namespace_visible=class_namespace_visible
-            )
+            resolution = scope.resolve_name(name, class_namespace_visible=class_namespace_visible)
             if resolution is not None:
-                owner = scope.node if resolution is LexicalNameResolution.INTERNAL else None
-                return resolution, owner
+                return (resolution, scope.node if resolution is LexicalNameResolution.INTERNAL else None)
             class_namespace_visible &= not scope.hides_enclosing_class_namespace
-        return LexicalNameResolution.EXTERNAL, None
+        return (LexicalNameResolution.EXTERNAL, None)
 
     @property
     def _active_class_scope(self) -> ClassNamespaceScope | None:

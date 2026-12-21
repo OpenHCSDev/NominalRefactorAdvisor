@@ -7,19 +7,11 @@ import copy
 import re
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.probe_owner import InferredReceiverType
@@ -110,104 +102,56 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
 
     preflight_passed_message = "Every class the subject can be dispatches to the capability's answer"
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
-        qualname = self.target.qualname or ""
-        class_name, _, function_name = qualname.rpartition(".")
+        qualname = self.target.qualname or ''
+        class_name, _, function_name = qualname.rpartition('.')
         module = snapshot.module_nodes_by_file_path[source_path]
-        owner = (
-            ResolvedClassTarget.from_rewrite_target(
-                snapshot, SourceRewriteTarget.for_symbol(source_path, class_name)
-            )
-            if class_name
-            else None
-        )
+        owner = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name)) if class_name else None
         body = module.body if owner is None else owner.node.body
-        function = next(
-            (
-                node
-                for node in body
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function_name
-            ),
-            None,
-        )
+        function = next((node for node in body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function_name), None)
         if function is None:
-            raise ValueError(f"{qualname!r} is not a function declared in {source_path!r}")
+            raise ValueError(f'{qualname!r} is not a function declared in {source_path!r}')
         guard = CapabilityGuard.in_function(function)
         base = ResolvedClassTarget.from_rewrite_target(snapshot, self.base)
         base_answer = AnsweredMethod(snapshot, base, function)
         parents = snapshot.parsed_module_for_source_path(source_path).fact(ModuleNodeIndex).parents
         capability = base_answer.class_symbol(source_path, guard.capability, parents)
         if capability is None:
-            raise ValueError(f"`{ast.unparse(guard.capability)}` is not a class the scan declares")
+            raise ValueError(f'`{ast.unparse(guard.capability)}` is not a class the scan declares')
         subject = self.subject_family(snapshot, base_answer, owner, function, guard, parents, source_path)
         base_symbol = base.required_symbol(snapshot)
         if guard.exact:
             below = subject & frozenset(snapshot.required_class_family_index.descendant_symbols(capability))
             if below:
-                raise ValueError(
-                    f"the guard tests `{ast.unparse(guard.capability)}` itself, and {sorted(below)!r} "
-                    "descend from it: an override would let them pass"
-                )
+                raise ValueError(f'the guard tests `{ast.unparse(guard.capability)}` itself, and {sorted(below)!r} descend from it: an override would let them pass')
         self.require_dispatch(snapshot, subject, base_symbol, capability)
-        capability_class = ResolvedClassTarget.from_rewrite_target(
-            snapshot, self.class_target(snapshot, capability)
-        )
-        receiver = "cls" if guard.on_class else "self"
-        decorator = "@classmethod\n" if guard.on_class else ""
-        signature = f"def {self.method_name}({receiver}) -> None:"
+        capability_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.class_target(snapshot, capability))
+        receiver = 'cls' if guard.on_class else 'self'
+        decorator = '@classmethod\n' if guard.on_class else ''
+        signature = f'def {self.method_name}({receiver}) -> None:'
         replacements: dict[str, list[tuple[int, int, str]]] = {}
         geometries: dict[str, SourceTextGeometry] = {}
 
         def geometry(file_path: str) -> SourceTextGeometry:
-            return geometries.setdefault(
-                file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            )
+            return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
 
         def add(file_path: str, start: int, end: int, text: str) -> None:
             replacements.setdefault(file_path, []).append((start, end, text))
-
-        whole = (
-            owner is not None
-            and owner.required_symbol(snapshot) == base_symbol
-            and function.name == self.method_name
-            and [statement for statement in function.body if not _docstring(statement)] == [guard.statement]
-        )
-        if whole:
+        if owner is not None and owner.required_symbol(snapshot) == base_symbol and (function.name == self.method_name) and ([statement for statement in function.body if not _docstring(statement)] == [guard.statement]):
             start, end = geometry(source_path).required_node_offsets(guard.statement)
             add(source_path, start, end, guard.raised_on(receiver))
         else:
             if self.method_name in base.bound_names:
-                raise ValueError(f"`{base.qualname}` already binds {self.method_name!r}")
+                raise ValueError(f'`{base.qualname}` already binds {self.method_name!r}')
             start, end = geometry(source_path).required_node_offsets(guard.statement)
-            add(source_path, start, end, f"{ast.unparse(guard.subject)}.{self.method_name}()")
+            add(source_path, start, end, f'{ast.unparse(guard.subject)}.{self.method_name}()')
             raised = guard.raised_on(receiver)
-            add(base.file_path, *self.appended(
-                geometry(base.file_path), base.node,
-                f"{decorator}{signature}\n    \"\"\"Refused: only a {capability_class.node.name} passes.\"\"\"\n    {raised}",
-            ))
+            add(base.file_path, *self.appended(geometry(base.file_path), base.node, f'{decorator}{signature}\n    """Refused: only a {capability_class.node.name} passes."""\n    {raised}'))
         if self.method_name in capability_class.bound_names:
-            raise ValueError(f"`{capability_class.qualname}` already binds {self.method_name!r}")
-        add(capability_class.file_path, *self.appended(
-            geometry(capability_class.file_path), capability_class.node,
-            f"{decorator}{signature}\n    \"\"\"Every {capability_class.node.name} passes.\"\"\"",
-        ))
-        return tuple(
-            geometry(file_path).nominal_edit(
-                file_path=file_path,
-                replacements=tuple(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=start, end_offset=end, replacement_source=text
-                    )
-                    for start, end, text in spans
-                ),
-                rationale=self.rationale
-                or f"{capability_class.node.name} answers {self.method_name!r}; the guard asks it.",
-            )
-            for file_path, spans in replacements.items()
-        )
+            raise ValueError(f'`{capability_class.qualname}` already binds {self.method_name!r}')
+        add(capability_class.file_path, *self.appended(geometry(capability_class.file_path), capability_class.node, f'{decorator}{signature}\n    """Every {capability_class.node.name} passes."""'))
+        return tuple((geometry(file_path).nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for start, end, text in spans)), rationale=self.rationale or f'{capability_class.node.name} answers {self.method_name!r}; the guard asks it.') for file_path, spans in replacements.items()))
 
     def subject_family(self, snapshot, answered, owner, function, guard, parents, source_path) -> frozenset[str]:
         """Every class the guarded subject can be: a declared type and its descendants."""
@@ -346,14 +290,10 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
     @staticmethod
     def appended(geometry: SourceTextGeometry, node: ast.ClassDef, member: str) -> tuple[int, int, str]:
         """A member appended to a class body, at the body's indentation."""
-
         last = node.body[-1]
         _start, end = geometry.required_node_offsets(last)
-        indent = " " * last.col_offset
-        text = "".join(
-            f"\n{indent}{line}" if line else "\n" for line in ("", *member.splitlines())
-        )
-        return end, end, text
+        indent = ' ' * last.col_offset
+        return (end, end, ''.join((f'\n{indent}{line}' if line else '\n' for line in ('', *member.splitlines()))))
 
 
 def _docstring(statement: ast.stmt) -> bool:

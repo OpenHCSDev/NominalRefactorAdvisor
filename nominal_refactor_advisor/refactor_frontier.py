@@ -17,16 +17,9 @@ from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
 from nominal_refactor_advisor.ast_tools import _replace_atomically, release_process_heap_pages, suspend_cyclic_gc
 from nominal_refactor_advisor.query_verbs.family_shared_work import _CallableLocator
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipePlan,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipePlan
 from nominal_refactor_advisor.codemod_workflow import CodemodWorkflowScan
-from nominal_refactor_advisor.detectors._base import (
-    DetectorCacheGranularity,
-    DetectorConfig,
-    IssueDetector,
-)
+from nominal_refactor_advisor.detectors._base import DetectorCacheGranularity, DetectorConfig, IssueDetector
 from functools import cache
 
 from nominal_refactor_advisor.analysis import default_detector_types_for_analysis
@@ -35,44 +28,16 @@ from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.finding_fix import FixAnchor
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.query_callers import (
-    DirectCallEdge,
-    StaticCallers,
-    SuperCallEdge,
-    TypedReceiverEdge,
-)
-from nominal_refactor_advisor.query_verbs.analysis import (
-    _CrossModuleEdgeScope,
-    _extract_scope_motifs,
-    _find_parallel_method_contracts,
-    parallel_methods_input_digest,
-    _find_parallel_motif_clusters,
-)
-from nominal_refactor_advisor.query_verbs.shared_members import (
-    MemberKind,
-    SharedDeclarations,
-)
-from nominal_refactor_advisor.query_verbs.state_shapes import (
-    _load_file_ast_facts_batch,
-    dto_overlap_hoist_steps,
-    find_converter_chains,
-    find_dto_overlap_clusters,
-    find_state_shape_clusters,
-)
+from nominal_refactor_advisor.query_callers import DirectCallEdge, StaticCallers, SuperCallEdge, TypedReceiverEdge
+from nominal_refactor_advisor.query_verbs.analysis import _CrossModuleEdgeScope, _extract_scope_motifs, _find_parallel_method_contracts, parallel_methods_input_digest, _find_parallel_motif_clusters
+from nominal_refactor_advisor.query_verbs.shared_members import MemberKind, SharedDeclarations
+from nominal_refactor_advisor.query_verbs.state_shapes import _load_file_ast_facts_batch, dto_overlap_hoist_steps, find_converter_chains, find_dto_overlap_clusters, find_state_shape_clusters
 from nominal_refactor_advisor.query_records import matches_subtrees
 from nominal_refactor_advisor.heavy_run_messages import unification_semantic_identity
-from nominal_refactor_advisor.json_reports import (
-    SemanticRecord,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_field, json_report_property
 from nominal_refactor_advisor.models import RefactorFinding, RefactorPlan
 from nominal_refactor_advisor.planner import build_refactor_plans
-from nominal_refactor_advisor.refactor_search import (
-    RefactorSearch,
-    SearchBudget,
-    SearchTurn,
-)
+from nominal_refactor_advisor.refactor_search import RefactorSearch, SearchBudget, SearchTurn
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.scan_cache import ScanCache
 
@@ -276,37 +241,18 @@ class RefactorPlanSlice(SemanticRecord, HeadlineReport):
 
     def headline(self) -> str:
         lead = self.plans[0]
-        extra = (
-            f" (+{len(self.plans) - 1} coupled plan(s))"
-            if len(self.plans) > 1
-            else ""
-        )
-        file_label = f"{len(self.files)} file(s)" if self.files else "0 files"
-        return f"`{self.slice_id}` [{file_label}] {lead.momentum_headline()}{extra}"
+        extra = f' (+{len(self.plans) - 1} coupled plan(s))' if len(self.plans) > 1 else ''
+        return f"`{self.slice_id}` [{(f'{len(self.files)} file(s)' if self.files else '0 files')}] {lead.momentum_headline()}{extra}"
 
 
 
 HorizontalUnificationCandidate = declare_record('HorizontalUnificationCandidate', [('kind', 'str'), ('title', 'str'), ('estimated_removable_loc', 'int'), ('member_count', 'int'), ('command', 'str'), ('detail', 'str')], _bases=(SemanticRecord, HeadlineReport), namespace={'is_executable_preview': lambda self: self.command.lstrip().startswith('nra codemod '), 'headline': lambda self: f'[{self.kind}] {self.title}: ~-{self.estimated_removable_loc} prod LOC across {self.member_count} member(s) — {self.detail}'})
 
-def _callers_digest_for_scopes(
-    index: RepositoryQueryIndex,
-    scopes: frozenset[str],
-) -> str:
+def _callers_digest_for_scopes(index: RepositoryQueryIndex, scopes: frozenset[str]) -> str:
     if not scopes:
-        return "empty"
-    callers = StaticCallers.callers_for_scopes(
-        index,
-        scopes,
-        (DirectCallEdge, TypedReceiverEdge, SuperCallEdge),
-    )
-    payload = tuple(
-        (scope, tuple(sorted(callers.get(scope, ()))))
-        for scope in sorted(scopes)
-    )
-    return hashlib.blake2s(
-        pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL),
-        digest_size=16,
-    ).hexdigest()
+        return 'empty'
+    callers = StaticCallers.callers_for_scopes(index, scopes, (DirectCallEdge, TypedReceiverEdge, SuperCallEdge))
+    return hashlib.blake2s(pickle.dumps(tuple(((scope, tuple(sorted(callers.get(scope, ())))) for scope in sorted(scopes))), protocol=pickle.HIGHEST_PROTOCOL), digest_size=16).hexdigest()
 
 
 def _converter_facts_digest(

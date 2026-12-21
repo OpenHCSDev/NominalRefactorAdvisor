@@ -12,21 +12,9 @@ import inspect
 
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluator
-from nominal_refactor_advisor.detectors._base import (
-    IssueDetector,
-    SemanticMirrorIssueDetector,
-    SsotAuthorityBoundaryDetector,
-)
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_cached_property,
-    json_report_field,
-    json_report_property,
-)
-from nominal_refactor_advisor.models import (
-    NominalDeclarationIdentity,
-    RequiredRelationIdentity,
-)
+from nominal_refactor_advisor.detectors._base import IssueDetector, SemanticMirrorIssueDetector, SsotAuthorityBoundaryDetector
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_cached_property, json_report_field, json_report_property
+from nominal_refactor_advisor.models import NominalDeclarationIdentity, RequiredRelationIdentity
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -202,8 +190,7 @@ class DetectorRefactorCapability(DataclassJsonReport):
 
     @json_report_property()
     def required_relation(self) -> RequiredRelationIdentity:
-        declaration = self.detector_type.required_relation_declaration_type()
-        return declaration.required_relation_identity()
+        return self.detector_type.required_relation_declaration_type().required_relation_identity()
 
     @json_report_property()
     def required_relation_source(self) -> SourceLocation:
@@ -237,12 +224,7 @@ class DetectorRefactorCapability(DataclassJsonReport):
 
     @json_report_property(omit_none=True)
     def recipe_synthesis_concept(self) -> NominalDeclarationIdentity | None:
-        if not DetectorContributionRole.RECIPE_SYNTHESIS_CAPABILITY.applies_to(
-            self.detector_type
-        ):
-            return None
-        declaration = RefactorConcept.leaf_concept_for_declaration(self.detector_type)
-        return NominalDeclarationIdentity.from_declaration(declaration)
+        return None if not DetectorContributionRole.RECIPE_SYNTHESIS_CAPABILITY.applies_to(self.detector_type) else NominalDeclarationIdentity.from_declaration(RefactorConcept.leaf_concept_for_declaration(self.detector_type))
 
 
 @dataclass(frozen=True)

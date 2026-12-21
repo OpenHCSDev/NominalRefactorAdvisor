@@ -17,36 +17,16 @@ from pathlib import Path
 import re
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._sibling_family_duplication import (
-    external_base_qualified_names,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
+from nominal_refactor_advisor.detectors._sibling_family_duplication import external_base_qualified_names
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import DetailNamedSite, RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind
 from nominal_refactor_advisor.refactors.type_test_dispatch import DispatchKind
-from nominal_refactor_advisor.restated_fact_observations import (
-    ModuleBuiltSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import ModuleBuiltSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _OWN_RECEIVERS = frozenset(kind.receiver for kind in DispatchKind.__subclasses__())
@@ -195,32 +175,15 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_mods = tuple(
-            item
-            for item in scope_context.target_items_by_family.get(
-                MethodDefinitionProjectionFamily, ()
-            )
-            if isinstance(item, MethodDefinitionModule)
-        )
-        target_sites = tuple(site for mod in target_mods for site in mod.sites)
-        target_calls = tuple(call for mod in target_mods for call in mod.calls)
-        if not target_sites and not target_calls:
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        target_mods = tuple((item for item in scope_context.target_items_by_family.get(MethodDefinitionProjectionFamily, ()) if isinstance(item, MethodDefinitionModule)))
+        target_sites = tuple((site for mod in target_mods for site in mod.sites))
+        target_calls = tuple((call for mod in target_mods for call in mod.calls))
+        if not target_sites and (not target_calls):
             return {}
-
-        watch_names = {
-            hook.name for hook in target_sites if hook.no_op_hook
-        } | {
-            call.name
-            for call in target_calls
-            if call.name.startswith("_") and not call.name.startswith("__")
-        }
+        watch_names = {hook.name for hook in target_sites if hook.no_op_hook} | {call.name for call in target_calls if call.name.startswith('_') and (not call.name.startswith('__'))}
         if not watch_names:
             return {}
-
         class_index = scope_context.class_index
         classes = class_index.classes_by_symbol
         definers_by_name: dict[str, set[str]] = defaultdict(set)
@@ -228,20 +191,14 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
             for method_name in indexed.method_names:
                 if method_name in watch_names:
                     definers_by_name[method_name].add(sym)
-
         needed_symbols: set[str] = set()
         for hook in target_sites:
-            if (
-                hook.no_op_hook
-                and definers_by_name.get(hook.name, set()) <= {hook.class_symbol}
-                and _readable_family(class_index, hook.class_symbol)
-            ):
+            if hook.no_op_hook and definers_by_name.get(hook.name, set()) <= {hook.class_symbol} and _readable_family(class_index, hook.class_symbol):
                 needed_symbols.add(hook.class_symbol)
                 needed_symbols.update(class_index.ancestor_symbols(hook.class_symbol))
                 needed_symbols.update(class_index.descendant_symbols(hook.class_symbol))
-
         for call in target_calls:
-            if not call.name.startswith("_") or call.name.startswith("__"):
+            if not call.name.startswith('_') or call.name.startswith('__'):
                 continue
             defs = definers_by_name.get(call.name)
             if not defs or len(defs) != 1:
@@ -249,20 +206,10 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
             definer = next(iter(defs))
             if not _readable_family(class_index, definer):
                 continue
-            family = {
-                definer,
-                *class_index.ancestor_symbols(definer),
-                *class_index.descendant_symbols(definer),
-            }
+            family = {definer, *class_index.ancestor_symbols(definer), *class_index.descendant_symbols(definer)}
             if call.class_symbol in family:
                 needed_symbols.update(family)
-
-        if not needed_symbols:
-            return {}
-        req_mods = set(scope_context.target_module_names) | (
-            scope_context.module_names_for_symbols(needed_symbols)
-        )
-        return {MethodDefinitionProjectionFamily: frozenset(req_mods)}
+        return {} if not needed_symbols else {MethodDefinitionProjectionFamily: frozenset(set(scope_context.target_module_names) | scope_context.module_names_for_symbols(needed_symbols))}
     module_projection_families = (
         MethodDefinitionProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -293,7 +240,5 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         ]
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.require(context)
-        modules = MethodDefinitionProjectionFamily.modules_in(projections_by_family)
-        return self._findings_from_orphans(_orphaned_calls(class_index, modules))
+        return self._findings_from_orphans(_orphaned_calls(CompactClassFamilyIndex.require(context), MethodDefinitionProjectionFamily.modules_in(projections_by_family)))
 

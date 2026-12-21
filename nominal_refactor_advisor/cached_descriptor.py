@@ -6,10 +6,7 @@ import ast
 import functools
 from types import FunctionType
 
-from nominal_refactor_advisor.native_declarations import (
-    NativeDeclaration,
-    OwnerIndependentMethodDecorator,
-)
+from nominal_refactor_advisor.native_declarations import NativeDeclaration, OwnerIndependentMethodDecorator
 
 
 class CachedPropertyDescriptor(OwnerIndependentMethodDecorator):

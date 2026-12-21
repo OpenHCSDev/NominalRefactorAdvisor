@@ -35,18 +35,7 @@ from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, Sou
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import _class_line_bounds
-from nominal_refactor_advisor.semantic_match import (
-    as_ast,
-    attribute_name,
-    collect_ast_nodes,
-    constant_bool,
-    constant_str,
-    is_ast,
-    is_none_constant,
-    name_id,
-    self_attr_name,
-    statements_after_docstring,
-)
+from nominal_refactor_advisor.semantic_match import as_ast, attribute_name, collect_ast_nodes, constant_bool, constant_str, is_ast, is_none_constant, name_id, self_attr_name, statements_after_docstring
 
 _CAMEL_1 = re.compile(r"(.)([A-Z][a-z]+)")
 _CAMEL_2 = re.compile(r"([a-z0-9])([A-Z])")
@@ -67,10 +56,9 @@ _LEAF_AST_TYPES: frozenset[str] = frozenset(
 
 
 def _camel_to_snake(name: str) -> str:
-    stripped = name.lstrip("_")
-    s1 = _CAMEL_1.sub(r"\1_\2", stripped)
-    s2 = _CAMEL_2.sub(r"\1_\2", s1).lower()
-    return f"_{s2}"
+    stripped = name.lstrip('_')
+    s1 = _CAMEL_1.sub('\\1_\\2', stripped)
+    return f"_{_CAMEL_2.sub('\\1_\\2', s1).lower()}"
 
 
 def _base_spelling(expr: ast.expr) -> str:
@@ -215,10 +203,7 @@ def _parse_classmethod_wrapper(fn: ast.FunctionDef, result_attr: str, init_param
     if not wrap_kind:
         return None
     init_arg_names = tuple((name_id(arg) or '' for arg in init_call.args))
-    if any((not n for n in init_arg_names)):
-        return None
-    kwonly_names = tuple((a.arg for a in fn.args.kwonlyargs))
-    return _ClassMethodWrapper(name=fn.name, node_arg_index=node_arg_index, wrap_kind=wrap_kind, result_attr=result_attr, init_arg_names=init_arg_names, kwonly_arg_names=kwonly_names)
+    return None if any((not n for n in init_arg_names)) else _ClassMethodWrapper(name=fn.name, node_arg_index=node_arg_index, wrap_kind=wrap_kind, result_attr=result_attr, init_arg_names=init_arg_names, kwonly_arg_names=tuple((a.arg for a in fn.args.kwonlyargs)))
 
 
 def _rewrite_self_attrs_in_stmt_src(stmts: Sequence[ast.stmt], attr_replacements: dict[str, str], bare_return_replacement: str | None=None) -> list[str]:
@@ -632,10 +617,7 @@ def _inspect_dfs_visitor(cls_node: ast.ClassDef, init_fn: ast.FunctionDef | None
                 default_attrs.append((attr, val, ann_src))
         if len(stored_params) != len(raw_init_params):
             return None
-    if not default_attrs or len(default_attrs) > 4:
-        return None
-    allowed_attrs = frozenset([*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs), 'generic_visit'])
-    if _has_super_or_cls_self_escape(vfn, allowed_attrs):
+    if not default_attrs or len(default_attrs) > 4 or _has_super_or_cls_self_escape(vfn, frozenset([*(a for _, _, a in stored_params), *(a for a, _, _ in default_attrs), 'generic_visit'])):
         return None
     vbody = list(statements_after_docstring(vfn.body))
     if not vbody:
@@ -875,10 +857,7 @@ def _collect_caller_rewrites(tree: ast.Module, source: str, cls_node: ast.ClassD
     line_starts = _compute_line_starts(source)
     cls_start_line, cls_end_line = _class_line_bounds(cls_node)
     cm_by_name = {cm.name: cm for cm in plan.classmethods}
-    all_refs: dict[int, ast.Name] = {}
-    for name in collect_ast_nodes(tree, ast.Name):
-        if name.id == plan.class_name and (not cls_start_line <= name.lineno <= cls_end_line):
-            all_refs[id(name)] = name
+    all_refs: dict[int, ast.Name] = {id(name): name for name in collect_ast_nodes(tree, ast.Name) if name.id == plan.class_name and (not cls_start_line <= name.lineno <= cls_end_line)}
     handled_ref_ids: set[int] = set()
     replacements: list[_SpanReplacement] = []
     for call in collect_ast_nodes(tree, ast.Call):
@@ -944,8 +923,7 @@ def _collect_caller_rewrites(tree: ast.Module, source: str, cls_node: ast.ClassD
                             s1_line_end = line_starts[s1_end_line] if s1_end_line < len(line_starts) else len(source)
                             indent = ' ' * stmt.col_offset
                             if plan.mutates_param_attr is not None:
-                                rest_names = [n for s in suite[idx + 2:] for n in collect_ast_nodes(s, ast.Name) if n.id == probe_var]
-                                if not rest_names:
+                                if not [n for s in suite[idx + 2:] for n in collect_ast_nodes(s, ast.Name) if n.id == probe_var]:
                                     replacements.append(_SpanReplacement(s0_start, s1_end, f'{indent}{call_expr}'))
                                     handled_ref_ids.add(id(cls_ref))
                                     idx += 2
@@ -992,8 +970,7 @@ def _collect_caller_rewrites(tree: ast.Module, source: str, cls_node: ast.ClassD
                                         break
                                 if valid_uses and probe_read_nodes:
                                     if len(plan.result_attrs) == 1:
-                                        can_inline_direct = len(probe_read_nodes) == 1 and read_in_first_tail_only and ('#' not in source[s0_start:s1_line_end]) and (not is_ast(suite[idx + 2], ast.For)) and (not is_ast(suite[idx + 2], ast.While))
-                                        if can_inline_direct:
+                                        if len(probe_read_nodes) == 1 and read_in_first_tail_only and ('#' not in source[s0_start:s1_line_end]) and (not is_ast(suite[idx + 2], ast.For)) and (not is_ast(suite[idx + 2], ast.While)):
                                             rspan = _node_span(line_starts, probe_read_nodes[0][0])
                                             if rspan is None:
                                                 return None
@@ -1109,22 +1086,16 @@ def _insert_imports_text(
     return "".join(lines[:insert_idx]) + addition + "".join(lines[insert_idx:])
 
 
-def collapse_probes_in_source(
-    source: str,
-    target_names: frozenset[str] | None = None,
-    externally_referenced: frozenset[str] = frozenset(),
-) -> tuple[str, tuple[str, ...]]:
+def collapse_probes_in_source(source: str, target_names: frozenset[str] | None=None, externally_referenced: frozenset[str]=frozenset()) -> tuple[str, tuple[str, ...]]:
     """Collapse all qualifying module-local AST probe classes in `source`.
 
     Returns `(new_source, collapsed_class_names)`. Re-parses after each collapse
     to guarantee zero overlapping spans and exact syntax validity.
     """
-
     current = source
     collapsed: list[str] = []
     needed_semantic: set[str] = set()
     needs_sd = False
-
     while True:
         tree = ast.parse(current)
         found_one = False
@@ -1145,23 +1116,15 @@ def collapse_probes_in_source(
             line_starts = _compute_line_starts(current)
             cls_start_line, cls_end_line = _class_line_bounds(cls_node)
             cls_start_off = _line_col_to_offset(line_starts, cls_start_line, 0)
-            cls_end_off = (
-                line_starts[cls_end_line]
-                if cls_end_line < len(line_starts)
-                else len(current)
-            )
-            cls_repl = f"{plan.helper_source}\n" if plan.helper_source else ""
+            cls_end_off = line_starts[cls_end_line] if cls_end_line < len(line_starts) else len(current)
+            cls_repl = f'{plan.helper_source}\n' if plan.helper_source else ''
             all_edits = [*rewrites, _SpanReplacement(cls_start_off, cls_end_off, cls_repl)]
             all_edits.sort(key=lambda e: (e.start_offset, e.end_offset), reverse=True)
-            overlaps = any(
-                all_edits[i].start_offset < all_edits[i + 1].end_offset
-                for i in range(len(all_edits) - 1)
-            )
-            if overlaps:
+            if any((all_edits[i].start_offset < all_edits[i + 1].end_offset for i in range(len(all_edits) - 1))):
                 continue
             updated = current
             for edit in all_edits:
-                updated = updated[: edit.start_offset] + edit.replacement + updated[edit.end_offset :]
+                updated = updated[:edit.start_offset] + edit.replacement + updated[edit.end_offset:]
             ast.parse(updated)
             current = updated
             collapsed.append(cls_node.name)
@@ -1171,74 +1134,38 @@ def collapse_probes_in_source(
             break
         if not found_one:
             break
-
     if not collapsed:
-        return source, ()
-
+        return (source, ())
     final_tree = ast.parse(current)
-    current = _insert_imports_text(
-        final_tree,
-        current,
-        frozenset(needed_semantic),
-        needs_sd,
-    )
+    current = _insert_imports_text(final_tree, current, frozenset(needed_semantic), needs_sd)
     current = _prune_unused_shallow_probe_import(current)
     ast.parse(current)
-    return current, tuple(collapsed)
+    return (current, tuple(collapsed))
 
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseShallowAstProbeOperation(RepositorySourceReprovedOperation):
     """Collapse a module-local `ShallowAstNodeProbe` or leaf `ast.NodeVisitor` class."""
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         qualname = self.target.qualname
-        if not qualname or "." in qualname:
-            raise NeedsInput(
-                "collapse-ast-probe requires a top-level class name",
-                NeededInput.OPERATION,
-            )
+        if not qualname or '.' in qualname:
+            raise NeedsInput('collapse-ast-probe requires a top-level class name', NeededInput.OPERATION)
         cls_obj = OverlapClass.require(snapshot, self.target)
         parsed_source = snapshot.parsed_module_for_source_path(source_path)
         descendants = snapshot.compact_class_index.descendant_symbols(cls_obj.facts.symbol)
         if descendants:
-            raise NeedsInput(
-                f"`{qualname}` has {len(descendants)} subclass(es); not a leaf probe.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{qualname}` has {len(descendants)} subclass(es); not a leaf probe.', NeededInput.PROOF)
         for mod in snapshot.parsed_modules:
             if mod.file_path == source_path:
                 continue
             if qualname in mod.source:
-                raise NeedsInput(
-                    f"`{qualname}` is referenced outside `{source_path}` (in `{mod.file_path}`).",
-                    NeededInput.PROOF,
-                )
-        updated, collapsed = collapse_probes_in_source(
-            parsed_source.source,
-            target_names=frozenset({qualname}),
-        )
+                raise NeedsInput(f'`{qualname}` is referenced outside `{source_path}` (in `{mod.file_path}`).', NeededInput.PROOF)
+        updated, collapsed = collapse_probes_in_source(parsed_source.source, target_names=frozenset({qualname}))
         if qualname not in collapsed or updated == parsed_source.source:
-            raise NeedsInput(
-                f"`{qualname}` does not match a provable collapsible AST probe pattern.",
-                NeededInput.PROOF,
-            )
-        line_count = len(parsed_source.source.splitlines())
-        return (
-            SourceSpanEdit(
-                file_path=source_path,
-                start_line=1,
-                end_line=line_count,
-                replacement=updated,
-                rationale=self.rationale_text(
-                    f"Collapse `{qualname}` AST probe onto direct `semantic_match` / `@singledispatch`."
-                ),
-            ),
-        )
+            raise NeedsInput(f'`{qualname}` does not match a provable collapsible AST probe pattern.', NeededInput.PROOF)
+        return (SourceSpanEdit(file_path=source_path, start_line=1, end_line=len(parsed_source.source.splitlines()), replacement=updated, rationale=self.rationale_text(f'Collapse `{qualname}` AST probe onto direct `semantic_match` / `@singledispatch`.')),)
 
 
 __all__ = [

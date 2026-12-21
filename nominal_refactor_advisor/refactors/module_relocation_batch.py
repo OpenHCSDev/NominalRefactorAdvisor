@@ -7,18 +7,9 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodPlanDocumentSimulation,
-    CodemodSourceSnapshot,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulation, CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    PhysicalSourceEditConflictError,
-    SourceFileCreation,
-    SourceFileDeletion,
-    TextFileChange,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEditConflictError, SourceFileCreation, SourceFileDeletion, TextFileChange
 from nominal_refactor_advisor.refactors.module_consumer_files import ModuleConsumerFiles
 from nominal_refactor_advisor.refactors.module_move import WholeModuleRelocationOperationABC
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim

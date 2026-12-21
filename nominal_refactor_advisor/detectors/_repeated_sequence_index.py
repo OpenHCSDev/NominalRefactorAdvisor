@@ -9,11 +9,7 @@ from dataclasses import dataclass
 from functools import singledispatch
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    PerModuleIssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import DetectorConfig, PerModuleIssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import ObservationTag
@@ -208,34 +204,14 @@ class RepeatedSequenceIndexInLoopDetector(PerModuleIssueDetector):
         observation_tags=(ObservationTag.METHOD_ROLE,),
     )
 
-    def _build_hit_finding(
-        self,
-        file_path: str,
-        qualname: str,
-        hit: _IndexHit,
-        nearby_maps: tuple[str, ...],
-    ) -> RefactorFinding:
+    def _build_hit_finding(self, file_path: str, qualname: str, hit: _IndexHit, nearby_maps: tuple[str, ...]) -> RefactorFinding:
         other_maps = [m for m in nearby_maps if m != hit.receiver_expr]
         if other_maps:
-            shown = ", ".join(f"`{m}`" for m in other_maps[:3])
-            map_hint = (
-                f" This scope already indexes map owner(s) {shown}; "
-                "pre-index the fallback sequence into the same index map once before the loop."
-            )
+            shown = ', '.join((f'`{m}`' for m in other_maps[:3]))
+            map_hint = f' This scope already indexes map owner(s) {shown}; pre-index the fallback sequence into the same index map once before the loop.'
         else:
-            map_hint = (
-                " Pre-build a `{item: idx}` lookup dict once before the loop instead of "
-                "scanning with `.index(...)` on every iteration."
-            )
-        summary = (
-            f"`{qualname}` calls `{hit.receiver_expr}.index({hit.arg_expr})` inside a loop/"
-            f"comprehension over `{', '.join(hit.loop_vars)}` (O(N*M) repeated linear scan)."
-            f"{map_hint}"
-        )
-        return self.build_finding(
-            summary,
-            (SourceLocation(file_path=file_path, line=hit.line, symbol=qualname),),
-        )
+            map_hint = ' Pre-build a `{item: idx}` lookup dict once before the loop instead of scanning with `.index(...)` on every iteration.'
+        return self.build_finding(f"`{qualname}` calls `{hit.receiver_expr}.index({hit.arg_expr})` inside a loop/comprehension over `{', '.join(hit.loop_vars)}` (O(N*M) repeated linear scan).{map_hint}", (SourceLocation(file_path=file_path, line=hit.line, symbol=qualname),))
 
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         source = module.source

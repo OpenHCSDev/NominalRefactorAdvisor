@@ -8,33 +8,16 @@ import heapq
 from pathlib import PurePosixPath
 import sys
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import (
-    dataclass,
-    field,
-    replace,
-)
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-)
-from nominal_refactor_advisor.codemod_paths import (
-    SourcePathCandidateSet,
-    SourcePathResolutionAuthority,
-)
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule
+from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.python_module_identity import (
-    PythonModulePathIdentity,
-    python_module_name_is_importable,
-)
+from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity, python_module_name_is_importable
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
-from nominal_refactor_advisor.source_index import (
-    SourceFileDigest,
-    SourceIndex,
-)
+from nominal_refactor_advisor.source_index import SourceFileDigest, SourceIndex
 
 
 def _strict_ancestor_packages(module_name: str) -> frozenset[str]:
@@ -274,10 +257,7 @@ class SourceModuleImportGraph:
             specs = self.runtime_import_specs_by_file_path.get(source_file.file_path)
             return self._edges_from_specs(source_file, specs) if specs is not None else frozenset()
         module_node = self.module_nodes_by_file_path.get(source_file.file_path)
-        if module_node is None:
-            return frozenset()
-        visitor = _runtime_statement_edges_visitor(module_node.body, self, source_file)
-        return frozenset(visitor)
+        return frozenset() if module_node is None else frozenset(_runtime_statement_edges_visitor(module_node.body, self, source_file))
 
     def statement_edges(
         self,
@@ -424,23 +404,9 @@ class SourceModuleImportGraph:
             return f'from {parent_module} import {leaf_module}\n' if bound_name == leaf_module else f'from {parent_module} import {leaf_module} as {bound_name}\n'
         return f'import {module_name}\n' if bound_name == module_name else f'import {module_name} as {bound_name}\n'
 
-    def required_reexport_source(
-        self,
-        *,
-        importing_file_path: str,
-        imported_file_path: str,
-        imported_name: str,
-    ) -> str:
+    def required_reexport_source(self, *, importing_file_path: str, imported_file_path: str, imported_name: str) -> str:
         """Return one canonical acyclic explicit re-export or fail closed."""
-
-        module_reference = self.required_import_module_reference(
-            importing_file_path=importing_file_path,
-            imported_file_path=imported_file_path,
-            imported_name=imported_name,
-        )
-        return (
-            f"from {module_reference} import {imported_name} as {imported_name}\n"
-        )
+        return f'from {self.required_import_module_reference(importing_file_path=importing_file_path, imported_file_path=imported_file_path, imported_name=imported_name)} import {imported_name} as {imported_name}\n'
 
     def required_import_module_reference(
         self,
@@ -574,20 +540,11 @@ class SourceModuleImportGraph:
         """Sorted third-party package roots that importing `imported_file_path` would add to `importing_file_path`."""
         importing_mod = self.module_name_for_file_path(importing_file_path)
         imported_mod = self.module_name_for_file_path(imported_file_path)
-        if importing_mod is None or imported_mod is None or importing_mod == imported_mod or (imported_mod in self.reachable_modules(importing_mod)):
-            return ()
-        extra = self.transitive_external_roots(imported_mod) - self.transitive_external_roots(importing_mod)
-        return tuple(sorted(extra))
+        return () if importing_mod is None or imported_mod is None or importing_mod == imported_mod or (imported_mod in self.reachable_modules(importing_mod)) else tuple(sorted(self.transitive_external_roots(imported_mod) - self.transitive_external_roots(importing_mod)))
 
-    def introduced_external_roots_for_import_source(
-        self,
-        *,
-        importing_file_path: str,
-        import_source: str,
-    ) -> tuple[str, ...]:
+    def introduced_external_roots_for_import_source(self, *, importing_file_path: str, import_source: str) -> tuple[str, ...]:
         """Sorted third-party package roots that adding `import_source` to `importing_file_path`
-        would introduce (directly for third-party imports or transitively for scanned imports)."""
-
+            would introduce (directly for third-party imports or transitively for scanned imports)."""
         importing_file = self.source_file_for_path(importing_file_path)
         if importing_file is None:
             return ()
@@ -595,9 +552,7 @@ class SourceModuleImportGraph:
             parsed = ast.parse(import_source)
         except SyntaxError:
             return ()
-        repo_roots = frozenset(
-            module_name.split(".", 1)[0] for module_name in self.known_module_names
-        )
+        repo_roots = frozenset((module_name.split('.', 1)[0] for module_name in self.known_module_names))
         stdlib_roots = sys.stdlib_module_names
         added: set[str] = set()
         for stmt in parsed.body:
@@ -607,15 +562,14 @@ class SourceModuleImportGraph:
             match stmt:
                 case ast.Import(names=aliases):
                     for alias in aliases:
-                        root = alias.name.split(".", 1)[0]
+                        root = alias.name.split('.', 1)[0]
                         if root not in stdlib_roots and root not in repo_roots:
                             added.add(root)
                 case ast.ImportFrom(module=mod_name, level=0) if mod_name:
-                    root = mod_name.split(".", 1)[0]
+                    root = mod_name.split('.', 1)[0]
                     if root not in stdlib_roots and root not in repo_roots:
                         added.add(root)
-        extra = added - self.transitive_external_roots(importing_file.module_name)
-        return tuple(sorted(extra))
+        return tuple(sorted(added - self.transitive_external_roots(importing_file.module_name)))
 
     def _runtime_targets_for_reference(
         self,
@@ -639,15 +593,9 @@ class SourceModuleImportGraph:
         triggered.discard(importer_module)
         return frozenset(triggered)
 
-    def runtime_statement_edges(
-        self,
-        source_file: SourceFileDigest,
-        statement: ast.stmt,
-    ) -> frozenset[str]:
+    def runtime_statement_edges(self, source_file: SourceFileDigest, statement: ast.stmt) -> frozenset[str]:
         """Top-level runtime import dependencies for one statement without false ancestor loops."""
-
-        visitor = _runtime_statement_edges_visitor((statement,), self, source_file)
-        return frozenset(visitor)
+        return frozenset(_runtime_statement_edges_visitor((statement,), self, source_file))
 
     @cached_property
     def _cached_runtime_edges_and_lines(
@@ -926,27 +874,21 @@ class SourceModuleImportGraph:
                 edges.update(self.runtime_statement_edges(source_file, statement))
         return edges
 
-    def topological_subtree_order(
-        self,
-        file_paths: Iterable[str],
-    ) -> tuple[str, ...]:
+    def topological_subtree_order(self, file_paths: Iterable[str]) -> tuple[str, ...]:
         """Order `file_paths` upstream-first (dependencies before dependents)
-        using top-level runtime import edges inside the subtree.
+            using top-level runtime import edges inside the subtree.
 
-        Non-`__init__.py` modules and deeper subpackages break ties ahead of
-        enclosing `__init__.py` modules unless a submodule explicitly imports
-        its package `__init__.py`, in which case that runtime edge wins.
-        """
-
+            Non-`__init__.py` modules and deeper subpackages break ties ahead of
+            enclosing `__init__.py` modules unless a submodule explicitly imports
+            its package `__init__.py`, in which case that runtime edge wins.
+            """
         unique_paths = tuple(sorted(dict.fromkeys(file_paths)))
         if len(unique_paths) <= 1:
             return unique_paths
 
         def _priority(path: str) -> tuple[int, int, str]:
             pure = PurePosixPath(path)
-            is_init = 1 if pure.name == PACKAGE_INIT_FILE_NAME else 0
-            return (is_init, -len(pure.parts), path)
-
+            return (1 if pure.name == PACKAGE_INIT_FILE_NAME else 0, -len(pure.parts), path)
         path_by_module: dict[str, str] = {}
         unmapped: list[str] = []
         for path in unique_paths:
@@ -955,7 +897,6 @@ class SourceModuleImportGraph:
                 unmapped.append(path)
             else:
                 path_by_module[module_name] = path
-
         members = frozenset(path_by_module)
         edges = self.import_edges_by_module
         in_degree: dict[str, int] = {mod: 0 for mod in members}
@@ -965,14 +906,8 @@ class SourceModuleImportGraph:
             in_degree[mod] = len(deps)
             for dep in deps:
                 dependents[dep].append(mod)
-
-        ready: list[tuple[tuple[int, int, str], str]] = [
-            (_priority(path_by_module[mod]), mod)
-            for mod, degree in in_degree.items()
-            if degree == 0
-        ]
+        ready: list[tuple[tuple[int, int, str], str]] = [(_priority(path_by_module[mod]), mod) for mod, degree in in_degree.items() if degree == 0]
         heapq.heapify(ready)
-
         ordered: list[str] = []
         visited: set[str] = set()
         while ready:
@@ -982,16 +917,9 @@ class SourceModuleImportGraph:
             for dependent in dependents[mod]:
                 in_degree[dependent] -= 1
                 if in_degree[dependent] == 0:
-                    heapq.heappush(
-                        ready, (_priority(path_by_module[dependent]), dependent)
-                    )
-
+                    heapq.heappush(ready, (_priority(path_by_module[dependent]), dependent))
         if len(visited) < len(members):
-            remaining = sorted(
-                (path_by_module[mod] for mod in members if mod not in visited),
-                key=_priority,
-            )
+            remaining = sorted((path_by_module[mod] for mod in members if mod not in visited), key=_priority)
             ordered.extend(remaining)
-
         ordered.extend(sorted(unmapped, key=_priority))
         return tuple(ordered)

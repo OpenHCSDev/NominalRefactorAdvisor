@@ -10,16 +10,8 @@ from nominal_refactor_advisor.codemod_payload import StringArrayPayloadValueCode
 from nominal_refactor_advisor.foreign_family import ImportFromStatement
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceSpanEdit,
-)
-from nominal_refactor_advisor.hidden_imports import (
-    HiddenImport,
-    HiddenImportPlan,
-    RuntimeBindings,
-    known_import_targets,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
+from nominal_refactor_advisor.hidden_imports import HiddenImport, HiddenImportPlan, RuntimeBindings, known_import_targets
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.ast_tools import ParsedModule
 
@@ -64,14 +56,7 @@ class PromoteHiddenImportsOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         plan = snapshot.module_set.fact(HiddenImportPlan)
         only = frozenset(self.only) or None
-        accepted = [hidden for hidden in plan.accepted_in(self.target.file_path) if only is None or hidden.identity in only]
-        return plan.edits_for(
-            self.target.file_path,
-            self.rationale_text(
-                f"Import {len(accepted)} hidden import(s) at the module's top: none closes a load-time cycle."
-            ),
-            only,
-        )
+        return plan.edits_for(self.target.file_path, self.rationale_text(f"Import {len([hidden for hidden in plan.accepted_in(self.target.file_path) if only is None or hidden.identity in only])} hidden import(s) at the module's top: none closes a load-time cycle."), only)
 
 
 @dataclass(frozen=True, kw_only=True)

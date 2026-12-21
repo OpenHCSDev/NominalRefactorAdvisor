@@ -13,11 +13,7 @@ from functools import cached_property
 from types import MappingProxyType
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
-from nominal_refactor_advisor.foreign_family import (
-    AttributeAccess,
-    CallExpression,
-    NameExpression,
-)
+from nominal_refactor_advisor.foreign_family import AttributeAccess, CallExpression, NameExpression
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -25,14 +21,7 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.native_compilation import NativeFunctionExecution
 from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
-from nominal_refactor_advisor.product_flow_authority import (
-    PLAIN_CALLABLE_SIGNATURE_AUTHORITY,
-    CallableSignatureAuthority,
-    CompactFunctionCallIdentity,
-    CompactFunctionCallResolution,
-    ProductFlowRepository,
-    SourceProductFlowRepository,
-)
+from nominal_refactor_advisor.product_flow_authority import PLAIN_CALLABLE_SIGNATURE_AUTHORITY, CallableSignatureAuthority, CompactFunctionCallIdentity, CompactFunctionCallResolution, ProductFlowRepository, SourceProductFlowRepository
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
@@ -180,8 +169,7 @@ class _ModuleBoundNamesAndCallsVisitor(FunctionDefVisitorMixin, ast.NodeVisitor)
         self.constants.add(node.value)
 
     def visit_Name(self, node: ast.Name) -> None:
-        _ctx_check_is_write = _write_ctx_visitor_fn(node.ctx)
-        if _ctx_check_is_write:
+        if _write_ctx_visitor_fn(node.ctx):
             self.bound.add(node.id)
 
 
@@ -235,8 +223,7 @@ def _resolve_relative_import(module_name: str, imported_module: str | None, leve
 
 
 def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]:
-    _visitor_targets = _import_targets_visitor_fn(tree, current_module)
-    return frozenset(_visitor_targets)
+    return frozenset(_import_targets_visitor_fn(tree, current_module))
 
 
 def _module_mentions_any_name(tree: ast.AST, names: frozenset[str]) -> bool:
@@ -439,13 +426,7 @@ class _CallArgsMentionVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _is_unrelated_super_call_on_line(
-    module: ParsedModule,
-    owner_symbol: str,
-    line: int,
-    summary: _NestedEscapeSummary,
-    call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
-) -> bool:
+def _is_unrelated_super_call_on_line(module: ParsedModule, owner_symbol: str, line: int, summary: _NestedEscapeSummary, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> bool:
     """Return True when every call on `line` is `super().<m>(...)` outside escape scope."""
     call_map = call_nodes_cache.get(module.file_path)
     if call_map is None:
@@ -454,15 +435,10 @@ def _is_unrelated_super_call_on_line(
     calls_on_line = call_map.get(line)
     if not calls_on_line:
         return False
-    owner_parts = owner_symbol.split(".")
-    owner_class = owner_parts[-2] if len(owner_parts) >= 2 else ""
-    if owner_class in summary.escaped_target_names:
+    owner_parts = owner_symbol.split('.')
+    if (owner_parts[-2] if len(owner_parts) >= 2 else '') in summary.escaped_target_names:
         return False
-    forbidden_callees = (
-        summary.leaf_names
-        | summary.escaped_attr_names
-        | frozenset({"__call__", "eval", "exec"})
-    )
+    forbidden_callees = summary.leaf_names | summary.escaped_attr_names | frozenset({'__call__', 'eval', 'exec'})
     forbidden_args = summary.leaf_names | summary.escaped_attr_names
     probe = _NestedSyntaxProbe()
     for call_node in calls_on_line:
@@ -488,115 +464,92 @@ def _is_unrelated_super_call_on_line(
 _CallableHeaderEntry = declare_record('_CallableHeaderEntry', [('owner_class_qualname', 'str | None'), ('raw_header', 'str'), ('node', 'ast.FunctionDef | ast.AsyncFunctionDef')], slots=True, namespace={'structural_key': lambda self: (self.owner_class_qualname, ast.dump(self.node.args), tuple((ast.dump(decorator) for decorator in self.node.decorator_list)), '' if self.node.returns is None else ast.dump(self.node.returns)), 'matches': lambda self, other: True if self.owner_class_qualname == other.owner_class_qualname and self.raw_header == other.raw_header else self.structural_key() == other.structural_key()})
 
 
-def _raw_callable_header(
-    lines: tuple[str, ...],
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> str:
+def _raw_callable_header(lines: tuple[str, ...], node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     start_line = node.decorator_list[0].lineno if node.decorator_list else node.lineno
     if node.body:
         first_body = node.body[0]
         end_line = first_body.lineno
-        if end_line > start_line:
-            prefix = "".join(lines[start_line - 1 : end_line - 1])
-            body_line = lines[end_line - 1][: first_body.col_offset]
-            return prefix + body_line
-        return lines[start_line - 1][node.col_offset : first_body.col_offset]
-    return "".join(lines[start_line - 1 : (node.end_lineno or node.lineno)])
+        return ''.join(lines[start_line - 1:end_line - 1]) + lines[end_line - 1][:first_body.col_offset] if end_line > start_line else lines[start_line - 1][node.col_offset:first_body.col_offset]
+    return ''.join(lines[start_line - 1:node.end_lineno or node.lineno])
 
 
-class _CallableHeaderVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Collect every function's lightweight header entry without walking expression bodies."""
+def _callable_header_visitor(_root, module_name: str, lines: tuple[str, ...]):
+    _module_name = module_name
+    _lines = lines
+    (_scope_names): list[str] = []
+    (_class_depth_flags): list[bool] = []
+    (_class_qualnames): list[str] = []
+    (headers): dict[str, list[_CallableHeaderEntry]] = {}
 
-    def __init__(self, module_name: str, lines: tuple[str, ...]) -> None:
-        self._module_name = module_name
-        self._lines = lines
-        self._scope_names: list[str] = []
-        self._class_depth_flags: list[bool] = []
-        self._class_qualnames: list[str] = []
-        self.headers: dict[str, list[_CallableHeaderEntry]] = {}
-
-    def _visit_statements(self, statements: list[ast.stmt]) -> None:
+    def _visit_statements(statements: list[ast.stmt]) -> None:
         for statement in statements:
-            self.visit(statement)
+            _visit(statement)
 
-    def generic_visit(self, node: ast.AST) -> None:
+    def _visit_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        qualname = '.'.join((*_scope_names, node.name))
+        owner_class = _class_qualnames[-1] if _class_depth_flags and _class_depth_flags[-1] else None
+        symbol = f'{_module_name}.{qualname}'
+        entry = _CallableHeaderEntry(owner_class_qualname=owner_class, raw_header=_raw_callable_header(_lines, node), node=node)
+        headers.setdefault(symbol, []).append(entry)
+        _scope_names.append(node.name)
+        _class_depth_flags.append(False)
+        _visit_statements(node.body)
+        _class_depth_flags.pop()
+        _scope_names.pop()
+
+    def _generic_visit(node: ast.AST) -> None:
         del node
 
-    def visit_Module(self, node: ast.Module) -> None:
-        self._visit_statements(node.body)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        qualname = ".".join((*self._scope_names, node.name))
-        self._scope_names.append(node.name)
-        self._class_depth_flags.append(True)
-        self._class_qualnames.append(qualname)
-        self._visit_statements(node.body)
-        self._class_qualnames.pop()
-        self._class_depth_flags.pop()
-        self._scope_names.pop()
-
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        qualname = ".".join((*self._scope_names, node.name))
-        owner_class = (
-            self._class_qualnames[-1]
-            if self._class_depth_flags and self._class_depth_flags[-1]
-            else None
-        )
-        symbol = f"{self._module_name}.{qualname}"
-        entry = _CallableHeaderEntry(
-            owner_class_qualname=owner_class,
-            raw_header=_raw_callable_header(self._lines, node),
-            node=node,
-        )
-        self.headers.setdefault(symbol, []).append(entry)
-        self._scope_names.append(node.name)
-        self._class_depth_flags.append(False)
-        self._visit_statements(node.body)
-        self._class_depth_flags.pop()
-        self._scope_names.pop()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_If(self, node: ast.If) -> None:
-        self._visit_statements(node.body)
-        self._visit_statements(node.orelse)
-
-    def visit_For(self, node: ast.For) -> None:
-        self._visit_statements(node.body)
-        self._visit_statements(node.orelse)
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._visit_statements(node.body)
-        self._visit_statements(node.orelse)
-
-    def visit_While(self, node: ast.While) -> None:
-        self._visit_statements(node.body)
-        self._visit_statements(node.orelse)
-
-    def visit_With(self, node: ast.With) -> None:
-        self._visit_statements(node.body)
-
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
-        self._visit_statements(node.body)
-
-    def visit_Try(self, node: ast.Try) -> None:
-        self._visit_statements(node.body)
-        for handler in node.handlers:
-            self._visit_statements(handler.body)
-        self._visit_statements(node.orelse)
-        self._visit_statements(node.finalbody)
-
-    def visit_TryStar(self, node: ast.TryStar) -> None:
-        self._visit_statements(node.body)
-        for handler in node.handlers:
-            self._visit_statements(handler.body)
-        self._visit_statements(node.orelse)
-        self._visit_statements(node.finalbody)
-
-    def visit_Match(self, node: ast.Match) -> None:
-        for case in node.cases:
-            self._visit_statements(case.body)
+    def _visit(_node):
+        match _node:
+            case ast.Module() as node:
+                _visit_statements(node.body)
+            case ast.ClassDef() as node:
+                qualname = '.'.join((*_scope_names, node.name))
+                _scope_names.append(node.name)
+                _class_depth_flags.append(True)
+                _class_qualnames.append(qualname)
+                _visit_statements(node.body)
+                _class_qualnames.pop()
+                _class_depth_flags.pop()
+                _scope_names.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
+                _visit_function(node)
+            case ast.If() as node:
+                _visit_statements(node.body)
+                _visit_statements(node.orelse)
+            case ast.For() as node:
+                _visit_statements(node.body)
+                _visit_statements(node.orelse)
+            case ast.AsyncFor() as node:
+                _visit_statements(node.body)
+                _visit_statements(node.orelse)
+            case ast.While() as node:
+                _visit_statements(node.body)
+                _visit_statements(node.orelse)
+            case ast.With() as node:
+                _visit_statements(node.body)
+            case ast.AsyncWith() as node:
+                _visit_statements(node.body)
+            case ast.Try() as node:
+                _visit_statements(node.body)
+                for handler in node.handlers:
+                    _visit_statements(handler.body)
+                _visit_statements(node.orelse)
+                _visit_statements(node.finalbody)
+            case ast.TryStar() as node:
+                _visit_statements(node.body)
+                for handler in node.handlers:
+                    _visit_statements(handler.body)
+                _visit_statements(node.orelse)
+                _visit_statements(node.finalbody)
+            case ast.Match() as node:
+                for case in node.cases:
+                    _visit_statements(case.body)
+            case _:
+                _generic_visit(_node)
+    _visit(_root)
+    return headers
 
 
 @dataclass(frozen=True)
@@ -607,14 +560,10 @@ class _ModuleCallableHeaders(ParsedModuleFact):
 
     @classmethod
     def derive(cls, module: ParsedModule) -> _ModuleCallableHeaders:
-        visitor = _CallableHeaderVisitor(
-            module.module_name,
-            tuple(module.source.splitlines(keepends=True)),
-        )
-        visitor.visit(module.module)
+        _visitor_headers = _callable_header_visitor(module.module, module.module_name, tuple(module.source.splitlines(keepends=True)))
         return cls(
             MappingProxyType(
-                {symbol: tuple(entries) for symbol, entries in visitor.headers.items()}
+                {symbol: tuple(entries) for symbol, entries in _visitor_headers.items()}
             )
         )
 
@@ -886,57 +835,29 @@ class ChangedCallBindingProof:
         earliest_line = same_module_earliest_line.get(module_name)
         return False if earliest_line is None else owner_symbol == module_name and call_line < earliest_line
 
-    def _require_non_escaping_method_fallback(
-        self,
-        module: ParsedModule,
-        resolution: CompactFunctionCallResolution,
-        non_escaping_method_names: frozenset[str],
-        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
-        error: Exception,
-    ) -> tuple[CompactFunctionDeclaration, ...]:
+    def _require_non_escaping_method_fallback(self, module: ParsedModule, resolution: CompactFunctionCallResolution, non_escaping_method_names: frozenset[str], call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]], error: Exception) -> tuple[CompactFunctionDeclaration, ...]:
         resolved = resolution.resolved_call
         if resolved is not None:
             declaration = resolved.resolved_target.declaration
-            leaf_name = declaration.identity.symbol.rsplit(".", 1)[-1]
-            if (
-                declaration.binding_kind.implicit_parameter_count == 1
-                and leaf_name in non_escaping_method_names
-            ):
-                binding = resolved.call_signature.bind(
-                    resolution.call.arguments.positional,
-                    resolution.call.arguments.keywords,
-                )
-                if binding.is_exact:
+            leaf_name = declaration.identity.symbol.rsplit('.', 1)[-1]
+            if declaration.binding_kind.implicit_parameter_count == 1 and leaf_name in non_escaping_method_names:
+                if resolved.call_signature.bind(resolution.call.arguments.positional, resolution.call.arguments.keywords).is_exact:
                     return (declaration,)
         if non_escaping_method_names:
             call_node = self._call_node_for_resolution(module, resolution, call_nodes_cache)
             if call_node is not None:
                 attr = next(AttributeAccess.within((call_node.func,)), None)
                 if attr is not None and attr.attr in non_escaping_method_names:
-                    matching = tuple(
-                        decl
-                        for symbol in self.changed_symbols
-                        if symbol.rsplit(".", 1)[-1] == attr.attr
-                        and (decl := self.after.function_declarations_by_symbol.get(symbol))
-                        is not None
-                    )
-                    if matching and all(
-                        decl.binding_kind.implicit_parameter_count == 1
-                        for decl in matching
-                    ):
+                    matching = tuple((decl for symbol in self.changed_symbols if symbol.rsplit('.', 1)[-1] == attr.attr and (decl := self.after.function_declarations_by_symbol.get(symbol)) is not None))
+                    if matching and all((decl.binding_kind.implicit_parameter_count == 1 for decl in matching)):
                         try:
                             for decl in matching:
-                                decl.call_signature.bind(
-                                    resolution.call.arguments.positional,
-                                    resolution.call.arguments.keywords,
-                                ).require_exact()
+                                decl.call_signature.bind(resolution.call.arguments.positional, resolution.call.arguments.keywords).require_exact()
                         except ValueError:
                             pass
                         else:
                             return matching
-        raise ValueError(
-            f"{resolution.context.file_path}:{resolution.call.line}: {error}"
-        ) from error
+        raise ValueError(f'{resolution.context.file_path}:{resolution.call.line}: {error}') from error
 
     @staticmethod
     def _call_node_for_resolution(module: ParsedModule, resolution: CompactFunctionCallResolution, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> ast.Call | None:
@@ -1184,31 +1105,11 @@ class ChangedCallBindingProof:
             self.require_call_family(self.before, {change.symbol: change.before for change in family_changes})
             self.require_call_family(self.after, {change.symbol: change.after for change in family_changes})
 
-    def require_call_family(
-        self,
-        repository: ProductFlowRepository,
-        declarations: Mapping[str, tuple[CompactFunctionDeclaration, ...]],
-    ) -> None:
-        parameters = {
-            symbol: frozenset(
-                parameter.name
-                for declaration in members
-                for parameter in declaration.call_signature.parameters
-            )
-            for symbol, members in declarations.items()
-        }
-        calls = frozenset(
-            CompactFunctionCallIdentity.from_resolution(resolved)
-            for resolution in repository.function_call_resolutions
-            if (resolved := resolution.resolved_call) is not None
-        )
-        proof = repository.callable_component_authority_proof(
-            parameters, calls, signature_authority=self.preserved_annotations
-        )
-        if not proof.is_closed:
-            raise ValueError(
-                "Complete callable namespace, reader and call-family coverage remains open"
-            )
+    def require_call_family(self, repository: ProductFlowRepository, declarations: Mapping[str, tuple[CompactFunctionDeclaration, ...]]) -> None:
+        parameters = {symbol: frozenset((parameter.name for declaration in members for parameter in declaration.call_signature.parameters)) for symbol, members in declarations.items()}
+        calls = frozenset((CompactFunctionCallIdentity.from_resolution(resolved) for resolution in repository.function_call_resolutions if (resolved := resolution.resolved_call) is not None))
+        if not repository.callable_component_authority_proof(parameters, calls, signature_authority=self.preserved_annotations).is_closed:
+            raise ValueError('Complete callable namespace, reader and call-family coverage remains open')
 
     def report(self) -> CodemodOperationPreflightReport | None:
         if not self.changes:

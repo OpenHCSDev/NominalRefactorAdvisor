@@ -44,15 +44,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.agent_tasks import (
-    CLASS_SHAPE,
-    EXISTING_OWNER,
-    FIELD_ACCESSES,
-    FILE_CONTEXT,
-    FIND_SYMBOL,
-    MERGE_GATE,
-    AgentTask,
-)
+from nominal_refactor_advisor.agent_tasks import CLASS_SHAPE, EXISTING_OWNER, FIELD_ACCESSES, FILE_CONTEXT, FIND_SYMBOL, MERGE_GATE, AgentTask
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 
 HOOK_COMMAND = "nra-hook"
@@ -84,32 +76,7 @@ _CODEMOD = AgentTask(
 )
 
 
-@dataclass(frozen=True)
-class Hint:
-    """What one tool call is about to touch, and the NRA commands that answer it."""
-
-    target: str
-    tasks: tuple[tuple[AgentTask, str], ...]
-
-    def line(self) -> str:
-        commands = "; ".join(f"{task.question} `{command}`" for task, command in self.tasks)
-        return f"NRA (static, cached, sub-second) for `{self.target}`: {commands}."
-
-    def decision(self, text: str) -> dict[str, str]:
-        """The hook's verdict on the call: let it through with `text` in view."""
-        return {"additionalContext": text}
-
-    def already_said(self, seen: frozenset[str]) -> bool:
-        """Advice is said once per session per target."""
-        return self.target in seen
-
-    def combined(self, later: Hint) -> Hint:
-        """One command line's verdict from two of its hints: the first advice stands unless the
-        later one refuses."""
-        return later.overriding(self)
-
-    def overriding(self, earlier: Hint) -> Hint:
-        return earlier
+Hint = declare_record('Hint', [('target', 'str'), ('tasks', 'tuple[tuple[AgentTask, str], ...]')], namespace={'line': lambda self: f"NRA (static, cached, sub-second) for `{self.target}`: {'; '.join((f'{task.question} `{command}`' for task, command in self.tasks))}.", 'decision': lambda self, text: {'additionalContext': text}, 'already_said': lambda self, seen: self.target in seen, 'combined': lambda self, later: later.overriding(self), 'overriding': lambda self, earlier: earlier})
 
 
 @dataclass(frozen=True)
@@ -300,27 +267,23 @@ class BashUse(ToolUse):
     @staticmethod
     def hint(tool_input: Mapping[str, object], cwd: Path) -> Hint | None:
         hints: list[Hint] = []
-        for pipeline in _shell_pipelines(str(tool_input.get("command") or "")):
+        for pipeline in _shell_pipelines(str(tool_input.get('command') or '')):
             upstream_python = False
             for raw in pipeline:
                 words = _unwrapped(raw)
                 program = words[0]
                 arguments = _ShellArguments.of(words[1:])
-                if program in _SHELL_SEARCHERS | {"git grep"} and arguments.operands:
+                if program in _SHELL_SEARCHERS | {'git grep'} and arguments.operands:
                     pattern, *paths = arguments.operands
-                    python = _searches_python(words[1:], pattern, paths, cwd, git=program == "git grep")
-                    if python or (upstream_python and not paths):
-                        source = "the repository" if program == "git grep" else "the pipeline's input"
-                        hints.append(_search_hint(pattern, " ".join(paths) or source, cwd))
-                files = [path for path in arguments.operands if path.endswith(".py")]
+                    if _searches_python(words[1:], pattern, paths, cwd, git=program == 'git grep') or (upstream_python and (not paths)):
+                        source = 'the repository' if program == 'git grep' else "the pipeline's input"
+                        hints.append(_search_hint(pattern, ' '.join(paths) or source, cwd))
+                files = [path for path in arguments.operands if path.endswith('.py')]
                 if files and _pages_by_line(words):
                     hints.append(PagedRead(files[0], (), (), cwd))
                 elif program in _SHELL_READERS and files:
                     hints.append(_read_hint(files[0]))
-                upstream_python = upstream_python or (
-                    Path(raw[0]).name in _PIPELINE_READERS
-                    and any(word.endswith(".py") for word in raw[1:])
-                )
+                upstream_python = upstream_python or (Path(raw[0]).name in _PIPELINE_READERS and any((word.endswith('.py') for word in raw[1:])))
         return functools.reduce(Hint.combined, hints) if hints else None
 
 

@@ -14,181 +14,40 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import combinations
-from typing import (
-    Callable,
-    Generic,
-    TypeAlias,
-    TypeVar,
-    cast,
-)
+from typing import Callable, Generic, TypeAlias, TypeVar, cast
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    ParameterAnnotations,
-    declared_annotations,
-    end_line_numbers,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.builtin_calls import (
-    BuiltinCall,
-    BuiltinCallName,
-)
-from nominal_refactor_advisor.class_families.parsed_index import (
-    ClassFamilyIndex,
-    IndexedClass,
-)
-from nominal_refactor_advisor.class_method_facets import (
-    CompactClassMethod,
-    CompactClassMethodSemanticProfile,
-    CompactMethodSemanticCoordinate,
-    CompactMethodSemanticCoordinateKind,
-    MethodFamilyResidueRole,
-)
+from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, end_line_numbers, variadic_parameters
+from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass
+from nominal_refactor_advisor.class_method_facets import CompactClassMethod, CompactClassMethodSemanticProfile, CompactMethodSemanticCoordinate, CompactMethodSemanticCoordinateKind, MethodFamilyResidueRole
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.class_syntax_facets import annotation_type_names
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
-from nominal_refactor_advisor.annotation_semantics import (
-    CLASSVAR_ANNOTATION_AUTHORITY,
-    TypeWrapper,
-)
+from nominal_refactor_advisor.annotation_semantics import CLASSVAR_ANNOTATION_AUTHORITY, TypeWrapper
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    StatementValue,
-    StatementValues,
-    single_name_targets,
-)
-from nominal_refactor_advisor.ast_tools import (
-    SourceModule,
-    walk_function_body_nodes,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-    build_compact_class_family_index,
-)
-from nominal_refactor_advisor.exact_method_authority import (
-    ExactLeafMethodAncestorPromotionComponent,
-    ExactLeafMethodAncestorPromotionComponentBuilder,
-    ExactMethodRoleComponent,
-    ExactMethodRoleComponentBuilder,
-)
-from nominal_refactor_advisor.factorization import (
-    FactorizationRow,
-    ResidueHookNamesCarrier,
-    factorization_axis_catalog_certificate,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, StatementValue, StatementValues, single_name_targets
+from nominal_refactor_advisor.ast_tools import SourceModule, walk_function_body_nodes
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, build_compact_class_family_index
+from nominal_refactor_advisor.exact_method_authority import ExactLeafMethodAncestorPromotionComponent, ExactLeafMethodAncestorPromotionComponentBuilder, ExactMethodRoleComponent, ExactMethodRoleComponentBuilder
+from nominal_refactor_advisor.factorization import FactorizationRow, ResidueHookNamesCarrier, factorization_axis_catalog_certificate
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.semantic_algebra import (
-    FiniteAxisSystem,
-    ObjectFamilyShape,
-)
-from nominal_refactor_advisor.semantic_description_length import (
-    ClassFamilyCompressionProfile,
-    CompressionCertificate,
-)
-from nominal_refactor_advisor.semantic_identity import (
-    inheritance_identity_attribute_projection_common_names,
-)
+from nominal_refactor_advisor.semantic_algebra import FiniteAxisSystem, ObjectFamilyShape
+from nominal_refactor_advisor.semantic_description_length import ClassFamilyCompressionProfile, CompressionCertificate
+from nominal_refactor_advisor.semantic_identity import inheritance_identity_attribute_projection_common_names
 import ast
 from collections import Counter
 from typing import Iterable
-from nominal_refactor_advisor.ast_tools import (
-    _walk_nodes,
-    is_docstring_statement,
-    ParsedModule,
-    ScopedAstObservation,
-    statements_without_docstring,
-)
+from nominal_refactor_advisor.ast_tools import _walk_nodes, is_docstring_statement, ParsedModule, ScopedAstObservation, statements_without_docstring
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
-from nominal_refactor_advisor.observation_shapes import (
-    BuilderCallShape,
-    RegistrationShape,
-)
-from nominal_refactor_advisor.semantic_match import (
-    as_ast,
-    assigned_named_value_binding,
-    attribute_call_match,
-    constant_value,
-    Maybe,
-    name_id,
-    named_call_assignment,
-    named_value_binding,
-    NamedCallAssignment,
-    return_call,
-    single_assign_target,
-    single_item,
-    single_named_call_argument,
-    single_return_call,
-    single_return_value,
-)
-from nominal_refactor_advisor.detectors._base import (
-    _is_classmethod,
-    _module_builder_call_shapes,
-    _PIPELINE_ASSIGN_STAGE,
-    _PIPELINE_RETURN_STAGE,
-    _self_attr_name,
-    _string_constant_expression,
-    CANDIDATE_COLLECTION_AUTHORITY,
-    ClassFamilyWitnessCarrier,
-    ClassMethodLineWitnessCandidate,
-    ConcreteCandidateDetectorShape,
-    ConcreteConfigFieldProbeCandidate,
-    ConcreteTypeUnionContractCandidate,
-    DerivedQueryIndexCandidate,
-    DetectorConfig,
-    DISPATCH_ALGEBRA_AUTHORITY,
-    DynamicSelfFieldSelectionCandidate,
-    EnumMetadataTableCandidate,
-    FieldOnlyFrozenDataclassCandidate,
-    FindingAssemblyPipelineCandidate,
-    FragmentedFamilyAuthorityCandidate,
-    GuardedDelegatorCandidate,
-    GuardedWrapperSpecPair,
-    IssueDetector,
-    MethodFamilyLatticeMetricsCarrier,
-    MethodFamilyRelationSpecCarrier,
-    NamedFunctionNode,
-    NominalAuthorityShape,
-    OverlappingInheritanceFamiliesCandidate,
-    PipelineAssemblyStage,
-    PropertyAliasHookGroup,
-    ReflectiveSelfAttributeCandidate,
-    RegisteredUnionSurfaceCandidate,
-    RepeatedBaseBundleCandidate,
-    RepeatedResultAssemblyPipelineCandidate,
-    ResultAssemblyPipelineFunction,
-    SchemaAccessorFamilyCandidate,
-    SemanticOverlapMethodCandidate,
-    SemanticOverlapMethodFamilyCandidate,
-    SemanticOverlapResidueAxisCandidate,
-    StaticModulePatternDetector,
-    StaticTypedObservationDetectorCandidate,
-    StringBackedReflectiveNominalLookupCandidate,
-    StructuralObservationPropertyCandidate,
-    SUPPORT_PROJECTION_AUTHORITY,
-    SYNTAX_PROJECTION_AUTHORITY,
-    TupleIndexSemanticOpacityCandidate,
-    TypedCandidateCastBoilerplateCandidate,
-)
-from nominal_refactor_advisor.detectors._substrate_support import (
-    _constant_string,
-    _IGNORED_ANCESTOR_NAMES,
-    _IGNORED_BASE_NAMES,
-    _is_abstract_method,
-    _is_private_symbol_name,
-    _module_class_defs_by_name,
-    _selector_attribute_name,
-    CLASS_INDEX_PROJECTION,
-    CLASS_NODE_AUTHORITY,
-)
-from nominal_refactor_advisor.detectors._substrate_support import (
-    _class_ancestor_name_map,
-)
+from nominal_refactor_advisor.observation_shapes import BuilderCallShape, RegistrationShape
+from nominal_refactor_advisor.semantic_match import as_ast, assigned_named_value_binding, attribute_call_match, constant_value, Maybe, name_id, named_call_assignment, named_value_binding, NamedCallAssignment, return_call, single_assign_target, single_item, single_named_call_argument, single_return_call, single_return_value
+from nominal_refactor_advisor.detectors._base import _is_classmethod, _module_builder_call_shapes, _PIPELINE_ASSIGN_STAGE, _PIPELINE_RETURN_STAGE, _self_attr_name, _string_constant_expression, CANDIDATE_COLLECTION_AUTHORITY, ClassFamilyWitnessCarrier, ClassMethodLineWitnessCandidate, ConcreteCandidateDetectorShape, ConcreteConfigFieldProbeCandidate, ConcreteTypeUnionContractCandidate, DerivedQueryIndexCandidate, DetectorConfig, DISPATCH_ALGEBRA_AUTHORITY, DynamicSelfFieldSelectionCandidate, EnumMetadataTableCandidate, FieldOnlyFrozenDataclassCandidate, FindingAssemblyPipelineCandidate, FragmentedFamilyAuthorityCandidate, GuardedDelegatorCandidate, GuardedWrapperSpecPair, IssueDetector, MethodFamilyLatticeMetricsCarrier, MethodFamilyRelationSpecCarrier, NamedFunctionNode, NominalAuthorityShape, OverlappingInheritanceFamiliesCandidate, PipelineAssemblyStage, PropertyAliasHookGroup, ReflectiveSelfAttributeCandidate, RegisteredUnionSurfaceCandidate, RepeatedBaseBundleCandidate, RepeatedResultAssemblyPipelineCandidate, ResultAssemblyPipelineFunction, SchemaAccessorFamilyCandidate, SemanticOverlapMethodCandidate, SemanticOverlapMethodFamilyCandidate, SemanticOverlapResidueAxisCandidate, StaticModulePatternDetector, StaticTypedObservationDetectorCandidate, StringBackedReflectiveNominalLookupCandidate, StructuralObservationPropertyCandidate, SUPPORT_PROJECTION_AUTHORITY, SYNTAX_PROJECTION_AUTHORITY, TupleIndexSemanticOpacityCandidate, TypedCandidateCastBoilerplateCandidate
+from nominal_refactor_advisor.detectors._substrate_support import _constant_string, _IGNORED_ANCESTOR_NAMES, _IGNORED_BASE_NAMES, _is_abstract_method, _is_private_symbol_name, _module_class_defs_by_name, _selector_attribute_name, CLASS_INDEX_PROJECTION, CLASS_NODE_AUTHORITY
+from nominal_refactor_advisor.detectors._substrate_support import _class_ancestor_name_map
 from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -343,19 +202,8 @@ def _class_direct_constant_string_assignments(node: ast.ClassDef) -> dict[str, s
     }
 
 
-def _function_parameter_annotation_map(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> dict[str, str]:
-    annotations: dict[str, str] = {}
-    for arg in (
-        ParameterAnnotations.of(
-            tuple(node.args.posonlyargs)
-            + tuple(node.args.args)
-            + tuple(node.args.kwonlyargs)
-        ).annotated
-    ):
-        annotations[arg.arg] = ast.unparse(arg.annotation)
-    return annotations
+def _function_parameter_annotation_map(node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, str]:
+    return {arg.arg: ast.unparse(arg.annotation) for arg in ParameterAnnotations.of(tuple(node.args.posonlyargs) + tuple(node.args.args) + tuple(node.args.kwonlyargs)).annotated}
 
 
 def _enum_key_family(node: ast.AST) -> tuple[str, str] | None:
@@ -700,17 +548,10 @@ def _linear_query_key_names(node: ast.FunctionDef | ast.AsyncFunctionDef, loop: 
     return sorted_tuple((name for name in parameter_names if any((_name_mentions(test, name) for test in if_tests))))
 
 
-def _linear_query_source_owner(
-    qualname: str,
-    source_expression: str,
-) -> str | None:
-    expression = ast.parse(source_expression, mode="eval").body
-    if not (
-        HELPER_SUPPORT_PROJECTION_AUTHORITY.expression_root_names(expression)
-        & _IMPLICIT_METHOD_PARAMETER_NAMES
-    ):
+def _linear_query_source_owner(qualname: str, source_expression: str) -> str | None:
+    if not HELPER_SUPPORT_PROJECTION_AUTHORITY.expression_root_names(ast.parse(source_expression, mode='eval').body) & _IMPLICIT_METHOD_PARAMETER_NAMES:
         return None
-    owner_name, separator, _method_name = qualname.rpartition(".")
+    owner_name, separator, _method_name = qualname.rpartition('.')
     return owner_name if separator else qualname
 
 
@@ -1474,27 +1315,11 @@ def _registered_surface_roots(node: ast.AST) -> tuple[str, tuple[str, ...]] | No
             return False
         calls.append(call)
         return True
-
     if not collect_calls(node) or len(calls) < 2:
         return None
-    accessors = tuple(
-        (
-            accessor
-            for call in calls
-            if (
-                accessor := attribute_call_match(
-                    call, owner_type=ast.Name, argument_count=0, allow_keywords=False
-                )
-            )
-            is not None
-        )
-    )
+    accessors = tuple((accessor for call in calls if (accessor := attribute_call_match(call, owner_type=ast.Name, argument_count=0, allow_keywords=False)) is not None))
     accessor_names = {accessor.attribute.attr for accessor in accessors}
-    if len(accessor_names) != 1:
-        return None
-    accessor_name = next(iter(accessor_names))
-    root_names = sorted_tuple((accessor.owner.id for accessor in accessors))
-    return (accessor_name, root_names)
+    return None if len(accessor_names) != 1 else (next(iter(accessor_names)), sorted_tuple((accessor.owner.id for accessor in accessors)))
 
 
 @dataclass(frozen=True)
@@ -1591,13 +1416,9 @@ _CONCRETE_UNION_FACTORY_ATTRIBUTE_PREFIXES = (
 
 def _annotation_union_members(node: ast.AST) -> tuple[ast.AST, ...]:
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        return (
-            *_annotation_union_members(node.left),
-            *_annotation_union_members(node.right),
-        )
+        return (*_annotation_union_members(node.left), *_annotation_union_members(node.right))
     if isinstance(node, ast.Subscript):
-        root_name = HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(node.value)
-        if root_name != "Union":
+        if HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(node.value) != 'Union':
             return (node,)
         if isinstance(node.slice, ast.Tuple):
             return tuple(node.slice.elts)
@@ -1607,10 +1428,7 @@ def _annotation_union_members(node: ast.AST) -> tuple[ast.AST, ...]:
 
 
 def _class_object_type_argument_name(node: ast.AST) -> str | None:
-    if not isinstance(node, ast.Subscript):
-        return None
-    root_name = HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(node.value)
-    return None if not TypeWrapper.CLASS_OBJECT.spelled_by(root_name) else HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(node.slice)
+    return None if not isinstance(node, ast.Subscript) else None if not TypeWrapper.CLASS_OBJECT.spelled_by(HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(node.value)) else HELPER_SYNTAX_PROJECTION_AUTHORITY.annotation_root_name(node.slice)
 
 
 def _concrete_class_object_union_member_names(annotation: ast.AST) -> tuple[str, ...]:
@@ -1776,22 +1594,10 @@ def _concrete_type_union_contract_candidates_for_function(
         )
 
 
-def _concrete_type_union_contract_candidates(
-    module: ParsedModule,
-) -> tuple[ConcreteTypeUnionContractCandidate, ...]:
+def _concrete_type_union_contract_candidates(module: ParsedModule) -> tuple[ConcreteTypeUnionContractCandidate, ...]:
     class_defs_by_name = _module_class_defs_by_name(module)
-    base_lookup = {
-        class_name: set(CLASS_NODE_AUTHORITY.declared_base_names(node))
-        for class_name, node in class_defs_by_name.items()
-    }
-    ancestor_names_by_class = _class_ancestor_name_map(base_lookup)
-    return CANDIDATE_COLLECTION_AUTHORITY.named_function_candidates(
-        module,
-        _concrete_type_union_contract_candidates_for_function,
-        class_defs_by_name,
-        ancestor_names_by_class,
-        sort_key=lambda item: (item.file_path, item.line, item.function_name),
-    )
+    base_lookup = {class_name: set(CLASS_NODE_AUTHORITY.declared_base_names(node)) for class_name, node in class_defs_by_name.items()}
+    return CANDIDATE_COLLECTION_AUTHORITY.named_function_candidates(module, _concrete_type_union_contract_candidates_for_function, class_defs_by_name, _class_ancestor_name_map(base_lookup), sort_key=lambda item: (item.file_path, item.line, item.function_name))
 
 
 _MethodFamilyKey: TypeAlias = tuple[str, tuple[str, ...]]
@@ -3462,14 +3268,7 @@ def _enum_metadata_property_table(method: ast.FunctionDef) -> str | None:
     lookup_source = returned.value if isinstance(returned, ast.Attribute) else returned
     lookup = as_ast(lookup_source, ast.Subscript)
     table_name = name_id(None if lookup is None else lookup.value)
-    property_method = any(
-        (name_id(decorator) == "property" for decorator in method.decorator_list)
-    )
-    return (
-        table_name
-        if property_method and lookup is not None and (name_id(lookup.slice) == "self")
-        else None
-    )
+    return table_name if any((name_id(decorator) == 'property' for decorator in method.decorator_list)) and lookup is not None and (name_id(lookup.slice) == 'self') else None
 
 
 def _enum_metadata_table_candidates(
@@ -3528,8 +3327,7 @@ def tuple_index_semantic_opacity_candidate_collector_collect(
     )
 
 def collect_source(module: SourceModule, syntax_index: NativePythonSyntaxIndex, config: DetectorConfig) -> tuple[TupleIndexSemanticOpacityCandidate, ...] | None:
-    may_contain_candidate = any((token in module.source for token in carrier_calls)) and re.search('\\[[^\\]]*\\d[^\\]]*\\]', module.source) is not None
-    return None if may_contain_candidate else ()
+    return None if any((token in module.source for token in carrier_calls)) and re.search('\\[[^\\]]*\\d[^\\]]*\\]', module.source) is not None else ()
 
 def for_function(
     module: ParsedModule,
@@ -3691,70 +3489,30 @@ def _shared_pipeline_tail(left: ResultAssemblyPipelineFunction, right: ResultAss
     return tuple(reversed(shared))
 
 
-def _repeated_result_assembly_pipeline_candidates(
-    module: ParsedModule,
-    config: DetectorConfig,
-) -> tuple[RepeatedResultAssemblyPipelineCandidate, ...]:
+def _repeated_result_assembly_pipeline_candidates(module: ParsedModule, config: DetectorConfig) -> tuple[RepeatedResultAssemblyPipelineCandidate, ...]:
     functions = _result_assembly_pipeline_functions(module)
     if len(functions) < 2:
         return ()
-    grouped_functions: dict[
-        (
-            tuple[tuple[object, ...], ...],
-            tuple[
-                tuple[PipelineAssemblyStage, ...], set[ResultAssemblyPipelineFunction]
-            ],
-        )
-    ] = {}
+    grouped_functions: dict[tuple[tuple[object, ...], ...], tuple[tuple[PipelineAssemblyStage, ...], set[ResultAssemblyPipelineFunction]]] = {}
     for left, right in combinations(functions, 2):
         shared_tail = _shared_pipeline_tail(left, right)
         if len(shared_tail) < config.min_shared_pipeline_stages:
             continue
-        if len(shared_tail) >= len(left.stages) or len(shared_tail) >= len(
-            right.stages
-        ):
+        if len(shared_tail) >= len(left.stages) or len(shared_tail) >= len(right.stages):
             continue
         if shared_tail[-1].kind != _PIPELINE_RETURN_STAGE:
             continue
-        distinct_stage_names = {stage.callee_name for stage in shared_tail}
-        if len(distinct_stage_names) < config.min_shared_pipeline_stages - 1:
+        if len({stage.callee_name for stage in shared_tail}) < config.min_shared_pipeline_stages - 1:
             continue
-        key = tuple(stage.shape_key for stage in shared_tail)
+        key = tuple((stage.shape_key for stage in shared_tail))
         if key not in grouped_functions:
             grouped_functions[key] = (shared_tail, set())
         grouped_functions[key][1].update((left, right))
-
-    candidates = [
-        RepeatedResultAssemblyPipelineCandidate(
-            file_path=module.file_path,
-            shared_tail=shared_tail,
-            functions=sorted_tuple(
-                grouped, key=lambda item: (item.lineno, item.qualname)
-            ),
-        )
-        for shared_tail, grouped in grouped_functions.values()
-        if len(grouped) >= 2
-    ]
+    candidates = [RepeatedResultAssemblyPipelineCandidate(file_path=module.file_path, shared_tail=shared_tail, functions=sorted_tuple(grouped, key=lambda item: (item.lineno, item.qualname))) for shared_tail, grouped in grouped_functions.values() if len(grouped) >= 2]
     filtered_candidates: list[RepeatedResultAssemblyPipelineCandidate] = []
-    for candidate in sorted(
-        candidates,
-        key=lambda item: (
-            -len(item.shared_tail),
-            -len(item.functions),
-            item.functions[0].qualname,
-        ),
-    ):
-        candidate_function_names = tuple(
-            (function.qualname for function in candidate.functions)
-        )
-        if any(
-            (
-                len(existing.shared_tail) >= len(candidate.shared_tail)
-                and candidate_function_names
-                == tuple((function.qualname for function in existing.functions))
-                for existing in filtered_candidates
-            )
-        ):
+    for candidate in sorted(candidates, key=lambda item: (-len(item.shared_tail), -len(item.functions), item.functions[0].qualname)):
+        candidate_function_names = tuple((function.qualname for function in candidate.functions))
+        if any((len(existing.shared_tail) >= len(candidate.shared_tail) and candidate_function_names == tuple((function.qualname for function in existing.functions)) for existing in filtered_candidates)):
             continue
         filtered_candidates.append(candidate)
     return tuple(filtered_candidates)
@@ -3922,14 +3680,10 @@ def _schema_accessor_family_certificate(
     )
 
 
-def _schema_accessor_family_candidates(
-    module: ParsedModule,
-) -> tuple[SchemaAccessorFamilyCandidate, ...]:
+def _schema_accessor_family_candidates(module: ParsedModule) -> tuple[SchemaAccessorFamilyCandidate, ...]:
     candidates: list[SchemaAccessorFamilyCandidate] = []
     for class_node in module.syntax_index.instances_of(ast.ClassDef):
-        grouped_rows: dict[str, list[tuple[str, str, str, str, str, int, int]]] = (
-            defaultdict(list)
-        )
+        grouped_rows: dict[str, list[tuple[str, str, str, str, str, int, int]]] = defaultdict(list)
         for method in CLASS_NODE_AUTHORITY.methods(class_node):
             row = _schema_accessor_method_row(method)
             if row is not None:
@@ -3941,48 +3695,16 @@ def _schema_accessor_family_candidates(
             field_names = tuple((row[2] for row in ordered_rows))
             if len(frozenset(field_names)) < _SCHEMA_ACCESSOR_MIN_METHODS:
                 continue
-            axis_system = _schema_accessor_axis_system(ordered_rows)
-            if not axis_system.determines(("field",), "method"):
+            if not _schema_accessor_axis_system(ordered_rows).determines(('field',), 'method'):
                 continue
             line_count = sum((row[6] for row in ordered_rows))
             coercion_kinds = tuple((row[4] for row in ordered_rows))
-            field_axes = tuple(
-                (f"{enum_name}.{field_name}" for field_name in field_names)
-            )
-            certificate = _schema_accessor_family_certificate(
-                method_count=len(ordered_rows),
-                line_count=line_count,
-                field_axes=field_axes,
-                coercion_kind_count=len(frozenset(coercion_kinds)),
-            )
+            field_axes = tuple((f'{enum_name}.{field_name}' for field_name in field_names))
+            certificate = _schema_accessor_family_certificate(method_count=len(ordered_rows), line_count=line_count, field_axes=field_axes, coercion_kind_count=len(frozenset(coercion_kinds)))
             if not certificate.pays_rent:
                 continue
-            candidates.append(
-                SchemaAccessorFamilyCandidate(
-                    file_path=module.file_path,
-                    line=class_node.lineno,
-                    class_name=class_node.name,
-                    enum_name=enum_name,
-                    method_names=tuple((row[0] for row in ordered_rows)),
-                    field_names=field_names,
-                    requirement_modes=tuple((row[3] for row in ordered_rows)),
-                    coercion_kinds=coercion_kinds,
-                    line_numbers=tuple((row[5] for row in ordered_rows)),
-                    line_count=line_count,
-                    compression_certificate=certificate,
-                )
-            )
-    return tuple(
-        sorted(
-            candidates,
-            key=lambda item: (
-                item.file_path,
-                item.line,
-                item.class_name,
-                item.enum_name,
-            ),
-        )
-    )
+            candidates.append(SchemaAccessorFamilyCandidate(file_path=module.file_path, line=class_node.lineno, class_name=class_node.name, enum_name=enum_name, method_names=tuple((row[0] for row in ordered_rows)), field_names=field_names, requirement_modes=tuple((row[3] for row in ordered_rows)), coercion_kinds=coercion_kinds, line_numbers=tuple((row[5] for row in ordered_rows)), line_count=line_count, compression_certificate=certificate))
+    return tuple(sorted(candidates, key=lambda item: (item.file_path, item.line, item.class_name, item.enum_name)))
 
 
 __all__ = tuple(name for name in globals() if not name.startswith("__"))

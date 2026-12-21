@@ -6,23 +6,13 @@ from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequenc
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactModuleClassHeader,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.class_index import CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.package_move import DestinationTable
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._base import (
-    CompactModuleProjectionDetectorMixin,
-    ImpureFocusedCompactProjectionMixin,
-    DetectorConfig,
-    IssueDetector,
-    high_confidence_certified_spec,
-)
+from nominal_refactor_advisor.detectors._base import CompactModuleProjectionDetectorMixin, ImpureFocusedCompactProjectionMixin, DetectorConfig, IssueDetector, high_confidence_certified_spec
 from nominal_refactor_advisor.refactors.package_move import ClusterLayers
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
@@ -158,8 +148,7 @@ class FlatModulePackageDestinationDetector(
             return self.rejected_evaluation('every flat module of the table is imported by another one that still declares names, so their imports form a cycle no move order breaks', (NeededInput.SOURCE_CHANGE,))
         if layers.next_path != source_path:
             waits_for = layers.upper_importers(source_path)
-            reason = f"waits for {', '.join(waits_for)}, which import it and move first" if waits_for else f'waits its turn behind {layers.next_path}'
-            return self.rejected_evaluation(reason, (NeededInput.OPERATION,))
+            return self.rejected_evaluation(f"waits for {', '.join(waits_for)}, which import it and move first" if waits_for else f'waits its turn behind {layers.next_path}', (NeededInput.OPERATION,))
         return self.executable_evaluation(layers.single_recipe(source_path))
 
     @classmethod

@@ -11,10 +11,7 @@ from collections.abc import Iterator
 from metaclass_registry.mro_dispatch import MroDispatch, handles
 
 from nominal_refactor_advisor.audit.measures import NodeCount
-from nominal_refactor_advisor.audit.gate import (
-    PerFileModuleMeasure,
-    PerFileOccurrenceMeasure,
-)
+from nominal_refactor_advisor.audit.gate import PerFileModuleMeasure, PerFileOccurrenceMeasure
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.audit.measures import MechanismOwners
 

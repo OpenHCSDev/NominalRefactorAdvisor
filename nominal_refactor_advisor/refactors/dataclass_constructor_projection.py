@@ -6,49 +6,19 @@ import copy
 from dataclasses import dataclass
 from typing import cast
 
-from nominal_refactor_advisor.refactors.function_projection_targets import (
-    FunctionReturnProjectionTarget,
-    ProductFieldValue,
-    ResolvedFunctionProjectionTarget,
-)
-from nominal_refactor_advisor.refactors.dataclass_projection import (
-    DataclassAuthorityMappingRecipeBuilder,
-    DataclassPayloadAuthorityTarget,
-    DataclassProjectionBoundary,
-    SourceDerivedDataclassProjection,
-    SourceDerivedDataclassProjectionOperation,
-    SourceDerivedDataclassProjectionRecipeParts,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    SemanticMirrorRecipeSeedLocations,
-)
+from nominal_refactor_advisor.refactors.function_projection_targets import FunctionReturnProjectionTarget, ProductFieldValue, ResolvedFunctionProjectionTarget
+from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    StatementValue,
-)
-from nominal_refactor_advisor.ast_tools import (
-    statements_without_docstring,
-    walk_function_body_nodes,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, StatementValue
+from nominal_refactor_advisor.ast_tools import statements_without_docstring, walk_function_body_nodes
 from nominal_refactor_advisor.codemod import NominalConstructorCall
-from nominal_refactor_advisor.codemod_declaration_source import (
-    PythonExpressionSourceFormatter,
-)
+from nominal_refactor_advisor.codemod_declaration_source import PythonExpressionSourceFormatter
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextReplacement,
-    SourceTextSpan,
-)
-from nominal_refactor_advisor.models import (
-    MappingMetrics,
-    RefactorFinding,
-)
-from nominal_refactor_advisor.refactor_concepts import (
-    ConstructorKwargCarrierProjectionConcept,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextReplacement, SourceTextSpan
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
+from nominal_refactor_advisor.refactor_concepts import ConstructorKwargCarrierProjectionConcept
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -202,8 +172,7 @@ class DataclassConstructorProjectionDerivation(
         if constructor is None:
             return None
         field_name_set = frozenset(boundary.authority.field_names)
-        projected_field_names = tuple((name for name in constructor.keyword_names if name in field_name_set))
-        if projected_field_names != boundary.authority.field_names:
+        if tuple((name for name in constructor.keyword_names if name in field_name_set)) != boundary.authority.field_names:
             return None
         field_arguments = tuple((DataclassConstructorFieldArgument(field_name=field_name, value_node=constructor.required_keyword_argument(field_name).value) for field_name in boundary.authority.field_names))
         remaining_keywords = tuple((keyword for keyword in constructor.keyword_arguments if keyword.arg not in field_name_set))
@@ -232,12 +201,7 @@ class DataclassConstructorProjectionDerivation(
         )
 
     @staticmethod
-    def _constructor_replacement(
-        context: CodemodSelectorContext,
-        authority: DataclassPayloadAuthorityTarget,
-        projection: DataclassConstructorProjectionTarget,
-        authority_method: DataclassConstructorProjectionMethod,
-    ) -> SourceTextReplacement | None:
+    def _constructor_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DataclassConstructorProjectionTarget, authority_method: DataclassConstructorProjectionMethod) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
         geometry = SourceTextGeometry(source)
         offsets = geometry.node_offsets(projection.call_node)
@@ -246,33 +210,9 @@ class DataclassConstructorProjectionDerivation(
         replacement_span = SourceTextSpan.from_offsets(offsets)
         if replacement_span.contains_comment(source):
             return None
-        authority_instance = ast.Call(
-            func=ast.Name(id=authority.name, ctx=ast.Load()),
-            args=[],
-            keywords=[
-                ast.keyword(
-                    arg=field.field_name,
-                    value=copy.deepcopy(field.value_node),
-                )
-                for field in projection.field_arguments
-            ],
-        )
-        replacement_call = ast.Call(
-            func=ast.Attribute(
-                value=authority_instance,
-                attr=authority_method.method_name,
-                ctx=ast.Load(),
-            ),
-            args=[],
-            keywords=[
-                copy.deepcopy(keyword) for keyword in projection.remaining_keywords
-            ],
-        )
-        replacement_source = PythonExpressionSourceFormatter().replacement_source(
-            ast.fix_missing_locations(replacement_call),
-            line_prefix=geometry.line_indent(replacement_span.start_offset),
-        )
-        return replacement_span.replacement(source, replacement_source)
+        authority_instance = ast.Call(func=ast.Name(id=authority.name, ctx=ast.Load()), args=[], keywords=[ast.keyword(arg=field.field_name, value=copy.deepcopy(field.value_node)) for field in projection.field_arguments])
+        replacement_call = ast.Call(func=ast.Attribute(value=authority_instance, attr=authority_method.method_name, ctx=ast.Load()), args=[], keywords=[copy.deepcopy(keyword) for keyword in projection.remaining_keywords])
+        return replacement_span.replacement(source, PythonExpressionSourceFormatter().replacement_source(ast.fix_missing_locations(replacement_call), line_prefix=geometry.line_indent(replacement_span.start_offset)))
 
 
 DeriveDataclassConstructorProjectionOperation = declare_record('DeriveDataclassConstructorProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassConstructorProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassConstructorProjectionDerivation})

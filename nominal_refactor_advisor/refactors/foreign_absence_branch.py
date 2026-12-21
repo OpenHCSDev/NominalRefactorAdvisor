@@ -7,6 +7,7 @@ derived boolean predicate back to callers.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
@@ -18,67 +19,26 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    optional_values,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.ast_projection import (
-    LOOP_STATEMENT_NODES,
-    SCOPE_DECLARATION_NODES,
-    YIELD_EXPRESSION_NODES,
-    ShallowAstNodeProbe,
-    ast_line_span,
-    ast_node_covers_line,
-)
+from nominal_refactor_advisor.ast_field_decoders import optional_values, variadic_parameters
+from nominal_refactor_advisor.ast_projection import LOOP_STATEMENT_NODES, SCOPE_DECLARATION_NODES, YIELD_EXPRESSION_NODES, ShallowAstNodeProbe, ast_line_span, ast_node_covers_line
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
-from nominal_refactor_advisor.declared_receivers import (
-    DeclaredClassObject,
-    DeclaredInstance,
-    DeclaredReceiverTyping,
-)
-from nominal_refactor_advisor.models import (
-    ForeignAbsenceProbeMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.declared_receivers import DeclaredClassObject, DeclaredInstance, DeclaredReceiverTyping
+from nominal_refactor_advisor.models import ForeignAbsenceProbeMetrics, RefactorFinding
 from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.probe_owner import (
-    InferredReceiverType,
-    ProbeOwnerResolver,
-)
+from nominal_refactor_advisor.probe_owner import InferredReceiverType, ProbeOwnerResolver
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
-from nominal_refactor_advisor.refactors.optional_ast_field import (
-    OptionalAstFieldDecoderFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.local_dataflow import (
-    FunctionNode,
-    escaping_local_stores,
-    names_stored_in,
-)
-from nominal_refactor_advisor.relocation_observations import (
-    PURE_BUILTINS,
-    _IdentityCompareOpProbe,
-    effective_method_statements,
-)
+from nominal_refactor_advisor.refactors.optional_ast_field import OptionalAstFieldDecoderFindingRecipeSynthesizer
+from nominal_refactor_advisor.local_dataflow import FunctionNode, escaping_local_stores, names_stored_in
+from nominal_refactor_advisor.relocation_observations import PURE_BUILTINS, _IdentityCompareOpProbe, effective_method_statements
 from nominal_refactor_advisor.refactors.type_test_dispatch import AnalysisDispatchSiteAdapter, AssigningCallSiteMixin, CompOffsetsMixin, ComprehensionFlatteningRenderMixin, CapturedArgument, ClassDispatchKind, DispatchKind, DispatchSite, ElifSiteMixin, FunctionEnclosure, GeneratorComprehensionRenderMixin, InlineCallReplacementMixin, InstanceDispatchKind, LocalEscapeCheckedNonPropagatingSiteMixin, MethodTargetProofABC, NestedFunctionEnclosure, ProofMethodTargetABC, OrElseGuardedRenderMixin, PrefixGuardedAndAssigningRenderMixin, PrefixGuardedAndReturningSiteMixin, PrefixGuardedAndStatementSiteMixin, PrefixGuardedAndTernaryRenderMixin, PrefixGuardedOrSiteMixin, PrefixGuardedOrTernaryRenderMixin, PrefixGuardedTernarySiteMixin, PushableCallSiteMixin, ReturningCallSiteMixin, StatementSpanSiteMixin, VoidSiteMixin, VoidStatementSiteMixin, _expr_call, _expr_name_id, _is_none_const_expr, ResolvedMethodAnnotations, TypeTestDispatchProof, _all_returns_proved_non_none, _always_terminates, _always_void_terminates, _analyze_arm_bodies, _body_without_docstring, _class_append_edits, _cross_module_imports_for_body, _definitely_assigns_in_block, _ends_with_continue_only, _expr_proved_non_none, _has_any_return, _has_break_or_continue, _has_loop_escape, _has_non_continue_loop_escape, _has_value_return, _is_definitely_bound_before, _is_dispatchable_match_subject, _is_not_none_guard_dumps, _is_pure_subject, _normalized_body_dumps, _outer_receiver_aliases, _reads_before_assign_in_block, _render_method, _rewrite_bare_returns_for_assigning_targets, _rewrite_loop_continues_to_returns, _rewrite_subject_to_receiver, _statement_list_children, require_non_trampoline_dispatch, _trivial_pure_return
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 from nominal_refactor_advisor.refactors.type_test_dispatch import NodeOffsetsMixin
@@ -134,39 +94,22 @@ def _subject_occurs_outside_probes(
     return False
 
 
-def _subject_allowed_for_branch(
-    subject: ast.expr,
-    probe_nodes: tuple[ast.Compare, ...],
-    method_body: tuple[ast.stmt, ...],
-    extra_exprs: Sequence[ast.expr] = (),
-) -> bool:
+def _subject_allowed_for_branch(subject: ast.expr, probe_nodes: tuple[ast.Compare, ...], method_body: tuple[ast.stmt, ...], extra_exprs: Sequence[ast.expr]=()) -> bool:
     if _is_pure_subject(subject):
         return True
     if not _is_dispatchable_match_subject(subject):
         return False
-    probe_subject_ids = frozenset(
-        id(probe.left.value)
-        for probe in probe_nodes
-        if isinstance(probe.left, ast.Attribute)
-    )
-    subject_dump = ast.dump(subject)
-    extra_roots: list[ast.AST] = [*method_body, *extra_exprs]
-    if not _subject_occurs_outside_probes(subject_dump, extra_roots, probe_subject_ids):
+    probe_subject_ids = frozenset((id(probe.left.value) for probe in probe_nodes if isinstance(probe.left, ast.Attribute)))
+    if not _subject_occurs_outside_probes(ast.dump(subject), [*method_body, *extra_exprs], probe_subject_ids):
         return len(probe_nodes) == 1
     if _is_pure_subscript(subject):
-        subject_names = frozenset(
-            child.id
-            for child in ast.walk(subject)
-            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)
-        )
+        subject_names = frozenset((child.id for child in ast.walk(subject) if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load)))
         if subject_names & names_stored_in(method_body):
             return False
         for stmt in method_body:
             for child in ast.walk(stmt):
                 match child:
-                    case ast.Subscript(value=ast.Name(id=nm), ctx=ast.Store() | ast.Del()) if (
-                        nm in subject_names
-                    ):
+                    case ast.Subscript(value=ast.Name(id=nm), ctx=ast.Store() | ast.Del()) if nm in subject_names:
                         return False
         return True
     return False
@@ -874,8 +817,7 @@ def _extract_absence_if_site(container: list[ast.stmt], index: int, stmt: ast.If
     if stmt.orelse:
         replaced = (stmt,)
         is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-        any_returns = _has_any_return(replaced)
-        if any_returns:
+        if _has_any_return(replaced):
             if _always_terminates(stmt.body) and _always_terminates(stmt.orelse):
                 return ReturningAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=replaced, is_whole_function=is_whole, replaced_nodes=replaced)
             tail = container[index + 1:]
@@ -925,28 +867,20 @@ def _extract_absence_if_site(container: list[ast.stmt], index: int, stmt: ast.If
     return None
 
 
-def _split_prefix_guarded_boolop(
-    test: ast.expr,
-    target_lines: frozenset[int],
-    *,
-    subject_source: str | None = None,
-) -> tuple[ast.boolop, ast.expr, ast.expr, tuple[ParsedAbsenceProbe, ...]] | None:
+def _split_prefix_guarded_boolop(test: ast.expr, target_lines: frozenset[int], *, subject_source: str | None=None) -> tuple[ast.boolop, ast.expr, ast.expr, tuple[ParsedAbsenceProbe, ...]] | None:
     """Split `PREFIX <op> subject.attr is [not] None [<op> SUFFIX]` when all target probes
     sit unconditionally at or after the first matching operand."""
-
     if not isinstance(test, ast.BoolOp) or len(test.values) < 2:
         return None
     all_probes = _absence_probes_in(test, target_lines)
     if subject_source is not None:
-        all_probes = tuple(
-            probe for probe in all_probes if ast.unparse(probe.subject) == subject_source
-        )
+        all_probes = tuple((probe for probe in all_probes if ast.unparse(probe.subject) == subject_source))
     if not all_probes:
         return None
-    target_subject_dumps = frozenset(ast.dump(probe.subject) for probe in all_probes)
+    target_subject_dumps = frozenset((ast.dump(probe.subject) for probe in all_probes))
     if len(target_subject_dumps) != 1:
         return None
-    (target_dump,) = target_subject_dumps
+    target_dump, = target_subject_dumps
     match_index: int | None = None
     leading: ParsedAbsenceProbe | None = None
     for idx, value in enumerate(test.values[1:], start=1):
@@ -961,35 +895,15 @@ def _split_prefix_guarded_boolop(
     if match_index is None or leading is None:
         return None
     leading_dump = ast.dump(leading.subject)
-    if any(ast.dump(probe.subject) != leading_dump for probe in all_probes):
+    if any((ast.dump(probe.subject) != leading_dump for probe in all_probes)):
         return None
     prefix_values = test.values[:match_index]
     for prefix_expr in prefix_values:
-        if any(
-            ast.dump(probe.subject) == leading_dump
-            for probe in _absence_probes_in(prefix_expr, target_lines)
-        ):
+        if any((ast.dump(probe.subject) == leading_dump for probe in _absence_probes_in(prefix_expr, target_lines))):
             return None
     remaining_values = test.values[match_index:]
-    remaining_probes = tuple(
-        probe
-        for rem in remaining_values
-        for probe in _absence_probes_in(rem, target_lines)
-        if ast.dump(probe.subject) == leading_dump
-    )
-    if len(remaining_probes) != len(all_probes):
-        return None
-    guard_expr: ast.expr = (
-        prefix_values[0]
-        if len(prefix_values) == 1
-        else ast.BoolOp(op=test.op, values=prefix_values)
-    )
-    remaining_test: ast.expr = (
-        remaining_values[0]
-        if len(remaining_values) == 1
-        else ast.BoolOp(op=test.op, values=remaining_values)
-    )
-    return (test.op, guard_expr, remaining_test, remaining_probes)
+    remaining_probes = tuple((probe for rem in remaining_values for probe in _absence_probes_in(rem, target_lines) if ast.dump(probe.subject) == leading_dump))
+    return None if len(remaining_probes) != len(all_probes) else (test.op, prefix_values[0] if len(prefix_values) == 1 else ast.BoolOp(op=test.op, values=prefix_values), remaining_values[0] if len(remaining_values) == 1 else ast.BoolOp(op=test.op, values=remaining_values), remaining_probes)
 
 
 def _extract_prefix_guarded_absence_if_site(container: list[ast.stmt], index: int, stmt: ast.If, whole_fn_body: list[ast.stmt], target_lines: frozenset[int], *, subject_source: str | None=None, in_loop_body: bool, allow_found_walrus: bool=False, non_none_callees: frozenset[str]=frozenset()) -> AbsenceBranchSite | None:
@@ -1016,14 +930,7 @@ def _extract_prefix_guarded_absence_if_site(container: list[ast.stmt], index: in
         if tail and _always_terminates(stmt.body) and _always_terminates(tail):
             replaced = tuple(container[index:])
             return PrefixGuardedOrAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=(ast.If(test=remaining_test, body=list(stmt.body), orelse=[]), *tail), is_whole_function=False, replaced_nodes=replaced, guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=_has_any_return(replaced))
-        if container is whole_fn_body and tail and _always_void_terminates(stmt.body) and (not _has_value_return(tail)):
-            return PrefixGuardedOrAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=(ast.If(test=remaining_test, body=list(stmt.body), orelse=[]), *tail), is_whole_function=False, replaced_nodes=tuple(container[index:]), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False)
-        if in_loop_body and tail and _ends_with_continue_only(stmt.body) and (not _has_non_continue_loop_escape(tail)):
-            return PrefixGuardedOrAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=(ast.If(test=remaining_test, body=list(_replace_trailing_continue_with_return(stmt.body)), orelse=[]), *_rewrite_loop_continues_to_returns(tail)), is_whole_function=False, replaced_nodes=tuple(container[index:]), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False)
-        if not _has_any_return(stmt.body) and (not _has_loop_escape(stmt.body)):
-            site_cls = PrefixGuardedOrAbsenceBranchSite if _always_terminates(stmt.body) else OrElseGuardedAbsenceBranchSite
-            return site_cls(subject=subject, probe_nodes=probe_nodes, method_body=(ast.If(test=remaining_test, body=list(stmt.body), orelse=[]),), is_whole_function=False, replaced_nodes=(stmt,), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False)
-        return None
+        return PrefixGuardedOrAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=(ast.If(test=remaining_test, body=list(stmt.body), orelse=[]), *tail), is_whole_function=False, replaced_nodes=tuple(container[index:]), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False) if container is whole_fn_body and tail and _always_void_terminates(stmt.body) and (not _has_value_return(tail)) else PrefixGuardedOrAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=(ast.If(test=remaining_test, body=list(_replace_trailing_continue_with_return(stmt.body)), orelse=[]), *_rewrite_loop_continues_to_returns(tail)), is_whole_function=False, replaced_nodes=tuple(container[index:]), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False) if in_loop_body and tail and _ends_with_continue_only(stmt.body) and (not _has_non_continue_loop_escape(tail)) else (PrefixGuardedOrAbsenceBranchSite if _always_terminates(stmt.body) else OrElseGuardedAbsenceBranchSite)(subject=subject, probe_nodes=probe_nodes, method_body=(ast.If(test=remaining_test, body=list(stmt.body), orelse=[]),), is_whole_function=False, replaced_nodes=(stmt,), guard_expr=guard_expr, guard_body=tuple(stmt.body), returns_value=False) if not _has_any_return(stmt.body) and (not _has_loop_escape(stmt.body)) else None
     if isinstance(op, ast.And):
         if stmt.orelse:
             return PrefixGuardedAndReturningAbsenceBranchSite(subject=subject, probe_nodes=probe_nodes, method_body=(ast.If(test=remaining_test, body=list(stmt.body), orelse=list(stmt.orelse)),), is_whole_function=False, replaced_nodes=(stmt,), guard_expr=guard_expr, fallback_return=fallback) if _always_terminates(stmt.body) and _has_any_return(stmt.body) and ((fallback := _trivial_pure_return(stmt.orelse)) is not None) else None
@@ -1048,104 +955,43 @@ def _is_trivial_short_circuit_expr(expr: ast.expr, subject: ast.expr) -> bool:
     return True if _is_trivial_constant_expr(expr) else isinstance(expr, ast.Name) and ast.dump(expr) != ast.dump(subject)
 
 
-def _extract_prefix_guarded_absence_ternary_site(
-    node: ast.IfExp,
-    target_lines: frozenset[int],
-    *,
-    subject_source: str | None = None,
-    allow_found_walrus: bool = False,
-    non_none_callees: frozenset[str] = frozenset(),
-) -> TernaryAbsenceBranchSite | None:
-    if (
-        (_is_bool_constant(node.body) and _is_bool_constant(node.orelse))
-        or _is_zero_one_tuple_pair(node.body, node.orelse)
-    ):
+def _extract_prefix_guarded_absence_ternary_site(node: ast.IfExp, target_lines: frozenset[int], *, subject_source: str | None=None, allow_found_walrus: bool=False, non_none_callees: frozenset[str]=frozenset()) -> TernaryAbsenceBranchSite | None:
+    if _is_bool_constant(node.body) and _is_bool_constant(node.orelse) or _is_zero_one_tuple_pair(node.body, node.orelse):
         return None
-    split = _split_prefix_guarded_boolop(
-        node.test, target_lines, subject_source=subject_source
-    )
+    split = _split_prefix_guarded_boolop(node.test, target_lines, subject_source=subject_source)
     if split is None:
         return None
     op, guard_expr, remaining_test, probes = split
     inner_ifexp = ast.IfExp(test=remaining_test, body=node.body, orelse=node.orelse)
-    if isinstance(op, ast.Or) and _is_trivial_short_circuit_expr(
-        node.body, probes[0].subject
-    ):
-        return PrefixGuardedOrTernaryAbsenceBranchSite(
-            subject=probes[0].subject,
-            probe_nodes=tuple(probe.node for probe in probes),
-            method_body=(ast.Return(value=inner_ifexp),),
-            is_whole_function=False,
-            node=node,
-            guard_expr=guard_expr,
-            short_circuit_expr=node.body,
-        )
-    if isinstance(op, ast.And) and _is_trivial_short_circuit_expr(
-        node.orelse, probes[0].subject
-    ):
-        return PrefixGuardedAndTernaryAbsenceBranchSite(
-            subject=probes[0].subject,
-            probe_nodes=tuple(probe.node for probe in probes),
-            method_body=(ast.Return(value=inner_ifexp),),
-            is_whole_function=False,
-            node=node,
-            guard_expr=guard_expr,
-            short_circuit_expr=node.orelse,
-        )
+    if isinstance(op, ast.Or) and _is_trivial_short_circuit_expr(node.body, probes[0].subject):
+        return PrefixGuardedOrTernaryAbsenceBranchSite(subject=probes[0].subject, probe_nodes=tuple((probe.node for probe in probes)), method_body=(ast.Return(value=inner_ifexp),), is_whole_function=False, node=node, guard_expr=guard_expr, short_circuit_expr=node.body)
+    if isinstance(op, ast.And) and _is_trivial_short_circuit_expr(node.orelse, probes[0].subject):
+        return PrefixGuardedAndTernaryAbsenceBranchSite(subject=probes[0].subject, probe_nodes=tuple((probe.node for probe in probes)), method_body=(ast.Return(value=inner_ifexp),), is_whole_function=False, node=node, guard_expr=guard_expr, short_circuit_expr=node.orelse)
     if isinstance(op, ast.And) and allow_found_walrus:
         subject = probes[0].subject
         subject_dump = ast.dump(subject)
         guard_dump = ast.dump(guard_expr)
-        non_none_dumps = _is_not_none_guard_dumps(remaining_test)
-        if _expr_proved_non_none(
-            node.body, non_none_dumps, subject_dump, non_none_callees
-        ) and not _is_bare_subject_attr(node.body, subject_dump):
-            # Fold chained nested `B if SAME_GUARD and subj.b is [not] None else C` arms
-            # into one owner method so all probes on `subj` in the chain collapse together.
+        if _expr_proved_non_none(node.body, _is_not_none_guard_dumps(remaining_test), subject_dump, non_none_callees) and (not _is_bare_subject_attr(node.body, subject_dump)):
             chain_arms: list[tuple[ast.expr, ast.expr]] = [(remaining_test, node.body)]
             chain_probes: list[ast.Compare] = [probe.node for probe in probes]
             tail_expr: ast.expr = node.orelse
             while isinstance(tail_expr, ast.IfExp):
-                next_lines = frozenset(
-                    range(
-                        tail_expr.test.lineno,
-                        (tail_expr.test.end_lineno or tail_expr.test.lineno) + 1,
-                    )
-                )
-                next_split = _split_prefix_guarded_boolop(
-                    tail_expr.test, next_lines, subject_source=subject_source
-                )
+                next_lines = frozenset(range(tail_expr.test.lineno, (tail_expr.test.end_lineno or tail_expr.test.lineno) + 1))
+                next_split = _split_prefix_guarded_boolop(tail_expr.test, next_lines, subject_source=subject_source)
                 if next_split is None:
                     break
                 next_op, next_guard, next_rem, next_probes = next_split
-                if (
-                    not isinstance(next_op, ast.And)
-                    or ast.dump(next_guard) != guard_dump
-                    or ast.dump(next_probes[0].subject) != subject_dump
-                ):
+                if not isinstance(next_op, ast.And) or ast.dump(next_guard) != guard_dump or ast.dump(next_probes[0].subject) != subject_dump:
                     break
-                next_non_none = _is_not_none_guard_dumps(next_rem)
-                if not _expr_proved_non_none(
-                    tail_expr.body, next_non_none, subject_dump, non_none_callees
-                ) or _is_bare_subject_attr(tail_expr.body, subject_dump):
+                if not _expr_proved_non_none(tail_expr.body, _is_not_none_guard_dumps(next_rem), subject_dump, non_none_callees) or _is_bare_subject_attr(tail_expr.body, subject_dump):
                     break
                 chain_arms.append((next_rem, tail_expr.body))
-                chain_probes.extend(probe.node for probe in next_probes)
+                chain_probes.extend((probe.node for probe in next_probes))
                 tail_expr = tail_expr.orelse
             method_expr: ast.expr = ast.Constant(value=None)
             for arm_test, arm_body in reversed(chain_arms):
-                method_expr = ast.IfExp(
-                    test=arm_test, body=arm_body, orelse=method_expr
-                )
-            return PrefixGuardedAndNonNoneTernaryAbsenceBranchSite(
-                subject=subject,
-                probe_nodes=tuple(chain_probes),
-                method_body=(ast.Return(value=method_expr),),
-                is_whole_function=False,
-                node=node,
-                guard_expr=guard_expr,
-                short_circuit_expr=tail_expr,
-            )
+                method_expr = ast.IfExp(test=arm_test, body=arm_body, orelse=method_expr)
+            return PrefixGuardedAndNonNoneTernaryAbsenceBranchSite(subject=subject, probe_nodes=tuple(chain_probes), method_body=(ast.Return(value=method_expr),), is_whole_function=False, node=node, guard_expr=guard_expr, short_circuit_expr=tail_expr)
     return None
 
 
@@ -1489,82 +1335,40 @@ def _call_argument_for_parameter(call: ast.Call, param_name: str, positional_ind
     return None
 
 
-def _require_parameter_callers_within_owner(
-    snapshot: CodemodSourceSnapshot,
-    source_path: str,
-    enclosure: FunctionEnclosure,
-    function: FunctionNode,
-    site: AbsenceBranchSite,
-    owner_symbol: str,
-    owner_qualname: str,
-) -> None:
+def _require_parameter_callers_within_owner(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, site: AbsenceBranchSite, owner_symbol: str, owner_qualname: str) -> None:
     """Verify no scanned caller passes a supertype or unrelated instance to the
     probed parameter. Python does not enforce parameter annotations at runtime, so
     moving a branch onto a narrowed subclass (e.g. `EvidencedFragment` when callers
     pass `HistoryFragment`, which also owns the probed attribute) raises
     `AttributeError` on every non-subclass instance."""
-
     match site.subject:
         case ast.Name(id=param_name):
             pass
         case _:
             return
-
     all_positional = (*function.args.posonlyargs, *function.args.args)
-    has_bound_receiver = (
-        enclosure.receiver_symbol(snapshot) is not None
-        or enclosure.class_receiver_symbol(snapshot) is not None
-    )
+    has_bound_receiver = enclosure.receiver_symbol(snapshot) is not None or enclosure.class_receiver_symbol(snapshot) is not None
     call_positional = all_positional[1:] if has_bound_receiver else all_positional
     kwonly_names = {arg.arg for arg in function.args.kwonlyargs}
-    positional_indices = tuple(
-        idx for idx, arg in enumerate(call_positional) if arg.arg == param_name
-    )
+    positional_indices = tuple((idx for idx, arg in enumerate(call_positional) if arg.arg == param_name))
     if not positional_indices and param_name not in kwonly_names:
         return
-
     index = snapshot.compact_class_index
     classes = index.classes_by_symbol
     owner_family = frozenset((owner_symbol, *index.descendant_symbols(owner_symbol)))
-    typing = DeclaredReceiverTyping.from_projections(
-        snapshot.compact_class_projections, index
-    )
+    typing = DeclaredReceiverTyping.from_projections(snapshot.compact_class_projections, index)
     probed_attrs = _subject_probed_attributes(site)
-    ancestors_with_attr = tuple(
-        anc
-        for anc in index.ancestor_symbols(owner_symbol)
-        if (decl := classes.get(anc)) is not None
-        and any(attr in decl.member_binding_names for attr in probed_attrs)
-    )
-
+    ancestors_with_attr = tuple((anc for anc in index.ancestor_symbols(owner_symbol) if (decl := classes.get(anc)) is not None and any((attr in decl.member_binding_names for attr in probed_attrs))))
     declaring_class = enclosure.declaring_class_symbol(snapshot)
-    callee_family: frozenset[str] = (
-        frozenset(
-            (
-                declaring_class,
-                *index.descendant_symbols(declaring_class),
-                *index.ancestor_symbols(declaring_class),
-            )
-        )
-        if declaring_class is not None
-        else frozenset()
-    )
+    callee_family: frozenset[str] = frozenset((declaring_class, *index.descendant_symbols(declaring_class), *index.ancestor_symbols(declaring_class))) if declaring_class is not None else frozenset()
     source_module = snapshot.parsed_module_for_source_path(source_path)
     bindings = snapshot.module_binding_proof
-    expected_fn_qualified = f"{source_module.module_name}.{function.name}"
-
+    expected_fn_qualified = f'{source_module.module_name}.{function.name}'
     if isinstance(enclosure, NestedFunctionEnclosure):
         outer_fn = enclosure.enclosing_function_chain()[0]
-        candidate_modules = (
-            (source_module, tuple(n for n in ast.walk(outer_fn) if isinstance(n, ast.Call))),
-        )
+        candidate_modules = ((source_module, tuple((n for n in ast.walk(outer_fn) if isinstance(n, ast.Call)))),)
     else:
-        candidate_modules = tuple(
-            (parsed, parsed.syntax_index.instances_of(ast.Call))
-            for parsed in snapshot.parsed_modules
-            if function.name in parsed.source
-        )
-
+        candidate_modules = tuple(((parsed, parsed.syntax_index.instances_of(ast.Call)) for parsed in snapshot.parsed_modules if function.name in parsed.source))
     unproved_calls: list[tuple[str, int, ast.expr]] = []
     for parsed, calls in candidate_modules:
         resolver = ProbeOwnerResolver.of(parsed)
@@ -1573,68 +1377,41 @@ def _require_parameter_callers_within_owner(
                 match call.func:
                     case ast.Attribute(value=recv, attr=attr) if attr == function.name:
                         recv_syms = resolver.owner(recv).path.declared(typing).class_symbols()
-                        if recv_syms and all(
-                            sym in classes
-                            and sym not in callee_family
-                            and callee_family.isdisjoint(index.descendant_symbols(sym))
-                            for sym in recv_syms
-                        ):
+                        if recv_syms and all((sym in classes and sym not in callee_family and callee_family.isdisjoint(index.descendant_symbols(sym)) for sym in recv_syms)):
                             continue
                     case _:
                         continue
             else:
                 match call.func:
                     case ast.Name(id=fn_name) | ast.Attribute(attr=fn_name) if fn_name == function.name:
-                        witness = bindings.reference_or_builtin_witness_at(
-                            parsed, call.func, line=call.lineno
-                        )
+                        witness = bindings.reference_or_builtin_witness_at(parsed, call.func, line=call.lineno)
                         if witness is not None and witness.qualified_name != expected_fn_qualified:
                             continue
                     case _:
                         continue
-
             arg_expr = _call_argument_for_parameter(call, param_name, positional_indices)
             if arg_expr is None:
                 continue
             match arg_expr:
                 case ast.Constant(value=None):
-                    raise NeedsInput(
-                        f"{parsed.file_path}:{call.lineno} passes `None` to "
-                        f"`{function.name}({param_name}: {owner_qualname})`; "
-                        f"pushing onto `{owner_qualname}` would raise `AttributeError` at runtime",
-                        NeededInput.SOURCE_CHANGE,
-                    )
+                    raise NeedsInput(f'{parsed.file_path}:{call.lineno} passes `None` to `{function.name}({param_name}: {owner_qualname})`; pushing onto `{owner_qualname}` would raise `AttributeError` at runtime', NeededInput.SOURCE_CHANGE)
             path_owner = resolver.owner(arg_expr)
-            declared_syms = path_owner.path.declared(typing).class_symbols()
-            if declared_syms:
+            if path_owner.path.declared(typing).class_symbols():
                 outside = path_owner.outside_family_symbols(typing, owner_family)
                 if outside:
-                    raise NeedsInput(
-                        f"{parsed.file_path}:{call.lineno} passes `{ast.unparse(arg_expr)}` of type "
-                        f"`{outside[0]}` to `{function.name}({param_name}: {owner_qualname})`, "
-                        f"outside `{owner_qualname}`'s hierarchy; widen `{function.name}`'s parameter "
-                        "annotation or narrow the caller before pushing",
-                        NeededInput.SOURCE_CHANGE,
-                    )
+                    raise NeedsInput(f"{parsed.file_path}:{call.lineno} passes `{ast.unparse(arg_expr)}` of type `{outside[0]}` to `{function.name}({param_name}: {owner_qualname})`, outside `{owner_qualname}`'s hierarchy; widen `{function.name}`'s parameter annotation or narrow the caller before pushing", NeededInput.SOURCE_CHANGE)
                 continue
             if ancestors_with_attr:
                 unproved_calls.append((parsed.file_path, call.lineno, arg_expr))
-
     if unproved_calls:
-        spans = tuple(ReceiverSpan.of(fp, expr) for fp, _, expr in unproved_calls)
+        spans = tuple((ReceiverSpan.of(fp, expr) for fp, _, expr in unproved_calls))
         inferred = snapshot.type_checker.receiver_types(spans)
         for (fp, lineno, arg_expr), span in zip(unproved_calls, spans):
             answer = inferred.get(span)
             if isinstance(answer, InferredReceiverType) and answer.classes:
-                outside = tuple(sym for sym in answer.classes if sym not in owner_family)
+                outside = tuple((sym for sym in answer.classes if sym not in owner_family))
                 if outside:
-                    raise NeedsInput(
-                        f"{fp}:{lineno} passes `{ast.unparse(arg_expr)}` of inferred type "
-                        f"`{answer.spelled}` to `{function.name}({param_name}: {owner_qualname})`, "
-                        f"outside `{owner_qualname}`'s hierarchy; widen `{function.name}`'s parameter "
-                        "annotation or narrow the caller before pushing",
-                        NeededInput.SOURCE_CHANGE,
-                    )
+                    raise NeedsInput(f"{fp}:{lineno} passes `{ast.unparse(arg_expr)}` of inferred type `{answer.spelled}` to `{function.name}({param_name}: {owner_qualname})`, outside `{owner_qualname}`'s hierarchy; widen `{function.name}`'s parameter annotation or narrow the caller before pushing", NeededInput.SOURCE_CHANGE)
 
 
 def _matching_existing_method_names(
@@ -1722,83 +1499,18 @@ class NewOwnerAbsenceMethod(OwnerAbsenceMethodTarget):
 
     docstring: str | None = None
 
-    def _resolved_annotations(
-        self,
-        proof: ForeignAbsenceBranchProof,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> ResolvedMethodAnnotations:
-        source_module = snapshot.parsed_module_for_source_path(proof.source_path)
-        return ResolvedMethodAnnotations.for_push(
-            snapshot,
-            source_module,
-            proof.test_line,
-            proof.enclosure,
-            proof.function,
-            proof.outer_receiver_aliases,
-            proof.captured_args,
-            (proof.owner,),
-            propagates_function_return_type=proof.site.propagates_function_return_type,
-            is_void_method=proof.site.is_void_method,
-            constant_bool_return=proof.site.returns_bool,
-            rationale=rationale,
-        )
+    def _resolved_annotations(self, proof: ForeignAbsenceBranchProof, snapshot: CodemodSourceSnapshot, rationale: str) -> ResolvedMethodAnnotations:
+        return ResolvedMethodAnnotations.for_push(snapshot, snapshot.parsed_module_for_source_path(proof.source_path), proof.test_line, proof.enclosure, proof.function, proof.outer_receiver_aliases, proof.captured_args, (proof.owner,), propagates_function_return_type=proof.site.propagates_function_return_type, is_void_method=proof.site.is_void_method, constant_bool_return=proof.site.returns_bool, rationale=rationale)
 
-    def owner_edits(
-        self,
-        proof: ForeignAbsenceBranchProof,
-        snapshot: CodemodSourceSnapshot,
-        owner_geometry: SourceTextGeometry,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        params = tuple(arg.param_name for arg in proof.captured_args)
+    def owner_edits(self, proof: ForeignAbsenceBranchProof, snapshot: CodemodSourceSnapshot, owner_geometry: SourceTextGeometry, rationale: str) -> tuple[NominalSourceEdit, ...]:
+        params = tuple((arg.param_name for arg in proof.captured_args))
         method_annotations = self._resolved_annotations(proof, snapshot, rationale)
-        method_source = _render_method(
-            proof.dispatch_kind,
-            self.method_name,
-            params,
-            proof.method_body,
-            is_async=proof.is_async,
-            docstring=self.docstring,
-            param_annotations=method_annotations.param_map,
-            return_annotation=method_annotations.return_annotation,
-        )
-        return _class_append_edits(
-            proof.owner.file_path,
-            owner_geometry,
-            proof.owner.node,
-            method_source,
-            member_names=(self.method_name,),
-            rationale=rationale,
-        )
+        return _class_append_edits(proof.owner.file_path, owner_geometry, proof.owner.node, _render_method(proof.dispatch_kind, self.method_name, params, proof.method_body, is_async=proof.is_async, docstring=self.docstring, param_annotations=method_annotations.param_map, return_annotation=method_annotations.return_annotation), member_names=(self.method_name,), rationale=rationale)
 
-    def import_edits(
-        self,
-        proof: ForeignAbsenceBranchProof,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def import_edits(self, proof: ForeignAbsenceBranchProof, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         source_module = snapshot.parsed_module_for_source_path(proof.source_path)
-        local_exclusions = frozenset(
-            (
-                proof.dispatch_kind.receiver,
-                *(arg.param_name for arg in proof.captured_args),
-                *names_stored_in(proof.method_body),
-            )
-        )
-        method_annotations = self._resolved_annotations(proof, snapshot, rationale)
-        return (
-            *method_annotations.import_edits,
-            *_cross_module_imports_for_body(
-                snapshot,
-                source_module,
-                proof.test_line,
-                proof.owner,
-                proof.method_body,
-                local_exclusions,
-                rationale=rationale,
-            ),
-        )
+        local_exclusions = frozenset((proof.dispatch_kind.receiver, *(arg.param_name for arg in proof.captured_args), *names_stored_in(proof.method_body)))
+        return (*self._resolved_annotations(proof, snapshot, rationale).import_edits, *_cross_module_imports_for_body(snapshot, source_module, proof.test_line, proof.owner, proof.method_body, local_exclusions, rationale=rationale))
 
     def rationale(self, proof: ForeignAbsenceBranchProof) -> str:
         return (
@@ -1889,50 +1601,49 @@ def _is_owner_constructor_call(call: ast.Call, receiver: str, class_name: str) -
     )
 
 
-class _AbsenceTrampolineBodyAudit(ast.NodeVisitor):
-    """Detect whether a pushed absence branch would create a flat optional-field callback trampoline."""
+def _absence_trampoline_body_audit(_roots, receiver: str, class_name: str, param_names: frozenset[str]):
+    _receiver = receiver
+    _class_name = class_name
+    _param_names = param_names
+    (probed_attrs): set[str] = set()
+    (callback_calls): list[tuple[ast.Call, str]] = []
+    (wrapped_by_owner): set[int] = set()
+    has_other_calls = False
 
-    def __init__(
-        self,
-        receiver: str,
-        class_name: str,
-        param_names: frozenset[str],
-    ) -> None:
-        self._receiver = receiver
-        self._class_name = class_name
-        self._param_names = param_names
-        self.probed_attrs: set[str] = set()
-        self.callback_calls: list[tuple[ast.Call, str]] = []
-        self.wrapped_by_owner: set[int] = set()
-        self.has_other_calls = False
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) == 1 and len(node.comparators) == 1:
-            op_probe = _IdentityCompareOpProbe()
-            op_probe.visit(node.ops[0])
-            if op_probe.is_identity:
-                if _is_none_const_expr(node.comparators[0]):
-                    attr = _receiver_attr_name(node.left, self._receiver)
-                    if attr is not None:
-                        self.probed_attrs.add(attr)
-                elif _is_none_const_expr(node.left):
-                    attr = _receiver_attr_name(node.comparators[0], self._receiver)
-                    if attr is not None:
-                        self.probed_attrs.add(attr)
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee = _expr_name_id(node.func)
-        if callee is not None and callee in self._param_names:
-            self.callback_calls.append((node, callee))
-            self.generic_visit(node)
-            return
-        self.has_other_calls = True
-        if _is_owner_constructor_call(node, self._receiver, self._class_name):
-            for arg in (*node.args, *(kw.value for kw in node.keywords)):
-                if _expr_call(arg) is not None:
-                    self.wrapped_by_owner.add(id(arg))
-        self.generic_visit(node)
+    def _visit(_node):
+        nonlocal has_other_calls
+        match _node:
+            case ast.Compare() as node:
+                if len(node.ops) == 1 and len(node.comparators) == 1:
+                    op_probe = _IdentityCompareOpProbe()
+                    op_probe.visit(node.ops[0])
+                    if op_probe.is_identity:
+                        if _is_none_const_expr(node.comparators[0]):
+                            attr = _receiver_attr_name(node.left, _receiver)
+                            if attr is not None:
+                                probed_attrs.add(attr)
+                        elif _is_none_const_expr(node.left):
+                            attr = _receiver_attr_name(node.comparators[0], _receiver)
+                            if attr is not None:
+                                probed_attrs.add(attr)
+                visit_children(node, _visit)
+            case ast.Call() as node:
+                callee = _expr_name_id(node.func)
+                if callee is not None and callee in _param_names:
+                    callback_calls.append((node, callee))
+                    visit_children(node, _visit)
+                    return
+                has_other_calls = True
+                if _is_owner_constructor_call(node, _receiver, _class_name):
+                    for arg in (*node.args, *(kw.value for kw in node.keywords)):
+                        if _expr_call(arg) is not None:
+                            wrapped_by_owner.add(id(arg))
+                visit_children(node, _visit)
+            case _:
+                visit_children(_node, _visit)
+    for _item in _roots:
+        _visit(_item)
+    return (probed_attrs, callback_calls, has_other_calls, wrapped_by_owner)
 
 
 def _simple_trampoline_stmt_probe(node: ast.AST, param_names: frozenset[str]):
@@ -1953,46 +1664,20 @@ def _is_simple_trampoline_stmt(stmt: ast.stmt, param_names: frozenset[str]) -> b
     return _simple_trampoline_stmt_probe(stmt, param_names)
 
 
-def _optional_callback_trampoline_reason(
-    body: tuple[ast.stmt, ...],
-    receiver: str,
-    owner_name: str,
-    param_names: frozenset[str],
-) -> str | None:
+def _optional_callback_trampoline_reason(body: tuple[ast.stmt, ...], receiver: str, owner_name: str, param_names: frozenset[str]) -> str | None:
     """Return a refusal reason if pushing `body` onto `owner_name` creates a Pattern 82 trampoline."""
-
     if not param_names:
         return None
-    audit = _AbsenceTrampolineBodyAudit(receiver, owner_name, param_names)
-    for stmt in body:
-        audit.visit(stmt)
-    if not audit.probed_attrs or not audit.callback_calls:
+    _audit_probed_attrs, _audit_callback_calls, _audit_has_other_calls, _audit_wrapped_by_owner = _absence_trampoline_body_audit(body, receiver, owner_name, param_names)
+    if not _audit_probed_attrs or not _audit_callback_calls:
         return None
     effective = effective_method_statements(list(body), param_names)
-    is_pure = (
-        not audit.has_other_calls
-        and bool(effective)
-        and all(_is_simple_trampoline_stmt(stmt, param_names) for stmt in effective)
-    )
-    forwards_probed = any(
-        id(call) not in audit.wrapped_by_owner
-        and any(
-            (attr := _receiver_attr_name(arg, receiver)) is not None
-            and attr in audit.probed_attrs
-            for arg in (*call.args, *(kw.value for kw in call.keywords))
-        )
-        for call, _callee in audit.callback_calls
-    )
+    is_pure = not _audit_has_other_calls and bool(effective) and all((_is_simple_trampoline_stmt(stmt, param_names) for stmt in effective))
+    forwards_probed = any((id(call) not in _audit_wrapped_by_owner and any(((attr := _receiver_attr_name(arg, receiver)) is not None and attr in _audit_probed_attrs for arg in (*call.args, *(kw.value for kw in call.keywords)))) for call, _callee in _audit_callback_calls))
     if not (is_pure or forwards_probed):
         return None
-    callbacks = ", ".join(sorted({callee for _call, callee in audit.callback_calls}))
-    attrs = ", ".join(sorted(audit.probed_attrs))
-    return (
-        f"pushing this absence branch onto flat `{owner_name}` would synthesize an "
-        f"optional-field callback trampoline (Pattern 82: probing `self.{attrs}` to "
-        f"invoke caller callback(s) `{callbacks}`); split `{owner_name}` into "
-        "present/absent state subtypes owning the domain behavior instead"
-    )
+    callbacks = ', '.join(sorted({callee for _call, callee in _audit_callback_calls}))
+    return f"pushing this absence branch onto flat `{owner_name}` would synthesize an optional-field callback trampoline (Pattern 82: probing `self.{', '.join(sorted(_audit_probed_attrs))}` to invoke caller callback(s) `{callbacks}`); split `{owner_name}` into present/absent state subtypes owning the domain behavior instead"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2203,43 +1888,22 @@ class ForeignAbsenceBranchProof(MethodTargetProofABC):
             dispatch_kind=dispatch_kind,
         )
 
-    def edits(
-        self, snapshot: CodemodSourceSnapshot, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         import_edits = self.method_target.import_edits(self, snapshot, rationale)
-        owner_geometry = SourceTextGeometry(
-            snapshot.sources_by_file_path[self.owner.file_path]
-        )
-        owner_edits = self.method_target.owner_edits(
-            self, snapshot, owner_geometry, rationale
-        )
-
+        owner_geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.owner.file_path])
+        owner_edits = self.method_target.owner_edits(self, snapshot, owner_geometry, rationale)
         subject_source = ast.unparse(self.site.subject)
-        call_args = ", ".join(arg.call_expr for arg in self.captured_args)
-        raw_call = f"{subject_source}.{self.method_name}({call_args})"
-        call_expr = f"await {raw_call}" if self.is_async else raw_call
-        consumer_geometry = SourceTextGeometry(
-            snapshot.sources_by_file_path[self.source_path]
-        )
+        call_args = ', '.join((arg.call_expr for arg in self.captured_args))
+        raw_call = f'{subject_source}.{self.method_name}({call_args})'
+        call_expr = f'await {raw_call}' if self.is_async else raw_call
+        consumer_geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.source_path])
         rep_start, rep_end = self.site.replaced_offsets(consumer_geometry)
-        line_start = consumer_geometry.source.rfind("\n", 0, rep_start) + 1
+        line_start = consumer_geometry.source.rfind('\n', 0, rep_start) + 1
         line_indent = consumer_geometry.source[line_start:rep_start]
         if not line_indent.isspace():
-            line_indent = ""
+            line_indent = ''
         replacement = self.site.render_call_replacement(call_expr, line_indent)
-
-        consumer_edit = consumer_geometry.nominal_edit(
-            file_path=self.source_path,
-            replacements=(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=rep_start,
-                    end_offset=rep_end,
-                    replacement_source=replacement,
-                ),
-            ),
-            rationale=rationale,
-        )
-        return (*owner_edits, consumer_edit, *import_edits)
+        return (*owner_edits, consumer_geometry.nominal_edit(file_path=self.source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=rep_start, end_offset=rep_end, replacement_source=replacement),), rationale=rationale), *import_edits)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2305,10 +1969,7 @@ class ForeignAbsenceProbeFindingRecipeSynthesizer(
         metrics = finding.metrics if isinstance(finding.metrics, ForeignAbsenceProbeMetrics) else None
         owner_symbol = None if metrics is None else metrics.owner_symbol
         if owner_symbol is None:
-            if ast_evaluation.needs == (NeededInput.OPERATION,) or not any((_module_imports_ast(snapshot.parsed_module_for_source_path(ev.file_path).module) for ev in finding.evidence)):
-                subject = metrics.subject_source if metrics is not None and metrics.subject_source else 'receiver'
-                return self.stopped_evaluation(NeedsInput(f'probed receiver `{subject}` has no resolved scanned owner class', NeededInput.SOURCE_CHANGE))
-            return ast_evaluation
+            return self.stopped_evaluation(NeedsInput(f"probed receiver `{(metrics.subject_source if metrics is not None and metrics.subject_source else 'receiver')}` has no resolved scanned owner class", NeededInput.SOURCE_CHANGE)) if ast_evaluation.needs == (NeededInput.OPERATION,) or not any((_module_imports_ast(snapshot.parsed_module_for_source_path(ev.file_path).module) for ev in finding.evidence)) else ast_evaluation
         classes = snapshot.compact_class_index.classes_by_symbol
         if owner_symbol not in classes:
             return ast_evaluation if owner_symbol.startswith(('ast.', '_ast.')) else self.stopped_evaluation(NeedsInput(f'owner `{owner_symbol}` is outside the scanned repository', NeededInput.SOURCE_CHANGE))

@@ -2,20 +2,10 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassBodySourceAuthority,
-    ClassMemberInsertion,
-    ClassMemberSource,
-)
-from nominal_refactor_advisor.codemod_field_metadata_source import (
-    FieldMetadataKeywordRemoval,
-    PrunedFieldMetadataKeywordRemoval,
-)
+from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, ClassMemberInsertion, ClassMemberSource
+from nominal_refactor_advisor.codemod_field_metadata_source import FieldMetadataKeywordRemoval, PrunedFieldMetadataKeywordRemoval
 from nominal_refactor_advisor.codemod_operations import SourcePayloadOperation
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-    SourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import DeclaredCallSelection

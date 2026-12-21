@@ -28,17 +28,7 @@ from nominal_refactor_advisor.audit.identity import TypePositions
 from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, Scope
 from nominal_refactor_advisor.audit.measures import ForeignAttributeProbe, Headline, Measure, MechanismOwners, NodeCount, PatternMeasure
 from nominal_refactor_advisor.audit.project import Project
-from nominal_refactor_advisor.audit.gate import (
-    CleanChangedLines,
-    LocatedSource,
-    NamePosition,
-    OccurrenceMeasure,
-    OncePerSite,
-    PerFileMeasure,
-    PerFileModuleMeasure,
-    PerFileOccurrenceMeasure,
-    RosterPosition,
-)
+from nominal_refactor_advisor.audit.gate import CleanChangedLines, LocatedSource, NamePosition, OccurrenceMeasure, OncePerSite, PerFileMeasure, PerFileModuleMeasure, PerFileOccurrenceMeasure, RosterPosition
 from nominal_refactor_advisor.audit.repository import ChangedSource
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 

@@ -61,8 +61,7 @@ class SourceInsertionBoundary(AttributedStrEnum):
     @classmethod
     def from_declaration_line(cls, source_line: str) -> 'SourceInsertionBoundary':
         """Derive module-level versus nested spacing from declaration geometry."""
-        indentation = source_line[:len(source_line) - len(source_line.lstrip())]
-        return cls.ONE_BLANK_LINE if indentation else cls.TWO_BLANK_LINES
+        return cls.ONE_BLANK_LINE if source_line[:len(source_line) - len(source_line.lstrip())] else cls.TWO_BLANK_LINES
 
     def coalesce_lines(self, preceding_lines: tuple[str, ...], inserted_lines: tuple[str, ...]) -> tuple[str, ...]:
         """Join same-anchor insertions through this insertion's boundary."""
@@ -74,11 +73,7 @@ class SourceInsertionBoundary(AttributedStrEnum):
 
 
 def _without_leading_blank_lines(lines: tuple[str, ...]) -> tuple[str, ...]:
-    first_content_index = next(
-        (index for index, line in enumerate(lines) if line.strip()),
-        len(lines),
-    )
-    return lines[first_content_index:]
+    return lines[next((index for index, line in enumerate(lines) if line.strip()), len(lines)):]
 
 
 def _without_trailing_blank_lines(lines: tuple[str, ...]) -> tuple[str, ...]:
@@ -102,42 +97,13 @@ class DestinationInsertionSpacing:
     boundary: SourceInsertionBoundary
 
     @classmethod
-    def from_source(
-        cls,
-        source: str,
-        insertion_line: int,
-        *,
-        inserted_source_is_import_block: bool,
-        boundary: SourceInsertionBoundary = SourceInsertionBoundary.TWO_BLANK_LINES,
-    ) -> "DestinationInsertionSpacing":
+    def from_source(cls, source: str, insertion_line: int, *, inserted_source_is_import_block: bool, boundary: SourceInsertionBoundary=SourceInsertionBoundary.TWO_BLANK_LINES) -> 'DestinationInsertionSpacing':
         lines = source.splitlines(keepends=True)
-        preceding_lines = lines[: insertion_line - 1]
-        following_lines = lines[insertion_line - 1 :]
-        preceding_blank_line_count = next(
-            (
-                index
-                for index, line in enumerate(reversed(preceding_lines))
-                if line.strip()
-            ),
-            len(preceding_lines),
-        )
-        following_blank_line_count = next(
-            (index for index, line in enumerate(following_lines) if line.strip()),
-            len(following_lines),
-        )
-
-        following_content = next((line.lstrip() for line in following_lines if line.strip()), "")
-        return cls(
-            following_content_is_definition=following_content.startswith(
-                ("def ", "async def ", "class ", "@")
-            ),
-            has_preceding_content=any(line.strip() for line in preceding_lines),
-            preceding_blank_line_count=preceding_blank_line_count,
-            has_following_content=any(line.strip() for line in following_lines),
-            following_blank_line_count=following_blank_line_count,
-            inserted_source_is_import_block=inserted_source_is_import_block,
-            boundary=boundary,
-        )
+        preceding_lines = lines[:insertion_line - 1]
+        following_lines = lines[insertion_line - 1:]
+        preceding_blank_line_count = next((index for index, line in enumerate(reversed(preceding_lines)) if line.strip()), len(preceding_lines))
+        following_blank_line_count = next((index for index, line in enumerate(following_lines) if line.strip()), len(following_lines))
+        return cls(following_content_is_definition=next((line.lstrip() for line in following_lines if line.strip()), '').startswith(('def ', 'async def ', 'class ', '@')), has_preceding_content=any((line.strip() for line in preceding_lines)), preceding_blank_line_count=preceding_blank_line_count, has_following_content=any((line.strip() for line in following_lines)), following_blank_line_count=following_blank_line_count, inserted_source_is_import_block=inserted_source_is_import_block, boundary=boundary)
 
     @property
     def leading_separator(self) -> str:
@@ -146,9 +112,4 @@ class DestinationInsertionSpacing:
     @property
     def trailing_separator(self) -> str:
         missing_blank_lines = max(0, self.boundary.required_blank_line_count - self.following_blank_line_count)
-        if self.inserted_source_is_import_block:
-            if not self.has_following_content:
-                return ''
-            required = 2 if self.following_content_is_definition else 1
-            return '\n' * max(0, required - self.following_blank_line_count)
-        return '\n' if not self.has_following_content else '\n' * (1 + missing_blank_lines)
+        return ('' if not self.has_following_content else '\n' * max(0, (2 if self.following_content_is_definition else 1) - self.following_blank_line_count)) if self.inserted_source_is_import_block else '\n' if not self.has_following_content else '\n' * (1 + missing_blank_lines)

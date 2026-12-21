@@ -9,12 +9,7 @@ from collections.abc import Sequence
 from nominal_refactor_advisor.query_cross_repo import with_sibling_field_uses
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import (
-    AccessMode,
-    ReadAccess,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_records import AccessMode, ReadAccess, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_stale_references import SourceMemberReadCoverage, StaleReferences
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 

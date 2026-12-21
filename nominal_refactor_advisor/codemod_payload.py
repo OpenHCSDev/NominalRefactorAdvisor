@@ -12,29 +12,10 @@ from enum import StrEnum
 from functools import lru_cache
 from nominal_refactor_advisor.case_root import Case
 from types import NoneType, UnionType
-from typing import (
-    ClassVar,
-    Generic,
-    Self,
-    TypeVar,
-    Union,
-    cast,
-    get_args,
-    get_origin,
-    get_type_hints,
-)
+from typing import ClassVar, Generic, Self, TypeVar, Union, cast, get_args, get_origin, get_type_hints
 
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    JsonObject,
-    JsonValue,
-    declared_dataclass_field,
-    json_report_object,
-)
-from nominal_refactor_advisor.registry_identity import (
-    RegistryProtocolMixin,
-    suffix_trimmed_class_name_registry_key,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonObject, JsonValue, declared_dataclass_field, json_report_object
+from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin, suffix_trimmed_class_name_registry_key
 from nominal_refactor_advisor.source_location import SourceLineReference
 
 
@@ -65,18 +46,9 @@ class DataclassPayloadProjection(DataclassJsonReport):
 
     omit_none_payload_values: ClassVar[bool] = False
 
-    def records_of_type(
-        self, record_type: type[PayloadProjectionT],
-    ) -> tuple[PayloadProjectionT, ...]:
+    def records_of_type(self, record_type: type[PayloadProjectionT]) -> tuple[PayloadProjectionT, ...]:
         """Traverse nominal records through their declared payload codecs."""
-
-        matches = (self,) if isinstance(self, record_type) else ()
-        return matches + tuple(
-            record
-            for binding in self.payload_bindings()
-            for child in binding.nested_records(self)
-            for record in child.records_of_type(record_type)
-        )
+        return ((self,) if isinstance(self, record_type) else ()) + tuple((record for binding in self.payload_bindings() for child in binding.nested_records(self) for record in child.records_of_type(record_type)))
 
     @classmethod
     @lru_cache(maxsize=None)
@@ -642,19 +614,7 @@ class SourceLinePayloadValueCodec(PayloadValueCodec[SourceLineReference]):
 PayloadRecordT = TypeVar("PayloadRecordT", bound=CodemodPayloadRecord)
 
 
-@dataclass(frozen=True)
-class PayloadRecordValueCodec(
-    SinglePayloadRecordValueCodecABC[PayloadRecordT],
-):
-    """Required object payload decoded by its nominal record declaration."""
-
-    def read(
-        self,
-        payload: Mapping[str, JsonValue],
-        field_name: str,
-    ) -> PayloadRecordT:
-        value = ObjectPayloadValueCodec().read(payload, field_name)
-        return self.record_type.from_json_value(cast(JsonValue, value))
+PayloadRecordValueCodec = declare_record('PayloadRecordValueCodec', _bases=(SinglePayloadRecordValueCodecABC[PayloadRecordT],), namespace={'read': lambda self, payload, field_name: self.record_type.from_json_value(cast(JsonValue, ObjectPayloadValueCodec().read(payload, field_name)))})
 
 
 @dataclass(frozen=True)
@@ -884,18 +844,8 @@ class PayloadBindingSet(
             constructor_kwargs.update(binding.constructor_kwargs(payload))
         return constructor_kwargs
 
-    def payload(
-        self,
-        owner: PayloadOwnerT,
-        *,
-        omit_none: bool = False,
-    ) -> JsonObject:
-        payload = {
-            key: value
-            for binding in self
-            for key, value in binding.payload_items(owner, omit_none=omit_none)
-        }
-        return JsonObject(payload)
+    def payload(self, owner: PayloadOwnerT, *, omit_none: bool=False) -> JsonObject:
+        return JsonObject({key: value for binding in self for key, value in binding.payload_items(owner, omit_none=omit_none)})
 
     def has_field_in(self, payload: Mapping[str, JsonValue]) -> bool:
         return any(

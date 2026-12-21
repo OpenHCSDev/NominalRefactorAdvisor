@@ -20,36 +20,15 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
-from nominal_refactor_advisor.foreign_family import (
-    AssignStatement,
-    DeleteStatement,
-    Expression,
-    ForeignFamily,
-    FunctionDefinition,
-    ImportFromStatement,
-    NameExpression,
-    StarredArgument,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.foreign_family import AssignStatement, DeleteStatement, Expression, ForeignFamily, FunctionDefinition, ImportFromStatement, NameExpression, StarredArgument
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.product_flow import CompactFunctionBindingKind
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredMethod,
-    AnsweredUse,
-    FamilySuperReads,
-    TypedReceiver,
-)
-from nominal_refactor_advisor.refactors.zero_one_tuple import (
-    _SIGNATURE_PRESERVING_DECORATORS,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredUse, FamilySuperReads, TypedReceiver
+from nominal_refactor_advisor.refactors.zero_one_tuple import _SIGNATURE_PRESERVING_DECORATORS
 from nominal_refactor_advisor.source_execution import SourceDefinitionResultABC
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
@@ -212,8 +191,7 @@ class _BoundMethod:
 
     @property
     def original_receiver_name(self) -> str:
-        positional = (*self.method.args.posonlyargs, *self.method.args.args)
-        return positional[0].arg
+        return (*self.method.args.posonlyargs, *self.method.args.args)[0].arg
 
     receiver_name = AliasProperty[str]('original_receiver_name')
 
@@ -235,11 +213,10 @@ class _BoundMethod:
     @classmethod
     def of(cls, file_path: str, method: Method, name: str) -> _BoundMethod | None:
         """The declaration if it takes `name` right after its receiver; None if it does not
-            (a method taking it elsewhere keeps it, and its bound callers pass `self.name`);
-            refusal if a nested scope shadows it."""
+                (a method taking it elsewhere keeps it, and its bound callers pass `self.name`);
+                refusal if a nested scope shadows it."""
         positional = [*method.args.posonlyargs, *method.args.args]
-        names = [argument.arg for argument in (*positional, *method.args.kwonlyargs)]
-        return None if name not in names or len(positional) < 2 or positional[1].arg != name else None if any((ExpressionReference.decoded(decorator).attribute_chain in {('staticmethod',), ('classmethod',)} for decorator in method.decorator_list)) else cls.from_parameter(file_path, method, positional[1])
+        return None if name not in [argument.arg for argument in (*positional, *method.args.kwonlyargs)] or len(positional) < 2 or positional[1].arg != name else None if any((ExpressionReference.decoded(decorator).attribute_chain in {('staticmethod',), ('classmethod',)} for decorator in method.decorator_list)) else cls.from_parameter(file_path, method, positional[1])
 
     @classmethod
     def from_parameter(cls, file_path: str, method: Method, parameter: ast.arg) -> Self:
@@ -247,8 +224,7 @@ class _BoundMethod:
         name = parameter.arg
         where = f'{file_path}:{method.lineno} `{method.name}`'
         positional = (*method.args.posonlyargs, *method.args.args)
-        position = positional.index(parameter)
-        if position >= len(positional) - len(method.args.defaults):
+        if positional.index(parameter) >= len(positional) - len(method.args.defaults):
             raise NeedsInput(f'{where} gives `{name}` a default', NeededInput.SOURCE_CHANGE)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
         first = AssignStatement.decoded(body[0]) if body else None

@@ -12,6 +12,7 @@
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 
 import ast
 import textwrap
@@ -25,23 +26,10 @@ from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTab
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceSpanEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.import_pruning import (
-    prune_unused_imports_for_removed_nodes,
-)
-from nominal_refactor_advisor.refactors.severed_cooperative_super import (
-    _find_method_on_class,
-    _is_abstract_method,
-    _MethodBodyDefaultProbe,
-)
+from nominal_refactor_advisor.refactors.import_pruning import prune_unused_imports_for_removed_nodes
+from nominal_refactor_advisor.refactors.severed_cooperative_super import _find_method_on_class, _is_abstract_method, _MethodBodyDefaultProbe
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
@@ -153,29 +141,28 @@ class DeleteShadowedClassDeclarationOperation(RepositorySourceReprovedOperation)
         return (_statement_deletion_edit(source_path, snapshot.sources_by_file_path[source_path], first_node, enclosing_body=enclosing_body, rationale=self.rationale_text(f'Delete shadowed duplicate class `{first_node.name}` at line {self.shadowed_line} (rebound identically at line {self.live_line}).')),)
 
 
-class _PureArgumentProbe(ast.NodeVisitor):
-    """False when evaluating an expression performs calls, awaits, yields, or walrus writes."""
+def _pure_argument_probe(_root):
+    pure = True
 
-    def __init__(self) -> None:
-        self.pure = True
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.pure = False
-
-    def visit_Await(self, node: ast.Await) -> None:
-        self.pure = False
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        self.pure = False
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        self.pure = False
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        self.pure = False
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.pure = False
+    def _visit(_node):
+        nonlocal pure
+        match _node:
+            case ast.Call():
+                pure = False
+            case ast.Await():
+                pure = False
+            case ast.Yield():
+                pure = False
+            case ast.YieldFrom():
+                pure = False
+            case ast.NamedExpr():
+                pure = False
+            case ast.Lambda():
+                pure = False
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return pure
 
 
 class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -310,8 +297,7 @@ class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.removed_attr_ids.add(id(node.func))
 
     def visit_Call(self, node: ast.Call) -> None:
-        callee_ident = ExpressionReference.decoded(node.func).identifier
-        if callee_ident in _REFLECTION_CALL_NAMES and len(node.args) >= 2:
+        if ExpressionReference.decoded(node.func).identifier in _REFLECTION_CALL_NAMES and len(node.args) >= 2:
             if _ConstantStringProbe(self._method_name).matches(node.args[1]):
                 self.has_reflection_ref = True
         self._maybe_record_hook_call(node)
@@ -348,9 +334,7 @@ class _ConstantStringProbe(ast.NodeVisitor):
 
 
 def _is_pure_expr(expr: ast.expr) -> bool:
-    probe = _PureArgumentProbe()
-    probe.visit(expr)
-    return probe.pure
+    return _pure_argument_probe(expr)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -620,8 +604,7 @@ class RemoveFirstPartyDefensiveGuardOperation(RepositorySourceReprovedOperation)
                 main_edits = geometry.physical_edits(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement_text),), rationale=self.rationale_text(f'Remove unproduced dead type(s) from `isinstance` at line {self.line}.'))
                 removed_names = {ident for member in removed_nodes if (ident := ExpressionReference.decoded(member).identifier)}
                 removed_ids = {id(member) for member in removed_nodes}
-                cleanup = prune_unused_imports_for_removed_nodes(snapshot, removed_root_names_by_file={source_path: removed_names}, removed_node_ids_by_file={source_path: removed_ids}, rationale_for_name=lambda name: self.rationale_text(f'Prune unused import `{name}` after removing dead `isinstance` arm.')) if removed_names else ()
-                return (*main_edits, *cleanup)
+                return (*main_edits, *(prune_unused_imports_for_removed_nodes(snapshot, removed_root_names_by_file={source_path: removed_names}, removed_node_ids_by_file={source_path: removed_ids}, rationale_for_name=lambda name: self.rationale_text(f'Prune unused import `{name}` after removing dead `isinstance` arm.')) if removed_names else ()))
         raise NeedsInput(f'No mechanically removable first-party ImportError guard or dead isinstance union found at {source_path}:{self.line}.', NeededInput.OPERATION)
 
 

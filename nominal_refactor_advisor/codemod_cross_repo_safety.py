@@ -31,10 +31,7 @@ from urllib.parse import unquote, urlparse
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodOperationPreflightReport,
-)
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.needed_input import NeededInput
@@ -91,8 +88,7 @@ def _nonempty_str(value: object) -> str | None:
 
 @_nonempty_str.register
 def _nonempty_str_from_str(value: str) -> str | None:
-    stripped = value.strip()
-    return stripped or None
+    return value.strip() or None
 
 
 @singledispatch
@@ -248,17 +244,7 @@ def _iter_consumer_python_files(roots: tuple[Path, ...]) -> Iterator[Path]:
                     yield entry
 
 
-@dataclass(frozen=True)
-class CrossRepoConsumerReference(ModuleNameSite, DataclassJsonReport):
-    """One uncovered external reference or entry point broken by removing a public symbol/member."""
-
-    consumer_repo: str
-    reason: str
-    with_hint: str
-
-    def format_reference(self) -> str:
-        location = f"{self.file_path}:{self.lineno}" if self.lineno > 0 else self.file_path
-        return f"[{self.consumer_repo}] {location} ({self.reason})"
+CrossRepoConsumerReference = declare_record('CrossRepoConsumerReference', [('consumer_repo', 'str'), ('reason', 'str'), ('with_hint', 'str')], _bases=(ModuleNameSite, DataclassJsonReport), namespace={'format_reference': lambda self: f"[{self.consumer_repo}] {(f'{self.file_path}:{self.lineno}' if self.lineno > 0 else self.file_path)} ({self.reason})"})
 
 
 CrossRepoConsumers = declare_record('CrossRepoConsumers', [('references', 'tuple[CrossRepoConsumerReference, ...]')], _bases=(DataclassJsonReport,))
@@ -321,30 +307,14 @@ class CheckoutConsumerRepository(SiblingConsumerRepository):
     pyproject_location: str
 
     @classmethod
-    def from_checkout(
-        cls,
-        checkout_root: Path,
-        *,
-        data: Mapping[str, object] | None = None,
-        own_pyproject_only: bool = False,
-    ) -> CheckoutConsumerRepository:
+    def from_checkout(cls, checkout_root: Path, *, data: Mapping[str, object] | None=None, own_pyproject_only: bool=False) -> CheckoutConsumerRepository:
         resolved = lexical_absolute_path(checkout_root)
-        pyproject_path = resolved / "pyproject.toml"
+        pyproject_path = resolved / 'pyproject.toml'
         parsed = data if data is not None else _load_pyproject(pyproject_path)
         project_name = _project_name_from_pyproject(parsed) or distribution_name(resolved.name)
         source_roots = () if own_pyproject_only else _source_roots_for_checkout(resolved)
-        with_target = "" if own_pyproject_only else str(source_roots[0] if source_roots else resolved)
-        display = f"{project_name} pyproject.toml" if own_pyproject_only else project_name
-        return cls(
-            project_name=project_name,
-            display_name=display,
-            repo_root=resolved,
-            source_roots=source_roots,
-            entry_points=_entry_points_from_pyproject(parsed),
-            top_packages=frozenset() if own_pyproject_only else _top_packages_for_checkout(source_roots),
-            with_hint=with_target,
-            pyproject_location=str(pyproject_path),
-        )
+        with_target = '' if own_pyproject_only else str(source_roots[0] if source_roots else resolved)
+        return cls(project_name=project_name, display_name=f'{project_name} pyproject.toml' if own_pyproject_only else project_name, repo_root=resolved, source_roots=source_roots, entry_points=_entry_points_from_pyproject(parsed), top_packages=frozenset() if own_pyproject_only else _top_packages_for_checkout(source_roots), with_hint=with_target, pyproject_location=str(pyproject_path))
 
     def preferred_over(self, existing: SiblingConsumerRepository) -> SiblingConsumerRepository:
         return self
@@ -594,32 +564,29 @@ def _direct_name_ids(nodes: Iterable[ast.expr]) -> tuple[str, ...]:
     return tuple(collector.names)
 
 
-class _ClassHeaderBaseCollector(ast.NodeVisitor):
-    """Collect bare base class identifiers from a `ClassDef.bases` list (`Base`, `pkg.Base`, `Base[T]`)."""
+def _class_header_base_collector(bases: Iterable[ast.expr]) -> frozenset[str]:
+    (collected): set[str] = set()
 
-    def __init__(self) -> None:
-        self.collected: set[str] = set()
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.visit(node.value)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.collected.add(node.id)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.collected.add(node.attr)
-
-    def generic_visit(self, node: ast.AST) -> None:
+    def _generic_visit(node: ast.AST) -> None:
         return None
 
-    def collect_bases(self, bases: Iterable[ast.expr]) -> frozenset[str]:
-        for base in bases:
-            self.visit(base)
-        return frozenset(self.collected)
+    def _visit(_node):
+        match _node:
+            case ast.Subscript() as node:
+                _visit(node.value)
+            case ast.Name() as node:
+                collected.add(node.id)
+            case ast.Attribute() as node:
+                collected.add(node.attr)
+            case _:
+                return _generic_visit(_node)
+    for base in bases:
+        _visit(base)
+    return frozenset(collected)
 
 
 def _class_base_names(node: ast.ClassDef) -> frozenset[str]:
-    return _ClassHeaderBaseCollector().collect_bases(node.bases)
+    return _class_header_base_collector(node.bases)
 
 
 class _DottedNameExtractor(ast.NodeVisitor):
@@ -1435,8 +1402,7 @@ def cross_repo_consumer_report(before_modules: tuple[ParsedModule, ...], rewritt
     summary = '; '.join((ref.format_reference() for ref in shown))
     if extra > 0:
         summary = f'{summary} (+{extra} more)'
-    recipe_label = ', '.join(recipe_ids) if recipe_ids else 'codemod'
-    return CodemodOperationPreflightReport('cross_repo_consumers', CodemodPreflightStatus.FAILED, f'applying {recipe_label} removes exported API or entry-point contract still used outside the writable snapshot: {summary}. Needs cross-repo scope: {guidance}', CrossRepoConsumers(tuple(deduped)), (NeededInput.SOURCE_CHANGE,))
+    return CodemodOperationPreflightReport('cross_repo_consumers', CodemodPreflightStatus.FAILED, f"applying {(', '.join(recipe_ids) if recipe_ids else 'codemod')} removes exported API or entry-point contract still used outside the writable snapshot: {summary}. Needs cross-repo scope: {guidance}", CrossRepoConsumers(tuple(deduped)), (NeededInput.SOURCE_CHANGE,))
 
 
 def require_no_uncovered_cross_repo_consumers(

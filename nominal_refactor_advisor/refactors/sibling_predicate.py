@@ -10,6 +10,7 @@ dependency direction strictly acyclic (`detectors -> refactors`).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 
 import ast
 import builtins
@@ -20,26 +21,16 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.converter_chain import (
-    MultilineAstSpanEdit,
-    coalesce_multiline_span_edits,
-)
+from nominal_refactor_advisor.refactors.converter_chain import MultilineAstSpanEdit, coalesce_multiline_span_edits
 from nominal_refactor_advisor.refactors.enum_switch_push import _collect_bound_names_in_stmts
-from nominal_refactor_advisor.refactors.sibling_override_block import (
-    MethodBindingKind,
-    _StaticMethodBinding,
-    _method_binding_kind,
-)
+from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind, _StaticMethodBinding, _method_binding_kind
 from nominal_refactor_advisor.relocation_observations import function_nodes
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
@@ -64,8 +55,7 @@ def _is_dunder(name: str) -> bool:
 
 
 def _terminal_name(expr: ast.expr) -> str:
-    ref = ExpressionReference.decoded(expr)
-    return ref.terminal_name or ""
+    return ExpressionReference.decoded(expr).terminal_name or ''
 
 
 class _AstMatchProbe(ShallowAstNodeProbe):
@@ -256,8 +246,7 @@ def _nontrivial_predicate_probe(_node: ast.AST):
     matched: bool = False
     match _node:
         case ast.Call():
-            fn_name = _NameOnlyProbe.extract(_node.func)
-            if fn_name in _QUANTIFIER_BUILTINS and len(_node.args) == 1:
+            if _NameOnlyProbe.extract(_node.func) in _QUANTIFIER_BUILTINS and len(_node.args) == 1:
                 matched = _comprehension_probe(_node.args[0])
         case ast.BoolOp():
             if len(_node.values) < 2:
@@ -350,9 +339,8 @@ class _AlphaNormalizer(ast.NodeTransformer):
 
 
 def _normalize_predicate_key(expr: ast.expr) -> str:
-    copied = ast.parse(ast.unparse(expr), mode="eval").body
-    normalized = _AlphaNormalizer().visit(copied)
-    return ast.unparse(normalized)
+    copied = ast.parse(ast.unparse(expr), mode='eval').body
+    return ast.unparse(_AlphaNormalizer().visit(copied))
 
 
 def _predicate_test_probe(_roots: Iterable[ast.AST]):
@@ -450,53 +438,46 @@ class _TargetNameCollector(ast.NodeVisitor):
         self._target_set.add(node.id)
 
 
-class _FreeVarCollector(ast.NodeVisitor):
-    """Collect names read by an expression that are not bound by comprehension targets."""
+def _free_var_collector(expr: ast.AST) -> tuple[str, ...]:
+    (_bound_scopes): list[set[str]] = []
+    (free_names): list[str] = []
+    (_seen): set[str] = set()
 
-    def __init__(self) -> None:
-        self._bound_scopes: list[set[str]] = []
-        self.free_names: list[str] = []
-        self._seen: set[str] = set()
+    def _is_bound(name: str) -> bool:
+        return any((name in scope for scope in _bound_scopes))
 
-    def _is_bound(self, name: str) -> bool:
-        return any(name in scope for scope in self._bound_scopes)
-
-    def _visit_comp(self, generators: list[ast.comprehension], *exprs: ast.AST) -> None:
+    def _visit_comp(generators: list[ast.comprehension], *exprs: ast.AST) -> None:
         scope: set[str] = set()
-        self._bound_scopes.append(scope)
+        _bound_scopes.append(scope)
         try:
             for gen in generators:
-                self.visit(gen.iter)
+                _visit(gen.iter)
                 _TargetNameCollector(scope).visit(gen.target)
                 for cond in gen.ifs:
-                    self.visit(cond)
+                    _visit(cond)
             for expr in exprs:
-                self.visit(expr)
+                _visit(expr)
         finally:
-            self._bound_scopes.pop()
+            _bound_scopes.pop()
 
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._visit_comp(node.generators, node.elt)
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        self._visit_comp(node.generators, node.elt)
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self._visit_comp(node.generators, node.elt)
-
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        self._visit_comp(node.generators, node.key, node.value)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if not self._is_bound(node.id) and node.id not in self._seen:
-            self._seen.add(node.id)
-            self.free_names.append(node.id)
-
-    @classmethod
-    def collect(cls, expr: ast.AST) -> tuple[str, ...]:
-        collector = cls()
-        collector.visit(expr)
-        return tuple(collector.free_names)
+    def _visit(_node):
+        match _node:
+            case ast.GeneratorExp() as node:
+                _visit_comp(node.generators, node.elt)
+            case ast.ListComp() as node:
+                _visit_comp(node.generators, node.elt)
+            case ast.SetComp() as node:
+                _visit_comp(node.generators, node.elt)
+            case ast.DictComp() as node:
+                _visit_comp(node.generators, node.key, node.value)
+            case ast.Name() as node:
+                if not _is_bound(node.id) and node.id not in _seen:
+                    _seen.add(node.id)
+                    free_names.append(node.id)
+            case _:
+                visit_children(_node, _visit)
+    _visit(expr)
+    return tuple(free_names)
 
 
 def _predicate_occurrence_collector(_roots: Iterable[ast.AST], target_key: str):
@@ -627,7 +608,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
                 unsafe = _unsafe_expr_probe_fn(expr)
                 if unsafe:
                     raise NeedsInput(f'`{class_qualname}.{method.name}` predicate {unsafe}', NeededInput.PROOF)
-                free_vars = _FreeVarCollector.collect(expr)
+                free_vars = _free_var_collector(expr)
                 local_vars = tuple((v for v in free_vars if v not in global_names))
                 if first_param and first_param in local_vars:
                     uses_receiver = True
@@ -687,9 +668,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             raise NeedsInput(f'could not compute source spans for predicate occurrences on `{class_qualname}`', NeededInput.PROOF)
         rationale = self.rationale_text(f'Extract predicate repeated across {len(matched_by_method)} sibling methods on `{class_qualname}` into `{helper_name}`.')
         insert_line = min((dec.lineno for dec in first_method.decorator_list)) if first_method.decorator_list else first_method.lineno
-        insert_edit = SourceInsertion(file_path=parsed.file_path, insertion_line=insert_line, inserted_lines=tuple(helper_block.splitlines(keepends=True)), declared_member_names=(helper_name,), rationale=rationale)
-        rewrite_edits = coalesce_multiline_span_edits(parsed.file_path, parsed.source, tuple(span_edits), rationale)
-        return (insert_edit, *rewrite_edits)
+        return (SourceInsertion(file_path=parsed.file_path, insertion_line=insert_line, inserted_lines=tuple(helper_block.splitlines(keepends=True)), declared_member_names=(helper_name,), rationale=rationale), *coalesce_multiline_span_edits(parsed.file_path, parsed.source, tuple(span_edits), rationale))
 
 
 __all__ = (

@@ -365,8 +365,7 @@ class CreatedClassStore:
 
     @staticmethod
     def _receiver(function: FunctionNode) -> frozenset[str]:
-        parameters = _parameters(function)
-        return frozenset(parameters[:1])
+        return frozenset(_parameters(function)[:1])
 
     @staticmethod
     def _calls_of(function: FunctionNode, method: str) -> Iterator[ast.Call]:

@@ -140,22 +140,6 @@ class ConstructionProtocolsQueryVerb(SubtreeScopedQueryVerb):
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        protocols = [
-            protocol
-            for protocol in construction_protocols(index)
-            if cls.in_scope(args, protocol.location)
-        ]
+        protocols = [protocol for protocol in construction_protocols(index) if cls.in_scope(args, protocol.location)]
         shown = args.limit.take(protocols)
-        lines = [
-            cls.heading(index, args),
-            f"  summary: protocols={len(protocols)}",
-            *(line for protocol in shown for line in protocol.lines()),
-        ]
-        return QueryResult.from_lines(
-            lines,
-            {
-                "root": str(index.root),
-                "in_subtrees": list(args.in_subtrees),
-                "protocols": [protocol.to_payload() for protocol in protocols],
-            },
-        )
+        return QueryResult.from_lines([cls.heading(index, args), f'  summary: protocols={len(protocols)}', *(line for protocol in shown for line in protocol.lines())], {'root': str(index.root), 'in_subtrees': list(args.in_subtrees), 'protocols': [protocol.to_payload() for protocol in protocols]})

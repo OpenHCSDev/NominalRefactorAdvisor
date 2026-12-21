@@ -27,40 +27,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    ScanCache,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, ScanCache
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactClassRepositoryContext,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactClassRepositoryContext, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.models import (
-    FindingBuildContext,
-    HierarchyCandidateMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import FindingBuildContext, HierarchyCandidateMetrics, RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from collections.abc import Iterable
@@ -315,18 +291,13 @@ class _RepoDiskCacheHierarchy:
     class_index: CompactClassFamilyIndex
 
     @classmethod
-    def from_groups(
-        cls,
-        projections_by_family: CompactProjectionGroups,
-        context: object | None,
-    ) -> _RepoDiskCacheHierarchy:
+    def from_groups(cls, projections_by_family: CompactProjectionGroups, context: object | None) -> _RepoDiskCacheHierarchy:
         class_index = CompactClassFamilyIndex.require(context)
         classes = class_index.classes_by_symbol
         facts_by_symbol: dict[str, ClassCacheFactSite] = {}
         for mod in DiskCacheSafetyProjectionFamily.modules_in(projections_by_family):
             for site in mod.sites:
                 facts_by_symbol[site.class_symbol] = site
-
         concrete_subs: dict[str, list[str]] = defaultdict(list)
         for symbol, indexed in classes.items():
             if indexed.is_abstract or is_test_module_path(indexed.file_path):
@@ -334,26 +305,8 @@ class _RepoDiskCacheHierarchy:
             for ancestor in class_index.ancestor_symbols(symbol):
                 if ancestor in classes:
                     concrete_subs[ancestor].append(symbol)
-
-        concrete_subclasses_by_base = {
-            base: tuple(sorted(subs)) for base, subs in concrete_subs.items()
-        }
-        persistence_roots = tuple(
-            sorted(
-                base
-                for base, subs in concrete_subclasses_by_base.items()
-                if len(subs) >= _MIN_EVICTION_ROOT_SUBCLASSES
-                and _is_disk_persistence_root(
-                    classes[base], facts_by_symbol.get(base), subs, facts_by_symbol
-                )
-            )
-        )
-        return cls(
-            facts_by_symbol=facts_by_symbol,
-            concrete_subclasses_by_base=concrete_subclasses_by_base,
-            disk_persistence_roots=persistence_roots,
-            class_index=class_index,
-        )
+        concrete_subclasses_by_base = {base: tuple(sorted(subs)) for base, subs in concrete_subs.items()}
+        return cls(facts_by_symbol=facts_by_symbol, concrete_subclasses_by_base=concrete_subclasses_by_base, disk_persistence_roots=tuple(sorted((base for base, subs in concrete_subclasses_by_base.items() if len(subs) >= _MIN_EVICTION_ROOT_SUBCLASSES and _is_disk_persistence_root(classes[base], facts_by_symbol.get(base), subs, facts_by_symbol)))), class_index=class_index)
 
     def maximal_roots(self, min_subclasses: int) -> tuple[str, ...]:
         eligible = {
@@ -515,8 +468,7 @@ class SecondaryCacheEvictionDetector(_DiskCacheSafetyDetectorBase):
         for symbol, fact in sorted(hierarchy.facts_by_symbol.items()):
             if not fact.delete_ops or not hierarchy.is_concrete_leaf(symbol):
                 continue
-            is_cache_class = _has_cache_class_suffix(fact.simple_name) or hierarchy.inherits_any_root(symbol, hierarchy.disk_persistence_roots)
-            if not is_cache_class:
+            if not (_has_cache_class_suffix(fact.simple_name) or hierarchy.inherits_any_root(symbol, hierarchy.disk_persistence_roots)):
                 continue
             disallowed = tuple((op for op in fact.delete_ops if op.method_name not in _ENTRY_REMOVE_METHODS)) if _is_entry_handle_class(fact.simple_name) else fact.delete_ops
             if not disallowed:
@@ -539,8 +491,7 @@ class OrphanDiskCacheDetector(_DiskCacheSafetyDetectorBase):
             return None
         classes = scope_context.class_index.classes_by_symbol
         target_paths = scope_context.target_file_paths
-        root_in_target = any((classes[root].file_path in target_paths for root in orphan_candidate_roots))
-        if root_in_target:
+        if any((classes[root].file_path in target_paths for root in orphan_candidate_roots)):
             req_mods = set(scope_context.target_module_names | root_probe_mods)
             for symbol, indexed in classes.items():
                 if not indexed.is_abstract and (not is_test_module_path(indexed.file_path)) and _has_cache_class_suffix(indexed.simple_name) and (not concrete_subs.get(symbol)):
@@ -613,20 +564,14 @@ class CacheKeyInputDriftDetector(_DiskCacheSafetyDetectorBase):
         (ObservationTag.PARTIAL_VIEW, ObservationTag.METHOD_ROLE),
     )
 
-    def _finding_specs_from_cache_hierarchy(
-        self, hierarchy: _RepoDiskCacheHierarchy
-    ) -> Iterator[tuple[str, tuple[SourceLocation, ...], int]]:
+    def _finding_specs_from_cache_hierarchy(self, hierarchy: _RepoDiskCacheHierarchy) -> Iterator[tuple[str, tuple[SourceLocation, ...], int]]:
         for symbol, fact in sorted(hierarchy.facts_by_symbol.items()):
             if not fact.key_methods or not hierarchy.is_concrete_leaf(symbol):
                 continue
-            inherits_root = hierarchy.inherits_any_root(
-                symbol, hierarchy.disk_persistence_roots
-            )
+            inherits_root = hierarchy.inherits_any_root(symbol, hierarchy.disk_persistence_roots)
             inherits_cache = inherits_root or hierarchy.inherits_cache_base(symbol)
-            is_cache_class = inherits_cache or _has_cache_class_suffix(fact.simple_name)
-            if not is_cache_class:
+            if not (inherits_cache or _has_cache_class_suffix(fact.simple_name)):
                 continue
-
             emitted_key_methods: set[str] = set()
             for key_method in fact.key_methods:
                 key_set = frozenset(key_method.params)
@@ -636,46 +581,14 @@ class CacheKeyInputDriftDetector(_DiskCacheSafetyDetectorBase):
                     missing = sorted_tuple(build_set - key_set)
                     if len(shared) >= 2 and missing:
                         emitted_key_methods.add(key_method.method_name)
-                        missing_preview = ", ".join(missing[:6])
-                        evidence = (
-                            SourceLocation(
-                                fact.file_path,
-                                key_method.lineno,
-                                f"{fact.symbol}.{key_method.method_name}",
-                            ),
-                            SourceLocation(
-                                fact.file_path,
-                                build_method.lineno,
-                                f"{fact.symbol}.{build_method.method_name}",
-                            ),
-                        )
-                        yield (
-                            f"`{fact.symbol}.{build_method.method_name}` consumes input(s) ({missing_preview}) absent from `{fact.symbol}.{key_method.method_name}` "
-                            f"({len(key_method.params)} key params vs {len(build_method.params)} build params). "
-                            f"Template: pass one frozen `{fact.simple_name}Inputs` dataclass into both `build(inputs)` and base `fingerprint(inputs)`.",
-                            evidence,
-                            1,
-                        )
+                        missing_preview = ', '.join(missing[:6])
+                        evidence = (SourceLocation(fact.file_path, key_method.lineno, f'{fact.symbol}.{key_method.method_name}'), SourceLocation(fact.file_path, build_method.lineno, f'{fact.symbol}.{build_method.method_name}'))
+                        yield (f'`{fact.symbol}.{build_method.method_name}` consumes input(s) ({missing_preview}) absent from `{fact.symbol}.{key_method.method_name}` ({len(key_method.params)} key params vs {len(build_method.params)} build params). Template: pass one frozen `{fact.simple_name}Inputs` dataclass into both `build(inputs)` and base `fingerprint(inputs)`.', evidence, 1)
                         break
-
-                if _is_bespoke_multi_param_key(
-                    inherits_root, emitted_key_methods, key_method
-                ):
-                    param_preview = ", ".join(key_method.params[:5])
-                    evidence = (
-                        SourceLocation(
-                            fact.file_path,
-                            key_method.lineno,
-                            f"{fact.symbol}.{key_method.method_name}",
-                        ),
-                    )
-                    yield (
-                        f"`{fact.symbol}.{key_method.method_name}` hand-maintains {len(key_method.params)} bespoke key parameters ({param_preview}, ...), "
-                        f"leaving cache-key preservation uncertified against build inputs (Paper4 Thm 2.6; IDEN-5). "
-                        f"Template: collapse into one frozen `{fact.simple_name}Inputs` dataclass and derive `fingerprint(inputs)` once on the cache base.",
-                        evidence,
-                        1,
-                    )
+                if _is_bespoke_multi_param_key(inherits_root, emitted_key_methods, key_method):
+                    param_preview = ', '.join(key_method.params[:5])
+                    evidence = (SourceLocation(fact.file_path, key_method.lineno, f'{fact.symbol}.{key_method.method_name}'),)
+                    yield (f'`{fact.symbol}.{key_method.method_name}` hand-maintains {len(key_method.params)} bespoke key parameters ({param_preview}, ...), leaving cache-key preservation uncertified against build inputs (Paper4 Thm 2.6; IDEN-5). Template: collapse into one frozen `{fact.simple_name}Inputs` dataclass and derive `fingerprint(inputs)` once on the cache base.', evidence, 1)
 
 
 __all__ = [

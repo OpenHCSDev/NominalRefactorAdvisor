@@ -30,17 +30,11 @@ from nra_introspection_trace import IntrospectionTrace
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
-from nominal_refactor_advisor.implementation_identity import (
-    ImplementationSource,
-    declaration_implementation_module_names,
-)
+from nominal_refactor_advisor.implementation_identity import ImplementationSource, declaration_implementation_module_names
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
 from nominal_refactor_advisor.probe_owner import ScannedClasses
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.type_checker_session import (
-    ReceiverType,
-    TypeCheckerSession,
-)
+from nominal_refactor_advisor.type_checker_session import ReceiverType, TypeCheckerSession
 
 
 InheritedMethodOwner = declare_record('InheritedMethodOwner', [('owner', 'str'), ('derived_pairs', 'int'), ('members', 'int'), ('consumers', 'int')], _bases=(SemanticRecord,))
@@ -70,27 +64,12 @@ class InheritanceAmortization(SemanticRecord):
 @ScanCache.cached
 def _amortization_implementation_digest() -> str:
     """Digest of amortization + type-checker implementation modules and mypy version."""
-
     try:
-        mypy_version = importlib.metadata.version("mypy")
+        mypy_version = importlib.metadata.version('mypy')
     except importlib.metadata.PackageNotFoundError:
-        mypy_version = "unavailable"
-    sources = tuple(
-        ImplementationSource.from_module_name(module_name)
-        for module_name in declaration_implementation_module_names(
-            (InheritanceAmortization, TypeCheckerSession)
-        )
-    )
-    payload = repr(
-        (
-            "inheritance-amortization-cache-v1",
-            sys.version_info[:3],
-            sys.executable,
-            mypy_version,
-            sources,
-        )
-    ).encode("utf-8")
-    return hashlib.blake2s(payload, digest_size=16).hexdigest()
+        mypy_version = 'unavailable'
+    sources = tuple((ImplementationSource.from_module_name(module_name) for module_name in declaration_implementation_module_names((InheritanceAmortization, TypeCheckerSession))))
+    return hashlib.blake2s(repr(('inheritance-amortization-cache-v1', sys.version_info[:3], sys.executable, mypy_version, sources)).encode('utf-8'), digest_size=16).hexdigest()
 
 
 @dataclass(frozen=True)

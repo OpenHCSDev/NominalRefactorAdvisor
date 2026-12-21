@@ -9,32 +9,16 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredField,
-    AnsweredUse,
-    attribute_lookup_callee_name,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredField, AnsweredUse, attribute_lookup_callee_name
 
 class _TextAnnotationProbe(ShallowAstNodeProbe):
     """Classify a `str`, `str | None`, `None | str`, or `Optional[str]` annotation AST."""

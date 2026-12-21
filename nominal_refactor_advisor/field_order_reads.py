@@ -13,12 +13,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar
 
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-    DefinedOrAbsent,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, DefinedOrAbsent
 from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary, HandedParameter
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
@@ -56,13 +51,8 @@ class FieldOrderReads:
 
     def read_of(self, reordered: Iterable[str]) -> str | None:
         """Where class code reads the order of a class in `reordered`, or of a
-        descendant, with the move's consequence; none when nothing reads it."""
-
-        family = dict.fromkeys(
-            member
-            for symbol in reordered
-            for member in (symbol, *self.class_index.descendant_symbols(symbol))
-        )
+            descendant, with the move's consequence; none when nothing reads it."""
+        family = dict.fromkeys((member for symbol in reordered for member in (symbol, *self.class_index.descendant_symbols(symbol))))
         seen: set[str] = set()
         for member in family:
             for symbol in (member, *self.class_index.ancestor_symbols(member)):
@@ -72,11 +62,7 @@ class FieldOrderReads:
                 read = self.first_read(symbol)
                 if read is not None:
                     reordered_class = self.class_index.class_for(member)
-                    name = member if reordered_class is None else reordered_class.qualname
-                    return (
-                        f"{read}: the move reorders the fields of `{name}`, "
-                        "which changes what it builds"
-                    )
+                    return f'{read}: the move reorders the fields of `{(member if reordered_class is None else reordered_class.qualname)}`, which changes what it builds'
         return None
 
     def require_unread(self, reordered: Iterable[str]) -> None:
@@ -86,7 +72,6 @@ class FieldOrderReads:
 
     def first_read(self, symbol: str) -> str | None:
         """Where a function the class `symbol` declares reads its receiver's field order."""
-
         indexed_class = self.class_index.class_for(symbol)
         qualname = symbol if indexed_class is None else indexed_class.qualname
         for summary in self.by_class.get(symbol, ()):
@@ -95,12 +80,8 @@ class FieldOrderReads:
                 continue
             path = self.reads(summary, receiver, 0, frozenset())
             if path is not None:
-                module = symbol.rsplit(".", 1)[0] if indexed_class is None else indexed_class.module_name
-                where = self.file_by_module.get(module, module)
-                return (
-                    f"`{qualname}.{summary.name}` ({where}:{summary.line}) reads its class's "
-                    "dataclass fields in order through " + " -> ".join(f"`{step}`" for step in path)
-                )
+                module = symbol.rsplit('.', 1)[0] if indexed_class is None else indexed_class.module_name
+                return f"`{qualname}.{summary.name}` ({self.file_by_module.get(module, module)}:{summary.line}) reads its class's dataclass fields in order through " + ' -> '.join((f'`{step}`' for step in path))
         return None
 
     def reads(
@@ -152,11 +133,10 @@ class FieldOrderReads:
 
     def method(self, owner_symbol: str, name: str) -> tuple[FunctionOrderSummary, str, bool] | None:
         for symbol in self.class_index.declared_member(owner_symbol, name).answer(DeclaringClass()):
-            target = self.by_symbol.get(f"{symbol}.{name}")
+            target = self.by_symbol.get(f'{symbol}.{name}')
             if target is not None:
                 indexed_class = self.class_index.class_for(symbol)
-                qualname = symbol if indexed_class is None else indexed_class.qualname
-                return target, f"{qualname}.{name}", True
+                return (target, f'{(symbol if indexed_class is None else indexed_class.qualname)}.{name}', True)
         return None
 
 

@@ -6,38 +6,17 @@ from abc import abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
 from metaclass_registry import AutoRegisterMeta
-from typing import (
-    ClassVar,
-)
+from typing import ClassVar
 
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex
-from nominal_refactor_advisor.codemod_payload import (
-    ClassNamedDiscriminatorMixin,
-    DiscriminatedPayloadRecord,
-    OptionalStringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_payload import ClassNamedDiscriminatorMixin, DiscriminatedPayloadRecord, OptionalStringArrayPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import (
-    CallSiteDigest,
-    CodemodTargetSelection,
-    NodeKindArrayPayloadValueCodec,
-    RegexPatternSet,
-    SourceRewriteTarget,
-)
+from nominal_refactor_advisor.codemod_selector_models import CallSiteDigest, CodemodTargetSelection, NodeKindArrayPayloadValueCodec, RegexPatternSet, SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTargetEditor
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_property
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNodeKind,
-    SourceIndex,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind, SourceIndex
 
 
 @dataclass(frozen=True)
@@ -267,28 +246,9 @@ class CodemodSelectorResolutionReport(DataclassJsonReport):
         return len(self.selected_targets)
 
     @classmethod
-    def from_selector_context(
-        cls,
-        selector: CodemodTargetSelector,
-        context: CodemodSelectorContext,
-    ) -> CodemodSelectorResolutionReport:
+    def from_selector_context(cls, selector: CodemodTargetSelector, context: CodemodSelectorContext) -> CodemodSelectorResolutionReport:
         selected_target_ids = selector.target_ids(context)
-        selected_targets = tuple(
-            context.source_index.target_by_id[target_id]
-            for target_id in selected_target_ids
-            if target_id in context.source_index.target_by_id
-        )
-        missing_target_ids = tuple(
-            target_id
-            for target_id in selected_target_ids
-            if target_id not in context.source_index.target_by_id
-        )
-        return cls(
-            selector=selector,
-            selected_target_ids=selected_target_ids,
-            selected_targets=selected_targets,
-            missing_target_ids=missing_target_ids,
-        )
+        return cls(selector=selector, selected_target_ids=selected_target_ids, selected_targets=tuple((context.source_index.target_by_id[target_id] for target_id in selected_target_ids if target_id in context.source_index.target_by_id)), missing_target_ids=tuple((target_id for target_id in selected_target_ids if target_id not in context.source_index.target_by_id)))
 
 
 @dataclass(frozen=True)

@@ -15,17 +15,8 @@ from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
 from nominal_refactor_advisor.query_fast_absent import FastAbsentPrecheck, run_fast_absent_precheck
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_options import configure
-from nominal_refactor_advisor.query_records import (
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
-from nominal_refactor_advisor.query_root import (
-    add_option,
-    add_positional,
-    has_root,
-    reject_directory_as_target,
-    resolve,
-)
+from nominal_refactor_advisor.query_records import matches_subtrees, normalize_subtree_prefixes
+from nominal_refactor_advisor.query_root import add_option, add_positional, has_root, reject_directory_as_target, resolve
 
 
 class QueryVerb(CommandExamples, metaclass=AutoRegisterMeta):
@@ -251,17 +242,9 @@ class _BatchTargetQueryVerb(SubtreeScoped):
         return cls.enrich_result(index, cls.execute_targets(index, targets, args), args)
 
     @classmethod
-    def execute_targets(
-        cls,
-        index: RepositoryQueryIndex,
-        targets: Sequence[str],
-        args: argparse.Namespace,
-    ) -> QueryResult:
+    def execute_targets(cls, index: RepositoryQueryIndex, targets: Sequence[str], args: argparse.Namespace) -> QueryResult:
         """Each target's own result, batched; a verb reporting its targets together overrides this."""
-        if len(targets) == 1:
-            return cls.execute_one(index, targets[0], args)
-        results = [cls.execute_one(index, target, args) for target in targets]
-        return QueryResult.from_batch(index.root, targets, results)
+        return cls.execute_one(index, targets[0], args) if len(targets) == 1 else QueryResult.from_batch(index.root, targets, [cls.execute_one(index, target, args) for target in targets])
 
 
 class _FileTargetQueryVerb(_BatchTargetQueryVerb):

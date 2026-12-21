@@ -15,49 +15,20 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import keyword as keyword_module
 
-from nominal_refactor_advisor.class_index import (
-    ClassBodyDeclarationKind,
-    CompactIndexedClass,
-)
-from nominal_refactor_advisor.codemod_authority_claims import (
-    AuthorityClaim,
-    SemanticAuthorityKind,
-    ast_target_authority_claim_from_target,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
+from nominal_refactor_advisor.class_index import ClassBodyDeclarationKind, CompactIndexedClass
+from nominal_refactor_advisor.codemod_authority_claims import AuthorityClaim, SemanticAuthorityKind, ast_target_authority_claim_from_target
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    NominalEditBatch,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, NominalEditBatch
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.fresh_names import has_numbered_declaration_suffix
 from nominal_refactor_advisor.models import ProductAxisPick
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.owner_candidates import (
-    ModuleImportGraph,
-    _PLACEHOLDER_MIXIN_DOCSTRING_RE,
-    _concatenated_block_mixin_name,
-)
-from nominal_refactor_advisor.product_factorization import (
-    CrossingGapCertificate,
-    certify_crossing_gap,
-)
-from nominal_refactor_advisor.refactors.class_overlap import (
-    ComposeExistingClassOperation,
-    MixinCreation,
-    changed_source_edits,
-    in_order_states,
-    relocation_to,
-    source_rewrite_target,
-)
+from nominal_refactor_advisor.owner_candidates import ModuleImportGraph, _PLACEHOLDER_MIXIN_DOCSTRING_RE, _concatenated_block_mixin_name
+from nominal_refactor_advisor.product_factorization import CrossingGapCertificate, certify_crossing_gap
+from nominal_refactor_advisor.refactors.class_overlap import ComposeExistingClassOperation, MixinCreation, changed_source_edits, in_order_states, relocation_to, source_rewrite_target
 
 
 def _validate_axis_identity(
@@ -123,16 +94,8 @@ def _check_axis_package_boundaries(
             )
 
 
-def _apply_edits_to_snapshot(
-    snapshot: CodemodSourceSnapshot,
-    edits: tuple[NominalSourceEdit, ...],
-) -> CodemodSourceSnapshot:
-    if not edits:
-        return snapshot
-    rewritten_sources = snapshot.validate_rewrites(
-        NominalEditBatch(snapshot, edits).planned_rewrites
-    )
-    return snapshot.with_virtual_sources(rewritten_sources)
+def _apply_edits_to_snapshot(snapshot: CodemodSourceSnapshot, edits: tuple[NominalSourceEdit, ...]) -> CodemodSourceSnapshot:
+    return snapshot if not edits else snapshot.with_virtual_sources(snapshot.validate_rewrites(NominalEditBatch(snapshot, edits).planned_rewrites))
 
 
 ProductAxisGeometry = declare_record('ProductAxisGeometry', [('anchor', 'SourceRewriteTarget'), ('member_names', 'tuple[str, ...]'), ('composers', 'tuple[SourceRewriteTarget, ...]')], _bases=(CodemodPayloadRecord,), kw_only=True)
@@ -146,69 +109,25 @@ class ProductMixinAxisSpec(ProductAxisGeometry):
     docstring: str
     home_module: str | None = None
 
-    def relocation_steps(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        after_create: CodemodSourceSnapshot,
-        mixin_target: SourceRewriteTarget,
-    ) -> tuple[tuple[RepositorySourceReprovedOperation, ...], SourceRewriteTarget]:
+    def relocation_steps(self, snapshot: CodemodSourceSnapshot, after_create: CodemodSourceSnapshot, mixin_target: SourceRewriteTarget) -> tuple[tuple[RepositorySourceReprovedOperation, ...], SourceRewriteTarget]:
         """Relocate the newly declared mixin to `home_module` when placed away from the anchor."""
-
         if self.home_module is None:
-            return (), mixin_target
-        anchor_module = snapshot.parsed_module_for_source_path(
-            self.anchor.file_path
-        ).module_name
-        if self.home_module == anchor_module:
-            return (), mixin_target
-        move = relocation_to(
-            after_create,
-            mixin_target,
-            self.home_module,
-            (mixin_target.qualname,),
-        )
-        moved_target = SourceRewriteTarget(
-            file_path=move.destination_path,
-            qualname=mixin_target.qualname,
-        )
-        return (move,), moved_target
+            return ((), mixin_target)
+        if self.home_module == snapshot.parsed_module_for_source_path(self.anchor.file_path).module_name:
+            return ((), mixin_target)
+        move = relocation_to(after_create, mixin_target, self.home_module, (mixin_target.qualname,))
+        return ((move,), SourceRewriteTarget(file_path=move.destination_path, qualname=mixin_target.qualname))
 
 
-def _apply_product_axis_step(
-    snapshot: CodemodSourceSnapshot,
-    axis: ProductMixinAxisSpec,
-    composer_symbols: tuple[str, ...],
-    recipe_id: str,
-) -> CodemodSourceSnapshot:
+def _apply_product_axis_step(snapshot: CodemodSourceSnapshot, axis: ProductMixinAxisSpec, composer_symbols: tuple[str, ...], recipe_id: str) -> CodemodSourceSnapshot:
     """Declare one orthogonal mixin, optionally relocate it to `home_module`, and compose it."""
-
-    creation = MixinCreation.require_for_composers(
-        snapshot,
-        axis.anchor,
-        axis.member_names,
-        axis.mixin_name,
-        axis.docstring,
-        composer_symbols,
-    )
-    rationale = creation.documentation.rationale(
-        f"Declare {', '.join(axis.member_names)} once on `{axis.mixin_name}`."
-    )
+    creation = MixinCreation.require_for_composers(snapshot, axis.anchor, axis.member_names, axis.mixin_name, axis.docstring, composer_symbols)
+    rationale = creation.documentation.rationale(f"Declare {', '.join(axis.member_names)} once on `{axis.mixin_name}`.")
     after_create = _apply_edits_to_snapshot(snapshot, creation.source_edits(rationale))
-    qualname = ".".join((*creation.anchor.qualname.split(".")[:-1], axis.mixin_name))
-    initial_target = SourceRewriteTarget(
-        file_path=axis.anchor.file_path,
-        qualname=qualname,
-    )
+    qualname = '.'.join((*creation.anchor.qualname.split('.')[:-1], axis.mixin_name))
+    initial_target = SourceRewriteTarget(file_path=axis.anchor.file_path, qualname=qualname)
     move_steps, mixin_target = axis.relocation_steps(snapshot, after_create, initial_target)
-    compose_steps = tuple(
-        ComposeExistingClassOperation(target=composer, owner=mixin_target)
-        for composer in axis.composers
-    )
-    return in_order_states(
-        after_create,
-        (*move_steps, *compose_steps),
-        f"{recipe_id}-{axis.mixin_name}",
-    )[-1]
+    return in_order_states(after_create, (*move_steps, *tuple((ComposeExistingClassOperation(target=composer, owner=mixin_target) for composer in axis.composers))), f'{recipe_id}-{axis.mixin_name}')[-1]
 
 
 @dataclass(frozen=True)
@@ -309,31 +228,13 @@ class FactorProductMixinsOperation(RepositorySourceReprovedOperation):
             self.rationale_text(proof.rationale()),
         )
 
-    def current_source_authority_claims(
-        self, context: CodemodSelectorContext
-    ) -> tuple[AuthorityClaim, ...]:
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         if not self.axes:
             return ()
         snapshot = context.execution_snapshot()
         first = self.axes[0]
-        composer_symbols = tuple(
-            ResolvedClassTarget.from_rewrite_target(snapshot, composer).required_symbol(snapshot)
-            for composer in first.composers
-        )
-        creation = MixinCreation.require_for_composers(
-            snapshot,
-            first.anchor,
-            first.member_names,
-            first.mixin_name,
-            first.docstring,
-            composer_symbols,
-        )
-        return (
-            ast_target_authority_claim_from_target(
-                creation.anchor,
-                authority_kind=SemanticAuthorityKind.CLASS_FAMILY,
-            ),
-        )
+        composer_symbols = tuple((ResolvedClassTarget.from_rewrite_target(snapshot, composer).required_symbol(snapshot) for composer in first.composers))
+        return (ast_target_authority_claim_from_target(MixinCreation.require_for_composers(snapshot, first.anchor, first.member_names, first.mixin_name, first.docstring, composer_symbols).anchor, authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -392,19 +293,13 @@ class ProductFactorizationPlan:
         return FactorProductMixinsOperation(target=target, axes=tuple(specs))
 
     def owner_pick_hint(self, owner_name: str | None) -> str:
-        axis_descriptions = "; ".join(axis.hint_description() for axis in self.axes)
-        owner_note = f" for `{owner_name}`" if owner_name else ""
-        return (
-            f"orthogonal product factorization{owner_note} needs explicit domain "
-            f"`product_axes` picks (mixin `name` and one-line `judgement`) for "
-            f"{len(self.axes)} crossing axes: {axis_descriptions}"
-        )
+        axis_descriptions = '; '.join((axis.hint_description() for axis in self.axes))
+        return f"orthogonal product factorization{(f' for `{owner_name}`' if owner_name else '')} needs explicit domain `product_axes` picks (mixin `name` and one-line `judgement`) for {len(self.axes)} crossing axes: {axis_descriptions}"
 
 
 def _recommended_axis_home(imports: ModuleImportGraph, anchor_module: str, composer_modules: tuple[str, ...]) -> str | None:
     """Choose a shared lower home when placing the axis beside `anchor_module` blocks."""
-    needs_lower = any((imports.reaches(anchor_module, mod) or imports.introduced_external_roots(mod, anchor_module) or imports.introduced_package_edge(mod, anchor_module) is not None for mod in composer_modules if mod != anchor_module))
-    if not needs_lower:
+    if not any((imports.reaches(anchor_module, mod) or imports.introduced_external_roots(mod, anchor_module) or imports.introduced_package_edge(mod, anchor_module) is not None for mod in composer_modules if mod != anchor_module)):
         return None
     lower = imports.shared_lower_module(composer_modules)
     return None if lower is None else lower.module

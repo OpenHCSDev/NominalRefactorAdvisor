@@ -14,32 +14,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    NonNestedScopeVisitor,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    FocusedCompactScopeContext,
-)
-from nominal_refactor_advisor.detectors._relocation_escapes import (
-    FileScopedEscapeDetector,
-    is_test_module_path,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, NonNestedScopeVisitor, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.detectors._base import DetectorConfig, FocusedCompactScopeContext
+from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    ScanModule,
-    ScanSiteFamily,
-)
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes

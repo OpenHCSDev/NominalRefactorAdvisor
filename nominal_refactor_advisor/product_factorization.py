@@ -17,26 +17,11 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.class_body import ClassBodyDeclarationIdentity
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.compound_classitis import find_cartesian_seed_clusters
-from nominal_refactor_advisor.class_overlap import (
-    ClassOverlapCandidate,
-    ClassOverlapVerdicts,
-    top_subpackage,
-)
+from nominal_refactor_advisor.class_overlap import ClassOverlapCandidate, ClassOverlapVerdicts, top_subpackage
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
-from nominal_refactor_advisor.models import (
-    DeclaredBasePickMetrics,
-    DefaultBasePickSpec,
-    FindingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import DeclaredBasePickMetrics, DefaultBasePickSpec, FindingMetrics, RefactorFinding
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
-from nominal_refactor_advisor.relation_factorization import (
-    ExactSearchLimitExceeded,
-    ExactSearchLimits,
-    RequiredRelation,
-    RequiredRelationPair,
-    factor_laminar_relation,
-)
+from nominal_refactor_advisor.relation_factorization import ExactSearchLimitExceeded, ExactSearchLimits, RequiredRelation, RequiredRelationPair, factor_laminar_relation
 from nominal_refactor_advisor.source_location import SourceLocation
 
 _EXACT_GAP_MAX_BUNDLES = 8
@@ -274,37 +259,16 @@ def _find_cartesian_grid(
     return best_dims
 
 
-def _single_parent_gap(
-    bundles: Sequence[ProductCapabilityBundle],
-    crossing_extents: Sequence[tuple[frozenset[str], frozenset[str]]],
-) -> tuple[int, bool]:
+def _single_parent_gap(bundles: Sequence[ProductCapabilityBundle], crossing_extents: Sequence[tuple[frozenset[str], frozenset[str]]]) -> tuple[int, bool]:
     classes = sorted({cls for bundle in bundles for cls in bundle.classes})
-    if (
-        len(bundles) <= _EXACT_GAP_MAX_BUNDLES
-        and len(classes) <= _EXACT_GAP_MAX_CLASSES
-    ):
-        bundle_keys = tuple(f"bundle_{idx}" for idx in range(len(bundles)))
-        pairs = tuple(
-            RequiredRelationPair(
-                implementation_key=bundle_keys[idx],
-                consumer=cls,
-            )
-            for idx, bundle in enumerate(bundles)
-            for cls in bundle.classes
-        )
+    if len(bundles) <= _EXACT_GAP_MAX_BUNDLES and len(classes) <= _EXACT_GAP_MAX_CLASSES:
+        bundle_keys = tuple((f'bundle_{idx}' for idx in range(len(bundles))))
+        pairs = tuple((RequiredRelationPair(implementation_key=bundle_keys[idx], consumer=cls) for idx, bundle in enumerate(bundles) for cls in bundle.classes))
         try:
-            repair = factor_laminar_relation(
-                RequiredRelation.from_pairs(bundle_keys, classes, pairs),
-                limits=_EXACT_GAP_LIMITS,
-            )
-            return len(repair.residual.pairs), True
+            return (len(factor_laminar_relation(RequiredRelation.from_pairs(bundle_keys, classes, pairs), limits=_EXACT_GAP_LIMITS).residual.pairs), True)
         except ExactSearchLimitExceeded:
             pass
-    lower_bound = max(
-        min(len(left - right), len(right - left), len(left & right))
-        for left, right in crossing_extents
-    )
-    return lower_bound, False
+    return (max((min(len(left - right), len(right - left), len(left & right)) for left, right in crossing_extents)), False)
 
 
 def certify_crossing_gap(

@@ -8,17 +8,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    IssueDetector,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.models import (
-    CapabilityTag,
-    ObservationTag,
-    RefactorFinding,
-    SourceLocation,
-)
+from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetector, finding_spec_template
+from nominal_refactor_advisor.models import CapabilityTag, ObservationTag, RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex, package_of_module
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
@@ -55,8 +46,7 @@ def _self_attr_extractor_fn(_target: ast.AST):
     attr = ''
     match _target:
         case ast.Attribute() as node:
-            _base_name = _simple_name_extractor_fn(node.value)
-            if _base_name == 'self':
+            if _simple_name_extractor_fn(node.value) == 'self':
                 attr = node.attr
     return attr
 
@@ -75,8 +65,7 @@ def _domain_literal_extractor_fn(_target: ast.AST):
                 found = True
                 value = val
         case ast.UnaryOp() as node:
-            _neg_is_usub = _negation_probe_fn(node.op)
-            if not _neg_is_usub:
+            if not _negation_probe_fn(node.op):
                 return (found, value)
             _inner_found, _inner_value = _numeric_constant_extractor(node.operand)
             if _inner_found:
@@ -209,10 +198,7 @@ def _str_constant_probe(root: ast.AST):
 
 
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
-    if not body:
-        return body
-    _probe_is_docstring = _docstring_probe_fn(body[0])
-    return body[1:] if _probe_is_docstring else body
+    return body if not body else body[1:] if _docstring_probe_fn(body[0]) else body
 
 
 def _return_expr_extractor_fn(_target: ast.AST):
@@ -328,8 +314,7 @@ def _method_coercion_scanner(_roots: Iterable[ast.AST], *, class_name: str, opti
     def _inspect_fn(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if node.name in _IGNORED_DUNDERS:
             return
-        pos_count = len(node.args.posonlyargs) + len(node.args.args)
-        if pos_count != 1:
+        if len(node.args.posonlyargs) + len(node.args.args) != 1:
             return
         if node.args.kwonlyargs:
             return
@@ -385,8 +370,7 @@ class _ModuleEnumCollector(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         for base in node.bases:
-            _extractor_name = _simple_name_extractor_fn(base)
-            if _extractor_name in _ENUM_BASE_NAMES:
+            if _simple_name_extractor_fn(base) in _ENUM_BASE_NAMES:
                 assign_col = _EnumAssignCollector(node.name, self._module_name, self._sink)
                 for stmt in node.body:
                     assign_col.visit(stmt)

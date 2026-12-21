@@ -8,21 +8,11 @@ from functools import cached_property
 from typing import Annotated, cast
 
 from nominal_refactor_advisor.ast_projection import CallKeywords
-from nominal_refactor_advisor.class_index import (
-    ModuleNominalBindingAuthority,
-    nominal_reference_root_name,
-)
+from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, nominal_reference_root_name
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    DirectClassDeclarationAuthority,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import DirectClassDeclarationAuthority, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.source_index import AstTargetDigest
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
@@ -57,13 +47,10 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
 
     def stable_name(self, reference: ast.expr) -> str | None:
         root = nominal_reference_root_name(reference)
-        if root is None or root in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            self.owner.node.body
-        ):
+        if root is None or root in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.owner.node.body):
             return None
         before = self.bindings.qualified_name_at(reference, line=self.owner.node.lineno)
-        after = self.bindings.qualified_name_at(reference, line=None)
-        return before if before == after else None
+        return before if before == self.bindings.qualified_name_at(reference, line=None) else None
 
     def candidates(self) -> tuple[ast.Call, ...]:
         """Direct field declaration calls, including generated-column initializers.

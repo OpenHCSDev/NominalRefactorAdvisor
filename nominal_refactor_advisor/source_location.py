@@ -42,12 +42,7 @@ EvidenceSymbol = declare_record('EvidenceSymbol', [('value', 'str')], _bases=(Se
 SourceLocation = declare_record('SourceLocation', [('symbol', 'str')], _bases=(SourceLineReference, SemanticRecord), slots=True, namespace={'subject_symbol': property(lambda self: EvidenceSymbol(self.symbol).subject), 'subject_key': property(lambda self: f'{checkout_identity_text(self.file_path)}::{self.symbol}')})
 
 
-@sheddable_lru_cache(maxsize=16_384)
+@sheddable_lru_cache(maxsize=16384)
 def stable_source_location_id(source_location: SourceLocation) -> str:
     """Return a compact, repeatable id for one source evidence coordinate."""
-
-    payload = (
-        f"{checkout_identity_text(source_location.file_path)}:"
-        f"{source_location.line}:{source_location.symbol}"
-    )
-    return hashlib.blake2s(payload.encode("utf-8"), digest_size=5).hexdigest()
+    return hashlib.blake2s(f'{checkout_identity_text(source_location.file_path)}:{source_location.line}:{source_location.symbol}'.encode('utf-8'), digest_size=5).hexdigest()

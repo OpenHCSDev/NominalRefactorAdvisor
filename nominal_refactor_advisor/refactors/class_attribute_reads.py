@@ -15,21 +15,8 @@ from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 from nominal_refactor_advisor.foreign_family import AssignmentStatement, LiteralSequence, NestedScope
 from nominal_refactor_advisor.audit.family import Family
 
-from nominal_refactor_advisor.ast_projection import (
-    EXIT_STATEMENT_NODES,
-    SCOPE_DECLARATION_NODES,
-    CallKeywords,
-    ExpressionReference,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    FunctionDefinitionNode,
-    ParsedModule,
-    ParsedModuleSet,
-    ParsedModuleFact,
-    ParsedModuleSetFact,
-)
+from nominal_refactor_advisor.ast_projection import EXIT_STATEMENT_NODES, SCOPE_DECLARATION_NODES, CallKeywords, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import FunctionDefinitionNode, ParsedModule, ParsedModuleSet, ParsedModuleFact, ParsedModuleSetFact
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.class_mro import NativeMroBase, native_root_type
 from nominal_refactor_advisor.class_overlap import ClassReceiverBound
@@ -799,21 +786,10 @@ class ClassAttributeReaders:
 
     def family_holds(self, family: str, indexed: CompactIndexedClass) -> bool:
         """Whether a value of `type[family]`, `family` or a subclass, can be
-        `indexed`: only when `indexed` subclasses `family`, read from its order; a
-        family with no known declaration or an order that needs input may hold it."""
-
+            `indexed`: only when `indexed` subclasses `family`, read from its order; a
+            family with no known declaration or an order that needs input may hold it."""
         verdicts = self.snapshot.class_overlap_verdicts
-        known = (
-            verdicts.ancestor(family) is not None
-            or NativeMroBase.for_qualified_name(family) is not None
-            or (
-                family.startswith("builtins.")
-                and isinstance(
-                    getattr(builtins, family.removeprefix("builtins."), None), type
-                )
-            )
-        )
-        if not known:
+        if not (verdicts.ancestor(family) is not None or NativeMroBase.for_qualified_name(family) is not None or (family.startswith('builtins.') and isinstance(getattr(builtins, family.removeprefix('builtins.'), None), type))):
             return True
         try:
             return family in verdicts.linearized(indexed.symbol)
@@ -1288,9 +1264,9 @@ class ClassAttributeReaders:
 
     def is_non_type_vars_receiver(self, module: ParsedModule, read: ast.expr, receiver: ast.expr) -> bool:
         """Whether `vars(receiver)` reads an instance's `__dict__` rather than a
-            class namespace, proved either by `receiver`'s own non-`type` annotation
-            or (for an unannotated cooperative-super mixin override) by every
-            descendant's MRO declaring a non-`type` annotation on that parameter."""
+                    class namespace, proved either by `receiver`'s own non-`type` annotation
+                    or (for an unannotated cooperative-super mixin override) by every
+                    descendant's MRO declaring a non-`type` annotation on that parameter."""
         if not (isinstance(read, ast.Call) and isinstance(receiver, ast.Name)):
             return False
         scope = self._enclosing_function(module, read)
@@ -1301,8 +1277,7 @@ class ClassAttributeReaders:
             return False
         if self._is_module_bound_local(module, scope, parents, receiver.id):
             return True
-        unannotated_rebind = any((isinstance(other, ast.Name) and other.id == receiver.id and isinstance(other.ctx, (ast.Store, ast.Del)) and self._in_own_function_scope(scope, parents, other) and (not (isinstance(parents.get(other), ast.AnnAssign) and parents.get(other).target is other)) for other in ast.walk(scope)))
-        if unannotated_rebind:
+        if any((isinstance(other, ast.Name) and other.id == receiver.id and isinstance(other.ctx, (ast.Store, ast.Del)) and self._in_own_function_scope(scope, parents, other) and (not (isinstance(parents.get(other), ast.AnnAssign) and parents.get(other).target is other)) for other in ast.walk(scope))):
             return False
         annotations = [argument.annotation for argument in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs) if argument.arg == receiver.id and argument.annotation is not None] + [statement.annotation for statement in ast.walk(scope) if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.target.id == receiver.id) and self._in_own_function_scope(scope, parents, statement)]
         if annotations:
@@ -1332,10 +1307,7 @@ class ClassAttributeReaders:
         owner_symbol = f"{module.module_name}.{'.'.join(reversed(parts))}"
         verdicts = self.snapshot.class_overlap_verdicts
         owner_indexed = verdicts.class_index.class_for(owner_symbol)
-        if owner_indexed is None:
-            return False
-        calls_super_same = any((isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (node.func.attr == scope.name) and isinstance(node.func.value, ast.Call) and isinstance(node.func.value.func, ast.Name) and (node.func.value.func.id == 'super') and self._in_own_function_scope(scope, parents, node) for node in ast.walk(scope)))
-        if not (calls_super_same or owner_indexed.is_abstract):
+        if owner_indexed is None or not (any((isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (node.func.attr == scope.name) and isinstance(node.func.value, ast.Call) and isinstance(node.func.value.func, ast.Name) and (node.func.value.func.id == 'super') and self._in_own_function_scope(scope, parents, node) for node in ast.walk(scope))) or owner_indexed.is_abstract):
             return False
         descendants = tuple((desc for desc in verdicts.class_index.descendant_symbols(owner_symbol) if desc != owner_symbol))
         if not descendants:
@@ -1356,8 +1328,7 @@ class ClassAttributeReaders:
                 ann = self._method_parameter_annotation(anc_node, scope.name, positional_index=positional_index, kwonly_name=kwonly_name)
                 if ann is None:
                     continue
-                anc_module = self.snapshot.parsed_module_for_source_path(anc_indexed.file_path)
-                if self._is_non_type_annotation(anc_module, ann):
+                if self._is_non_type_annotation(self.snapshot.parsed_module_for_source_path(anc_indexed.file_path), ann):
                     proved_on_mro = True
                     break
             if not proved_on_mro:
@@ -1925,84 +1896,35 @@ class ClassAttributeReaders:
         scope = self._enclosing_function(module, read)
         return None if scope is None else self._classmethod_owner_family(module, scope, receiver)
 
-    def _single_local_rhs(
-        self,
-        module: ParsedModule,
-        scope: ast.FunctionDef | ast.AsyncFunctionDef,
-        name: str,
-    ) -> ast.expr | None:
+    def _single_local_rhs(self, module: ParsedModule, scope: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> ast.expr | None:
         """The single RHS expression bound to non-parameter local `name` in `scope`,
-        when `name` is never mutated after binding."""
-
+            when `name` is never mutated after binding."""
         parents = module.syntax_index.parent_index
         arguments = scope.args
-        if any(
-            argument.arg == name
-            for argument in (
-                *arguments.posonlyargs,
-                *arguments.args,
-                *arguments.kwonlyargs,
-                *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None),
-            )
-        ) or any(
-            isinstance(node, SCOPE_DECLARATION_NODES) and name in node.names
-            for node in ast.walk(scope)
-        ):
+        if any((argument.arg == name for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *(extra for extra in (arguments.vararg, arguments.kwarg) if extra is not None)))) or any((isinstance(node, SCOPE_DECLARATION_NODES) and name in node.names for node in ast.walk(scope))):
             return None
-        stores = [
-            node
-            for node in ast.walk(scope)
-            if isinstance(node, ast.Name)
-            and node.id == name
-            and isinstance(node.ctx, (ast.Store, ast.Del))
-            and self._in_own_function_scope(scope, parents, node)
-        ]
+        stores = [node for node in ast.walk(scope) if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, (ast.Store, ast.Del)) and self._in_own_function_scope(scope, parents, node)]
         if len(stores) != 1:
             return None
         match parents.get(stores[0]):
-            case ast.Assign(targets=[target], value=value) | ast.AnnAssign(
-                target=target, value=value
-            ) if target is stores[0] and value is not None:
+            case ast.Assign(targets=[target], value=value) | ast.AnnAssign(target=target, value=value) if target is stores[0] and value is not None:
                 rhs = value
             case _:
                 return None
-        immutable = isinstance(rhs, ast.GeneratorExp) or (
-            isinstance(rhs, ast.Call)
-            and isinstance(rhs.func, ast.Name)
-            and rhs.func.id in ("tuple", "frozenset")
-            and not any(
-                isinstance(other, ast.Name)
-                and other.id == rhs.func.id
-                and isinstance(other.ctx, (ast.Store, ast.Del))
-                for other in ast.walk(scope)
-            )
-        )
-        if immutable:
+        if isinstance(rhs, ast.GeneratorExp) or (isinstance(rhs, ast.Call) and isinstance(rhs.func, ast.Name) and (rhs.func.id in ('tuple', 'frozenset')) and (not any((isinstance(other, ast.Name) and other.id == rhs.func.id and isinstance(other.ctx, (ast.Store, ast.Del)) for other in ast.walk(scope))))):
             return rhs
         for node in ast.walk(scope):
-            if not (
-                isinstance(node, ast.Name)
-                and node.id == name
-                and isinstance(node.ctx, ast.Load)
-                and not self._is_comprehension_shadowed(parents, node, scope, name)
-            ):
+            if not (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load) and (not self._is_comprehension_shadowed(parents, node, scope, name))):
                 continue
             parent = parents.get(node)
             match parent:
-                case (
-                    ast.For(iter=it)
-                    | ast.comprehension(iter=it)
-                ) if it is node:
+                case ast.For(iter=it) | ast.comprehension(iter=it) if it is node:
                     continue
                 case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[comp]) if comp is node:
                     continue
                 case ast.Subscript(value=val, ctx=ast.Load()) if val is node:
                     continue
-                case ast.Call(
-                    func=ast.Name(id="len" | "any" | "all" | "iter" | "reversed" | "tuple" | "frozenset" | "list" | "set"),
-                    args=[arg],
-                    keywords=[],
-                ) if arg is node:
+                case ast.Call(func=ast.Name(id='len' | 'any' | 'all' | 'iter' | 'reversed' | 'tuple' | 'frozenset' | 'list' | 'set'), args=[arg], keywords=[]) if arg is node:
                     continue
                 case _:
                     return None
@@ -2270,12 +2192,12 @@ class BasesReaders(ClassAttributeReaders):
 
     def _pydantic_v2_read_unaffected(self, module: ParsedModule, indexed: CompactIndexedClass, orders: dict[str, tuple[str, ...]]) -> bool:
         """Pydantic v2 internal base readers that leave a non-`BaseModel`, non-`Generic`
-            base drop on an ordinary v2 `BaseModel` subclass unchanged:
-            - `pydantic._internal._decorators`: `get_bases` runs only for `TypedDict` (regular
-              classes take `tp.__mro__`) or pydantic dataclasses;
-            - `pydantic._internal._fields`: `collect_model_fields` only merges
-              `getattr(base, '__pydantic_fields__', None)` across `cls.__bases__`;
-            - `pydantic.dataclasses` and `pydantic.v1.*`: disjoint from v2 `BaseModel`."""
+                    base drop on an ordinary v2 `BaseModel` subclass unchanged:
+                    - `pydantic._internal._decorators`: `get_bases` runs only for `TypedDict` (regular
+                      classes take `tp.__mro__`) or pydantic dataclasses;
+                    - `pydantic._internal._fields`: `collect_model_fields` only merges
+                      `getattr(base, '__pydantic_fields__', None)` across `cls.__bases__`;
+                    - `pydantic.dataclasses` and `pydantic.v1.*`: disjoint from v2 `BaseModel`."""
         mod = module.module_name
         if not (mod in ('pydantic._internal._decorators', 'pydantic._internal._fields', 'pydantic.dataclasses') or mod.startswith('pydantic.v1.')):
             return False
@@ -2284,10 +2206,7 @@ class BasesReaders(ClassAttributeReaders):
             indexed_order = verdicts.linearized(indexed.symbol)
         except NeedsInput:
             return False
-        if 'pydantic.main.BaseModel' not in indexed_order or 'typing.TypedDict' in indexed_order or 'typing_extensions.TypedDict' in indexed_order:
-            return False
-        node = ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node
-        return False if node.decorator_list else all((symbol != 'typing.Generic' and 'pydantic.main.BaseModel' not in order for symbol, order in orders.items()))
+        return False if 'pydantic.main.BaseModel' not in indexed_order or 'typing.TypedDict' in indexed_order or 'typing_extensions.TypedDict' in indexed_order else False if ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget(file_path=indexed.file_path, qualname=indexed.qualname)).node.decorator_list else all((symbol != 'typing.Generic' and 'pydantic.main.BaseModel' not in order for symbol, order in orders.items()))
 
     def _stdlib_read_unaffected(self, module: ParsedModule, read: ast.expr, orders: dict[str, tuple[str, ...]]) -> bool:
         """CPython standard-library `__bases__` readers that are invariant under a
@@ -2325,8 +2244,7 @@ class BasesReaders(ClassAttributeReaders):
                 if isinstance(tested, ast.Name):
                     enclosing_cls = self._enclosing_classmethod_owner(module, tested)
                     if enclosing_cls is not None:
-                        possible = {enclosing_cls, *self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(enclosing_cls)}
-                        if possible.isdisjoint(orders):
+                        if {enclosing_cls, *self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(enclosing_cls)}.isdisjoint(orders):
                             return True
                 return False
             case ast.comprehension(iter=iterated, target=ast.Name(id=element), ifs=tests) if iterated is read:

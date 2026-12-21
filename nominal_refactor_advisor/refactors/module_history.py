@@ -19,34 +19,18 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, SourceModule
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
-from nominal_refactor_advisor.public_exports import (
-    CompactPublicNameExposure,
-    module_public_export_contract,
-)
+from nominal_refactor_advisor.public_exports import CompactPublicNameExposure, module_public_export_contract
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_payload import (
-    ClassNamedDiscriminatorMixin,
-    CodemodPayloadRecord,
-    DiscriminatedPayloadRecord,
-)
+from nominal_refactor_advisor.codemod_payload import ClassNamedDiscriminatorMixin, CodemodPayloadRecord, DiscriminatedPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, TextFileChange
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.refactors.module_move import (
-    _ModuleIdentityStrings,
-    entry_point_group_spans,
-)
-from nominal_refactor_advisor.refactors.module_move_redirects import (
-    FilesReachingModule,
-    ModuleNameRedirect,
-    WholeModuleNameRedirect,
-)
-from nominal_refactor_advisor.refactors.module_move_sibling_data import (
-    project_manifests_governing,
-)
+from nominal_refactor_advisor.refactors.module_move import _ModuleIdentityStrings, entry_point_group_spans
+from nominal_refactor_advisor.refactors.module_move_redirects import FilesReachingModule, ModuleNameRedirect, WholeModuleNameRedirect
+from nominal_refactor_advisor.refactors.module_move_sibling_data import project_manifests_governing
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 
 
@@ -114,10 +98,7 @@ def _synthesizes_dynamic_exports(module: ParsedModule, explicit_names: frozenset
 def _has_namespace_dependent_exports(before: ParsedModule, after: ParsedModule) -> bool:
     """True when moving the module can change what dynamic exports it synthesizes."""
     index = before.fact(ModuleNodeIndex)
-    if any((index.names(name) for name in _NAMESPACE_DEPENDENT_NAMES)):
-        return True
-    package_changed = before.module_name.rpartition('.')[0] != after.module_name.rpartition('.')[0]
-    return bool(package_changed and any((statement.level > 0 for statement in index.import_froms())))
+    return True if any((index.names(name) for name in _NAMESPACE_DEPENDENT_NAMES)) else bool(before.module_name.rpartition('.')[0] != after.module_name.rpartition('.')[0] and any((statement.level > 0 for statement in index.import_froms())))
 
 
 @dataclass(frozen=True)
@@ -166,12 +147,10 @@ class _HistoryImportBoundary(ModuleNameRedirect):
         """Resolve an explicit, recorded, or indexed package-child binding."""
         if name in source_names or name in self.destinations:
             return True
-        original = context.parsed_module_for_source_path(self.source_path)
-        if Path(original.file_path).name != PACKAGE_INIT_FILE_NAME:
+        if Path(context.parsed_module_for_source_path(self.source_path).file_path).name != PACKAGE_INIT_FILE_NAME:
             return False
         graph = context.module_import_graph
-        source_name = self.source_module_name(graph)
-        return graph.unique_source_file_for_module_name(f'{source_name}.{name}') is not None
+        return graph.unique_source_file_for_module_name(f'{self.source_module_name(graph)}.{name}') is not None
 
     def _validate_consumer_edits(self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]) -> None:
         super()._validate_consumer_edits(context, excluded_paths=excluded_paths)
@@ -217,13 +196,9 @@ class _EntryPointGroupStrings(_CallerManifestScope, _ModuleIdentityStrings):
 
     def manifest_string_spans(self, source: str) -> tuple[tuple[int, int], ...]:
         spans = tuple(entry_point_group_spans(source))
-        groups = tomllib.loads(source).get("project", {}).get("entry-points", {})
-        if self.source_module_name in groups and not any(
-            source[start:end] == self.source_module_name for start, end in spans
-        ):
-            raise ValueError("Entry-point group spelling needs an explicit TOML key proof")
-        return tuple((start, end) for start, end in spans
-                     if source[start:end] == self.source_module_name)
+        if self.source_module_name in tomllib.loads(source).get('project', {}).get('entry-points', {}) and (not any((source[start:end] == self.source_module_name for start, end in spans))):
+            raise ValueError('Entry-point group spelling needs an explicit TOML key proof')
+        return tuple(((start, end) for start, end in spans if source[start:end] == self.source_module_name))
 
 
 @dataclass(frozen=True)
@@ -293,10 +268,7 @@ class _RecordedModuleMove(_RecordedImportCutover):
 
     @staticmethod
     def bindings(module: ParsedModule) -> frozenset[str]:
-        table = ModuleSymbolTable(
-            file_path=module.file_path, source=module.source, module=module.module
-        )
-        return table.explicit_names
+        return ModuleSymbolTable(file_path=module.file_path, source=module.source, module=module.module).explicit_names
 
     @cached_property
     def redirect(self) -> _HistoryModuleRedirect:
@@ -368,18 +340,15 @@ class RecordedModuleImportsOperation(_CallerManifestScope, RepositorySourceRepro
             raise ValueError("Recorded module moves have ambiguous package identities")
 
     def replay_proof(self, context: CodemodSelectorContext) -> tuple[tuple[_RecordedImportCutover, ...], CodemodSourceSnapshot, frozenset[str]]:
+
         def derive():
             snapshot = context.execution_snapshot()
             callers = self.caller_modules(context)
-            metadata = tuple(snapshot.text_file(path).required_text(path)
-                             for path in self.project_manifests(context))
+            metadata = tuple((snapshot.text_file(path).required_text(path) for path in self.project_manifests(context)))
             moves = self.recorded_moves(callers, metadata)
             self.validate_moves(moves)
-            provider_modules = tuple(module for move in moves for module in move.provider_modules)
-            proof = CodemodSourceSnapshot.from_modules(
-                ParsedModuleSet((*callers, *provider_modules))
-            ).with_text_files(snapshot.text_files)
-            return moves, proof, frozenset(module.file_path for module in provider_modules)
+            provider_modules = tuple((module for move in moves for module in move.provider_modules))
+            return (moves, CodemodSourceSnapshot.from_modules(ParsedModuleSet((*callers, *provider_modules))).with_text_files(snapshot.text_files), frozenset((module.file_path for module in provider_modules)))
         return context.retained_operation_derivation((self, type(self).replay_proof), derive)
 
     def source_edits_from_snapshot(
@@ -611,18 +580,17 @@ class RecordedBindingImportsOperation(RecordedModuleImportsOperation):
         )
 
     def validate_moves(self, moves: tuple[_RecordedImportCutover, ...]) -> None:
-        old_names = frozenset(move.before.module_name for move in moves)
+        old_names = frozenset((move.before.module_name for move in moves))
         if len(old_names) != len(moves):
-            raise ValueError("Recorded declaration sources have ambiguous package identities")
+            raise ValueError('Recorded declaration sources have ambiguous package identities')
         destinations: dict[str, tuple[str, str]] = {}
         for move in moves:
             for module in move.provider_modules[1:]:
                 if module.module_name in old_names:
-                    raise ValueError("Recorded declaration cutovers overlap old and new namespaces")
+                    raise ValueError('Recorded declaration cutovers overlap old and new namespaces')
                 identity = (module.file_path, module.source)
-                previous = destinations.setdefault(module.module_name, identity)
-                if previous != identity:
-                    raise ValueError("Recorded declaration destinations have ambiguous package identities or revisions")
+                if destinations.setdefault(module.module_name, identity) != identity:
+                    raise ValueError('Recorded declaration destinations have ambiguous package identities or revisions')
 
 
 _DirectGitBindingImportsOperation = declare_record('_DirectGitBindingImportsOperation', [('moves', 'tuple[RecordedGitDeclarationMove | RecordedGitReexportMove, ...]')], _bases=(RecordedBindingImportsOperation,), kw_only=True, namespace={'binding_cutovers': lambda self: tuple((RecordedGitBindingCutover(move.before.module, move.after.module, move.before.name) for move in self.moves))})
@@ -698,41 +666,22 @@ def discover_historical_declaration_moves(
 ReconcileGitDeclarationImportsOperation = declare_record('ReconcileGitDeclarationImportsOperation', [('moves', 'tuple[RecordedGitDeclarationMove, ...]')], _bases=(_DirectGitBindingImportsOperation,), kw_only=True, namespace={'from_unresolved_imports': classmethod(lambda cls, snapshot, *, caller_root, repository, before_revision, after_revision='HEAD': cls(caller_root=caller_root, moves=discover_historical_declaration_moves(snapshot, repository=repository, before_revision=before_revision, after_revision=after_revision)))})
 
 
-def _reexport_import_step(
-    module: GitModuleSource,
-    name: str,
-    revision: _GitPythonRevision,
-) -> tuple[GitModuleSource, str]:
-    table = module.binding_table()
-    if table.binding_statements(name):
-        raise ValueError(f"Recorded re-export {module.path}:{name} has non-import bindings")
+def _reexport_import_step(module: GitModuleSource, name: str, revision: _GitPythonRevision) -> tuple[GitModuleSource, str]:
+    if module.binding_table().binding_statements(name):
+        raise ValueError(f'Recorded re-export {module.path}:{name} has non-import bindings')
     parsed = module.parsed_module()
-    body_ids = frozenset(id(stmt) for stmt in parsed.module.body)
-    matches = tuple(
-        (statement, alias.name)
-        for statement in parsed.fact(ModuleNodeIndex).import_froms()
-        if id(statement) in body_ids
-        for alias in statement.names
-        if alias.name != "*" and (alias.asname or alias.name) == name
-    )
+    body_ids = frozenset((id(stmt) for stmt in parsed.module.body))
+    matches = tuple(((statement, alias.name) for statement in parsed.fact(ModuleNodeIndex).import_froms() if id(statement) in body_ids for alias in statement.names if alias.name != '*' and (alias.asname or alias.name) == name))
     if len(matches) != 1:
-        raise ValueError(f"Recorded re-export {module.path}:{name} needs one explicit top-level from-import")
+        raise ValueError(f'Recorded re-export {module.path}:{name} needs one explicit top-level from-import')
     statement, imported_name = matches[0]
-    target_module_name = parsed.module_path_identity.resolve_import_from_module(
-        imported_module=statement.module,
-        level=statement.level,
-    )
+    target_module_name = parsed.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)
     if target_module_name is None:
-        raise ValueError(f"Recorded re-export {module.path}:{name} has an unresolved relative import")
+        raise ValueError(f'Recorded re-export {module.path}:{name} has an unresolved relative import')
     target_path = revision.module_path_for_import_name(target_module_name)
     if target_path is None:
-        raise ValueError(
-            f"Recorded re-export target {target_module_name!r} is not uniquely tracked in {module.revision}"
-        )
-    return (
-        GitModuleSource(repository=module.repository, revision=module.revision, path=target_path),
-        imported_name,
-    )
+        raise ValueError(f'Recorded re-export target {target_module_name!r} is not uniquely tracked in {module.revision}')
+    return (GitModuleSource(repository=module.repository, revision=module.revision, path=target_path), imported_name)
 
 
 @dataclass(frozen=True)

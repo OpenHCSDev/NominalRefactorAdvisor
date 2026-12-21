@@ -7,28 +7,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamilyCacheContext,
-    ParsedModuleSet,
-    ScanCache,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._hidden_imports import (
-    CompactHiddenImportCandidateDetector,
-)
-from nominal_refactor_advisor.hidden_imports import (
-    CompactHiddenImportPlan,
-    HiddenImportModuleFamily,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModuleSet, ScanCache, suspend_cyclic_gc
+from nominal_refactor_advisor.detectors._base import DetectorConfig, finding_spec_template
+from nominal_refactor_advisor.detectors._hidden_imports import CompactHiddenImportCandidateDetector
+from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan, HiddenImportModuleFamily
 from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge
-from nominal_refactor_advisor.models import (
-    HiddenImportCycleMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import HiddenImportCycleMetrics, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -57,19 +41,10 @@ HiddenImportCycleCandidate = declare_record('HiddenImportCycleCandidate', [('hub
 
 
 @ScanCache.cached
-def _focused_hidden_import_plan(
-    modules: ParsedModuleSet,
-) -> CompactHiddenImportPlan:
+def _focused_hidden_import_plan(modules: ParsedModuleSet) -> CompactHiddenImportPlan:
     with suspend_cyclic_gc():
-        CollectedFamilyCacheContext.preload_family_batches(
-            modules.modules, HiddenImportModuleFamily
-        )
-        projections = tuple(
-            fact
-            for module in modules.modules
-            for fact in module.family_batch(HiddenImportModuleFamily).items
-        )
-        return CompactHiddenImportPlan.from_projections(projections)
+        CollectedFamilyCacheContext.preload_family_batches(modules.modules, HiddenImportModuleFamily)
+        return CompactHiddenImportPlan.from_projections(tuple((fact for module in modules.modules for fact in module.family_batch(HiddenImportModuleFamily).items)))
 
 
 class HiddenImportCycleDetector(
@@ -157,103 +132,38 @@ class HiddenImportCycleDetector(
             _ = snapshot.type_errors
 
     @classmethod
-    def parallel_synthesis_priority(
-        cls,
-        finding: RefactorFinding,
-        snapshot: CodemodSourceSnapshot | None = None,
-    ) -> int:
+    def parallel_synthesis_priority(cls, finding: RefactorFinding, snapshot: CodemodSourceSnapshot | None=None) -> int:
         if snapshot is None or finding.primary_evidence is None:
             return 0
         cuts = HiddenImportCuts.of(snapshot)
         plans = cuts.plans_for_hub(finding.primary_evidence.symbol)
-        if not plans:
-            return 0
-        chosen = next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1])
-        return chosen.synthesis_priority()
+        return 0 if not plans else next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1]).synthesis_priority()
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "cutting a hidden cycle needs source context and its hub",
-                (NeededInput.OPERATION,),
-            )
+            return self.rejected_evaluation('cutting a hidden cycle needs source context and its hub', (NeededInput.OPERATION,))
         snapshot = context.execution_snapshot()
         cuts = HiddenImportCuts.of(snapshot)
         plans = cuts.plans_for_hub(evidence.symbol)
         if not plans:
-            return self.rejected_evaluation(
-                f"`{evidence.symbol}` keeps no cycle a hidden import closes",
-                (NeededInput.SOURCE_CHANGE,),
-            )
+            return self.rejected_evaluation(f'`{evidence.symbol}` keeps no cycle a hidden import closes', (NeededInput.SOURCE_CHANGE,))
         plan = next((plan for plan in plans if isinstance(plan, HubCut | HubRetype)), plans[-1])
         if isinstance(plan, HubStays):
-            picked = (
-                finding.metrics.picked_base
-                if isinstance(finding.metrics, DeclaredBasePickMetrics)
-                else None
-            )
+            picked = finding.metrics.picked_base if isinstance(finding.metrics, DeclaredBasePickMetrics) else None
             try:
-                candidate = ContractBaseCandidate.for_needs(
-                    snapshot,
-                    cuts.imports,
-                    plan.hub,
-                    plan.needs,
-                    contract_name=None if picked is None else picked.name,
-                )
+                candidate = ContractBaseCandidate.for_needs(snapshot, cuts.imports, plan.hub, plan.needs, contract_name=None if picked is None else picked.name)
             except NeedsInput as error:
                 return self.stopped_evaluation(error)
-            if candidate is not None and not candidate.accessed_members:
-                return self.stopped_evaluation(
-                    NeedsInput(
-                        f"{', '.join(f'`{r}`' for r in candidate.reader_modules)} "
-                        f"read{'s' if len(candidate.reader_modules) == 1 else ''} "
-                        f"`{candidate.owner_module}.{candidate.class_name}` only by name: move it "
-                        "below its readers or delete the dependency; a contract with no members "
-                        "would only rename the cycle",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-                )
+            if candidate is not None and (not candidate.accessed_members):
+                return self.stopped_evaluation(NeedsInput(f"{', '.join((f'`{r}`' for r in candidate.reader_modules))} read{('s' if len(candidate.reader_modules) == 1 else '')} `{candidate.owner_module}.{candidate.class_name}` only by name: move it below its readers or delete the dependency; a contract with no members would only rename the cycle", NeededInput.SOURCE_CHANGE))
             if candidate is not None:
                 if picked is None:
-                    members_note = (
-                        f" (contract members: {', '.join(f'`{m}`' for m in candidate.accessed_members)})"
-                    )
-                    dest_note = (
-                        f"in `{candidate.destination_module}`"
-                        if candidate.destination_module is not None
-                        else "in a new module below its readers"
-                    )
-                    return self.stopped_evaluation(
-                        NeedsInput(
-                            f"declare a nominal contract base for `{candidate.owner_module}.{candidate.class_name}` "
-                            f"{dest_note} for {', '.join(f'`{r}`' for r in candidate.reader_modules)}"
-                            f"{members_note}: pick `owner={plan.hub!r}`, `name`, and `judgement`",
-                            NeededInput.OWNER_PICK,
-                        )
-                    )
+                    members_note = f" (contract members: {', '.join((f'`{m}`' for m in candidate.accessed_members))})"
+                    return self.stopped_evaluation(NeedsInput(f"declare a nominal contract base for `{candidate.owner_module}.{candidate.class_name}` {(f'in `{candidate.destination_module}`' if candidate.destination_module is not None else 'in a new module below its readers')} for {', '.join((f'`{r}`' for r in candidate.reader_modules))}{members_note}: pick `owner={plan.hub!r}`, `name`, and `judgement`", NeededInput.OWNER_PICK))
                 assert candidate.destination_module is not None
-                operation = DeclareContractBaseOperation(
-                    target=SourceRewriteTarget(
-                        file_path=candidate.owner_file_path,
-                        qualname=candidate.class_name,
-                    ),
-                    readers=candidate.readers,
-                    hubs=candidate.read_hubs,
-                    class_name=candidate.class_name,
-                    contract_name=picked.name,
-                    docstring=picked.judgement,
-                    destination_module=candidate.destination_module,
-                )
-                return self.prove_operation_for_finding(
-                    finding, context, operation, f"Declaring nominal contract base `{picked.name}` in "
-                            f"`{candidate.destination_module}` for `{candidate.class_name}` "
-                            f"lets {len(candidate.readers)} guarded import(s) load with no cycle.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
-                )
+                operation = DeclareContractBaseOperation(target=SourceRewriteTarget(file_path=candidate.owner_file_path, qualname=candidate.class_name), readers=candidate.readers, hubs=candidate.read_hubs, class_name=candidate.class_name, contract_name=picked.name, docstring=picked.judgement, destination_module=candidate.destination_module)
+                return self.prove_operation_for_finding(finding, context, operation, f'Declaring nominal contract base `{picked.name}` in `{candidate.destination_module}` for `{candidate.class_name}` lets {len(candidate.readers)} guarded import(s) load with no cycle.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
         return plan.evaluate_plan_recipe(context, self, finding)
 
 

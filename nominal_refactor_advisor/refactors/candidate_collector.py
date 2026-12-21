@@ -2,89 +2,35 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
-from typing import (
-    ClassVar,
-    Generic,
-    Protocol,
-    TypeVar,
-    cast,
-)
+from typing import ClassVar, Generic, Protocol, TypeVar, cast
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
-from nominal_refactor_advisor.refactors.class_member_authority import (
-    ClassDeclarationPromotionStatement,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.class_member_authority import ClassDeclarationPromotionStatement
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
 from nominal_refactor_advisor.codemod import PatchTargetOperation
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassBodySourceAuthority,
-    ClassHeaderSpanSourceAuthority,
-    NamedDeclarationSourceAuthority,
-)
+from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority, ClassHeaderSpanSourceAuthority, NamedDeclarationSourceAuthority
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    PhysicalSourceEdit,
-    SourceInsertion,
-    SourceSpanDeletion,
-    SourceTargetEditor,
-    SourceTextGeometry,
-    SourceTextReplacement,
-    SourceTextSpan,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceInsertion, SourceSpanDeletion, SourceTargetEditor, SourceTextGeometry, SourceTextReplacement, SourceTextSpan
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
-from nominal_refactor_advisor.declaration_dependencies import (
-    ModuleLexicalDependencyProjection,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CallableCandidateFindingRenderer,
-    CandidateCollectorBaseReference,
-    CandidateCollectorBoilerplateCandidate,
-    DeclarativeDetectorClassCandidate,
-    DerivedCandidateCollectorMixin,
-    DetectorDeclaration,
-    DetectorDeclarationOptions,
-    DirectBuildFindingRendererCandidate,
-    IssueDetector,
-    ModuleCollectedLineWitnessCandidate,
-    declare_module_detector,
-)
+from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
+from nominal_refactor_advisor.detectors._base import CallableCandidateFindingRenderer, CandidateCollectorBaseReference, CandidateCollectorBoilerplateCandidate, DeclarativeDetectorClassCandidate, DerivedCandidateCollectorMixin, DetectorDeclaration, DetectorDeclarationOptions, DirectBuildFindingRendererCandidate, IssueDetector, ModuleCollectedLineWitnessCandidate, declare_module_detector
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNodeKind,
-)
-from nominal_refactor_advisor.source_native_mro import (
-    NativeClassBaseSubstitution,
-    SourceNativeClassMro,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNodeKind
+from nominal_refactor_advisor.source_native_mro import NativeClassBaseSubstitution, SourceNativeClassMro
 from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingEnvironment
 from nominal_refactor_advisor.declaration_binding_transfer import DeclarationModuleBindingTransfer
 from nominal_refactor_advisor.declaration_dependencies import ModuleBindingResolutionPhase
@@ -112,41 +58,12 @@ class CandidateCollectorMigration:
             f"[{self.candidate.candidate_type_source}]"
         )
 
-    def source_edits(
-        self, context: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
-        RepositoryModuleBindingProof(
-            context.parsed_modules
-        ).require_native_type_in_class(
-            context.parsed_module_for_source_path(self.target.file_path),
-            self.node,
-            self.candidate.collector_descriptor_type,
-        )
+    def source_edits(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
+        RepositoryModuleBindingProof(context.parsed_modules).require_native_type_in_class(context.parsed_module_for_source_path(self.target.file_path), self.node, self.candidate.collector_descriptor_type)
         class_body_reference_capture_require_preserved(context.parsed_module_for_source_path(self.target.file_path), self.node, self.candidate_method, self.candidate.forwarding.callee)
-        if any(
-            ClassDeclarationPromotionStatement(statement).name
-            == self.candidate.collector_declaration_name
-            for statement in self.node.body
-        ):
-            raise ValueError(
-                f"{self.node.name!r} already declares "
-                f"{self.candidate.collector_declaration_name}"
-            )
-        import_edits = (
-            ()
-            if self.import_source is None
-            else EnsureImportOperation(
-                target=SourceRewriteTarget(file_path=self.target.file_path),
-                import_source=self.import_source,
-                rationale=self.rationale,
-            ).source_edits(context)
-        )
-        return (
-            *import_edits,
-            *self.class_header_replacements(),
-            self.candidate_declaration_insertion(),
-            self.candidate_method_deletion(),
-        )
+        if any((ClassDeclarationPromotionStatement(statement).name == self.candidate.collector_declaration_name for statement in self.node.body)):
+            raise ValueError(f'{self.node.name!r} already declares {self.candidate.collector_declaration_name}')
+        return (*(() if self.import_source is None else EnsureImportOperation(target=SourceRewriteTarget(file_path=self.target.file_path), import_source=self.import_source, rationale=self.rationale).source_edits(context)), *self.class_header_replacements(), self.candidate_declaration_insertion(), self.candidate_method_deletion())
 
     def class_header_replacements(self) -> tuple[PhysicalSourceEdit, ...]:
         header = ClassHeaderSpanSourceAuthority(node=self.node, source=self.source)
@@ -162,8 +79,7 @@ class CandidateCollectorMigration:
     def candidate_declaration_insertion(self) -> SourceInsertion:
         body = ClassBodySourceAuthority(node=self.node, source=self.source)
         anchor = next((statement for statement in self.node.body if isinstance(statement, ast.FunctionDef) and statement.name == IssueDetector._collect_findings.__name__), None)
-        insertion_line = NamedDeclarationSourceAuthority(anchor, self.source).declaration_line_span.start_line if anchor is not None else body.declaration_insert_line + 1
-        return SourceInsertion(file_path=self.target.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(f'{body.indentation}{self.candidate.collector_declaration_source}\n\n'), rationale=self.rationale or 'Declare the detector candidate collector strategy.')
+        return SourceInsertion(file_path=self.target.file_path, insertion_line=NamedDeclarationSourceAuthority(anchor, self.source).declaration_line_span.start_line if anchor is not None else body.declaration_insert_line + 1, inserted_lines=SourceTargetEditor.source_lines(f'{body.indentation}{self.candidate.collector_declaration_source}\n\n'), rationale=self.rationale or 'Declare the detector candidate collector strategy.')
 
     @cached_property
     def candidate_method(self) -> ast.FunctionDef:
@@ -413,40 +329,18 @@ class CollectorDeclarationOperation(
 
     declaration_factory: ClassVar[NamedPythonDeclaration]
 
-    def source_edits_for_witness(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        witness: CurrentLineWitness[SourceRecipeCandidateT, SourceRecipeNodeT],
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_for_witness(self, snapshot: CodemodSourceSnapshot, witness: CurrentLineWitness[SourceRecipeCandidateT, SourceRecipeNodeT]) -> tuple[NominalSourceEdit, ...]:
         CandidateCollectorBaseReference.require_for_target(witness.module, witness.node)
         source = snapshot.sources_by_file_path[witness.target.file_path]
-        span = SourceTextSpan.from_offsets(
-            SourceTextGeometry(source).required_node_offsets(witness.node)
-        )
-        if span.contains_comment(source):
-            raise ValueError("declaration source contains comments")
+        if SourceTextSpan.from_offsets(SourceTextGeometry(source).required_node_offsets(witness.node)).contains_comment(source):
+            raise ValueError('declaration source contains comments')
         original = witness.module.source_segments.segment_for_node(witness.node)
         if original is None:
-            raise ValueError("declaration source is unavailable")
+            raise ValueError('declaration source is unavailable')
         replacement = type(self).replacement_source(witness)
         factory = type(self).declaration_factory
-        operations = (
-            EnsureImportOperation(
-                target=SourceRewriteTarget(file_path=witness.target.file_path),
-                import_source=f"from {factory.__module__} import {factory.__name__}\n",
-            ),
-            PatchTargetOperation(
-                target=SourceRewriteTarget(target_id=witness.target.target_id),
-                replacements=(
-                    SourceTextReplacement(old_source=original, new_source=replacement),
-                ),
-            ),
-        )
-        return tuple(
-            edit
-            for operation in operations
-            for edit in operation.source_edits(snapshot)
-        )
+        operations = (EnsureImportOperation(target=SourceRewriteTarget(file_path=witness.target.file_path), import_source=f'from {factory.__module__} import {factory.__name__}\n'), PatchTargetOperation(target=SourceRewriteTarget(target_id=witness.target.target_id), replacements=(SourceTextReplacement(old_source=original, new_source=replacement),)))
+        return tuple((edit for operation in operations for edit in operation.source_edits(snapshot)))
 
     @classmethod
     @abstractmethod
@@ -484,32 +378,11 @@ class DeclareCandidateFindingRendererOperation(
         )
 
     @classmethod
-    def replacement_source(
-        cls,
-        witness: CurrentLineWitness[
-            DirectBuildFindingRendererCandidate, ast.FunctionDef
-        ],
-    ) -> str:
+    def replacement_source(cls, witness: CurrentLineWitness[DirectBuildFindingRendererCandidate, ast.FunctionDef]) -> str:
         call = witness.candidate.build_call(witness.node)
         if call is None:
-            raise ValueError("finding renderer call is no longer derivable")
-        assignment = ast.Assign(
-            targets=[
-                ast.Name(
-                    id=DetectorDeclaration.finding_renderer_field_name,
-                    ctx=ast.Store(),
-                )
-            ],
-            value=ast.Call(
-                func=ast.Name(
-                    id=cls.declaration_factory.__name__,
-                    ctx=ast.Load(),
-                ),
-                args=[cls.renderer_lambda(witness.candidate.parameter_name, call)],
-                keywords=[],
-            ),
-        )
-        return ast.unparse(ast.fix_missing_locations(assignment))
+            raise ValueError('finding renderer call is no longer derivable')
+        return ast.unparse(ast.fix_missing_locations(ast.Assign(targets=[ast.Name(id=DetectorDeclaration.finding_renderer_field_name, ctx=ast.Store())], value=ast.Call(func=ast.Name(id=cls.declaration_factory.__name__, ctx=ast.Load()), args=[cls.renderer_lambda(witness.candidate.parameter_name, call)], keywords=[]))))
 
 
 @dataclass(frozen=True, kw_only=True)

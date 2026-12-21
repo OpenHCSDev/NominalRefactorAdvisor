@@ -24,37 +24,17 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceInsertion,
-    SourceInsertionLayer,
-    SourceSpanEdit,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceInsertionLayer, SourceSpanEdit
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.collapse_mixin import (
-    _CollapseAstProbe,
-    _TopLevelBindingsCollector,
-    _append_import_lines_edit,
-    _bindings_for_parsed_module,
-    _class_line_bounds,
-    _declared_member_names,
-)
+from nominal_refactor_advisor.refactors.collapse_mixin import _CollapseAstProbe, _TopLevelBindingsCollector, _append_import_lines_edit, _bindings_for_parsed_module, _class_line_bounds, _declared_member_names
 from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.horizontal_collapse import (
-    _TextSpanEdit,
-    _active_targets_in_module,
-    _coalesce_line_span_edits,
-)
+from nominal_refactor_advisor.refactors.horizontal_collapse import _TextSpanEdit, _active_targets_in_module, _coalesce_line_span_edits
 
 _ENUM_BASE_NAMES: frozenset[str] = frozenset(
     {"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag", "ReprEnum"}
@@ -153,38 +133,9 @@ class _SwitchMode(ABC):
     ) -> str:
         return f"{indent}{assign_target} = {subject_expr}{call_suffix}\n"
 
-    def build_consumer_edits(
-        self,
-        *,
-        snapshot: CodemodSourceSnapshot,
-        consumer_parsed: ParsedModule,
-        consumer_tree: ast.Module,
-        spec: _EnumSwitchSpec,
-        valid_members: frozenset[str],
-        method_name: str,
-        captured_params: Sequence[str],
-        rationale: str,
-    ) -> list[NominalSourceEdit]:
-        call_suffix = (
-            f".{method_name}"
-            if not captured_params
-            else f".{method_name}({', '.join(captured_params)})"
-        )
-        replacement_stmt = self.render_consumer_statement(
-            indent=spec.indent,
-            subject_expr=spec.subject_expr,
-            assign_target=spec.assign_target,
-            call_suffix=call_suffix,
-        )
-        return [
-            SourceSpanEdit.from_replacement_lines(
-                file_path=consumer_parsed.file_path,
-                start_line=spec.start_line,
-                end_line=spec.end_line,
-                replacement_lines=(replacement_stmt,),
-                rationale=rationale,
-            )
-        ]
+    def build_consumer_edits(self, *, snapshot: CodemodSourceSnapshot, consumer_parsed: ParsedModule, consumer_tree: ast.Module, spec: _EnumSwitchSpec, valid_members: frozenset[str], method_name: str, captured_params: Sequence[str], rationale: str) -> list[NominalSourceEdit]:
+        call_suffix = f'.{method_name}' if not captured_params else f".{method_name}({', '.join(captured_params)})"
+        return [SourceSpanEdit.from_replacement_lines(file_path=consumer_parsed.file_path, start_line=spec.start_line, end_line=spec.end_line, replacement_lines=(self.render_consumer_statement(indent=spec.indent, subject_expr=spec.subject_expr, assign_target=spec.assign_target, call_suffix=call_suffix),), rationale=rationale)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -808,8 +759,7 @@ def _dict_table_usage_rewriter(_root: ast.AST, table_name: str, method_name: str
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.Subscript():
-                owner = _CollapseAstProbe().name_id(_node.value)
-                if owner == _table_name and _is_load_ctx(_node.ctx):
+                if _CollapseAstProbe().name_id(_node.value) == _table_name and _is_load_ctx(_node.ctx):
                     _handled_name_ids.add(id(_node.value))
                     subj = _unparse_trimmed(_node.slice)
                     _visit(_node.slice)
@@ -1282,8 +1232,7 @@ class _ImportOriginProbe(ast.NodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            bound = alias.asname or alias.name.split(".", 1)[0]
-            if bound == self._target_name:
+            if (alias.asname or alias.name.split('.', 1)[0]) == self._target_name:
                 self.module_name = alias.name
                 return
 
@@ -1385,11 +1334,10 @@ def _resolve_arm_dependencies(
 
 def _render_enum_condition(enum_name: str, members: tuple[str, ...], negated: bool) -> str:
     if len(members) == 1:
-        op = "is not" if negated else "is"
-        return f"self {op} {enum_name}.{members[0]}"
-    op = "not in" if negated else "in"
-    joined = ", ".join(f"{enum_name}.{m}" for m in members)
-    return f"self {op} {{{joined}}}"
+        op = 'is not' if negated else 'is'
+        return f'self {op} {enum_name}.{members[0]}'
+    op = 'not in' if negated else 'in'
+    return f"self {op} {{{', '.join((f'{enum_name}.{m}' for m in members))}}}"
 
 
 class _IdentifierRenamer(ast.NodeTransformer):
@@ -1804,8 +1752,7 @@ class _FunctionSwitchLineCollector(ast.NodeVisitor):
         ret_val = node.value
         if ret_val is None:
             return
-        shape = _inspect_expr_shape(ret_val, self._enum_name, self._valid_members)
-        if shape.matches_inline_switch_expr():
+        if _inspect_expr_shape(ret_val, self._enum_name, self._valid_members).matches_inline_switch_expr():
             self._add(node.lineno)
 
 

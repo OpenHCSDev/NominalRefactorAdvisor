@@ -75,24 +75,9 @@ class WorkloadMemoryCost(HeavyJobMemoryCost):
     shares_repo_peak: bool = True
 
     @classmethod
-    def for_workload(
-        cls,
-        repository: str,
-        identity: str,
-        *,
-        lane: AdmissionLane = HeavyAuditLane(),
-        module_count: int = 0,
-    ) -> WorkloadMemoryCost:
+    def for_workload(cls, repository: str, identity: str, *, lane: AdmissionLane=HeavyAuditLane(), module_count: int=0) -> WorkloadMemoryCost:
         repository_cost = HeavyJobMemoryCost.at(repository)
-        record = HeavyJobMemoryCost.at(
-            f"nra-workload-v1:{repository}:{identity}"
-        ).record
-        return cls(
-            record,
-            repository_cost,
-            cold_cap_kib=lane.cold_forecast_kib(module_count),
-            shares_repo_peak=lane.shares_repo_peak_history,
-        )
+        return cls(HeavyJobMemoryCost.at(f'nra-workload-v1:{repository}:{identity}').record, repository_cost, cold_cap_kib=lane.cold_forecast_kib(module_count), shares_repo_peak=lane.shares_repo_peak_history)
 
     def forecast_kib(self, parent_resident_kib: int) -> int:
         """Use this workload's remembered peak, or its lane's bounded cold forecast."""

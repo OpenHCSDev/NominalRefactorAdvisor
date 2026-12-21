@@ -29,11 +29,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInpu
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.type_checker_session import _LINE_IN_MESSAGE
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
-from nominal_refactor_advisor.fork_point_types import (
-    ForkPointKey,
-    ForkPointTypes,
-    PendingTypeComparison,
-)
+from nominal_refactor_advisor.fork_point_types import ForkPointKey, ForkPointTypes, PendingTypeComparison
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -63,11 +59,7 @@ class TypeErrorsReadyProgress(HeavyRunProgress):
 
     @property
     def description(self) -> str:
-        count = sum(len(finding.errors) for finding in self.findings)
-        return '\n'.join((
-            f'Fresh type diagnostics ready: {count} introduced errors; structural analysis pending',
-            *(f'{finding.path}:{finding.line}: {finding.summary}' for finding in self.findings),
-        ))
+        return '\n'.join((f'Fresh type diagnostics ready: {sum((len(finding.errors) for finding in self.findings))} introduced errors; structural analysis pending', *(f'{finding.path}:{finding.line}: {finding.summary}' for finding in self.findings)))
 
     def publish(self) -> None:
         """Retain already-computed diagnostics even when remaining work is cancelled."""
@@ -173,27 +165,9 @@ class PendingTypeErrorsWritten:
         self.pending.terminate()
 
 
-def start_type_errors_written(
-    head_modules: ParsedModuleSet,
-    base_modules: ParsedModuleSet,
-    repo_root: Path,
-    renamed: Mapping[str, str],
-    fork_point: ForkPointKey,
-    *,
-    baseline_inputs: PythonModuleInputs | None = None,
-    relocated_symbols: Mapping[str, str] | None = None,
-) -> PendingTypeErrorsWritten:
+def start_type_errors_written(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, repo_root: Path, renamed: Mapping[str, str], fork_point: ForkPointKey, *, baseline_inputs: PythonModuleInputs | None=None, relocated_symbols: Mapping[str, str] | None=None) -> PendingTypeErrorsWritten:
     """Start `type_errors_written` in an isolated child so structural analysis overlaps it."""
-
-    pending = ForkPointTypes.start_compared(
-        fork_point,
-        SourceTexts(tuple(head_modules)),
-        SourceTexts(tuple(base_modules)),
-        baseline_inputs=baseline_inputs,
-    )
-    return PendingTypeErrorsWritten(
-        pending, repo_root, renamed, dict(relocated_symbols or {})
-    )
+    return PendingTypeErrorsWritten(ForkPointTypes.start_compared(fork_point, SourceTexts(tuple(head_modules)), SourceTexts(tuple(base_modules)), baseline_inputs=baseline_inputs), repo_root, renamed, dict(relocated_symbols or {}))
 
 
 def type_errors_written(

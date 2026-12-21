@@ -1,6 +1,7 @@
 """Source-visible observation specs and their collected families."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member
 
 import ast
@@ -12,105 +13,24 @@ from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from typing import Callable, ClassVar, Generic, TypeVar
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    optional_values,
-)
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
-from nominal_refactor_advisor.class_index import (
-    CompactModuleClassHeader,
-    CompactModuleClassProjection,
-    ModuleImportBindings,
-    ModuleNominalBindingAuthority,
-    NominalReferences,
-    ModuleNominalBindingSnapshot,
-    _module_type_aliases,
-    module_import_names,
-    import_aliases_map,
-)
+from nominal_refactor_advisor.class_index import CompactModuleClassHeader, CompactModuleClassProjection, ModuleImportBindings, ModuleNominalBindingAuthority, NominalReferences, ModuleNominalBindingSnapshot, _module_type_aliases, module_import_names, import_aliases_map
 from nominal_refactor_advisor.declared_family import DECLARED_NAME
 from nominal_refactor_advisor.foreign_family import AssignmentStatement, FunctionDefinition
 from nominal_refactor_advisor.installed_source import InstalledModule
-from nominal_refactor_advisor.lexical_bindings import (
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ImportBoundNameProjection,
-    ScopeBindingCollector,
-)
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection, ScopeBindingCollector
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.export_tools import (
-    PublicExportPolicy,
-    derive_public_exports,
-)
+from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_public_exports
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 
-from nominal_refactor_advisor.observation_shapes import (
-    BuilderCallShape,
-    DynamicMethodInjectionObservation,
-    FieldObservation,
-    ClassIdentityTestShape,
-    DeclaredNameTestShape,
-    ForeignSubject,
-    BinaryOperandSubject,
-    ForeignUnionSubject,
-    ForeignObjectProducerSubject,
-    NoBranchSubject,
-    OwnClassBoundaryCoercerSubject,
-    SubjectReading,
-    TypeTestModule,
-    TypeTestShape,
-    LiteralDispatchObservation,
-    LiteralKind,
-    ModuleExpressionShape,
-    RegistrationShape,
-    SentinelTypeObservation,
-)
+from nominal_refactor_advisor.observation_shapes import BuilderCallShape, DynamicMethodInjectionObservation, FieldObservation, ClassIdentityTestShape, DeclaredNameTestShape, ForeignSubject, BinaryOperandSubject, ForeignUnionSubject, ForeignObjectProducerSubject, NoBranchSubject, OwnClassBoundaryCoercerSubject, SubjectReading, TypeTestModule, TypeTestShape, LiteralDispatchObservation, LiteralKind, ModuleExpressionShape, RegistrationShape, SentinelTypeObservation
 
-from nominal_refactor_advisor.annotation_semantics import (
-    NominalAnnotationSourceAuthority,
-)
-from nominal_refactor_advisor.class_index import (
-    CLASS_METHOD_DECORATOR,
-    STATIC_METHOD_DECORATOR,
-)
-from nominal_refactor_advisor.ast_tools import (
-    AstNameFamily,
-    AssignObservationSpec,
-    AutoRegisterMeta,
-    AutoRegisteredModuleShapeSpec,
-    ClassAstObservation,
-    CLASS_OBSERVATION_PROJECTION,
-    CollectedFamily,
-    ContextHelperShapeSpec,
-    FunctionObservationSpec,
-    ParsedModule,
-    RegisteredSpecCollectedFamily,
-    ScopedAstObservation,
-    SharedRegistryRootBase,
-    ShapeEmission,
-    SingleSpecCollectedFamily,
-    SourceModule,
-    REGISTRATION_CALL_FAMILY,
-    REGISTRATION_DECORATOR_FAMILY,
-    _builder_call_shape,
-    _class_body_field_observation,
-    _class_name_from_expr,
-    _dynamic_method_injection_observations,
-    root_agnostic_expression_fingerprint,
-    _init_field_observations,
-    _inline_literal_dispatch_observations_for_kind,
-    _iter_attribute_family_calls,
-    _iter_class_decorator_family_calls,
-    _known_class_family,
-    _literal_dispatch_observations_for_kind,
-    _registration_key_fingerprint,
-    _sentinel_type_observation,
-    _sentinel_type_usage_observations,
-)
+from nominal_refactor_advisor.annotation_semantics import NominalAnnotationSourceAuthority
+from nominal_refactor_advisor.class_index import CLASS_METHOD_DECORATOR, STATIC_METHOD_DECORATOR
+from nominal_refactor_advisor.ast_tools import AstNameFamily, AssignObservationSpec, AutoRegisterMeta, AutoRegisteredModuleShapeSpec, ClassAstObservation, CLASS_OBSERVATION_PROJECTION, CollectedFamily, ContextHelperShapeSpec, FunctionObservationSpec, ParsedModule, RegisteredSpecCollectedFamily, ScopedAstObservation, SharedRegistryRootBase, ShapeEmission, SingleSpecCollectedFamily, SourceModule, REGISTRATION_CALL_FAMILY, REGISTRATION_DECORATOR_FAMILY, _builder_call_shape, _class_body_field_observation, _class_name_from_expr, _dynamic_method_injection_observations, root_agnostic_expression_fingerprint, _init_field_observations, _inline_literal_dispatch_observations_for_kind, _iter_attribute_family_calls, _iter_class_decorator_family_calls, _known_class_family, _literal_dispatch_observations_for_kind, _registration_key_fingerprint, _sentinel_type_observation, _sentinel_type_usage_observations
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 FamilyItemT = TypeVar("FamilyItemT")
@@ -545,8 +465,7 @@ class RegistryMutatingDecoratorFactory:
         if not registered_parameters:
             return None
         registered_parameter_name = registered_parameters[0].arg
-        returns_registered_class = any((isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name) for statement in nested_function.body))
-        if not returns_registered_class:
+        if not any((isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name) for statement in nested_function.body)):
             return None
         for statement in nested_function.body:
             if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Subscript) and isinstance(statement.targets[0].value, ast.Name) and (statement.targets[0].value.id in registry_names) and isinstance(statement.targets[0].slice, ast.Name) and (statement.targets[0].slice.id in parameter_names) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name)):
@@ -790,9 +709,7 @@ def _is_runtime_process_state_subscript(
     return False
 
 
-def _module_expression_shapes(
-    parsed_module: ParsedModule,
-) -> list[ModuleExpressionShape]:
+def _module_expression_shapes(parsed_module: ParsedModule) -> list[ModuleExpressionShape]:
     """Collect maximal pure composite module-attribute expressions.
 
     A bare dotted module path (`torch.nn.Module`, `urllib.error.HTTPError`,
@@ -805,41 +722,17 @@ def _module_expression_shapes(
     (annotations, explicit aliases and type parameters), callees and subscript
     indices or type arguments (`tuple[ast.expr, ...]`) are not runtime values.
     """
-
     module_names = module_import_names(parsed_module)
     if not module_names:
         return []
-    module_targets = {
-        local_name: binding.qualified_name
-        for local_name, binding in parsed_module.fact(
-            ModuleImportBindings
-        ).bindings.items()
-        if binding.kind.binds_module
-    }
+    module_targets = {local_name: binding.qualified_name for local_name, binding in parsed_module.fact(ModuleImportBindings).bindings.items() if binding.kind.binds_module}
     index = parsed_module.syntax_index
     shapes: list[ModuleExpressionShape] = []
-    candidate_nodes = sorted(
-        (
-            *index.indexed_nodes_of_type(ast.Tuple),
-            *(
-                (sub_index, sub_node)
-                for sub_index, sub_node in index.indexed_nodes_of_type(ast.Subscript)
-                if not _is_runtime_process_state_subscript(sub_node, module_targets)
-            ),
-            *(
-                (cmp_index, cmp_node)
-                for cmp_index, cmp_node in index.indexed_nodes_of_type(ast.Compare)
-                if not _is_runtime_platform_compare(cmp_node, module_targets)
-            ),
-        )
-    )
+    candidate_nodes = sorted((*index.indexed_nodes_of_type(ast.Tuple), *((sub_index, sub_node) for sub_index, sub_node in index.indexed_nodes_of_type(ast.Subscript) if not _is_runtime_process_state_subscript(sub_node, module_targets)), *((cmp_index, cmp_node) for cmp_index, cmp_node in index.indexed_nodes_of_type(ast.Compare) if not _is_runtime_platform_compare(cmp_node, module_targets))))
     for node_index, node in candidate_nodes:
         if node_index in index.type_expression_node_indices:
             continue
-        attribute_reads = sum(
-            isinstance(item, ast.Attribute) for item in ast.walk(node)
-        )
-        if attribute_reads < 1:
+        if sum((isinstance(item, ast.Attribute) for item in ast.walk(node))) < 1:
             continue
         if not _reads_only_modules(node, module_names):
             continue
@@ -851,15 +744,7 @@ def _module_expression_shapes(
                 continue
         if parent is not None and _reads_only_modules(parent, module_names):
             continue
-        shapes.append(
-            ModuleExpressionShape(
-                file_path=parsed_module.file_path,
-                lineno=node.lineno,
-                symbol=index.lexical_symbol(node_index),
-                expression_key=ast.dump(node, include_attributes=False),
-                expression_text=ast.unparse(node),
-            )
-        )
+        shapes.append(ModuleExpressionShape(file_path=parsed_module.file_path, lineno=node.lineno, symbol=index.lexical_symbol(node_index), expression_key=ast.dump(node, include_attributes=False), expression_text=ast.unparse(node)))
     return shapes
 
 
@@ -1060,10 +945,7 @@ class TypeArgumentResolver:
     def qualified_names_of_test(self, call: ast.Call) -> tuple[str, ...] | None:
         """Qualified classes one `isinstance` call of this module tests, if resolved."""
         arguments = BuiltinCallName.isinstance_arguments(call)
-        if arguments is None:
-            return None
-        ancestors = tuple(self._ancestors(self.parsed_module.syntax_index.parent_by_node, call))
-        return self.qualified_names(arguments[1], self.scope_at(ancestors))
+        return None if arguments is None else self.qualified_names(arguments[1], self.scope_at(tuple(self._ancestors(self.parsed_module.syntax_index.parent_by_node, call))))
 
     @staticmethod
     def _ancestors(
@@ -1088,24 +970,11 @@ class EnclosingScope:
     imported: Mapping[str, str]
 
     @staticmethod
-    def _function_bindings(
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        module_identity: PythonModulePathIdentity,
-    ) -> tuple[frozenset[str], dict[str, tuple[str | None, ...]]]:
-        bound, imported = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(
-            function.body
-        )
-        shadowed = frozenset(
-            bound | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function)
-        )
-        origins_by_name: dict[str, tuple[str | None, ...]] = {}
-        for name, statement in imported.items():
-            origins_by_name[name] = tuple(
-                origin.qualified_name
-                for origin in ImportBoundNameProjection(statement).origins(module_identity)
-                if origin.bound_name == name
-            )
-        return shadowed, origins_by_name
+    def _function_bindings(function: ast.FunctionDef | ast.AsyncFunctionDef, module_identity: PythonModulePathIdentity) -> tuple[frozenset[str], dict[str, tuple[str | None, ...]]]:
+        bound, imported = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(function.body)
+        shadowed = frozenset(bound | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(function))
+        origins_by_name: dict[str, tuple[str | None, ...]] = {name: tuple((origin.qualified_name for origin in ImportBoundNameProjection(statement).origins(module_identity) if origin.bound_name == name)) for name, statement in imported.items()}
+        return (shadowed, origins_by_name)
 
     @classmethod
     def at_functions(
@@ -1156,31 +1025,22 @@ class EnclosingScope:
 _EMPTY_ENCLOSING_SCOPE = EnclosingScope(frozenset(), {})
 
 
-def _matched_subject_and_reading(
-    ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver
-) -> tuple[str, SubjectReading]:
+def _matched_subject_and_reading(ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> tuple[str, SubjectReading]:
     """The value a class pattern tests: the match subject key and its subject reading.
 
     A pattern nested inside another class, sequence or mapping pattern tests an
     attribute or element of the subject, so it is keyed apart from the top-level
     patterns of the same match and keeps the default `SubjectReading()`.
     """
-
     parts: list[str] = []
     for index in range(len(ancestors) - 1, -1, -1):
         ancestor = ancestors[index]
         match ancestor:
             case ast.MatchClass() | ast.MatchSequence() | ast.MatchMapping():
-                parts.append(f"{ancestor.lineno}:{ancestor.col_offset}")
+                parts.append(f'{ancestor.lineno}:{ancestor.col_offset}')
             case ast.Match(subject=subject):
-                group = ast.dump(subject) + "".join(f"@{part}" for part in parts)
-                reading = (
-                    SubjectReading()
-                    if parts
-                    else _subject_reading(subject, ancestors[: index + 1], resolver)
-                )
-                return group, reading
-    return "@".join(parts), SubjectReading()
+                return (ast.dump(subject) + ''.join((f'@{part}' for part in parts)), SubjectReading() if parts else _subject_reading(subject, ancestors[:index + 1], resolver))
+    return ('@'.join(parts), SubjectReading())
 
 
 
@@ -1447,56 +1307,52 @@ class _ForeignObjectAstProbe(ShallowAstNodeProbe):
     def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
         self._visit_comprehension(node.generators)
 
-class _LocalObjectBindingsVisitor(ast.NodeVisitor):
-    """Inspect all bindings of `target_name` inside one function body without descending
-    into nested functions or classes."""
+def _local_object_bindings_visitor(_roots, target_name: str):
+    _target_name = target_name
+    (call_assign_values): list[ast.Call] = []
+    other_binding_count = 0
 
-    def __init__(self, target_name: str) -> None:
-        self._target_name = target_name
-        self.call_assign_values: list[ast.Call] = []
-        self.other_binding_count = 0
+    def _record_target_name(target: ast.AST) -> bool:
+        return ExpressionReference.decoded(target).identifier == _target_name
 
-    def _record_target_name(self, target: ast.AST) -> bool:
-        return ExpressionReference.decoded(target).identifier == self._target_name
-
-    def _visit_nested_scope(self, node: ast.AST) -> None:
+    def _visit_nested_scope(node: ast.AST) -> None:
         del node
 
-    visit_FunctionDef = _visit_nested_scope
-    visit_AsyncFunctionDef = _visit_nested_scope
-    visit_ClassDef = _visit_nested_scope
-    visit_Lambda = _visit_nested_scope
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1 and self._record_target_name(node.targets[0]):
-            call = _ForeignObjectAstProbe().extract_call(node.value)
-            if call is not None and call is node.value:
-                self.call_assign_values.append(call)
-            else:
-                self.other_binding_count += 1
-        else:
-            for target in node.targets:
-                self.visit(target)
-        self.visit(node.value)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if self._record_target_name(node.target):
-            self.other_binding_count += 1
-        else:
-            self.visit(node.target)
-        for assigned_value in optional_values(node):
-            self.visit(assigned_value)
-
-    def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        if self._record_target_name(node.target):
-            self.other_binding_count += 1
-        else:
-            self.visit(node.target)
-        self.visit(node.value)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self._target_name and not isinstance(node.ctx, ast.Load):
-            self.other_binding_count += 1
+    def _visit(_node):
+        nonlocal other_binding_count
+        match _node:
+            case ast.Assign() as node:
+                if len(node.targets) == 1 and _record_target_name(node.targets[0]):
+                    call = _ForeignObjectAstProbe().extract_call(node.value)
+                    if call is not None and call is node.value:
+                        call_assign_values.append(call)
+                    else:
+                        other_binding_count += 1
+                else:
+                    for target in node.targets:
+                        _visit(target)
+                _visit(node.value)
+            case ast.AnnAssign() as node:
+                if _record_target_name(node.target):
+                    other_binding_count += 1
+                else:
+                    _visit(node.target)
+                for assigned_value in optional_values(node):
+                    _visit(assigned_value)
+            case ast.AugAssign() as node:
+                if _record_target_name(node.target):
+                    other_binding_count += 1
+                else:
+                    _visit(node.target)
+                _visit(node.value)
+            case ast.Name() as node:
+                if node.id == _target_name and (not isinstance(node.ctx, ast.Load)):
+                    other_binding_count += 1
+            case _:
+                visit_children(_node, _visit)
+    for _item in _roots:
+        _visit(_item)
+    return (other_binding_count, call_assign_values)
 
 
 def _module_function_returns_object(
@@ -1517,7 +1373,7 @@ def _module_function_returns_object(
 def _installed_function_returns_object(qualified_name: str) -> bool:
     current = qualified_name
     for _ in range(8):
-        module_name, sep, func_name = current.rpartition(".")
+        module_name, sep, func_name = current.rpartition('.')
         if not sep or not module_name:
             return False
         aliases = import_aliases_map(module_name)
@@ -1526,10 +1382,7 @@ def _installed_function_returns_object(qualified_name: str) -> bool:
             current = followed
             continue
         parsed = InstalledModule.parsed(module_name)
-        if parsed is None:
-            return False
-        answer = _module_function_returns_object(TypeArgumentResolver(parsed), func_name)
-        return bool(answer)
+        return False if parsed is None else bool(_module_function_returns_object(TypeArgumentResolver(parsed), func_name))
     return False
 
 
@@ -1573,10 +1426,8 @@ def _rebound_or_local_object_reading(subject: ast.Name, ancestors: Sequence[ast.
     outside = ancestors[:next((i for i, node in enumerate(ancestors) if node is enclosing))]
     if param_annotation is None or not _is_object_annotation(param_annotation, resolver, outside):
         return None
-    visitor = _LocalObjectBindingsVisitor(subject.id)
-    for stmt in enclosing.body:
-        visitor.visit(stmt)
-    return None if visitor.other_binding_count > 0 else ForeignSubject() if visitor.call_assign_values and all((_callee_returns_object(call, resolver, ancestors) for call in visitor.call_assign_values)) else None
+    _visitor_other_binding_count, _visitor_call_assign_values = _local_object_bindings_visitor(enclosing.body, subject.id)
+    return None if _visitor_other_binding_count > 0 else ForeignSubject() if _visitor_call_assign_values and all((_callee_returns_object(call, resolver, ancestors) for call in _visitor_call_assign_values)) else None
 
 
 def _object_producer_names(
@@ -1620,16 +1471,9 @@ def _object_producer_names(
     return None
 
 
-def _is_get_args_iterable(
-    iterable: ast.expr,
-    resolver: TypeArgumentResolver,
-    ancestors: Sequence[ast.AST],
-) -> bool:
+def _is_get_args_iterable(iterable: ast.expr, resolver: TypeArgumentResolver, ancestors: Sequence[ast.AST]) -> bool:
     call = _ForeignObjectAstProbe().extract_call(iterable)
-    if call is None:
-        return False
-    qualified = resolver.qualified_name(call.func, resolver.scope_at(ancestors))
-    return qualified in _GET_ARGS_FUNCTIONS
+    return False if call is None else resolver.qualified_name(call.func, resolver.scope_at(ancestors)) in _GET_ARGS_FUNCTIONS
 
 
 def _subject_reading(subject: ast.expr, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
@@ -1754,8 +1598,7 @@ class _CoercerBoundaryProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
         if value_start is None:
             return _binary_operand_reading(function, subject, outside, resolver)
         positional = [argument.arg for argument in (*self.function_node.args.posonlyargs, *self.function_node.args.args)]
-        value_parameters = {*positional[value_start:], *(argument.arg for argument in self.function_node.args.kwonlyargs)}
-        if subject.id not in value_parameters:
+        if subject.id not in {*positional[value_start:], *(argument.arg for argument in self.function_node.args.kwonlyargs)}:
             return _binary_operand_reading(function, subject, outside, resolver)
         annotation = LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(self.function_node, subject.id)
         if annotation is not None:

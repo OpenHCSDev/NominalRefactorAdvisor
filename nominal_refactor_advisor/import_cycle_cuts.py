@@ -17,10 +17,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 
 _BUILTIN_TYPE_NAMES: frozenset[str] = frozenset(
     {
@@ -246,8 +243,7 @@ class _TypeAliasExprProbe(ShallowAstNodeProbe):
         )
 
     def visit_Subscript(self, node: ast.Subscript) -> bool:
-        base_probe = _TypeAliasExprProbe(self._local_aliases, allow_none=False)
-        return bool(base_probe.visit(node.value))
+        return bool(_TypeAliasExprProbe(self._local_aliases, allow_none=False).visit(node.value))
 
     def visit_Call(self, node: ast.Call) -> bool:
         return False if self._allow_none else _is_type_param_callee(node.func)
@@ -282,39 +278,23 @@ def _module_lightweight_declaration_collector(_roots: Iterable[ast.AST]):
     return (marker_classes, type_aliases)
 
 
-class _TopLevelImportEdgeCollector(ShallowAstNodeProbe):
-    """Collect direct top-level import statements from module body statements."""
+def _top_level_import_edge_collector(_roots, resolve_import_from: Callable[[str | None, int], str | None]):
+    _resolve_import_from = resolve_import_from
+    (edges): list[TopLevelImportEdge] = []
 
-    def __init__(
-        self,
-        resolve_import_from: Callable[[str | None, int], str | None],
-    ) -> None:
-        self._resolve_import_from = resolve_import_from
-        self.edges: list[TopLevelImportEdge] = []
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.edges.append(
-                TopLevelImportEdge(
-                    target=alias.name,
-                    lineno=node.lineno,
-                    members=(),
-                    is_import_from=False,
-                )
-            )
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        resolved = self._resolve_import_from(node.module, node.level)
-        if resolved is None:
-            return
-        self.edges.append(
-            TopLevelImportEdge(
-                target=resolved,
-                lineno=node.lineno,
-                members=tuple(alias.name for alias in node.names),
-                is_import_from=True,
-            )
-        )
+    def _visit(_node):
+        match _node:
+            case ast.Import() as node:
+                for alias in node.names:
+                    edges.append(TopLevelImportEdge(target=alias.name, lineno=node.lineno, members=(), is_import_from=False))
+            case ast.ImportFrom() as node:
+                resolved = _resolve_import_from(node.module, node.level)
+                if resolved is None:
+                    return
+                edges.append(TopLevelImportEdge(target=resolved, lineno=node.lineno, members=tuple((alias.name for alias in node.names)), is_import_from=True))
+    for _item in _roots:
+        _visit(_item)
+    return edges
 
 
 def collect_module_lightweight_declarations(
@@ -341,46 +321,19 @@ def collect_top_level_import_edges(
 ) -> tuple[TopLevelImportEdge, ...]:
     """Collect direct top-level import statements with resolved target modules."""
 
-    collector = _TopLevelImportEdgeCollector(resolve_import_from)
-    for stmt in module.body:
-        collector.visit(stmt)
-    return tuple(collector.edges)
+    _collector_edges = _top_level_import_edge_collector(module.body, resolve_import_from)
+    return tuple(_collector_edges)
 
 
-def _summarize_edge(
-    statements: tuple[TopLevelImportEdge, ...],
-    dst_aliases: frozenset[str],
-    dst_markers: frozenset[str],
-) -> tuple[int, tuple[str, ...], bool, bool, bool, bool]:
-    first_line = min(stmt.lineno for stmt in statements)
-    is_bare_or_star = any(
-        (not stmt.is_import_from) or ("*" in stmt.members) for stmt in statements
-    )
-    members = tuple(
-        dict.fromkeys(
-            member
-            for stmt in statements
-            for member in stmt.members
-            if member != "*"
-        )
-    )
+def _summarize_edge(statements: tuple[TopLevelImportEdge, ...], dst_aliases: frozenset[str], dst_markers: frozenset[str]) -> tuple[int, tuple[str, ...], bool, bool, bool, bool]:
+    first_line = min((stmt.lineno for stmt in statements))
+    is_bare_or_star = any((not stmt.is_import_from or '*' in stmt.members for stmt in statements))
+    members = tuple(dict.fromkeys((member for stmt in statements for member in stmt.members if member != '*')))
     if is_bare_or_star or not members:
-        return first_line, members, is_bare_or_star, False, False, False
-    is_alias_only = all(member in dst_aliases for member in members)
-    is_marker_only = all(member in dst_markers for member in members)
-    is_lightweight_only = (
-        is_alias_only
-        or is_marker_only
-        or all(member in dst_aliases or member in dst_markers for member in members)
-    )
-    return (
-        first_line,
-        members,
-        is_bare_or_star,
-        is_alias_only,
-        is_marker_only,
-        is_lightweight_only,
-    )
+        return (first_line, members, is_bare_or_star, False, False, False)
+    is_alias_only = all((member in dst_aliases for member in members))
+    is_marker_only = all((member in dst_markers for member in members))
+    return (first_line, members, is_bare_or_star, is_alias_only, is_marker_only, is_alias_only or is_marker_only or all((member in dst_aliases or member in dst_markers for member in members)))
 
 
 def _bfs_distances(

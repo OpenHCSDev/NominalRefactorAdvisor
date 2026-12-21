@@ -4,33 +4,13 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.refactors.function_projection_targets import (
-    ResolvedFunctionProjectionTarget,
-)
-from nominal_refactor_advisor.refactors.dataclass_projection import (
-    DataclassAuthorityMappingRecipeBuilder,
-    DataclassFieldNameCollectionProjectionTarget,
-    DataclassPayloadAuthorityTarget,
-    DataclassProjectionBoundary,
-    DataclassesModuleReference,
-    SourceDerivedDataclassProjection,
-    SourceDerivedDataclassProjectionOperation,
-    SourceDerivedDataclassProjectionRecipeParts,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    SemanticMirrorRecipeSeedLocations,
-)
+from nominal_refactor_advisor.refactors.function_projection_targets import ResolvedFunctionProjectionTarget
+from nominal_refactor_advisor.refactors.dataclass_projection import DataclassAuthorityMappingRecipeBuilder, DataclassFieldNameCollectionProjectionTarget, DataclassPayloadAuthorityTarget, DataclassProjectionBoundary, DataclassesModuleReference, SourceDerivedDataclassProjection, SourceDerivedDataclassProjectionOperation, SourceDerivedDataclassProjectionRecipeParts
+from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorRecipeSeedLocations
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextReplacement,
-    SourceTextSpan,
-)
-from nominal_refactor_advisor.models import (
-    MappingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextReplacement, SourceTextSpan
+from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 
 
@@ -43,18 +23,8 @@ class DataclassFieldNameCollectionProjectionDerivation(
     dataclasses_reference: DataclassesModuleReference
 
     @classmethod
-    def from_context(
-        cls,
-        context: CodemodSelectorContext,
-        authority_reference: SourceRewriteTarget,
-        projection_reference: SourceRewriteTarget,
-    ) -> DataclassFieldNameCollectionProjectionDerivation:
-        boundary = DataclassProjectionBoundary.from_context(
-            context,
-            authority_reference,
-            projection_reference,
-        )
-        return boundary.require_existing_runtime_authority(context, cls)
+    def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget) -> DataclassFieldNameCollectionProjectionDerivation:
+        return DataclassProjectionBoundary.from_context(context, authority_reference, projection_reference).require_existing_runtime_authority(context, cls)
 
     @staticmethod
     def projection_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DataclassFieldNameCollectionProjectionTarget, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:

@@ -44,11 +44,7 @@ from nominal_refactor_advisor.cache_paths import AdvisorCacheLayout
 from nominal_refactor_advisor.class_creation_store import CreatedClassStore
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.owner_candidates import (
-    OwnerCandidate,
-    OwnerCost,
-    OwnerReceiptKind,
-)
+from nominal_refactor_advisor.owner_candidates import OwnerCandidate, OwnerCost, OwnerReceiptKind
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.receipts import Receipt
@@ -126,8 +122,7 @@ def _is_reusable_metaclass_owner(node: ast.ClassDef) -> bool:
             case ast.FunctionDef(name='__new__' | '__init__', args=ast.arguments(kwarg=ast.arg())) | ast.AsyncFunctionDef(name='__new__' | '__init__', args=ast.arguments(kwarg=ast.arg())):
                 return True
             case ast.FunctionDef(name='__new__' | '__init__', args=args) | ast.AsyncFunctionDef(name='__new__' | '__init__', args=args):
-                pos_count = len(args.posonlyargs) + len(args.args)
-                if pos_count > 4 or args.kwonlyargs or _allocates_per_class_mapping(stmt):
+                if len(args.posonlyargs) + len(args.args) > 4 or args.kwonlyargs or _allocates_per_class_mapping(stmt):
                     return True
     return False
 
@@ -157,8 +152,7 @@ def _is_reusable_subclass_hook_owner(node: ast.ClassDef) -> bool:
     if hook is None:
         return False
     args = hook.args
-    extra_pos = max(len(args.posonlyargs) + len(args.args) - 1, 0)
-    return False if extra_pos > len(args.defaults) or any((default is None for default in args.kw_defaults)) else _allocates_per_class_mapping(hook)
+    return False if max(len(args.posonlyargs) + len(args.args) - 1, 0) > len(args.defaults) or any((default is None for default in args.kw_defaults)) else _allocates_per_class_mapping(hook)
 
 
 class RegistrationRole(AttributedStrEnum):

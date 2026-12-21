@@ -14,21 +14,9 @@ from typing import ClassVar
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import (
-    ClassDecl,
-    DeclareAccess,
-    QueryClassRecord,
-    QueryModuleRecord,
-    ReadAccess,
-    WriteAccess,
-)
+from nominal_refactor_advisor.query_records import ClassDecl, DeclareAccess, QueryClassRecord, QueryModuleRecord, ReadAccess, WriteAccess
 from nominal_refactor_advisor.query_verbs.base import _FileTargetQueryVerb
-from nominal_refactor_advisor.role_suffixes import (
-    EXTERNAL_NON_FAMILY_BASES,
-    VISITOR_BASE_NAMES,
-    is_non_dunder_method,
-    trailing_role_suffix,
-)
+from nominal_refactor_advisor.role_suffixes import EXTERNAL_NON_FAMILY_BASES, VISITOR_BASE_NAMES, is_non_dunder_method, trailing_role_suffix
 
 
 def _query_class_non_dunder_methods(cls_rec: QueryClassRecord) -> frozenset[str]:
@@ -38,10 +26,7 @@ def _query_class_non_dunder_methods(cls_rec: QueryClassRecord) -> frozenset[str]
 
 
 def _query_class_is_unrooted_concrete(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
-    if cls_rec.is_abstract or cls_rec.short_name.startswith('Test') or any((base.rsplit('.', 1)[-1] in EXTERNAL_NON_FAMILY_BASES or base.rsplit('.', 1)[-1] in VISITOR_BASE_NAMES for base in cls_rec.raw_bases)):
-        return False
-    repo_ancs = [anc for anc in index.c3_mro(cls_rec.fqn)[1:] if anc in index.classes_by_fqn]
-    return not (repo_ancs or index.all_subclasses(cls_rec.fqn))
+    return False if cls_rec.is_abstract or cls_rec.short_name.startswith('Test') or any((base.rsplit('.', 1)[-1] in EXTERNAL_NON_FAMILY_BASES or base.rsplit('.', 1)[-1] in VISITOR_BASE_NAMES for base in cls_rec.raw_bases)) else not ([anc for anc in index.c3_mro(cls_rec.fqn)[1:] if anc in index.classes_by_fqn] or index.all_subclasses(cls_rec.fqn))
 
 
 _CLOSED_MRO_STDLIB_BASES: frozenset[str] = frozenset(

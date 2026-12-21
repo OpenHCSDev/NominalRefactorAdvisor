@@ -7,58 +7,15 @@ import keyword
 from pathlib import Path
 from typing import Callable, ClassVar, Iterator
 
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    SemanticMirrorFindingRecipeEvaluator,
-)
-from nominal_refactor_advisor.refactors.registration_collection_mirror import (
-    FamilyCollectionMirrorRecipeBuilder,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import SemanticMirrorFindingRecipeEvaluator
+from nominal_refactor_advisor.refactors.registration_collection_mirror import FamilyCollectionMirrorRecipeBuilder
 from nominal_refactor_advisor.refactors.mapping_read_decode import MappingReadDecodeRecipeBuilder
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactFindingStream,
-    CompactProjectionGroups,
-    ContextualGlobalCacheContract,
-    DetectorConfig,
-    SemanticMirrorIssueDetector,
-    IssueDetector,
-    high_confidence_spec,
-    high_confidence_certified_spec,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    ScanCache,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassHeader,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.models import (
-    RefactorFinding,
-    MappingMetrics,
-    SemanticMirrorMetricRelation,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactFindingStream, CompactProjectionGroups, ContextualGlobalCacheContract, DetectorConfig, SemanticMirrorIssueDetector, IssueDetector, high_confidence_spec, high_confidence_certified_spec
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ScanCache, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.models import RefactorFinding, MappingMetrics, SemanticMirrorMetricRelation
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.semantic_descent import (
-    CompactSemanticAuthorityModuleProjectionFamily,
-    CompactSemanticDescentRepository,
-    CompactSemanticModuleProjectionFamily,
-    MirrorEdge,
-    PresentationProjection,
-    PresentationProjectionKind,
-    SemanticAuthorityKind,
-    ResolvedDescentCertificate,
-    SemanticDescentGraph,
-    SemanticDescentGraphCacheIdentity,
-    SemanticFact,
-    normalized_name_variants,
-)
+from nominal_refactor_advisor.semantic_descent import CompactSemanticAuthorityModuleProjectionFamily, CompactSemanticDescentRepository, CompactSemanticModuleProjectionFamily, MirrorEdge, PresentationProjection, PresentationProjectionKind, SemanticAuthorityKind, ResolvedDescentCertificate, SemanticDescentGraph, SemanticDescentGraphCacheIdentity, SemanticFact, normalized_name_variants
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.refactors.mapping_read_decode import ExtractUnmodeledRecordOperation
@@ -319,52 +276,13 @@ class SemanticMirrorWithoutDescentDetector(
             findings.append(self._finding_for_resolved_certificate(resolved))
         return findings
 
-    def _finding_for_resolved_certificate(
-        self,
-        resolved: ResolvedDescentCertificate,
-    ) -> RefactorFinding:
+    def _finding_for_resolved_certificate(self, resolved: ResolvedDescentCertificate) -> RefactorFinding:
         certificate = resolved.certificate
         edge = certificate.edge
         authority = resolved.authority
         projection = resolved.projection
         matched_names = resolved.matched_names
-        summary = (
-            f"`{projection.label}` mirrors {len(resolved.matched_facts)} member(s) of "
-            f"`{authority.name}` without a descent path"
-        )
-        return self.build_finding(
-            summary,
-            resolved.evidence,
-            projection_evidence=projection.location,
-            authority_evidence=authority.location,
-            title=f"`{projection.label}` mirrors `{authority.name}`",
-            why=(
-                f"The {projection.kind.value.replace('_', ' ')} at "
-                f"{projection.location.file_path}:{projection.location.line} repeats "
-                f"{', '.join(matched_names[:6])} from the `{authority.name}` "
-                "semantic authority. A later class, enum member, or schema field can "
-                "diverge from this hand-maintained view."
-            ),
-            capability_gap=authority.kind.reporting_capability_gap,
-            relation_context=(
-                f"{projection.kind.value} has semantic overlap "
-                f"{edge.match.tokens} with {authority.kind.value} "
-                f"`{authority.name}`; {certificate.missing_derivation_path}"
-            ),
-            metrics=authority.kind.semantic_mirror_metrics(
-                SemanticMirrorMetricRelation(
-                    fact_names=matched_names,
-                    projection_name=projection.label,
-                    authority_name=authority.name,
-                    identity_field_names=edge.match.tokens,
-                    class_key_pairs=self.class_key_source_resolver.key_pairs_for(
-                        resolved.matched_facts,
-                        projection,
-                        edge.match.tokens,
-                    ),
-                )
-            ),
-        )
+        return self.build_finding(f'`{projection.label}` mirrors {len(resolved.matched_facts)} member(s) of `{authority.name}` without a descent path', resolved.evidence, projection_evidence=projection.location, authority_evidence=authority.location, title=f'`{projection.label}` mirrors `{authority.name}`', why=f"The {projection.kind.value.replace('_', ' ')} at {projection.location.file_path}:{projection.location.line} repeats {', '.join(matched_names[:6])} from the `{authority.name}` semantic authority. A later class, enum member, or schema field can diverge from this hand-maintained view.", capability_gap=authority.kind.reporting_capability_gap, relation_context=f'{projection.kind.value} has semantic overlap {edge.match.tokens} with {authority.kind.value} `{authority.name}`; {certificate.missing_derivation_path}', metrics=authority.kind.semantic_mirror_metrics(SemanticMirrorMetricRelation(fact_names=matched_names, projection_name=projection.label, authority_name=authority.name, identity_field_names=edge.match.tokens, class_key_pairs=self.class_key_source_resolver.key_pairs_for(resolved.matched_facts, projection, edge.match.tokens))))
 
 
 class UnmodeledRecordShapeDetector(

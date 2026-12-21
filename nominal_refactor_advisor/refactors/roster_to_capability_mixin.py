@@ -25,24 +25,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassHeaderSpanSourceAuthority,
-)
+from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.class_family_collection import (
-    ClassFamilyCollectionFactory,
-)
+from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionFactory
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.class_index import ClassDeclarationIndex
 
@@ -363,21 +353,14 @@ def _subclass_or_instance_check(subject: ast.expr, mixin_name: str, *, negated: 
     return f'not {expr}' if negated else expr
 
 
-def _statement_line_offsets(
-    source: str,
-    statement: ast.stmt,
-    *,
-    consume_trailing_blank_lines: bool = False,
-) -> tuple[int, int]:
+def _statement_line_offsets(source: str, statement: ast.stmt, *, consume_trailing_blank_lines: bool=False) -> tuple[int, int]:
     lines = source.splitlines(keepends=True)
     start_line = statement.lineno
     end_line = statement.end_lineno or statement.lineno
     if consume_trailing_blank_lines:
-        while end_line < len(lines) and not lines[end_line].strip():
+        while end_line < len(lines) and (not lines[end_line].strip()):
             end_line += 1
-    start = sum(len(line) for line in lines[: start_line - 1])
-    end = sum(len(line) for line in lines[:end_line])
-    return start, end
+    return (sum((len(line) for line in lines[:start_line - 1])), sum((len(line) for line in lines[:end_line])))
 
 
 def _resolve_snapshot_file_path(
@@ -407,8 +390,7 @@ def _resolve_snapshot_file_path(
 
 
 def _quoted_docstring(docstring: str) -> str:
-    escaped = docstring.strip().replace('"""', r"\"\"\"")
-    return f'"""{escaped}"""'
+    return f'''"""{docstring.strip().replace('"""', '\\"\\"\\"')}"""'''
 
 
 @dataclass(frozen=True, kw_only=True)

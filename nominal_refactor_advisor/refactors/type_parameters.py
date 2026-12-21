@@ -18,22 +18,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 
-from nominal_refactor_advisor.class_families.parsed_index import (
-    ModuleClassReferenceResolver,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
+from nominal_refactor_advisor.class_families.parsed_index import ModuleClassReferenceResolver
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    PhysicalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 
 
 DroppedTypeParameter = declare_record('DroppedTypeParameter', [('target', 'SourceRewriteTarget'), ('parameter', 'str')], _bases=(CodemodPayloadRecord,), kw_only=True)
@@ -150,28 +141,10 @@ class ModuleTypeArguments:
 
     @cached_property
     def arguments(self) -> tuple[DroppedArgument, ...]:
-        resolver = ModuleClassReferenceResolver(
-            self.snapshot.parsed_module_for_source_path(self.file_path),
-            self.snapshot.required_class_family_index,
-        )
-        found = tuple(
-            DroppedArgument(node, self.declarations[symbol])
-            for node in ast.walk(self.snapshot.module_nodes_by_file_path[self.file_path])
-            if isinstance(node, ast.Subscript)
-            and (symbol := resolver.symbol_for_reference(node.value)) in self.declarations
-        )
-        nested = {
-            id(inner.subscript)
-            for outer in found
-            for argument in outer.arguments
-            for inner in found
-            if inner.subscript in ast.walk(argument)
-        }
-        if nested:
-            raise ValueError(
-                f"{self.file_path} subscripts a class losing parameters inside another one's "
-                "arguments; drop them in separate operations"
-            )
+        resolver = ModuleClassReferenceResolver(self.snapshot.parsed_module_for_source_path(self.file_path), self.snapshot.required_class_family_index)
+        found = tuple((DroppedArgument(node, self.declarations[symbol]) for node in ast.walk(self.snapshot.module_nodes_by_file_path[self.file_path]) if isinstance(node, ast.Subscript) and (symbol := resolver.symbol_for_reference(node.value)) in self.declarations))
+        if {id(inner.subscript) for outer in found for argument in outer.arguments for inner in found if inner.subscript in ast.walk(argument)}:
+            raise ValueError(f"{self.file_path} subscripts a class losing parameters inside another one's arguments; drop them in separate operations")
         return found
 
     @property

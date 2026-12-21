@@ -14,57 +14,24 @@ import re
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import (
-    dataclass,
-    field,
-    fields,
-    replace,
-)
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
-from typing import (
-    Callable,
-    ClassVar,
-    Self,
-    TypedDict,
-    TypeVar,
-    Unpack,
-    cast,
-)
+from typing import Callable, ClassVar, Self, TypedDict, TypeVar, Unpack, cast
 
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
-from nominal_refactor_advisor.json_reports import (
-    SemanticRecord as SemanticRecord,
-)
+from nominal_refactor_advisor.json_reports import SemanticRecord as SemanticRecord
 from nominal_refactor_advisor.fresh_names import reserve_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.json_reports import (
-    json_report_cached_property,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import json_report_cached_property, json_report_field, json_report_property
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relation_factorization import (
-    RelationFactorizationCertificate,
-)
+from nominal_refactor_advisor.relation_factorization import RelationFactorizationCertificate
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 
 _EvaluationT = TypeVar("_EvaluationT")
-from nominal_refactor_advisor.source_location import (
-    SourceLocation,
-    stable_source_location_id,
-)
-from nominal_refactor_advisor.taxonomy import (
-    CERTIFIED,
-    HIGH_CONFIDENCE,
-    MEDIUM_CONFIDENCE,
-    STRONG_HEURISTIC,
-    CapabilityTag,
-    CertificationLevel,
-    ConfidenceLevel,
-    ObservationTag,
-)
+from nominal_refactor_advisor.source_location import SourceLocation, stable_source_location_id
+from nominal_refactor_advisor.taxonomy import CERTIFIED, HIGH_CONFIDENCE, MEDIUM_CONFIDENCE, STRONG_HEURISTIC, CapabilityTag, CertificationLevel, ConfidenceLevel, ObservationTag
 
 
 NominalDeclarationIdentity = declare_record('NominalDeclarationIdentity', [('module_name', 'str'), ('qualname', 'str')], _bases=(SemanticRecord,), order=True, namespace={'from_declaration': classmethod(lambda cls, declaration_type: cls(module_name=declaration_type.__module__, qualname=declaration_type.__qualname__))})
@@ -471,25 +438,11 @@ def _focused_regression_evidence(head_finding: RefactorFinding, base_finding: Re
     return changed_added if changed_added else tuple(added) if added else _focused_addition_evidence(head_finding, changed_files)
 
 
-def _with_focused_diff_evidence(
-    head_finding: RefactorFinding,
-    focused: tuple[SourceLocation, ...],
-    *,
-    summary_prefix: str = "",
-) -> RefactorFinding:
-    if not focused and not summary_prefix:
+def _with_focused_diff_evidence(head_finding: RefactorFinding, focused: tuple[SourceLocation, ...], *, summary_prefix: str='') -> RefactorFinding:
+    if not focused and (not summary_prefix):
         return head_finding
     focused_set = frozenset(focused)
-    reordered = (
-        *focused,
-        *(loc for loc in head_finding.evidence if loc not in focused_set),
-    )
-    summary = (
-        f"{summary_prefix}{head_finding.summary}"
-        if summary_prefix
-        else head_finding.summary
-    )
-    return replace(head_finding, evidence=reordered, summary=summary)
+    return replace(head_finding, evidence=(*focused, *(loc for loc in head_finding.evidence if loc not in focused_set)), summary=f'{summary_prefix}{head_finding.summary}' if summary_prefix else head_finding.summary)
 
 
 @dataclass(frozen=True)
@@ -522,22 +475,11 @@ class SiblingOverrideStepMetrics(FindingMetrics):
     def regressed_against(self, base: FindingMetrics) -> bool:
         return base.has_fewer_sibling_steps_than(self.overrider_count, self.step_count)
 
-    def focus_diff_regression(
-        self,
-        head_finding: RefactorFinding,
-        base_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
-        focused = _focused_regression_evidence(head_finding, base_finding, changed_files)
-        return _with_focused_diff_evidence(head_finding, focused)
+    def focus_diff_regression(self, head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
+        return _with_focused_diff_evidence(head_finding, _focused_regression_evidence(head_finding, base_finding, changed_files))
 
-    def focus_diff_addition(
-        self,
-        head_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
-        focused = _focused_addition_evidence(head_finding, changed_files)
-        return _with_focused_diff_evidence(head_finding, focused)
+    def focus_diff_addition(self, head_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
+        return _with_focused_diff_evidence(head_finding, _focused_addition_evidence(head_finding, changed_files))
 
     def has_fewer_sibling_steps_than(
         self, head_overrider_count: int, head_step_count: int
@@ -596,26 +538,11 @@ class AggregateSiteCountMetrics(AggregateDiffDeltaMixin, FindingMetrics):
     def focus_diff_regression(self, head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         focused = _focused_regression_evidence(head_finding, base_finding, changed_files)
         base_count = base_finding.metrics.aggregate_site_count()
-        summary_prefix = f'[+{self.site_count - base_count} site(s) in diff: {base_count} -> {self.site_count}] ' if base_count is not None and self.site_count > base_count else ''
-        return _with_focused_diff_evidence(head_finding, focused, summary_prefix=summary_prefix)
+        return _with_focused_diff_evidence(head_finding, focused, summary_prefix=f'[+{self.site_count - base_count} site(s) in diff: {base_count} -> {self.site_count}] ' if base_count is not None and self.site_count > base_count else '')
 
-    def focus_diff_addition(
-        self,
-        head_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
+    def focus_diff_addition(self, head_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         focused = _focused_addition_evidence(head_finding, changed_files)
-        summary_prefix = (
-            f"[+{len(focused)} site(s) in changed file(s); "
-            f"{self.site_count} repo-wide] "
-            if focused and len(focused) < self.site_count
-            else ""
-        )
-        return _with_focused_diff_evidence(
-            head_finding,
-            focused,
-            summary_prefix=summary_prefix,
-        )
+        return _with_focused_diff_evidence(head_finding, focused, summary_prefix=f'[+{len(focused)} site(s) in changed file(s); {self.site_count} repo-wide] ' if focused and len(focused) < self.site_count else '')
 
 
 ForeignTypeSwitchMetrics = declare_record('ForeignTypeSwitchMetrics', [('foreign_owner', 'str'), ('module_count', 'int')], _bases=(AggregateSiteCountMetrics,), namespace={'aggregate_identity_key': lambda self: f'foreign_owner={self.foreign_owner}'})
@@ -717,19 +644,8 @@ class RepeatedMethodMetrics(BehaviorFindingMetrics):
 
     @property
     def impact_delta(self) -> ImpactDelta:
-        lower_bound = max(
-            (self.duplicate_site_count - 1) * max(self.statement_count - 2, 0), 0
-        )
-        upper_bound = max(
-            (self.duplicate_site_count - 1) * self.statement_count, lower_bound
-        )
-        return ImpactDelta(
-            lower_bound_removable_loc=lower_bound,
-            upper_bound_removable_loc=upper_bound,
-            loci_of_change_before=self.duplicate_site_count,
-            loci_of_change_after=1,
-            shared_algorithm_sites_centralized=max(self.duplicate_site_count - 1, 0),
-        )
+        lower_bound = max((self.duplicate_site_count - 1) * max(self.statement_count - 2, 0), 0)
+        return ImpactDelta(lower_bound_removable_loc=lower_bound, upper_bound_removable_loc=max((self.duplicate_site_count - 1) * self.statement_count, lower_bound), loci_of_change_before=self.duplicate_site_count, loci_of_change_after=1, shared_algorithm_sites_centralized=max(self.duplicate_site_count - 1, 0))
 
     plan_statement_count: ClassVar[AliasProperty[int]] = AliasProperty(
         "statement_count"
@@ -740,8 +656,7 @@ class RepeatedMethodMetrics(BehaviorFindingMetrics):
 
     @property
     def plan_class_names(self) -> tuple[str, ...]:
-        names = [symbol.split('.', 1)[0] for symbol in self.method_symbols if '.' in symbol]
-        return tuple(names)
+        return tuple([symbol.split('.', 1)[0] for symbol in self.method_symbols if '.' in symbol])
 
     def semantic_fact_names(self) -> tuple[str, ...]:
         return self.plan_class_names
@@ -805,19 +720,8 @@ class MappingMetrics(FindingMetrics):
 
     @property
     def impact_delta(self) -> ImpactDelta:
-        lower_bound = max(
-            (self.mapping_site_count - 1) * max(self.field_count - 1, 0), 0
-        )
-        upper_bound = max((self.mapping_site_count - 1) * self.field_count, lower_bound)
-        return ImpactDelta(
-            lower_bound_removable_loc=lower_bound,
-            upper_bound_removable_loc=upper_bound,
-            loci_of_change_before=self.mapping_site_count,
-            loci_of_change_after=1,
-            repeated_mappings_centralized=max(
-                (self.mapping_site_count - 1) * self.field_count, 0
-            ),
-        )
+        lower_bound = max((self.mapping_site_count - 1) * max(self.field_count - 1, 0), 0)
+        return ImpactDelta(lower_bound_removable_loc=lower_bound, upper_bound_removable_loc=max((self.mapping_site_count - 1) * self.field_count, lower_bound), loci_of_change_before=self.mapping_site_count, loci_of_change_after=1, repeated_mappings_centralized=max((self.mapping_site_count - 1) * self.field_count, 0))
 
     plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
         "field_names"
@@ -837,19 +741,7 @@ class MappingMetrics(FindingMetrics):
         return self.field_names or self.identity_field_names
 
 
-@dataclass(frozen=True)
-class ConstructorOwnedMappingMetrics(AggregateDiffDeltaMixin, MappingMetrics):
-    """Mapping metrics whose nominal constructor owns the projected schema."""
-
-    def semantic_authority_name_candidates(self) -> tuple[str | None, ...]:
-        return (self.mapping_name,)
-
-    def aggregate_identity_key(self) -> str:
-        fields_key = ",".join(self.field_names)
-        return f"{self.mapping_name or ''}|{fields_key}"
-
-    def aggregate_site_count(self) -> int | None:
-        return self.mapping_site_count
+ConstructorOwnedMappingMetrics = declare_record('ConstructorOwnedMappingMetrics', _bases=(AggregateDiffDeltaMixin, MappingMetrics), namespace={'semantic_authority_name_candidates': lambda self: (self.mapping_name,), 'aggregate_identity_key': lambda self: f"{self.mapping_name or ''}|{','.join(self.field_names)}", 'aggregate_site_count': lambda self: self.mapping_site_count})
 
 
 @dataclass(frozen=True)
@@ -937,8 +829,7 @@ def _default_snake_name(raw: str, fallback: str = "handle") -> str:
 
 
 def _clean_pick_docstring(text: str) -> str:
-    cleaned = " ".join(text.replace('"', "").replace("'", "").split())
-    return cleaned or "Nominal shared declaration."
+    return ' '.join(text.replace('"', '').replace("'", '').split()) or 'Nominal shared declaration.'
 
 
 DefaultBasePickSpec = declare_record('DefaultBasePickSpec', [('owner', 'str'), ('name', 'str'), ('judgement', 'str')], _bases=(BasePickExtensions,))
@@ -1022,10 +913,7 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
 
     def focus_diff_regression(self, head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         added = base_finding.metrics.missing_cycle_readers_for(self.readers)
-        if not added:
-            return head_finding
-        prefix = f'[+{len(added)} reader(s) in diff: ' + ', '.join((f'`{reader}`' for reader in added)) + '] '
-        return replace(head_finding, summary=f'{prefix}{head_finding.summary}')
+        return head_finding if not added else replace(head_finding, summary=f"{f'[+{len(added)} reader(s) in diff: ' + ', '.join((f'`{reader}`' for reader in added)) + '] '}{head_finding.summary}")
 
     def base_pick_owner_name(self, authority_evidence: SourceLocation | None) -> str | None:
         return self.hub
@@ -1611,16 +1499,8 @@ class RefactorFinding(FindingSemantics):
 
     def with_checkout_paths(self, rebase: Callable[[str], str]) -> Self:
         """This finding moved to another checkout: its evidence and every source
-        path its metrics name, both by `rebase`."""
-
-        moved = self.map_evidence(
-            lambda location: (
-                replace(location, file_path=rebase(location.file_path))
-                if location.file_path
-                else location
-            )
-        )
-        return replace(moved, metrics=self.metrics.with_checkout_paths(rebase))
+            path its metrics name, both by `rebase`."""
+        return replace(self.map_evidence(lambda location: replace(location, file_path=rebase(location.file_path)) if location.file_path else location), metrics=self.metrics.with_checkout_paths(rebase))
 
     @property
     def primary_evidence(self) -> SourceLocation | None:
@@ -1632,19 +1512,10 @@ class RefactorFinding(FindingSemantics):
     def stable_id(self) -> str:
         """The finding's subject as a compact id; line moves keep it.
 
-        A twin (``occurrence`` above 0) adds its position, so a finding with no
-        twin keeps the id it always had.
-        """
-
-        payload = "|".join(
-            (
-                self.detector_id,
-                str(self.pattern_id.value),
-                *self.metrics.finding_identity(self.summary, self.evidence),
-                *((f"occurrence={self.occurrence}",) if self.occurrence else ()),
-            )
-        )
-        return hashlib.blake2s(payload.encode("utf-8"), digest_size=5).hexdigest()
+            A twin (``occurrence`` above 0) adds its position, so a finding with no
+            twin keeps the id it always had.
+            """
+        return hashlib.blake2s('|'.join((self.detector_id, str(self.pattern_id.value), *self.metrics.finding_identity(self.summary, self.evidence), *((f'occurrence={self.occurrence}',) if self.occurrence else ()))).encode('utf-8'), digest_size=5).hexdigest()
 
     @json_report_property()
     def evidence_ids(self) -> tuple[str, ...]:
@@ -1740,23 +1611,8 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
     def factorization_prescription_lines(self) -> tuple[str, ...]:
         return () if not self.relation_factorization else self.relation_factorization.prescription_lines()
 
-    def leverage_sort_key(
-        self,
-    ) -> tuple[int, int, int, int, str, tuple[PatternId, ...], str]:
-        choke_count = (
-            self.relation_factorization.compounding_choke_count()
-            if self.relation_factorization
-            else 0
-        )
-        return (
-            -self.outcome.description_length_savings,
-            -choke_count,
-            self.certification.leverage_rank(),
-            -len(self.evidence),
-            self.subsystem,
-            self.pattern_evidence.pattern_ids,
-            self.summary,
-        )
+    def leverage_sort_key(self) -> tuple[int, int, int, int, str, tuple[PatternId, ...], str]:
+        return (-self.outcome.description_length_savings, -(self.relation_factorization.compounding_choke_count() if self.relation_factorization else 0), self.certification.leverage_rank(), -len(self.evidence), self.subsystem, self.pattern_evidence.pattern_ids, self.summary)
 
     def momentum_headline(self) -> str:
         badges = [str(self.certification)]

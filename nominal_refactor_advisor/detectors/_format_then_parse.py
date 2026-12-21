@@ -16,35 +16,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    NonNestedScopeVisitor,
-    ParsedModule,
-    PythonSourcePathPolicy,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassHeader,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CallAttributeProbe,
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    ShallowMethodVisitor,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, NonNestedScopeVisitor, ParsedModule, PythonSourcePathPolicy
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CallAttributeProbe, CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
@@ -260,31 +238,10 @@ class FormatThenParseDetector(
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
-        has_target_sites = any(
-            isinstance(item, FormatThenParseModule) and bool(item.sites)
-            for item in scope_context.target_items_by_family.get(
-                FormatThenParseProjectionFamily, ()
-            )
-        )
-        has_target_parse_class = any(
-            indexed.file_path in scope_context.target_file_paths
-            and any(method in _PARSE_METHOD_NAMES for method in indexed.method_names)
-            for indexed in scope_context.class_index.classes_by_symbol.values()
-        )
-        if not has_target_sites and not has_target_parse_class:
-            return {}
-        if not has_target_parse_class:
-            return {FormatThenParseProjectionFamily: scope_context.target_module_names}
-        matching = scope_context.target_module_names | frozenset(
-            mod_name
-            for mod_name, src in scope_context.sources_by_mod.items()
-            if any(token in src for token in _PARSE_CALL_TOKENS)
-        )
-        return {FormatThenParseProjectionFamily: matching}
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        has_target_sites = any((isinstance(item, FormatThenParseModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(FormatThenParseProjectionFamily, ())))
+        has_target_parse_class = any((indexed.file_path in scope_context.target_file_paths and any((method in _PARSE_METHOD_NAMES for method in indexed.method_names)) for indexed in scope_context.class_index.classes_by_symbol.values()))
+        return {} if not has_target_sites and (not has_target_parse_class) else {FormatThenParseProjectionFamily: scope_context.target_module_names} if not has_target_parse_class else {FormatThenParseProjectionFamily: scope_context.target_module_names | frozenset((mod_name for mod_name, src in scope_context.sources_by_mod.items() if any((token in src for token in _PARSE_CALL_TOKENS))))}
 
     module_projection_families = (
         FormatThenParseProjectionFamily,
@@ -364,8 +321,7 @@ class FormatThenParseDetector(
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_projections = CompactModuleClassProjectionFamily.modules_in(projections_by_family)
         class_index = CompactClassFamilyIndex.require(context)
-        site_modules = FormatThenParseProjectionFamily.modules_in(projections_by_family)
-        return self._findings_from_sites(site_modules, class_projections, class_index)
+        return self._findings_from_sites(FormatThenParseProjectionFamily.modules_in(projections_by_family), class_projections, class_index)
 
 
 __all__ = (

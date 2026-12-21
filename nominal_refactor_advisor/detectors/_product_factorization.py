@@ -7,24 +7,11 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, suspend_cyclic_gc
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.detectors._base import (
-    CandidateFindingRenderer,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._class_overlap import (
-    FocusedClassOverlapDetectorBase,
-    _focused_header_overlap_state,
-    _hydrate_overlap_verdicts,
-)
+from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassRepositoryContext, DetectorConfig, finding_spec_template
+from nominal_refactor_advisor.detectors._class_overlap import FocusedClassOverlapDetectorBase, _focused_header_overlap_state, _hydrate_overlap_verdicts
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.product_factorization import (
-    ProductFactorizationCandidate,
-    focused_product_factorization_seed_symbols,
-    product_factorization_candidates,
-)
+from nominal_refactor_advisor.product_factorization import ProductFactorizationCandidate, focused_product_factorization_seed_symbols, product_factorization_candidates
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.refactor_concepts import ClassBodyCompositionConcept
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError

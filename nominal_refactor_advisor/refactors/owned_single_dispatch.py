@@ -21,25 +21,12 @@ from typing import cast
 from nominal_refactor_advisor.ast_projection import RECEIVER_EXPRESSION_NODES
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import CompactIndexedClass
-from nominal_refactor_advisor.codemod_imports import (
-    ModuleImportMutation,
-    RequestedImportStatement,
-)
+from nominal_refactor_advisor.codemod_imports import ModuleImportMutation, RequestedImportStatement
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceInsertion,
-    SourceLineSpan,
-    SourceSpanDeletion,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -47,13 +34,8 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactor_concepts import TypeTestDispatchConcept
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.class_overlap import obsolete_import_edits
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    SharedAncestorBaseSelection,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.type_test_dispatch import SharedAncestorBaseSelection
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
@@ -185,8 +167,7 @@ def _class_body_insert_line(source: str, class_node: ast.ClassDef) -> tuple[int,
     """Return `(1-based insertion_line, method_indent)` at the end of `class_node`."""
     lines = source.splitlines()
     header_line = lines[class_node.lineno - 1]
-    class_indent = header_line[:len(header_line) - len(header_line.lstrip(' \t'))]
-    return ((class_node.end_lineno or class_node.lineno) + 1, class_indent + '    ')
+    return ((class_node.end_lineno or class_node.lineno) + 1, header_line[:len(header_line) - len(header_line.lstrip(' \t'))] + '    ')
 
 
 def _class_node_in_module(

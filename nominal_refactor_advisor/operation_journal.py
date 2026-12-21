@@ -22,23 +22,10 @@ from zmqruntime.execution import ExecutionWaitResult
 from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ProcessIdentity
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.heavy_run_envelope import (
-    ActivatedCorpus,
-    HeavyAnswer,
-    HeavyRequest,
-    SubmittedInputReceipt,
-    code_identity,
-)
+from nominal_refactor_advisor.heavy_run_envelope import ActivatedCorpus, HeavyAnswer, HeavyRequest, SubmittedInputReceipt, code_identity
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
-from nominal_refactor_advisor.heavy_run_memory_cost import (
-    HeavyJobMemoryCost,
-    repository_of,
-)
-from nominal_refactor_advisor.heavy_run_reservations import (
-    HostMemory,
-    HostMemoryReservations,
-    MemoryReservation,
-)
+from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost, repository_of
+from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, MemoryReservation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
@@ -763,37 +750,11 @@ class RetainedPreviewPatch:
     deleted: tuple[tuple[str, str], ...]
 
     @classmethod
-    def from_sources(
-        cls,
-        *,
-        operation_label: str,
-        unified_diff: str,
-        before_sources: Mapping[str, str],
-        after_sources: Mapping[str, str],
-        created_paths: tuple[str, ...],
-        modified_paths: tuple[str, ...],
-        deleted_paths: tuple[str, ...],
-    ) -> RetainedPreviewPatch:
-        created = tuple((path, after_sources[path]) for path in created_paths)
-        modified = tuple(
-            (path, _sha256_text(before_sources[path]), after_sources[path])
-            for path in modified_paths
-        )
-        deleted = tuple(
-            (path, _sha256_text(before_sources[path]))
-            for path in deleted_paths
-        )
-        return cls(
-            operation_label=operation_label,
-            unified_diff=unified_diff,
-            created=created,
-            modified=modified,
-            deleted=deleted,
-        )
+    def from_sources(cls, *, operation_label: str, unified_diff: str, before_sources: Mapping[str, str], after_sources: Mapping[str, str], created_paths: tuple[str, ...], modified_paths: tuple[str, ...], deleted_paths: tuple[str, ...]) -> RetainedPreviewPatch:
+        return cls(operation_label=operation_label, unified_diff=unified_diff, created=tuple(((path, after_sources[path]) for path in created_paths)), modified=tuple(((path, _sha256_text(before_sources[path]), after_sources[path]) for path in modified_paths)), deleted=tuple(((path, _sha256_text(before_sources[path])) for path in deleted_paths)))
 
     def content_digest(self) -> str:
-        encoded = json.dumps(asdict(self), sort_keys=True).encode("utf-8")
-        return hashlib.sha256(encoded).hexdigest()
+        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode('utf-8')).hexdigest()
 
     def save(self, target: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)

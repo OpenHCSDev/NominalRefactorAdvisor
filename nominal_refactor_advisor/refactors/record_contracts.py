@@ -16,19 +16,10 @@ from inspect import signature
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_identity_observations import NameBindings
 from nominal_refactor_advisor.class_index import module_import_aliases, native_identity
-from nominal_refactor_advisor.declared_receivers import (
-    DeclaredReceiverTyping,
-    ReceiverPath,
-    ReceiverPathBuilder,
-)
+from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping, ReceiverPath, ReceiverPathBuilder
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache

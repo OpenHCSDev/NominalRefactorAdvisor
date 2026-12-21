@@ -9,35 +9,14 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    ShallowMethodVisitor,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.severed_cooperative_super import SeveredCooperativeSuperSite, SeveredCooperativeSuperSpec, _is_abstract_method, _receiver_name
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -328,16 +307,11 @@ class SeveredCooperativeSuperDetector(
     supports_focused_report_scope = True
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
         class_index = scope_context.class_index
         classes = class_index.classes_by_symbol
         target_paths = scope_context.target_file_paths
-        target_symbols = frozenset(
-            sym for sym, indexed in classes.items() if indexed.file_path in target_paths
-        )
+        target_symbols = frozenset((sym for sym, indexed in classes.items() if indexed.file_path in target_paths))
         if not target_symbols:
             return {}
         candidate_subs: set[str] = set(target_symbols)
@@ -346,12 +320,7 @@ class SeveredCooperativeSuperDetector(
         ancestor_symbols: set[str] = set()
         for sub in candidate_subs:
             ancestor_symbols.update(class_index.ancestor_symbols(sub))
-        if not ancestor_symbols:
-            return {}
-        needed_mods = scope_context.module_names_for_symbols(
-            candidate_subs | ancestor_symbols
-        )
-        return {SeveredCooperativeSuperProjectionFamily: needed_mods}
+        return {} if not ancestor_symbols else {SeveredCooperativeSuperProjectionFamily: scope_context.module_names_for_symbols(candidate_subs | ancestor_symbols)}
     module_projection_families = (
         SeveredCooperativeSuperProjectionFamily,
         CompactModuleClassProjectionFamily,
@@ -397,9 +366,7 @@ class SeveredCooperativeSuperDetector(
         return findings
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.require(context)
-        method_modules = SeveredCooperativeSuperProjectionFamily.modules_in(projections_by_family)
-        return self._findings_from_sites(_find_severed_supers_from_compact(class_index, method_modules))
+        return self._findings_from_sites(_find_severed_supers_from_compact(CompactClassFamilyIndex.require(context), SeveredCooperativeSuperProjectionFamily.modules_in(projections_by_family)))
 
     def action_keys_for_finding(
         self,

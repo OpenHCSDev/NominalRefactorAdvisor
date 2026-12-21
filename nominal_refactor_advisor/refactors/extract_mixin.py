@@ -23,12 +23,7 @@ from typing import Self
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.class_overlap import (
-    CreateMixinOperation,
-    MixinCreation,
-    MovedClosure,
-    OverlapClass,
-)
+from nominal_refactor_advisor.refactors.class_overlap import CreateMixinOperation, MixinCreation, MovedClosure, OverlapClass
 
 
 @dataclass(frozen=True, kw_only=True)

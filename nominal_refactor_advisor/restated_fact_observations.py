@@ -28,35 +28,12 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, ClassVar, TypeVar
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    ParameterAnnotations,
-    kwarg_parameters,
-    vararg_parameters,
-)
-from nominal_refactor_advisor.builtin_calls import (
-    AttributeAccessCall,
-    BuiltinCall,
-    BuiltinCallName,
-)
+from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, kwarg_parameters, vararg_parameters
+from nominal_refactor_advisor.builtin_calls import AttributeAccessCall, BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportAlias,
-    ImportBoundNameProjection,
-)
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    StatementValues,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamilyCacheContext,
-    FocusedSiteModuleFamilyMixin,
-    ModuleSyntaxIndex,
-    NonNestedScopeVisitor,
-    ParsedModule,
-    PythonModuleInputs,
-    SourceModule,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportAlias, ImportBoundNameProjection
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, StatementValues
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, FocusedSiteModuleFamilyMixin, ModuleSyntaxIndex, NonNestedScopeVisitor, ParsedModule, PythonModuleInputs, SourceModule
 from nominal_refactor_advisor.class_symbols import iter_class_definitions
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
@@ -65,17 +42,9 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import AssertedSubject, RestatingSite
 from nominal_refactor_advisor.package_walks import WALKS_RECURSIVELY
-from nominal_refactor_advisor.probe_owner import (
-    DeclaredPathProbeOwner,
-    ProbeOwner,
-    ProbeOwnerResolver,
-)
+from nominal_refactor_advisor.probe_owner import DeclaredPathProbeOwner, ProbeOwner, ProbeOwnerResolver
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.registration_facets import (
-    PackageWalkRoot,
-    registry_config_walk_root,
-    static_module_name,
-)
+from nominal_refactor_advisor.registration_facets import PackageWalkRoot, registry_config_walk_root, static_module_name
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -448,15 +417,12 @@ class ErasedRecordSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def read_keys(cls, call: ast.Call) -> tuple[str, ...] | None:
         """The keys the construction reads off one mapping, or None unless every
-            argument is a keyword whose value is such a read."""
+                    argument is a keyword whose value is such a read."""
         keywords = CallKeywords.of(call.keywords)
         if call.args or keywords.splats or (not keywords.named):
             return None
         reads = tuple((cls.mapping_read(value) for value in keywords.by_name.values()))
-        if None in reads:
-            return None
-        subjects = {subject for subject, _key in reads}
-        return None if len(subjects) != 1 else tuple(sorted((key for _subject, key in reads)))
+        return None if None in reads else None if len({subject for subject, _key in reads}) != 1 else tuple(sorted((key for _subject, key in reads)))
 
     @classmethod
     def mapping_read(cls, value: ast.expr) -> tuple[str, str] | None:
@@ -884,7 +850,7 @@ class AttributeStores:
         symbol_order: list[str] = []
         method_info_by_id: dict[int, tuple[str, str]] = {}
         for qualname, class_node in iter_class_definitions(list(parsed_module.module.body)):
-            symbol = f"{parsed_module.module_name}.{qualname}"
+            symbol = f'{parsed_module.module_name}.{qualname}'
             symbol_order.append(symbol)
             names_by_symbol[symbol] = set()
             for method in FunctionDefinition.within(class_node.body):
@@ -898,18 +864,11 @@ class AttributeStores:
         scope_ids = index.scope_ids
         depth_first = index.depth_first_nodes
         scope_method_cache: dict[int, tuple[tuple[str, str], ...]] = {}
-        for node_index, node in (
-            *index.indexed_nodes_of_type(ast.Attribute),
-            *index.indexed_nodes_of_type(ast.Call),
-        ):
+        for node_index, node in (*index.indexed_nodes_of_type(ast.Attribute), *index.indexed_nodes_of_type(ast.Call)):
             scope_id = scope_ids[node_index]
             enclosing = scope_method_cache.get(scope_id)
             if enclosing is None:
-                enclosing = tuple(
-                    info
-                    for fn_idx in scopes[scope_id].function_node_indices
-                    if (info := method_info_by_id.get(id(depth_first[fn_idx]))) is not None
-                )
+                enclosing = tuple((info for fn_idx in scopes[scope_id].function_node_indices if (info := method_info_by_id.get(id(depth_first[fn_idx]))) is not None))
                 scope_method_cache[scope_id] = enclosing
             was_attributed = False
             for symbol, own in enclosing:
@@ -917,7 +876,7 @@ class AttributeStores:
                 if stored is None:
                     continue
                 was_attributed = True
-                if stored == "":
+                if stored == '':
                     unbounded.add(symbol)
                 else:
                     names_by_symbol[symbol].add(stored)
@@ -925,11 +884,7 @@ class AttributeStores:
                 stored = cls.stored_name(node, None)
                 if stored:
                     elsewhere.add(stored)
-        by_class = tuple(
-            (symbol, tuple(sorted(names_by_symbol[symbol])))
-            for symbol in symbol_order
-        )
-        return cls(by_class, tuple(sorted(unbounded)), tuple(sorted(elsewhere)))
+        return cls(tuple(((symbol, tuple(sorted(names_by_symbol[symbol]))) for symbol in symbol_order)), tuple(sorted(unbounded)), tuple(sorted(elsewhere)))
 
     @classmethod
     def stored_name(cls, node: ast.AST, own: str | None) -> str | None:
@@ -1587,85 +1542,37 @@ class LegacyMarkerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         source_lower = parsed_module.source.lower()
-        if not any(marker in source_lower for marker in _LEGACY_SOURCE_MARKERS):
+        if not any((marker in source_lower for marker in _LEGACY_SOURCE_MARKERS)):
             return
         index = parsed_module.syntax_index
         for node_type in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef):
             for node_index, node in index.indexed_nodes_of_type(node_type):
                 yield from cls.declaration(parsed_module, index, node_index, node)
         for node_index, node in index.indexed_nodes_of_type(ast.arguments):
-            siblings = {
-                argument.arg
-                for argument in (
-                    *node.posonlyargs,
-                    *node.args,
-                    *node.kwonlyargs,
-                    *([node.vararg] if node.vararg else []),
-                    *([node.kwarg] if node.kwarg else []),
-                )
-            }
+            siblings = {argument.arg for argument in (*node.posonlyargs, *node.args, *node.kwonlyargs, *([node.vararg] if node.vararg else []), *([node.kwarg] if node.kwarg else []))}
             for argument in sorted(siblings):
                 if cls.has_replacement(argument, siblings):
-                    argument_node = next(
-                        candidate
-                        for candidate in (
-                            *node.posonlyargs,
-                            *node.args,
-                            *node.kwonlyargs,
-                        )
-                        if candidate.arg == argument
-                    )
-                    yield cls.site(
-                        parsed_module,
-                        argument_node,
-                        cls.declared_symbol(index.lexical_symbol(node_index), argument),
-                        argument,
-                        ("parameter", "beside its replacement"),
-                    )
-        for node_index, assigned in StatementValues.keyed(
-            (*index.indexed_nodes_of_type(ast.Assign),
-             *index.indexed_nodes_of_type(ast.AnnAssign))
-        ).supplied:
+                    argument_node = next((candidate for candidate in (*node.posonlyargs, *node.args, *node.kwonlyargs) if candidate.arg == argument))
+                    yield cls.site(parsed_module, argument_node, cls.declared_symbol(index.lexical_symbol(node_index), argument), argument, ('parameter', 'beside its replacement'))
+        for node_index, assigned in StatementValues.keyed((*index.indexed_nodes_of_type(ast.Assign), *index.indexed_nodes_of_type(ast.AnnAssign))).supplied:
             node = assigned.statement
-            owner = index.parent_node(node_index)
-            if not isinstance(owner, (ast.Module, ast.ClassDef)):
+            if not isinstance(index.parent_node(node_index), (ast.Module, ast.ClassDef)):
                 continue
             replacement = cls.aliased(assigned.value)
             for target in cls.assigned_names(node):
                 if replacement is not None and LegacyWord.in_identifier(target):
-                    yield cls.site(
-                        parsed_module,
-                        node,
-                        cls.declared_symbol(
-                            index.lexical_symbol(node_index), target
-                        ),
-                        target,
-                        ("alias", f"of {replacement}"),
-                    )
+                    yield cls.site(parsed_module, node, cls.declared_symbol(index.lexical_symbol(node_index), target), target, ('alias', f'of {replacement}'))
         for node_index, node in index.indexed_nodes_of_type(ast.alias):
-            # An alias renames the old path; a plain import of a marked name is its consumer.
             if LegacyWord.in_identifier(node.name):
                 continue
             for bound in ImportAlias.from_alias(node).legacy_marker_spellings():
                 if LegacyWord.in_identifier(bound):
-                    yield cls.site(
-                        parsed_module,
-                        node,
-                        cls.declared_symbol(index.lexical_symbol(node_index), bound),
-                        bound,
-                        ("import alias", f"of {node.name}"),
-                    )
+                    yield cls.site(parsed_module, node, cls.declared_symbol(index.lexical_symbol(node_index), bound), bound, ('import alias', f'of {node.name}'))
         for node_index, call in index.indexed_nodes_of_type(ast.Call):
             warned = cls.warned_legacy_class(call)
             if warned is not None:
                 symbol = index.lexical_symbol(node_index)
-                yield cls.site(
-                    parsed_module,
-                    call,
-                    symbol,
-                    symbol.rpartition(".")[2],
-                    ("warning", warned),
-                )
+                yield cls.site(parsed_module, call, symbol, symbol.rpartition('.')[2], ('warning', warned))
 
     @classmethod
     def declaration(
@@ -2166,27 +2073,17 @@ class ModuleReferenceFamily(ShapeFamily[ModuleReferenceFacts]):
         return cls.enumerator_recursive(call) is not None
 
     @staticmethod
-    def class_keyword_walk_root(
-        parsed_module: ParsedModule,
-        class_node: ast.ClassDef,
-    ) -> PackageWalkRoot | None:
+    def class_keyword_walk_root(parsed_module: ParsedModule, class_node: ast.ClassDef) -> PackageWalkRoot | None:
         """A package walk declared directly in a class header (`discovery_package=...`)."""
-
-        keywords = {
-            keyword.name: keyword.value
-            for keyword in CallKeywords.of(class_node.keywords).named
-        }
-        package_expr = keywords.get("discovery_package")
+        keywords = {keyword.name: keyword.value for keyword in CallKeywords.of(class_node.keywords).named}
+        package_expr = keywords.get('discovery_package')
         if package_expr is None:
             return None
         package = static_module_name(package_expr, parsed_module)
         if package is None:
             return None
-        recursive_expr = keywords.get("discovery_recursive")
-        recursive = not (
-            isinstance(recursive_expr, ast.Constant) and recursive_expr.value is False
-        )
-        return PackageWalkRoot(package=package, recursive=recursive)
+        recursive_expr = keywords.get('discovery_recursive')
+        return PackageWalkRoot(package=package, recursive=not (isinstance(recursive_expr, ast.Constant) and recursive_expr.value is False))
 
     @staticmethod
     def is_main_guard(node: ast.stmt) -> bool:
@@ -2825,90 +2722,40 @@ class ReceiverMethodCallSiteFamily(RestatingSiteFamily[ReceiverMethodCallModule]
         nodes = index.depth_first_nodes
         imported = imported_module_names(parsed_module)
         resolver = ProbeOwnerResolver.of(parsed_module)
-        grouped: dict[
-            tuple[int, str],
-            tuple[
-                ast.FunctionDef | ast.AsyncFunctionDef,
-                ast.expr,
-                str,
-                str,
-                dict[str, int],
-            ],
-        ] = {}
+        grouped: dict[tuple[int, str], tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.expr, str, str, dict[str, int]]] = {}
         for node_index, call in index.indexed_nodes_of_type(ast.Call):
             match call.func:
-                case ast.Attribute(value=receiver, attr=method_name) if (
-                    not method_name.startswith("_")
-                    and cls._is_simple_receiver(receiver)
-                ):
+                case ast.Attribute(value=receiver, attr=method_name) if not method_name.startswith('_') and cls._is_simple_receiver(receiver):
                     pass
                 case _:
                     continue
-            function_index = index.scopes[
-                index.scope_ids[node_index]
-            ].executable_function_index
+            function_index = index.scopes[index.scope_ids[node_index]].executable_function_index
             if function_index < 0:
                 continue
             fn_node = nodes[function_index]
             if not isinstance(fn_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            root = cls._root_name(receiver)
-            if root in imported:
+            if cls._root_name(receiver) in imported:
                 continue
             enclosing_class = cls._enclosing_class_symbol(parsed_module, function_index)
-            if (
-                enclosing_class
-                and isinstance(receiver, ast.Name)
-                and receiver.id == cls._first_param_name(fn_node)
-            ):
+            if enclosing_class and isinstance(receiver, ast.Name) and (receiver.id == cls._first_param_name(fn_node)):
                 continue
             spelled = ast.unparse(receiver)
             key = (function_index, spelled)
             entry = grouped.get(key)
             if entry is None:
-                grouped[key] = (
-                    fn_node,
-                    receiver,
-                    index.lexical_symbol(node_index),
-                    enclosing_class,
-                    {method_name: call.lineno},
-                )
+                grouped[key] = (fn_node, receiver, index.lexical_symbol(node_index), enclosing_class, {method_name: call.lineno})
             else:
                 methods = entry[4]
                 prev_line = methods.get(method_name)
                 if prev_line is None or call.lineno < prev_line:
                     methods[method_name] = call.lineno
-
-        for (fn_idx, spelled), (
-            fn_node,
-            receiver,
-            symbol,
-            enclosing_class,
-            methods,
-        ) in sorted(
-            grouped.items(), key=lambda item: (item[0][0], item[0][1])
-        ):
-            ordered_methods = tuple(
-                sorted(methods.items(), key=lambda pair: (pair[1], pair[0]))
-            )
+        for (fn_idx, spelled), (fn_node, receiver, symbol, enclosing_class, methods) in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1])):
+            ordered_methods = tuple(sorted(methods.items(), key=lambda pair: (pair[1], pair[0])))
             flow_pairs: tuple[tuple[str, str], ...] = ()
             if len(ordered_methods) >= 2:
-                flow_pairs = cls._policy_flow_pairs(
-                    fn_node,
-                    spelled,
-                    frozenset(methods),
-                )
-            yield ReceiverMethodCallSite(
-                file_path=parsed_module.file_path,
-                lineno=ordered_methods[0][1],
-                symbol=symbol,
-                group=spelled,
-                detail=tuple(name for name, _line in ordered_methods),
-                owner=resolver.owner(receiver),
-                enclosing_class_symbol=enclosing_class,
-                called_methods=ordered_methods,
-                policy_flow_pairs=flow_pairs,
-            )
+                flow_pairs = cls._policy_flow_pairs(fn_node, spelled, frozenset(methods))
+            yield ReceiverMethodCallSite(file_path=parsed_module.file_path, lineno=ordered_methods[0][1], symbol=symbol, group=spelled, detail=tuple((name for name, _line in ordered_methods)), owner=resolver.owner(receiver), enclosing_class_symbol=enclosing_class, called_methods=ordered_methods, policy_flow_pairs=flow_pairs)
 
     @classmethod
     def _policy_flow_pairs(

@@ -17,31 +17,14 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_projection import CallNodeCollector, ExpressionReference
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
-from nominal_refactor_advisor.query_callers import (
-    CallerEdge,
-    DefaultFactoryEdge,
-    ReportedKind,
-    StaticCallers,
-    TypedReceiverEdge,
-)
+from nominal_refactor_advisor.query_callers import CallerEdge, DefaultFactoryEdge, ReportedKind, StaticCallers, TypedReceiverEdge
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
-from nominal_refactor_advisor.query_records import (
-    _CALLABLE_MEMBER_KINDS,
-    CallSiteTuple,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_records import _CALLABLE_MEMBER_KINDS, CallSiteTuple, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
-from nominal_refactor_advisor.query_verbs.sinks import (
-    _ProcSinkCategory,
-    _resolve_entrypoint_scopes,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    ModuleReferenceFamily,
-    ProjectEntryPoints,
-)
+from nominal_refactor_advisor.query_verbs.sinks import _ProcSinkCategory, _resolve_entrypoint_scopes
+from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily, ProjectEntryPoints
 
 
 _EntryPoint = declare_record('_EntryPoint', [('scope', 'str'), ('how', 'str'), ('location', 'str')])
@@ -57,13 +40,7 @@ class _EntryPointKind(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def found(cls, index: RepositoryQueryIndex) -> Iterator[_EntryPoint]:
         """The entry points of this kind among the indexed modules under the queried root."""
-
-        own_modules = tuple(
-            (mod.import_name, Path(mod.source_path))
-            for mod in index.modules
-            if Path(mod.source_path).is_relative_to(index.root)
-        )
-        return cls.found_among(index, own_modules)
+        return cls.found_among(index, tuple(((mod.import_name, Path(mod.source_path)) for mod in index.modules if Path(mod.source_path).is_relative_to(index.root))))
 
     @classmethod
     @abstractmethod
@@ -437,18 +414,15 @@ class ReachersQueryVerb(_BatchTargetQueryVerb):
         )
 
     @classmethod
-    def _resolve_target(
-        cls, index: RepositoryQueryIndex, target: str
-    ) -> tuple[tuple[tuple[str, str, int], ...], QueryResult]:
+    def _resolve_target(cls, index: RepositoryQueryIndex, target: str) -> tuple[tuple[tuple[str, str, int], ...], QueryResult]:
         scopes, error = _resolve_entrypoint_scopes(index, target)
         if scopes:
-            return scopes, QueryResult.from_lines((), {})
+            return (scopes, QueryResult.from_lines((), {}))
         classes = index.find_classes(target)
         if len(classes) == 1:
             found = classes[0]
-            rel = index.relpath(index.module_source_path(found.owner_module))
-            return ((found.fqn, rel, found.start_line),), QueryResult.from_lines((), {})
-        return (), error or QueryResult.not_found("callable", target, index.root)
+            return (((found.fqn, index.relpath(index.module_source_path(found.owner_module)), found.start_line),), QueryResult.from_lines((), {}))
+        return ((), error or QueryResult.not_found('callable', target, index.root))
 
     @classmethod
     def execute_one(

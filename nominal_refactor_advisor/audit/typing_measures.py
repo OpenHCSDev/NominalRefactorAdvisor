@@ -14,11 +14,7 @@ from metaclass_registry.mro_dispatch import MroDispatch, handles
 
 from nominal_refactor_advisor.audit.measures import Headline, WholeModule
 from nominal_refactor_advisor.audit.project import Project
-from nominal_refactor_advisor.audit.gate import (
-    LocatedSource,
-    OccurrenceMeasure,
-    PerFileMeasure,
-)
+from nominal_refactor_advisor.audit.gate import LocatedSource, OccurrenceMeasure, PerFileMeasure
 
 class Untyped:
     """What a name stands for when it is bound to no typing declaration; TypingImports.declares
@@ -317,9 +313,8 @@ class DeclaredTypeSites(MroDispatch):
     @handles(ast.AnnAssign)
     def annotated(self, node: ast.AnnAssign, scope: Enclosing) -> None:
         self.declare(self.assignment_site(scope), node.annotation, scope)
-        alias = AnyInTypeExpression(self.imports, quoted=True).resolved(node.annotation)
-        if alias is typing.TypeAlias:
-            self.declare("alias", node.value, scope)
+        if AnyInTypeExpression(self.imports, quoted=True).resolved(node.annotation) is typing.TypeAlias:
+            self.declare('alias', node.value, scope)
 
     @handles(ast.Assign)
     def alias(self, node: ast.Assign, scope: Enclosing) -> None:

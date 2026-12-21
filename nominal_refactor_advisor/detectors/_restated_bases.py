@@ -11,25 +11,10 @@ from functools import partial
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.detectors._class_overlap import (
-    _focused_header_overlap_state,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    CompactModuleProjectionDetectorMixin,
-    CompactProjectionGroups,
-    CrossModuleCandidateDetector,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._class_overlap import _focused_header_overlap_state
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactProjectionGroups, CrossModuleCandidateDetector, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.patterns import PatternId

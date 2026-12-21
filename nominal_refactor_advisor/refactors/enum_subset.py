@@ -7,43 +7,18 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Self, cast
 
-from nominal_refactor_advisor.refactors.class_family_collection import (
-    ClassFamilyCollectionFactory,
-)
-from nominal_refactor_advisor.assignment_projection import (
-    SingleAssignmentAndValueNameProjection,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    MappingSemanticMirrorRecipeBuilder,
-    SemanticMirrorOperationTargets,
-)
+from nominal_refactor_advisor.refactors.class_family_collection import ClassFamilyCollectionFactory
+from nominal_refactor_advisor.assignment_projection import SingleAssignmentAndValueNameProjection
+from nominal_refactor_advisor.refactors.semantic_mirror import MappingSemanticMirrorRecipeBuilder, SemanticMirrorOperationTargets
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
-from nominal_refactor_advisor.refactors.carrier_fields import (
-    ClassDeclarationPromotionClass,
-)
-from nominal_refactor_advisor.refactors.authority_extraction import (
-    SourceDerivedAuthorityProjectionOperation,
-)
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
+from nominal_refactor_advisor.refactors.carrier_fields import ClassDeclarationPromotionClass
+from nominal_refactor_advisor.refactors.authority_extraction import SourceDerivedAuthorityProjectionOperation
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceInsertion,
-    SourceLineSpan,
-    SourceSpanReplacement,
-    SourceTargetEditor,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceLineSpan, SourceSpanReplacement, SourceTargetEditor
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DerivedProjectionConcept
@@ -219,19 +194,7 @@ class EnumSubsetDerivation:
     projection_path = AliasProperty[str]('projection_module.file_path')
 
     def method_source(self, indentation: str) -> str:
-        member_lines = "".join(
-            f"{indentation}        cls.{member.name}.value,\n"
-            for member in self.projection.members
-        )
-        return (
-            "\n"
-            f"{indentation}@classmethod\n"
-            f"{indentation}def {self.projection.accessor_name}("
-            "cls) -> frozenset[str]:\n"
-            f"{indentation}    return frozenset((\n"
-            f"{member_lines}"
-            f"{indentation}    ))\n"
-        )
+        return f"\n{indentation}@classmethod\n{indentation}def {self.projection.accessor_name}(cls) -> frozenset[str]:\n{indentation}    return frozenset((\n{''.join((f'{indentation}        cls.{member.name}.value,\n' for member in self.projection.members))}{indentation}    ))\n"
 
     def assignment_source(self) -> str:
         projection = self.projection

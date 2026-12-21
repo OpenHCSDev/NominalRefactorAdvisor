@@ -14,11 +14,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.heavy_run_reservations import (
-    AdmissionLane,
-    HeavyAuditLane,
-    ResidentDiffLane,
-)
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, HeavyAuditLane, ResidentDiffLane
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 

@@ -9,10 +9,7 @@ from nominal_refactor_advisor.codemod_arguments import ReplacePatternArguments
 from nominal_refactor_advisor.query_fast_absent import ABSENT_CLASS_PRECHECK
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import (
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_records import matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.family_joins import attach_family_keys_companion_joins
 

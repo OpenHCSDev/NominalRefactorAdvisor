@@ -24,11 +24,7 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta, RegistryConfig
 
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.semantic_match import is_ast

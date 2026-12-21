@@ -7,24 +7,13 @@ from functools import cached_property
 
 from nominal_refactor_advisor.codemod import RecipeCallReplacement
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-    SourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    PhysicalSourceEdit,
-    SourceInsertion,
-    SourceSpanDeletion,
-    SourceTargetEditor,
-)
+from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit, SourceInsertion, SourceSpanDeletion, SourceTargetEditor
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaim,
-    SemanticAuthorityKind,
-)
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 
 
 SourceDerivedAuthorityProjectionOperation = declare_record('SourceDerivedAuthorityProjectionOperation', [('projection_target', 'SourceRewriteTarget')], _bases=(RepositorySourceReprovedOperation,), kw_only=True)
@@ -67,26 +56,13 @@ class AuthoritySourceOperation(SourceReprovedOperation):
     ) -> tuple[AuthorityClaim, ...]:
         return (self.required_authority_claim(context),)
 
-    def required_authority_claim(
-        self,
-        context: CodemodSelectorContext,
-    ) -> AuthorityClaim:
+    def required_authority_claim(self, context: CodemodSelectorContext) -> AuthorityClaim:
         _target_identifier, target = self.target_digest(context)
         source_path = target.file_path
         authority_name = self.authority_declaration.name
-        bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            context.module_nodes_by_file_path[source_path].body
-        )
-        if authority_name in bound_names and target.name != authority_name:
-            raise ValueError(
-                f"Authority source name {authority_name!r} is already bound"
-            )
-        return AuthorityClaim(
-            claimed_symbol=authority_name,
-            authority_kind=self.authority_kind,
-            file_path=source_path,
-            qualname=authority_name,
-        )
+        if authority_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.module_nodes_by_file_path[source_path].body) and target.name != authority_name:
+            raise ValueError(f'Authority source name {authority_name!r} is already bound')
+        return AuthorityClaim(claimed_symbol=authority_name, authority_kind=self.authority_kind, file_path=source_path, qualname=authority_name)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -134,5 +110,4 @@ class DeclareAuthorityOperation(AuthoritySourceOperation):
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         authority_claim = self.required_authority_claim(context)
         source_path = authority_claim.file_path
-        insertion_line = ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number
-        return (SourceInsertion(file_path=source_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(self.authority_source), rationale=self.rationale or f'Declare authority {authority_claim.claimed_symbol!r}.'),)
+        return (SourceInsertion(file_path=source_path, insertion_line=ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number, inserted_lines=SourceTargetEditor.source_lines(self.authority_source), rationale=self.rationale or f'Declare authority {authority_claim.claimed_symbol!r}.'),)

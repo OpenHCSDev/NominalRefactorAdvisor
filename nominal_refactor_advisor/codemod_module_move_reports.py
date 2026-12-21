@@ -8,26 +8,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode
-from nominal_refactor_advisor.codemod_import_bindings import (
-    ModuleImportBinding as ModuleImportBinding,
-    ModuleImportBindingIdentity as ModuleImportBindingIdentity,
-)
-from nominal_refactor_advisor.codemod_import_graph import (
-    SourceModuleImportGraph as SourceModuleImportGraph,
-)
-from nominal_refactor_advisor.codemod_import_scopes import (
-    ModuleImportScope as ModuleImportScope,
-)
-from nominal_refactor_advisor.codemod_module_declarations import (
-    ModuleLoggerDeclaration,
-    ModuleOptionalImportBlock,
-    SourceTopLevelSymbolMoveSelection,
-)
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.codemod_import_bindings import ModuleImportBinding as ModuleImportBinding, ModuleImportBindingIdentity as ModuleImportBindingIdentity
+from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph as SourceModuleImportGraph
+from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope as ModuleImportScope
+from nominal_refactor_advisor.codemod_module_declarations import ModuleLoggerDeclaration, ModuleOptionalImportBlock, SourceTopLevelSymbolMoveSelection
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_property
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 

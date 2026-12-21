@@ -22,39 +22,22 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_field_decoders import exception_types, optional_values
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.codemod_runtime import (
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.dead_except_family_lookup import (
-    CatchRaisedFamilyErrorOperation,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceLineActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.dead_except_family_lookup import CatchRaisedFamilyErrorOperation
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceLineActionKeysMixin
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import is_ast
@@ -66,25 +49,19 @@ _SAFE_CATCH_NAMES = frozenset(
 )
 
 
-class _DictLiteralUnwrapProbe(ShallowAstNodeProbe):
-    """Extract an `ast.Dict` directly or wrapped in `MappingProxyType({...})`."""
+def _dict_literal_unwrap_probe(expr: ast.expr) -> ast.Dict | None:
+    (dict_node): ast.Dict | None = None
 
-    def __init__(self) -> None:
-        self.dict_node: ast.Dict | None = None
-
-    def visit_Dict(self, node: ast.Dict) -> None:
-        self.dict_node = node
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee = ExpressionReference.decoded(node.func).terminal_name
-        if callee == "MappingProxyType" and len(node.args) == 1:
-            self.visit(node.args[0])
-
-    @classmethod
-    def unwrap(cls, expr: ast.expr) -> ast.Dict | None:
-        probe = cls()
-        probe.visit(expr)
-        return probe.dict_node
+    def _visit(_node):
+        nonlocal dict_node
+        match _node:
+            case ast.Dict() as node:
+                dict_node = node
+            case ast.Call() as node:
+                if ExpressionReference.decoded(node.func).terminal_name == 'MappingProxyType' and len(node.args) == 1:
+                    _visit(node.args[0])
+    _visit(expr)
+    return dict_node
 
 
 def _kind_key_label_probe(node: ast.AST) -> str | None:
@@ -242,7 +219,7 @@ def _collect_handler_tables_in_scope(
         if assigned is None:
             continue
         name, val_expr = assigned
-        dict_node = _DictLiteralUnwrapProbe.unwrap(val_expr)
+        dict_node = _dict_literal_unwrap_probe(val_expr)
         if dict_node is None or len(dict_node.keys) < _MIN_HANDLER_TABLE_ENTRIES:
             continue
         keys: list[str] = []
@@ -383,9 +360,7 @@ class KindKeyedHandlerTableDetector(SingleFamilyRestatedFactDetector):
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         site = sites[0]
-        count = site.detail[0] if site.detail else '?'
-        keys = ', '.join((repr(k) for k in site.detail[1:6]))
-        return f'`{site.symbol}` defines a {count}-entry kind-keyed handler dispatch table ({keys}) looked up and invoked at runtime instead of dispatching through `DeclaredFamily` member methods (IMPL-1 / IMPL-6 / MEMB-1; Paper1 Thm 4.6).'
+        return f"`{site.symbol}` defines a {(site.detail[0] if site.detail else '?')}-entry kind-keyed handler dispatch table ({', '.join((repr(k) for k in site.detail[1:6]))}) looked up and invoked at runtime instead of dispatching through `DeclaredFamily` member methods (IMPL-1 / IMPL-6 / MEMB-1; Paper1 Thm 4.6)."
 
 
 # ---------------------------------------------------------------------------
@@ -551,8 +526,7 @@ class DeadExceptFamilyLookupDetector(
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         site = sites[0]
-        callee = site.detail[0] if site.detail else 'member_named'
-        return f'`{site.symbol}` catches `KeyError` around `{callee}(...)`, which raises `UnknownFamilyMember(ValueError)` and never `KeyError` — this fallback branch is dead and crashes on unknown inputs; use `member_or_default(...)` or catch `UnknownFamilyMember`.'
+        return f"`{site.symbol}` catches `KeyError` around `{(site.detail[0] if site.detail else 'member_named')}(...)`, which raises `UnknownFamilyMember(ValueError)` and never `KeyError` — this fallback branch is dead and crashes on unknown inputs; use `member_or_default(...)` or catch `UnknownFamilyMember`."
 
     def evaluate_recipe_for_finding(
         self,

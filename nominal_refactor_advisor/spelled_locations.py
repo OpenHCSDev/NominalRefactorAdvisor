@@ -81,29 +81,24 @@ class Location:
         return " / ".join((f"{self.base}()", *(f'"{segment}"' for segment in self.segments)))
 
 
-class _PathChain(ShallowAstNodeProbe):
-    """The base and string segments of `base() / "a" / "b" / ...`, left to right."""
+def _path_chain(node: ast.BinOp) -> Location | None:
+    base = ''
+    (segments): list[str] = []
 
-    def __init__(self) -> None:
-        self.base = ""
-        self.segments: list[str] = []
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        if is_ast(node.op, ast.Div):
-            self.visit(node.left)
-            self.segments.extend(_constant_str_values(node.right)[:1] or ("",))
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if not node.args and not node.keywords:
-            self.base = ExpressionReference.decoded(node.func).qualified_name or ""
-
-    @classmethod
-    def location(cls, node: ast.BinOp) -> Location | None:
-        chain = cls()
-        chain.visit(node)
-        leading = tuple(chain.segments[:LOCATION_SEGMENTS])
-        named = len(leading) == LOCATION_SEGMENTS and all(leading)
-        return Location(chain.base, leading) if chain.base and named else None
+    def _visit(_node):
+        nonlocal base
+        match _node:
+            case ast.BinOp() as node:
+                if is_ast(node.op, ast.Div):
+                    _visit(node.left)
+                    segments.extend(_constant_str_values(node.right)[:1] or ('',))
+            case ast.Call() as node:
+                if not node.args and (not node.keywords):
+                    base = ExpressionReference.decoded(node.func).qualified_name or ''
+    _visit(node)
+    leading = tuple(segments[:LOCATION_SEGMENTS])
+    named = len(leading) == LOCATION_SEGMENTS and all(leading)
+    return Location(base, leading) if base and named else None
 
 
 
@@ -138,7 +133,7 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.environment.extend(EnvironmentUse(self.site(node), key, writes) for key in keys)
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        location = _PathChain.location(node)
+        location = _path_chain(node)
         if location is not None:
             self.locations.setdefault((location, node.lineno), self.site(node))
         self.generic_visit(node)
@@ -153,8 +148,7 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        mapping = ExpressionReference.decoded(node.value).qualified_name or ""
-        if mapping in ENVIRONMENT_MAPPINGS:
+        if (ExpressionReference.decoded(node.value).qualified_name or '') in ENVIRONMENT_MAPPINGS:
             self._use(node, _constant_str_values(node.slice), _stored_context_probe(node.ctx))
         self.generic_visit(node)
 

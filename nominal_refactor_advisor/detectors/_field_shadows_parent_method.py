@@ -6,22 +6,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.annotation_semantics import (
-    NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
-)
+from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactCallableMemberDeclaration,
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CandidateFindingRenderer,
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -43,23 +31,7 @@ class FieldShadowsParentMethodSite:
     ancestor_is_abstract: bool
 
     def summary(self) -> str:
-        ancestor_kind = (
-            "`@abstractmethod`"
-            if self.ancestor_is_abstract
-            else self.ancestor_method_kind_label
-        )
-        suffix = (
-            ", or declare the ancestor hook as `@property` if data access is intended."
-            if self.ancestor_is_abstract
-            else "."
-        )
-        return (
-            f"`{self.subclass_qualname}.{self.member_name}` ({self.member_kind_label}) "
-            f"shadows ancestor {ancestor_kind} `{self.ancestor_qualname}.{self.member_name}` "
-            f"(causes `TypeError: ... is not callable` on method dispatch); rename the field "
-            f"or the ancestor method (`nra codemod rename-member --shadow-only "
-            f"{self.subclass_file_path} {self.subclass_qualname} {self.member_name} <new_name>`){suffix}"
-        )
+        return f"`{self.subclass_qualname}.{self.member_name}` ({self.member_kind_label}) shadows ancestor {('`@abstractmethod`' if self.ancestor_is_abstract else self.ancestor_method_kind_label)} `{self.ancestor_qualname}.{self.member_name}` (causes `TypeError: ... is not callable` on method dispatch); rename the field or the ancestor method (`nra codemod rename-member --shadow-only {self.subclass_file_path} {self.subclass_qualname} {self.member_name} <new_name>`){(', or declare the ancestor hook as `@property` if data access is intended.' if self.ancestor_is_abstract else '.')}"
 
     def evidence(self) -> tuple[SourceLocation, ...]:
         primary = SourceLocation(self.subclass_file_path, self.field_line, f'{self.subclass_qualname}.{self.member_name}')

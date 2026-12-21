@@ -8,56 +8,22 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    ScanCache,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ScanCache, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.carrier_collapse import ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.carrier_expansion import DeclaredCarrierExpansionBuilder
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassHeader,
-    CompactModuleClassProjectionFamily,
-    CompactRepositoryPublicExposureIndex,
-)
-from nominal_refactor_advisor.collection_algebra import (
-    UniqueIdentityIndexAuthority,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
+from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.refactors.carrier_collapse import CarrierCollapseOperationABC, CollapseClosedParameterConveyorOperation, CollapseDeclaredCarrierExpansionOperation
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.models import (
-    ParameterThreadMetrics,
-    RefactorFinding,
-)
-from nominal_refactor_advisor.parameter_conveyor import (
-    ClosedParameterConveyorComponentBuilder,
-)
+from nominal_refactor_advisor.models import ParameterThreadMetrics, RefactorFinding
+from nominal_refactor_advisor.parameter_conveyor import ClosedParameterConveyorComponentBuilder
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.product_flow import (
-    CompactProductFlowModuleProjectionFamily,
-)
-from nominal_refactor_advisor.product_flow_authority import (
-    CompactProductFlowRepository,
-    LazyCompactProductFlowRepository,
-    ProductFlowRepository,
-    SourceProductFlowRepository,
-)
+from nominal_refactor_advisor.product_flow import CompactProductFlowModuleProjectionFamily
+from nominal_refactor_advisor.product_flow_authority import CompactProductFlowRepository, LazyCompactProductFlowRepository, ProductFlowRepository, SourceProductFlowRepository
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._base import (
-    CompactMultiProjectionCandidateDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    high_confidence_certified_spec,
-)
+from nominal_refactor_advisor.detectors._base import CompactMultiProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, high_confidence_certified_spec
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
@@ -70,30 +36,10 @@ from nominal_refactor_advisor.codemod_authority_claims import ast_target_authori
 
 
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
-def _focused_carrier_class_indexes(
-    all_modules: ParsedModuleSet,
-) -> tuple[
-    tuple[CompactModuleClassHeader, ...],
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactRepositoryPublicExposureIndex,
-    dict[str, CompactModuleClassHeader],
-]:
+def _focused_carrier_class_indexes(all_modules: ParsedModuleSet) -> tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex, CompactClassReferenceResolver, CompactRepositoryPublicExposureIndex, dict[str, CompactModuleClassHeader]]:
     headers = CompactModuleClassHeader.from_modules(all_modules.modules)
     class_index = CompactClassFamilyIndex.from_modules(all_modules.modules)
-    class_resolver = CompactClassReferenceResolver.from_index(headers, class_index)
-    public_exposure_index = CompactRepositoryPublicExposureIndex(headers)
-    by_module_name = UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(
-        headers,
-        lambda projection: projection.module_name,
-    )
-    return (
-        headers,
-        class_index,
-        class_resolver,
-        public_exposure_index,
-        by_module_name,
-    )
+    return (headers, class_index, CompactClassReferenceResolver.from_index(headers, class_index), CompactRepositoryPublicExposureIndex(headers), UniqueIdentityIndexAuthority.unambiguous_declarations_by_handle(headers, lambda projection: projection.module_name))
 
 
 @ScanCache.cached_for_families(CompactProductFlowModuleProjectionFamily)
@@ -155,20 +101,8 @@ class CarrierCollapseCandidateDetector(
     )
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> dict[type[CollectedFamily], frozenset[str] | None]:
-        focused_names = (
-            CompactProductFlowRepository.focused_module_names_from_class_projections(
-                scope_context.class_projections,
-                scope_context.class_index,
-                scope_context.sources_by_mod,
-                scope_context.target_module_names,
-                include_return_factories=cls.include_return_factories,
-            )
-        )
-        return {CompactProductFlowModuleProjectionFamily: focused_names}
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
+        return {CompactProductFlowModuleProjectionFamily: CompactProductFlowRepository.focused_module_names_from_class_projections(scope_context.class_projections, scope_context.class_index, scope_context.sources_by_mod, scope_context.target_module_names, include_return_factories=cls.include_return_factories)}
 
     @classmethod
     def _focused_product_flow_modules(cls, modules: ParsedModuleSet, includes_path: Callable[[Path], bool], config: DetectorConfig | None=None) -> tuple[ParsedModule, ...]:
@@ -242,48 +176,18 @@ class CarrierCollapseCandidateDetector(
     ) -> CarrierCollapseOperationABC:
         raise NotImplementedError
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None:
-            return self.rejected_evaluation(
-                "carrier collapse requires source context",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('carrier collapse requires source context', (NeededInput.PROOF,))
         authority_location = finding.authority_evidence
         if authority_location is None:
-            return self.rejected_evaluation(
-                "carrier-collapse finding lacks authority evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('carrier-collapse finding lacks authority evidence', (NeededInput.PROOF,))
         try:
-            authority_target = context.required_class_target_for_authority_evidence(
-                authority_location
-            )
+            authority_target = context.required_class_target_for_authority_evidence(authority_location)
         except ValueError as error:
             return self.stopped_evaluation(error)
-        operation = type(self).carrier_collapse_operation(
-            SourceRewriteTarget(target_id=authority_target.target_id)
-        )
-        recipe = (
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    "Replace the complete flat parameter component with its "
-                    "existing nominal carrier."
-                ),
-            )
-            .with_authority_claim(
-                ast_target_authority_claim_from_target(
-                    authority_target,
-                    authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA,
-                )
-            )
-            .with_operation(operation)
-        )
-        return self.executable_evaluation(recipe)
+        operation = type(self).carrier_collapse_operation(SourceRewriteTarget(target_id=authority_target.target_id))
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason='Replace the complete flat parameter component with its existing nominal carrier.').with_authority_claim(ast_target_authority_claim_from_target(authority_target, authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA)).with_operation(operation))
 
 
 ClosedParameterConveyorDetector = declare_member('ClosedParameterConveyorDetector', (CarrierCollapseCandidateDetector,), finding_spec=high_confidence_certified_spec(PatternId.AUTHORITATIVE_CONTEXT, 'Closed parameter conveyor should use its existing nominal carrier', 'A complete private call family repeatedly transports every field of one existing product authority while the product is already constructed at its roots. The proven component can carry that authority directly without preserving parallel flat parameters.', 'one existing nominal carrier across the complete participating call family', 'every product field is transported injectively through one closed call component', (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.DATAFLOW_ROOT, ObservationTag.KEYWORD_MAPPING)), carrier_collapse_operation=classmethod(lambda cls, target: CollapseClosedParameterConveyorOperation(target=target)), _proven_components=lambda self, repository: ClosedParameterConveyorComponentBuilder(repository).proven_components())

@@ -20,26 +20,15 @@ from typing import ClassVar
 
 from metaclass_registry.core import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_tools import (
-    REGISTERED_TYPE_LINEAGE,
-    SharedRegistryRootBase,
-    statements_without_docstring,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
+from nominal_refactor_advisor.ast_tools import REGISTERED_TYPE_LINEAGE, SharedRegistryRootBase, statements_without_docstring
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.function_operations import imports_only_read_by
 from nominal_refactor_advisor.source_location import SourceLineReference
@@ -482,23 +471,10 @@ class LatentRosterDerivationProof:
             f"`{self.replacement_expr}` instead of hand-listing subclasses."
         )
 
-    def edits(
-        self, snapshot: CodemodSourceSnapshot, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.roster_file_path])
         start, end = geometry.required_node_offsets(self.value_node)
-        value_edit = geometry.nominal_edit(
-            file_path=self.roster_file_path,
-            replacements=(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=self.replacement_expr,
-                ),
-            ),
-            rationale=rationale,
-        )
-        return (value_edit, *self.import_edits)
+        return (geometry.nominal_edit(file_path=self.roster_file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.replacement_expr),), rationale=rationale), *self.import_edits)
 
 
 @dataclass(frozen=True, kw_only=True)

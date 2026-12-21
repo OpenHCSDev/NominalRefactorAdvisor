@@ -9,120 +9,34 @@ import hashlib
 import tomllib
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import (
-    Callable,
-    Iterator,
-    Mapping,
-    Sequence,
-)
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace, field
 from enum import StrEnum
 from functools import cache, cached_property
 from pathlib import Path
 import re
-from typing import (
-    ClassVar,
-    Self,
-    cast,
-)
+from typing import ClassVar, Self, cast
 
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.binding_proofs import (
-    FunctionNominalParameterBindingAuthority,
-    RepositoryModuleBindingProof,
-)
+from nominal_refactor_advisor.binding_proofs import FunctionNominalParameterBindingAuthority, RepositoryModuleBindingProof
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.public_exports import CompactPublicNameExposure
 from nominal_refactor_advisor.value_expression import CompactValueExpression
-from nominal_refactor_advisor.annotation_semantics import (
-    NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
-    TypeWrapper,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleFact,
-    ParsedModuleSourceProjection,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.call_binding import (
-    CallValueT,
-    CompactCallArgument,
-    CompactCallBinding,
-    CompactFunctionSignature,
-)
-from nominal_refactor_advisor.captured_reference import (
-    CapturedReferenceResolution,
-    CapturedReferenceViolation,
-    OpenCapturedReference,
-)
-from nominal_refactor_advisor.class_index import (
-    ClassMemberAnswersABC,
-    CompactAnnotatedFunctionReturn,
-    CompactAnnotatedMethod,
-    CompactAnnotatedProperty,
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactIndexedClass,
-    CompactModuleClassHeader,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-    CompactModuleStarImportOrigin,
-    CompactProductAuthority,
-    CompactUnannotatedCallable,
-    CompactRepositoryPublicExposureIndex,
-    ModuleNominalBindingAuthority,
-    build_compact_class_family_index,
-)
-from nominal_refactor_advisor.collection_algebra import (
-    IdentityHandleMultiplicityProjection,
-    UniqueIdentityIndexAuthority,
-)
+from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY, TypeWrapper
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSourceProjection, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.call_binding import CallValueT, CompactCallArgument, CompactCallBinding, CompactFunctionSignature
+from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, CapturedReferenceViolation, OpenCapturedReference
+from nominal_refactor_advisor.class_index import ClassMemberAnswersABC, CompactAnnotatedFunctionReturn, CompactAnnotatedMethod, CompactAnnotatedProperty, CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, CompactModuleStarImportOrigin, CompactProductAuthority, CompactUnannotatedCallable, CompactRepositoryPublicExposureIndex, ModuleNominalBindingAuthority, build_compact_class_family_index
+from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplicityProjection, UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.native_compilation import (
-    NativeFunctionExecutionMode,
-    NativePythonCompilation,
-)
+from nominal_refactor_advisor.native_compilation import NativeFunctionExecutionMode, NativePythonCompilation
 from nominal_refactor_advisor.source_identity import source_path_text
-from nominal_refactor_advisor.product_flow import (
-    CompactFunctionBindingKind,
-    ReceiverAttributeCallTargetReference,
-    BareCallTargetReference,
-    CompactBindingResolverABC,
-    CompactBindingVisit,
-    CompactCallArguments,
-    CompactCallTargetReference,
-    CompactCallTargetResolverABC,
-    CompactCallableReferenceUse,
-    CompactDefinitionTarget,
-    CompactDescriptorAccess,
-    CompactExactValueAlias,
-    CompactFlowContext as CompactFlowContext,
-    CompactFlowPosition,
-    CompactFlowValue,
-    CompactFunctionCall,
-    CompactFunctionDeclaration,
-    CompactFunctionTargetResolutionViolation as CompactFunctionTargetResolutionViolation,
-    CompactLocalSignatureObserver,
-    CompactMutation,
-    CompactMutationResolverABC,
-    CompactProductConstruction,
-    CompactProductFlowModuleProjection,
-    CompactProductFlowModuleProjectionFamily,
-    CompactValueOriginResolution,
-    CompactValueUse,
-    CompactVariableAnnotationTarget,
-    CurrentClassMemberMethodReference,
-    RuntimeClassMemberMethodReference,
-    SourceProductFlowProjection,
-)
+from nominal_refactor_advisor.product_flow import CompactFunctionBindingKind, ReceiverAttributeCallTargetReference, BareCallTargetReference, CompactBindingResolverABC, CompactBindingVisit, CompactCallArguments, CompactCallTargetReference, CompactCallTargetResolverABC, CompactCallableReferenceUse, CompactDefinitionTarget, CompactDescriptorAccess, CompactExactValueAlias, CompactFlowContext as CompactFlowContext, CompactFlowPosition, CompactFlowValue, CompactFunctionCall, CompactFunctionDeclaration, CompactFunctionTargetResolutionViolation as CompactFunctionTargetResolutionViolation, CompactLocalSignatureObserver, CompactMutation, CompactMutationResolverABC, CompactProductConstruction, CompactProductFlowModuleProjection, CompactProductFlowModuleProjectionFamily, CompactValueOriginResolution, CompactValueUse, CompactVariableAnnotationTarget, CurrentClassMemberMethodReference, RuntimeClassMemberMethodReference, SourceProductFlowProjection
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
@@ -1148,21 +1062,12 @@ class ProductFlowRepository(
         """Declaration-proved product candidates before runtime obligations are applied."""
         return dict(self.class_index.declared_product_authorities_by_symbol)
 
-    def _receiver_mutation_resolution(
-        self,
-        context: CompactFlowContext,
-        mutation: CompactMutation,
-        receiver_use: CompactValueUse,
-    ) -> CompactCallTargetResolution:
+    def _receiver_mutation_resolution(self, context: CompactFlowContext, mutation: CompactMutation, receiver_use: CompactValueUse) -> CompactCallTargetResolution:
         """Bound a receiver only through its proved runtime definition result."""
         try:
-            captured = self.captured_value(CompactFlowValue(context, receiver_use))
-            return captured.resolve_definition(self)
+            return self.captured_value(CompactFlowValue(context, receiver_use)).resolve_definition(self)
         except ValueError:
-            return UnboundedCompactFunctionTarget(
-                (),
-                CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER,
-            )
+            return UnboundedCompactFunctionTarget((), CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
 
     def _non_definition_resolution(self) -> CompactCallTargetResolution:
         return OpenCompactFunctionTarget(
@@ -1204,24 +1109,11 @@ class ProductFlowRepository(
         owner = self._self_returning_receiver(context, reference, line=target.receiver_line)
         return unknown if owner is None else self._class_method_resolution(owner, target.attribute_name).instance_access_or(unknown)
 
-    def _self_returning_receiver(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        *,
-        line: int,
-    ) -> CompactIndexedClass | None:
+    def _self_returning_receiver(self, context: CompactFlowContext, reference: LexicalValueReference, *, line: int) -> CompactIndexedClass | None:
         if not reference.attribute_path:
             return None
-        owner = self._class_for_reference(
-            context,
-            LexicalValueReference(reference.root_name, reference.attribute_path[:-1]),
-            line=line,
-        )
-        if owner is None:
-            return None
-        made = self._class_method_resolution(owner, reference.attribute_path[-1])
-        return owner if made.returns_own_class(self.SELF_TYPES) else None
+        owner = self._class_for_reference(context, LexicalValueReference(reference.root_name, reference.attribute_path[:-1]), line=line)
+        return None if owner is None else owner if self._class_method_resolution(owner, reference.attribute_path[-1]).returns_own_class(self.SELF_TYPES) else None
 
     @cached_property
     def dynamic_attribute_owners(self) -> tuple[str, ...]:
@@ -1950,22 +1842,9 @@ class ProductFlowRepository(
                 incomplete.add(participant_symbol)
         return incomplete
 
-    def method_family_leaves_participants(
-        self,
-        owner_symbol: str,
-        method_name: str,
-        participant_symbols: frozenset[str],
-    ) -> bool:
-        related_class_symbols = (
-            *self.class_index.ancestor_symbols(owner_symbol),
-            *self.class_index.descendant_symbols(owner_symbol),
-        )
-        related_declarations = {
-            f"{class_symbol}.{method_name}"
-            for class_symbol in related_class_symbols
-            if f"{class_symbol}.{method_name}" in self.function_declarations_by_symbol
-        }
-        return bool(related_declarations - participant_symbols)
+    def method_family_leaves_participants(self, owner_symbol: str, method_name: str, participant_symbols: frozenset[str]) -> bool:
+        related_class_symbols = (*self.class_index.ancestor_symbols(owner_symbol), *self.class_index.descendant_symbols(owner_symbol))
+        return bool({f'{class_symbol}.{method_name}' for class_symbol in related_class_symbols if f'{class_symbol}.{method_name}' in self.function_declarations_by_symbol} - participant_symbols)
 
     def _lexical_function_target_resolution(
         self,
@@ -2013,62 +1892,14 @@ class ProductFlowRepository(
             return OpenCompactFunctionTarget(('.'.join((context.owner_symbol, *reference.parts)),), CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)
         origins = self.star_import_origins_for(context.module_name)
         if context.flow.owner.kind.is_module_scope and origins and (not self.public_exposure_index.star_imports_exclude(context.module_name, root_name)):
-            star_import_symbols = tuple((_item for origin in origins for _item in origin.for_origin_scope_binding_resolution(root_name, reference)))
-            return OpenCompactFunctionTarget(tuple(dict.fromkeys((*star_import_symbols, '.'.join((context.owner_symbol, *reference.parts))))), CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)
+            return OpenCompactFunctionTarget(tuple(dict.fromkeys((*tuple((_item for origin in origins for _item in origin.for_origin_scope_binding_resolution(root_name, reference))), '.'.join((context.owner_symbol, *reference.parts))))), CompactFunctionTargetResolutionViolation.AMBIGUOUS_DECLARATION)
         selection = context.flow.binding_resolution_for(root_name, use_position)
         return None if selection is None else selection.resolve_binding(self, context, reference, use_position, pending_bindings)
 
-    def _possible_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        violation: CompactFunctionTargetResolutionViolation,
-        pending_bindings: frozenset[
-            CompactBindingVisit[CompactFlowContext]
-        ] = frozenset(),
-    ) -> CompactCallTargetResolution:
+    def _possible_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, violation: CompactFunctionTargetResolutionViolation, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]=frozenset()) -> CompactCallTargetResolution:
         mutations = context.flow.mutations_by_root_name.get(reference.root_name, ())
-        local_and_imported = OpenCompactFunctionTarget(
-            tuple(
-                dict.fromkeys(
-                    (
-                        *(
-                            ".".join((qualified_name, *reference.attribute_path))
-                            for mutation in mutations
-                            if (origin := mutation.imported_origin) is not None
-                            and (qualified_name := origin.qualified_name) is not None
-                        ),
-                        ".".join((context.owner_symbol, *reference.parts)),
-                    )
-                )
-            ),
-            violation,
-        )
-        # An unproved value's attribute is attribute `name` of an unknown object.
-        attribute = (
-            (self.attribute_target(reference.attribute_path[-1], (), violation),)
-            if reference.attribute_path
-            else ()
-        )
-        return AlternativeCompactFunctionTargets(
-            (
-                local_and_imported,
-                *attribute,
-                *(
-                    self._captured_alias_resolution(
-                        alias,
-                        context,
-                        reference,
-                        None,
-                        pending_bindings | {CompactBindingVisit(context, mutation)},
-                    )
-                    for mutation in mutations
-                    if CompactBindingVisit(context, mutation) not in pending_bindings
-                    and (alias := context.flow.exact_alias_for(mutation)) is not None
-                ),
-            ),
-            violation,
-        )
+        local_and_imported = OpenCompactFunctionTarget(tuple(dict.fromkeys((*('.'.join((qualified_name, *reference.attribute_path)) for mutation in mutations if (origin := mutation.imported_origin) is not None and (qualified_name := origin.qualified_name) is not None), '.'.join((context.owner_symbol, *reference.parts))))), violation)
+        return AlternativeCompactFunctionTargets((local_and_imported, *((self.attribute_target(reference.attribute_path[-1], (), violation),) if reference.attribute_path else ()), *(self._captured_alias_resolution(alias, context, reference, None, pending_bindings | {CompactBindingVisit(context, mutation)}) for mutation in mutations if CompactBindingVisit(context, mutation) not in pending_bindings and (alias := context.flow.exact_alias_for(mutation)) is not None)), violation)
 
     def _function_resolution_for_symbol(self, symbol: str, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]=frozenset()) -> CompactCallTargetResolution:
         parts = symbol.split('.')
@@ -2335,7 +2166,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
     @classmethod
     def focused_module_names(cls, *, class_index: CompactClassFamilyIndex, bindings_by_mod: Mapping[str, tuple[frozenset[str], Mapping[str, frozenset[str]]]], sources_by_mod: Mapping[str, str], target_names: frozenset[str], include_return_factories: bool, parsed_by_mod: Mapping[str, ParsedModule] | None=None, returns_by_mod: Mapping[str, tuple[CompactAnnotatedFunctionReturn, ...]] | None=None) -> frozenset[str]:
         """Derive the exact closed module subset that can participate in any
-            report-scoped carrier-collapse finding touching `target_names`."""
+                report-scoped carrier-collapse finding touching `target_names`."""
         if not target_names:
             return frozenset()
         auth_names_by_mod: dict[str, set[str]] = defaultdict(set)
@@ -2371,8 +2202,7 @@ class CompactProductFlowRepository(ProductFlowRepository):
                 return frozenset()
             has_return_hit = False
             for part in mod_source.split('->')[1:]:
-                ret_head = part.split(':', 1)[0]
-                if not all_auth_simple_names.isdisjoint(_IDENT_RE.findall(ret_head)):
+                if not all_auth_simple_names.isdisjoint(_IDENT_RE.findall(part.split(':', 1)[0])):
                     has_return_hit = True
                     break
             if not has_return_hit:

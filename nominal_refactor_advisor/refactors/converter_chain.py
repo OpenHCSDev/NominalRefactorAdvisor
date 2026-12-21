@@ -13,27 +13,10 @@ from functools import singledispatch
 import os
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    alias_names,
-    capture_names,
-    declared_annotations,
-    end_line_numbers,
-    import_modules,
-    optional_values,
-)
-from nominal_refactor_advisor.ast_projection import (
-    ComprehensionVisitor,
-    ForLoopVisitor,
-    LoadContextProbe,
-)
+from nominal_refactor_advisor.ast_field_decoders import alias_names, capture_names, declared_annotations, end_line_numbers, import_modules, optional_values
+from nominal_refactor_advisor.ast_projection import ComprehensionVisitor, ForLoopVisitor, LoadContextProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactDataclassFieldDeclaration,
-    CompactIndexedClass,
-    CompactModuleClassHeader,
-    NotStandardDataclass,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactDataclassFieldDeclaration, CompactIndexedClass, CompactModuleClassHeader, NotStandardDataclass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -267,8 +250,7 @@ def _unwrap_for_iter(node: ast.AST) -> tuple[tuple[str, ...], tuple[str, ...]]:
         case ast.Call():
             callee = extract_pure_attr_chain(node.func)
             if callee in (('iter',), ('reversed',)):
-                has_single_pos = len(node.args) == 1 and (not node.keywords)
-                return (extract_pure_attr_chain(node.args[0]) if has_single_pos else (), ())
+                return (extract_pure_attr_chain(node.args[0]) if len(node.args) == 1 and (not node.keywords) else (), ())
             if callee == ('enumerate',) and node.args:
                 direct, _enum = _unwrap_for_iter(node.args[0])
                 return ((), direct)
@@ -955,12 +937,7 @@ class _FunctionTargetLocator(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.matches: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
 
     def _current_qualname(self, name: str) -> str:
-        parts = [
-            *(c.name for c in self._class_stack),
-            *(f.name for f in self._fn_stack),
-            name,
-        ]
-        return ".".join(parts)
+        return '.'.join([*(c.name for c in self._class_stack), *(f.name for f in self._fn_stack), name])
 
     def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         cls_qn = ".".join(c.name for c in self._class_stack)
@@ -1101,8 +1078,7 @@ def _resolve_symbol_from_parts(parts: tuple[str, ...], parsed: ParsedModule, cla
         return _lookup_class_or_installed(class_index, imported) if imported is not None else None
     imported_root = import_bindings.get(parts[0])
     if imported_root is not None:
-        candidate = '.'.join((imported_root, *parts[1:]))
-        if (rec := _lookup_class_or_installed(class_index, candidate)) is not None:
+        if (rec := _lookup_class_or_installed(class_index, '.'.join((imported_root, *parts[1:])))) is not None:
             return rec
     dotted = '.'.join(parts)
     return rec if (rec := _lookup_class_or_installed(class_index, dotted)) is not None else class_index.class_for(f'{parsed.module_name}.{dotted}')
@@ -1274,12 +1250,7 @@ def _collect_class_mro_iterable_field_elems(
     return result
 
 
-def _resolve_field_type_on_class(
-    cls_rec: CompactIndexedClass,
-    attr_name: str,
-    snapshot: CodemodSourceSnapshot,
-    class_index: CompactClassFamilyIndex,
-) -> CompactIndexedClass | None:
+def _resolve_field_type_on_class(cls_rec: CompactIndexedClass, attr_name: str, snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex) -> CompactIndexedClass | None:
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
     for anc_sym in (cls_rec.symbol, *class_index.ancestor_symbols(cls_rec.symbol)):
         anc = class_index.class_for(anc_sym)
@@ -1294,8 +1265,7 @@ def _resolve_field_type_on_class(
         ann_parts = collect_class_body_field_facts(cls_node).field_types.get(attr_name)
         if ann_parts:
             anc_header = CompactModuleClassHeader.from_module(anc_parsed)
-            bindings = dict((*anc_header.type_checking_import_aliases, *anc_header.import_aliases))
-            return _resolve_symbol_from_parts(ann_parts, anc_parsed, class_index, bindings)
+            return _resolve_symbol_from_parts(ann_parts, anc_parsed, class_index, dict((*anc_header.type_checking_import_aliases, *anc_header.import_aliases)))
     return None
 
 
@@ -1356,29 +1326,23 @@ def _resolve_source_dataclass(
     return current
 
 
-def _format_replacement_call(
-    source_text: str,
-    proved: _ProvedConverterCall,
-) -> str:
+def _format_replacement_call(source_text: str, proved: _ProvedConverterCall) -> str:
     call_node = proved.call_node
     override_parts: list[str] = []
     for kw in proved.override_keywords:
         val_src = ast.get_source_segment(source_text, kw.value) or ast.unparse(kw.value)
-        override_parts.append(f"{kw.arg}={val_src}")
+        override_parts.append(f'{kw.arg}={val_src}')
     for preserved in proved.preserved_defaults:
-        override_parts.append(f"{preserved.field_name}={preserved.expr_source}")
-
+        override_parts.append(f'{preserved.field_name}={preserved.expr_source}')
     all_args = [proved.target_expr_src, proved.source_expr_src, *override_parts]
     one_line = f"{proved.projector_name}({', '.join(all_args)})"
-    orig_multiline = _node_end_line(call_node) > call_node.lineno
-    if not orig_multiline or len(one_line) <= 88:
+    if not _node_end_line(call_node) > call_node.lineno or len(one_line) <= 88:
         return one_line
     lines = source_text.splitlines()
-    line_text = lines[call_node.lineno - 1] if 1 <= call_node.lineno <= len(lines) else ""
-    base_indent = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
-    arg_indent = base_indent + "    "
-    joined = "".join(f"{arg_indent}{arg},\n" for arg in all_args)
-    return f"{proved.projector_name}(\n{joined}{base_indent})"
+    line_text = lines[call_node.lineno - 1] if 1 <= call_node.lineno <= len(lines) else ''
+    base_indent = line_text[:len(line_text) - len(line_text.lstrip(' \t'))]
+    arg_indent = base_indent + '    '
+    return f"{proved.projector_name}(\n{''.join((f'{arg_indent}{arg},\n' for arg in all_args))}{base_indent})"
 
 
 def _compute_line_starts(lines: Sequence[str]) -> tuple[int, ...]:

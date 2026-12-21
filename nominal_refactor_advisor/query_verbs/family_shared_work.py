@@ -27,13 +27,7 @@ from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_summary_cache import load_many, store_many
-from nominal_refactor_advisor.refactors.converter_chain import (
-    _node_end_line,
-    collect_loaded_names,
-    collect_scope_rebindings,
-    extract_annotation_base,
-    extract_pure_attr_chain,
-)
+from nominal_refactor_advisor.refactors.converter_chain import _node_end_line, collect_loaded_names, collect_scope_rebindings, extract_annotation_base, extract_pure_attr_chain
 from nominal_refactor_advisor.semantic_match import is_ast
 
 _PLUMBING_OPS: frozenset[str] = frozenset(
@@ -325,9 +319,7 @@ _ASSIGN_COMPATIBLE: frozenset[str] = frozenset({"Assign", "AugAssign"})
 
 
 def _short_divergent_summary(label: str, d: _StmtDigest) -> str:
-    hdr = d.header_text[:48] if d.header_text else d.kind
-    ops_preview = f" [{', '.join(sorted(d.all_ops)[:3])}]" if d.all_ops else ""
-    return f"{label} L{d.start_line}-{d.end_line}: {hdr}{ops_preview}"
+    return f"""{label} L{d.start_line}-{d.end_line}: {(d.header_text[:48] if d.header_text else d.kind)}{(f" [{', '.join(sorted(d.all_ops)[:3])}]" if d.all_ops else '')}"""
 
 
 _LOOP_KINDS = frozenset({"For", "While"})
@@ -776,12 +768,7 @@ def _resolve_scope_ast(index: RepositoryQueryIndex, scope_fqn: str, locator_cach
     return None if fn_node is None else (rel_file, local_qn, fn_node)
 
 
-def match_cluster_statement_region(
-    index: RepositoryQueryIndex,
-    member_scope_fqns: Sequence[str],
-    *,
-    locator_cache: dict[str, tuple[str, _CallableLocator]] | None = None,
-) -> StatementRegionMatch:
+def match_cluster_statement_region(index: RepositoryQueryIndex, member_scope_fqns: Sequence[str], *, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None) -> StatementRegionMatch:
     """Align the primary shared statement/loop region across `member_scope_fqns`."""
     cache = locator_cache if locator_cache is not None else {}
     resolved: list[tuple[str, str, str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
@@ -793,78 +780,49 @@ def match_cluster_statement_region(
         if is_pure_literal_data_callable(fn_node):
             continue
         resolved.append((fqn, rel_file, local_qn, fn_node))
-
     if len(resolved) < 2:
         return NO_STATEMENT_REGION_MATCH
-
     fqn_a, rel_a, qn_a, fn_a = resolved[0]
     fqn_b, rel_b, qn_b, fn_b = resolved[1]
     core_a = list(_strip_docstring(fn_a.body))
     core_b = list(_strip_docstring(fn_b.body))
-    seq_a = tuple(_digest_stmt(s) for s in core_a)
-    seq_b = tuple(_digest_stmt(s) for s in core_b)
-
-    label_a = qn_a.rsplit(".", 1)[-1]
-    label_b = qn_b.rsplit(".", 1)[-1]
+    seq_a = tuple((_digest_stmt(s) for s in core_a))
+    seq_b = tuple((_digest_stmt(s) for s in core_b))
+    label_a = qn_a.rsplit('.', 1)[-1]
+    label_b = qn_b.rsplit('.', 1)[-1]
     if label_a == label_b:
         label_a = qn_a
         label_b = qn_b
-
-    _tot_s, _tot_l, _div, raw_pairs = _align_digest_sequences(
-        seq_a,
-        seq_b,
-        label_a=label_a,
-        label_b=label_b,
-        record_unmatched=True,
-    )
+    _tot_s, _tot_l, _div, raw_pairs = _align_digest_sequences(seq_a, seq_b, label_a=label_a, label_b=label_b, record_unmatched=True)
     window = _select_dense_pair_window(seq_a, seq_b, raw_pairs)
     if not window:
         return NO_STATEMENT_REGION_MATCH
-
-    matched_stmts = sum(p[2] for p in window)
-    shared_loc = sum(p[3] for p in window)
+    matched_stmts = sum((p[2] for p in window))
+    shared_loc = sum((p[3] for p in window))
     if matched_stmts < 2 or shared_loc < 3:
         return NO_STATEMENT_REGION_MATCH
-
-    ia0, jb0 = window[0][0], window[0][1]
-    ia1, jb1 = window[-1][0], window[-1][1]
-
-    spans: list[str] = [
-        f"{rel_a}:{seq_a[ia0].start_line}-{seq_a[ia1].end_line}",
-        f"{rel_b}:{seq_b[jb0].start_line}-{seq_b[jb1].end_line}",
-    ]
+    ia0, jb0 = (window[0][0], window[0][1])
+    ia1, jb1 = (window[-1][0], window[-1][1])
+    spans: list[str] = [f'{rel_a}:{seq_a[ia0].start_line}-{seq_a[ia1].end_line}', f'{rel_b}:{seq_b[jb0].start_line}-{seq_b[jb1].end_line}']
     ins_a, outs_a = _compute_region_liveness(fn_a, core_a, ia0, ia1 + 1)
     ins_b, outs_b = _compute_region_liveness(fn_b, core_b, jb0, jb1 + 1)
-
-    # Align additional members (3..N) against member 0 to capture their spans too
     valid_count = 2
     for _fqn_k, rel_k, qn_k, fn_k in resolved[2:6]:
         core_k = list(_strip_docstring(fn_k.body))
-        seq_k = tuple(_digest_stmt(s) for s in core_k)
-        _ks, _kl, _kd, pairs_k = _align_digest_sequences(
-            seq_a[ia0 : ia1 + 1],
-            seq_k,
-            label_a=label_a,
-            label_b=qn_k.rsplit(".", 1)[-1],
-            record_unmatched=False,
-        )
-        win_k = _select_dense_pair_window(seq_a[ia0 : ia1 + 1], seq_k, pairs_k)
+        seq_k = tuple((_digest_stmt(s) for s in core_k))
+        _ks, _kl, _kd, pairs_k = _align_digest_sequences(seq_a[ia0:ia1 + 1], seq_k, label_a=label_a, label_b=qn_k.rsplit('.', 1)[-1], record_unmatched=False)
+        win_k = _select_dense_pair_window(seq_a[ia0:ia1 + 1], seq_k, pairs_k)
         if win_k:
-            jk0, jk1 = win_k[0][1], win_k[-1][1]
-            spans.append(f"{rel_k}:{seq_k[jk0].start_line}-{seq_k[jk1].end_line}")
+            jk0, jk1 = (win_k[0][1], win_k[-1][1])
+            spans.append(f'{rel_k}:{seq_k[jk0].start_line}-{seq_k[jk1].end_line}')
             valid_count += 1
     valid_count += max(len(resolved) - 6, 0)
-
-    # Combine live-ins (shared first, then member-specific) and live-outs
     shared_ins = [x for x in ins_a if x in set(ins_b)]
     extra_ins = [x for x in (*ins_a, *ins_b) if x not in set(shared_ins)]
     live_ins = tuple((shared_ins + extra_ins)[:14])
-
     shared_outs = [x for x in outs_a if x in set(outs_b)]
     extra_outs = [x for x in (*outs_a, *outs_b) if x not in set(shared_outs)]
     live_outs = tuple((shared_outs + extra_outs)[:12])
-
-    # Collect divergent branches inside the selected window
     matched_ia = {p[0] for p in window}
     matched_jb = {p[1] for p in window}
     div_notes: list[str] = []
@@ -874,27 +832,16 @@ def match_cluster_statement_region(
                 div_notes.append(note)
     for ia in range(ia0, ia1 + 1):
         if ia not in matched_ia and (seq_a[ia].span_loc >= 3 or seq_a[ia].kind in _COMPOUND_KINDS):
-            note = _short_divergent_summary(f"only {label_a}", seq_a[ia])
+            note = _short_divergent_summary(f'only {label_a}', seq_a[ia])
             if note not in div_notes:
                 div_notes.append(note)
     for jb in range(jb0, jb1 + 1):
         if jb not in matched_jb and (seq_b[jb].span_loc >= 3 or seq_b[jb].kind in _COMPOUND_KINDS):
-            note = _short_divergent_summary(f"only {label_b}", seq_b[jb])
+            note = _short_divergent_summary(f'only {label_b}', seq_b[jb])
             if note not in div_notes:
                 div_notes.append(note)
-
     common_owner = resolve_common_family_owner(index, [r[0] for r in resolved])
-    removable_loc = shared_loc * max(valid_count - 1, 1)
-    return StatementRegionMatch(
-        matched_statements=matched_stmts,
-        shared_loc=shared_loc,
-        removable_loc=removable_loc,
-        member_spans=tuple(spans),
-        common_owner=common_owner,
-        live_ins=live_ins,
-        live_outs=live_outs,
-        divergent_branches=tuple(div_notes[:8]),
-    )
+    return StatementRegionMatch(matched_statements=matched_stmts, shared_loc=shared_loc, removable_loc=shared_loc * max(valid_count - 1, 1), member_spans=tuple(spans), common_owner=common_owner, live_ins=live_ins, live_outs=live_outs, divergent_branches=tuple(div_notes[:8]))
 
 
 _STATEMENT_REGION_MEMORY_CACHE_LIMIT = 4096
@@ -1350,8 +1297,7 @@ def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence
                 for rt in types_by_op[op]:
                     type_freq[rt] += 1
             ordered_types = tuple(sorted(type_freq, key=lambda rt: (-type_freq[rt], rt)))
-            shared_type_count = sum((1 for rt in ordered_types if type_freq[rt] >= 2))
-            if shared_type_count < 1 or (len(comp_ops) < 4 and len(ordered_types) < 2):
+            if sum((1 for rt in ordered_types if type_freq[rt] >= 2)) < 1 or (len(comp_ops) < 4 and len(ordered_types) < 2):
                 continue
             intervals: list[tuple[int, int]] = []
             repeated_stmts = 0

@@ -7,24 +7,11 @@ from functools import cached_property
 
 from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactModuleStarImportOrigin,
-    ModuleNominalBindingAuthority,
-    ModuleNominalBindingSnapshotPolicy,
-    ModuleNominalBindingView,
-    ModuleNominalBindingWitness,
-    RepositoryPublicExposureAuthority,
-    module_star_import_origins,
-    nominal_reference_root_name,
-)
+from nominal_refactor_advisor.class_index import CompactModuleStarImportOrigin, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshotPolicy, ModuleNominalBindingView, ModuleNominalBindingWitness, RepositoryPublicExposureAuthority, module_star_import_origins, nominal_reference_root_name
 from nominal_refactor_advisor.class_namespace import ClassNamespaceExecutionEvidence
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection
-from nominal_refactor_advisor.public_exports import (
-    CompactModulePublicExportContract,
-    CompactPublicNameExposure,
-    module_public_export_contract,
-)
+from nominal_refactor_advisor.public_exports import CompactModulePublicExportContract, CompactPublicNameExposure, module_public_export_contract
 
 
 @dataclass(frozen=True)

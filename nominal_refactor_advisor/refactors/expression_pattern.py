@@ -19,31 +19,15 @@ from dataclasses import dataclass
 from typing import cast
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_payload import BooleanPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodPlanDocumentSimulation,
-    CodemodSourceSnapshot,
-)
-from nominal_refactor_advisor.codemod_selector_models import (
-    SourcePathResolutionAuthority,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulation, CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_selector_models import SourcePathResolutionAuthority
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import DeleteStatement, EagerComprehension, NameExpression
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -64,10 +48,8 @@ def _encode_metavars(source: str) -> tuple[str, tuple[str, ...]]:
         var = match.group(1)
         if var not in names:
             names.append(var)
-        return f"{_METAVAR_PREFIX}{var}{_METAVAR_SUFFIX}"
-
-    encoded = _METAVAR_RE.sub(_replace, source)
-    return encoded, tuple(names)
+        return f'{_METAVAR_PREFIX}{var}{_METAVAR_SUFFIX}'
+    return (_METAVAR_RE.sub(_replace, source), tuple(names))
 
 
 def _decode_metavar_token(identifier: str) -> str | None:
@@ -345,12 +327,8 @@ def _local_binding_visitor(_roots: Iterable[ast.AST], producer_ast: ast.expr):
     return matched_names
 
 
-def _local_names_bound_from(
-    body: list[ast.stmt],
-    producer_ast: ast.expr,
-) -> frozenset[str]:
-    visitor = _local_binding_visitor(body, producer_ast)
-    return frozenset(visitor)
+def _local_names_bound_from(body: list[ast.stmt], producer_ast: ast.expr) -> frozenset[str]:
+    return frozenset(_local_binding_visitor(body, producer_ast))
 
 
 class _PatternScanner(ast.NodeVisitor):
@@ -436,27 +414,8 @@ def _expr_span(node: ast.expr) -> tuple[int, int, int, int]:
     )
 
 
-def _prune_unused_imports_for_matches(
-    parsed: ParsedModule,
-    matches: list[tuple[ast.expr, dict[str, ast.expr]]],
-    introduced_names: frozenset[str],
-    rationale: str,
-) -> list[ModuleImportMutation]:
-    replaced_spans = tuple(_expr_span(expr) for expr, _bindings in matches)
-    kept_capture_spans = tuple(
-        _expr_span(bound_node)
-        for _expr, bindings in matches
-        for bound_node in bindings.values()
-    )
-    return [
-        ModuleImportMutation.prune_for_expression_replacements(
-            file_path=parsed.file_path,
-            replaced_spans=replaced_spans,
-            kept_capture_spans=kept_capture_spans,
-            introduced_names=introduced_names,
-            rationale=rationale,
-        )
-    ]
+def _prune_unused_imports_for_matches(parsed: ParsedModule, matches: list[tuple[ast.expr, dict[str, ast.expr]]], introduced_names: frozenset[str], rationale: str) -> list[ModuleImportMutation]:
+    return [ModuleImportMutation.prune_for_expression_replacements(file_path=parsed.file_path, replaced_spans=tuple((_expr_span(expr) for expr, _bindings in matches)), kept_capture_spans=tuple((_expr_span(bound_node) for _expr, bindings in matches for bound_node in bindings.values())), introduced_names=introduced_names, rationale=rationale)]
 
 
 type _Match = tuple[ast.expr, dict[str, ast.expr]]

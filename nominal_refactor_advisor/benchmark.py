@@ -16,10 +16,7 @@ from time import monotonic, sleep
 from typing import Any
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_object,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_object
 
 
 FocusedScanBenchmarkRun = declare_record('FocusedScanBenchmarkRun', [('label', 'str'), ('wall_seconds', 'float'), ('peak_rss_mb', 'float | None'), ('return_code', 'int'), ('timed_out', 'bool'), ('finding_count', 'int | None'), ('scan_mode', 'str | None'), ('scan_complete', 'bool | None'), ('parse_seconds', 'float | None'), ('analysis_seconds', 'float | None'), ('analysis_cache_status', 'str | None'), ('payload_error', 'str | None', None)], _bases=(DataclassJsonReport,))
@@ -169,8 +166,7 @@ class FocusedScanBenchmark:
         try:
             payload = json.loads(stdout_text)
         except json.JSONDecodeError as error:
-            diagnostic = stderr_text.strip() or stdout_text.strip() or str(error)
-            return ({}, diagnostic[-2000:])
+            return ({}, (stderr_text.strip() or stdout_text.strip() or str(error))[-2000:])
         return ({}, 'benchmark subprocess emitted a non-object JSON payload') if not isinstance(payload, dict) else (payload, None)
 
     @staticmethod

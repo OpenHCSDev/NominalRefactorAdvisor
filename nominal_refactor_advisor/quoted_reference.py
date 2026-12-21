@@ -23,10 +23,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportAlias,
-    ImportBoundNameProjection,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportAlias, ImportBoundNameProjection
 from nominal_refactor_advisor.lexical_scopes import ModuleNamespaceScope
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.declared_root import DeclaredRoot

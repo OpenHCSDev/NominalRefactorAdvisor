@@ -12,11 +12,7 @@ from functools import cached_property
 from typing import ClassVar, Self
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
-from nominal_refactor_advisor.ast_projection import (
-    AstNodeVisitor,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.query_records import ForeignValueAdapter
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 
@@ -126,16 +122,11 @@ def argparse_dest(call: ast.Call) -> str:
     """The `argparse.Namespace` attribute an `add_argument(...)` call declares, as argparse
     derives it: `dest=`, else the first long option (`--a-b` is `a_b`), else the first short
     option, else the positional name; "" when no option is a literal string."""
-
     for keyword in call.keywords:
-        if keyword.arg == "dest":
-            return next(iter(_constant_str_values(keyword.value)), "")
+        if keyword.arg == 'dest':
+            return next(iter(_constant_str_values(keyword.value)), '')
     options = [text for argument in call.args for text in _constant_str_values(argument)]
-    chosen = next(
-        (text for text in options if text.startswith("--")),
-        next(iter(options), ""),
-    )
-    return chosen.lstrip("-").replace("-", "_")
+    return next((text for text in options if text.startswith('--')), next(iter(options), '')).lstrip('-').replace('-', '_')
 
 
 def _dotted_name_step_probe_fn(_target: ast.AST, parts: list[str]):

@@ -87,30 +87,19 @@ class LocalOperationCancelEvent(Event):
         self.waiters: list[bytes] = []
 
     def is_set(self) -> bool:
-        # Forked children must never read their parent's ZMQ socket. They keep
-        # their own existing worker cancellation lifecycle instead.
         if not self.owner.is_current():
             return False
-        # A copied execution context may share the token with another thread,
-        # but only the socket's receiving thread may touch its ZMQ socket.
         if current_thread() is not self.receiving_thread:
             return super().is_set()
-        # One control frame per checkpoint keeps cancellation checks bounded,
-        # even when several observers request cancellation concurrently.
         try:
             peer, payload = self.socket.recv_multipart(flags=zmq.NOBLOCK)
         except zmq.Again:
             return super().is_set()
         value: object = json.loads(payload)
         if not isinstance(value, Mapping):
-            raise TypeError("Local cancellation request is not a mapping")
-        request = CancelRequest.from_dict(value)
-        if request.execution_id != self.operation.hex:
-            response = CancelResponse(
-                status=ResponseType.ERROR,
-                workers_killed=0,
-                error="The cancellation request belongs to another operation",
-            )
+            raise TypeError('Local cancellation request is not a mapping')
+        if CancelRequest.from_dict(value).execution_id != self.operation.hex:
+            response = CancelResponse(status=ResponseType.ERROR, workers_killed=0, error='The cancellation request belongs to another operation')
             self.socket.send_multipart([peer, json.dumps(response.to_dict()).encode()])
             return super().is_set()
         self.waiters.append(peer)

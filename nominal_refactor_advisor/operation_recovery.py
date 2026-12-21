@@ -14,13 +14,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from zmqruntime.execution.responses import WireResponse
-from zmqruntime.messages import (
-    ExecutionRecord,
-    ExecutionStatus,
-    ExecutionStatusSnapshot,
-    PongResponse,
-    ResponseType,
-)
+from zmqruntime.messages import ExecutionRecord, ExecutionStatus, ExecutionStatusSnapshot, PongResponse, ResponseType
 from zmqruntime.timeouts import OperationDeadline
 
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
@@ -28,12 +22,7 @@ from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyReques
 from nominal_refactor_advisor.heavy_run_client import HeavyRunClient, HeavyRunConfig
 from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
-from nominal_refactor_advisor.operation_receipts import (
-    RetainedPreviewPatch,
-    OriginalCapacity,
-    ReceiptJournal,
-    RunReceipt,
-)
+from nominal_refactor_advisor.operation_receipts import RetainedPreviewPatch, OriginalCapacity, ReceiptJournal, RunReceipt
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
@@ -122,10 +111,7 @@ class OriginalOperationClient(HeavyRunClient):
             endpoint = client.get_server_info_snapshot()
             if endpoint.process_identity is None:
                 raise RuntimeError('The original endpoint supplied no process identity')
-            record = client.original_record(client.poll_status(
-                execution_id, timeout_ms=deadline.remaining_milliseconds(),
-            ), execution_id)
-            return OriginalCapacity.observed(request, record, endpoint.process_identity)
+            return OriginalCapacity.observed(request, client.original_record(client.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id), endpoint.process_identity)
 
     @classmethod
     @contextmanager

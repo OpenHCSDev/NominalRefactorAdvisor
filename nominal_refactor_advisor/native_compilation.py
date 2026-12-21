@@ -10,93 +10,33 @@ import sys
 import sysconfig
 import tokenize
 from abc import ABC, abstractmethod
-from collections.abc import (
-    Callable,
-    Hashable,
-    Iterable,
-    Iterator,
-    Mapping,
-    Sequence,
-)
-from dataclasses import (
-    dataclass,
-    field,
-)
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 import dis
-from enum import (
-    Enum,
-    IntEnum,
-    StrEnum,
-    auto,
-)
+from enum import Enum, IntEnum, StrEnum, auto
 from itertools import takewhile
-from functools import (
-    cached_property,
-    lru_cache,
-    partial,
-)
+from functools import cached_property, lru_cache, partial
 import inspect
 from operator import attrgetter
 from pathlib import Path
-from types import (
-    CellType,
-    CodeType,
-    FunctionType,
-)
-from typing import (
-    ClassVar,
-    Generic,
-    Self,
-    TYPE_CHECKING,
-    TypeVar,
-    cast,
-)
+from types import CellType, CodeType, FunctionType
+from typing import ClassVar, Generic, Self, TYPE_CHECKING, TypeVar, cast
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.interpreter import (
-    CompilerIdentity,
-    InterpreterBuild,
-    PythonVersion,
-)
+from nominal_refactor_advisor.interpreter import CompilerIdentity, InterpreterBuild, PythonVersion
 from nominal_refactor_advisor.call_binding import CompactKeywordArgument
-from nominal_refactor_advisor.collection_algebra import (
-    IdentityHandleMultiplicityProjection,
-    UniqueIdentityIndexAuthority,
-)
+from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplicityProjection, UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.lexical_bindings import (
-    CompactParameterKind,
-    FunctionAnnotationVisitor,
-    FunctionArgumentSource,
-    LexicalScopeBindingAuthority,
-)
+from nominal_refactor_advisor.lexical_bindings import CompactParameterKind, FunctionAnnotationVisitor, FunctionArgumentSource, LexicalScopeBindingAuthority
 from nominal_refactor_advisor.native_class_mro import NativeClassMroDeclaration
 from nominal_refactor_advisor.cached_descriptor import CachedPropertyDescriptor
-from nominal_refactor_advisor.native_declarations import (
-    NativeDeclaration,
-    NativeDictionaryKey,
-    NativeScalar,
-    NativeConstantContentsABC,
-    NativeScalarValueABC,
-    NativeTypeDeclaration,
-    OwnerIndependentMethodWrapper,
-)
+from nominal_refactor_advisor.native_declarations import NativeDeclaration, NativeDictionaryKey, NativeScalar, NativeConstantContentsABC, NativeScalarValueABC, NativeTypeDeclaration, OwnerIndependentMethodWrapper
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.source_geometry import (
-    SourceByteSpan,
-    SourceLineSegmentAuthority,
-)
-from nominal_refactor_advisor.source_identity import (
-    python_source_cache_signature,
-    source_path_text,
-)
+from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceLineSegmentAuthority
+from nominal_refactor_advisor.source_identity import python_source_cache_signature, source_path_text
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
-from nominal_refactor_advisor.value_graph import (
-    DataclassGraphNode,
-    DataclassGraphValue,
-    StoredDataclassState,
-)
+from nominal_refactor_advisor.value_graph import DataclassGraphNode, DataclassGraphValue, StoredDataclassState
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 if TYPE_CHECKING:
@@ -3443,9 +3383,8 @@ class NativeTypeConstructorSlot:
     address: int
 
     def require_current(self) -> None:
-        current = self.backend.type_constructor_slot(self.declaration)
-        if current.address != self.address:
-            raise ValueError("Native constructor slot changed after capture")
+        if self.backend.type_constructor_slot(self.declaration).address != self.address:
+            raise ValueError('Native constructor slot changed after capture')
 
 
 class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
@@ -3947,13 +3886,9 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
             compilation,
         )
 
-    def _project_inventory(
-        self,
-        inventory: NativeCreationInventory,
-        compilation: NativeCompilationIdentity,
-    ) -> _NativeExecutionIndex:
+    def _project_inventory(self, inventory: NativeCreationInventory, compilation: NativeCompilationIdentity) -> _NativeExecutionIndex:
         buckets: dict[SourceByteSpan, list[NativeCodeEmission]] = {}
-        incomplete = any(site.source_span is None for site in inventory.builder_loads)
+        incomplete = any((site.source_span is None for site in inventory.builder_loads))
         for emission in inventory.emissions:
             span = emission.source_span
             if span is None:
@@ -3968,25 +3903,8 @@ class NativeCreationBackend(ABC, metaclass=AutoRegisterMeta):
                 ambiguous.add(span)
             else:
                 selected_emissions.append(selected)
-        class_captures = inventory.class_captures(
-            compilation,
-            tuple(selected_emissions),
-            self,
-        )
-        exact = {
-            cast(SourceByteSpan, emission.source_span): cast(
-                ExactNativeFunctionExecution, emission.receipt
-            )
-            for emission in selected_emissions
-        }
-        return _NativeExecutionIndex(
-            compilation,
-            IdentityHandleMultiplicityProjection(exact, frozenset(ambiguous)),
-            incomplete,
-            class_captures,
-            self.class_capture_fallback,
-            inventory.scopes,
-        )
+        class_captures = inventory.class_captures(compilation, tuple(selected_emissions), self)
+        return _NativeExecutionIndex(compilation, IdentityHandleMultiplicityProjection({cast(SourceByteSpan, emission.source_span): cast(ExactNativeFunctionExecution, emission.receipt) for emission in selected_emissions}, frozenset(ambiguous)), incomplete, class_captures, self.class_capture_fallback, inventory.scopes)
 
 
 class SpanOnlyCreationBackend(NativeCreationBackend):
@@ -5090,8 +5008,7 @@ class EagerAnnotationOrderBackend(
             return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.INCOMPLETE_EMISSION)
         order = tuple(sorted(range(len(spans)), key=lambda index: offsets[spans[index]].offset))
         groups = tuple(dict.fromkeys((parameters[index].kind for index in order if index < len(parameters))))
-        expected = tuple((index for kind in groups for index, parameter in enumerate(parameters) if parameter.kind is kind)) + (len(parameters),)
-        return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS) if order != expected or set(groups) != set(CompactParameterKind) else ExactNativeAnnotationOrder(compilation.identity, groups)
+        return OpenNativeAnnotationOrder(compilation.identity, NativeAnnotationOrderUnavailable.NONUNIFORM_GROUPS) if order != tuple((index for kind in groups for index, parameter in enumerate(parameters) if parameter.kind is kind)) + (len(parameters),) or set(groups) != set(CompactParameterKind) else ExactNativeAnnotationOrder(compilation.identity, groups)
 
 
 CPython311CreationBackend = declare_member('CPython311CreationBackend', (EagerAnnotationOrderBackend,), compiler_identity=CompilerIdentity('cpython', PythonVersion(3, 11)), application_prelude=(PrepareNativeDefinitionApplication,))

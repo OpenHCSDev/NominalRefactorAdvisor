@@ -39,27 +39,10 @@ from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.collapse_mixin import (
-    _CollapseAstProbe,
-    _bindings_for_parsed_module,
-    _class_line_bounds,
-    _non_direct_import_refusal_reason,
-    _string_import_refusal_reason,
-)
-from nominal_refactor_advisor.refactors.collapse_protocol import (
-    _AllExportFinder,
-    _import_from_remaining_line,
-)
-from nominal_refactor_advisor.refactors.horizontal_collapse import (
-    _ModuleRefRewriteVisitor,
-    _TextSpanEdit,
-    _coalesce_line_span_edits,
-    _import_from_matches_module,
-)
-from nominal_refactor_advisor.refactors.sibling_override_block import (
-    MethodBindingKind,
-    _DECORATOR_BINDINGS,
-)
+from nominal_refactor_advisor.refactors.collapse_mixin import _CollapseAstProbe, _bindings_for_parsed_module, _class_line_bounds, _non_direct_import_refusal_reason, _string_import_refusal_reason
+from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _import_from_remaining_line
+from nominal_refactor_advisor.refactors.horizontal_collapse import _ModuleRefRewriteVisitor, _TextSpanEdit, _coalesce_line_span_edits, _import_from_matches_module
+from nominal_refactor_advisor.refactors.sibling_override_block import MethodBindingKind, _DECORATOR_BINDINGS
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import as_ast, is_store_context, name_id
@@ -209,8 +192,8 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
         return True
 
     def _visit_method(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if node.name.startswith("__") and node.name.endswith("__"):
-            self.refusal = f"declares dunder method `{node.name}`"
+        if node.name.startswith('__') and node.name.endswith('__'):
+            self.refusal = f'declares dunder method `{node.name}`'
             return
         if not self._record_name(node.name):
             return
@@ -219,7 +202,7 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
         for dec in node.decorator_list:
             term, _dotted = _decorator_terminal(dec)
             if term in _DISALLOWED_METHOD_DECORATORS:
-                self.refusal = f"method `{node.name}` uses `@{term}`"
+                self.refusal = f'method `{node.name}` uses `@{term}`'
                 return
             binding = _DECORATOR_BINDINGS.get(term)
             if binding is not None:
@@ -228,20 +211,13 @@ class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
             elif term not in _PASSTHROUGH_METHOD_DECORATORS:
                 self.refusal = f"method `{node.name}` uses unsupported decorator `@{term or '?'}`"
                 return
-        pos_names = tuple(arg.arg for arg in (*node.args.posonlyargs, *node.args.args))
-        needs_receiver = bool(method_binding.receiver_from_params(("__recv__",)))
-        if needs_receiver and not pos_names:
-            self.refusal = f"method `{node.name}` has no leading receiver parameter"
+        pos_names = tuple((arg.arg for arg in (*node.args.posonlyargs, *node.args.args)))
+        if bool(method_binding.receiver_from_params(('__recv__',))) and (not pos_names):
+            self.refusal = f'method `{node.name}` has no leading receiver parameter'
             return
         receiver = method_binding.receiver_from_params(pos_names)
         self.method_count += 1
-        self.members.append(
-            NamespaceMemberSpec.for_method(
-                node,
-                receiver_param=receiver,
-                strip_decorator_lines=tuple(strip_lines),
-            )
-        )
+        self.members.append(NamespaceMemberSpec.for_method(node, receiver_param=receiver, strip_decorator_lines=tuple(strip_lines)))
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._visit_method(node)
@@ -338,18 +314,8 @@ class _MethodBodySafetyAndRewriteProbe(FunctionDefVisitorMixin, ast.NodeVisitor)
 
     def _visit_nested_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if self._receiver:
-            nested_params = {
-                arg.arg
-                for arg in (
-                    *node.args.posonlyargs,
-                    *node.args.args,
-                    *node.args.kwonlyargs,
-                    *((node.args.vararg,) if node.args.vararg else ()),
-                    *((node.args.kwarg,) if node.args.kwarg else ()),
-                )
-            }
-            if self._receiver in nested_params:
-                self.refusal = f"nested function `{node.name}` rebinds `{self._receiver}`"
+            if self._receiver in {arg.arg for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *((node.args.vararg,) if node.args.vararg else ()), *((node.args.kwarg,) if node.args.kwarg else ()))}:
+                self.refusal = f'nested function `{node.name}` rebinds `{self._receiver}`'
                 return
         self._nested_depth += 1
         self.generic_visit(node)
@@ -364,9 +330,8 @@ class _MethodBodySafetyAndRewriteProbe(FunctionDefVisitorMixin, ast.NodeVisitor)
         self._nested_depth -= 1
 
     def visit_Call(self, node: ast.Call) -> None:
-        callee = _CollapseAstProbe().name_id(node.func)
-        if callee == "super":
-            self.refusal = f"calls `super()` at line {node.lineno}"
+        if _CollapseAstProbe().name_id(node.func) == 'super':
+            self.refusal = f'calls `super()` at line {node.lineno}'
             return
         self.generic_visit(node)
 
@@ -447,13 +412,12 @@ class _ConstantRhsRewriteProbe(ast.NodeVisitor):
         super().visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        base = _CollapseAstProbe().name_id(node.value) or ""
-        if base == self._class_name:
+        if (_CollapseAstProbe().name_id(node.value) or '') == self._class_name:
             if node.attr not in self._own or not _is_load_ctx(node.ctx):
-                self.refusal = f"unsupported `{self._class_name}.{node.attr}` in constant at line {node.lineno}"
+                self.refusal = f'unsupported `{self._class_name}.{node.attr}` in constant at line {node.lineno}'
                 return
             if node.end_lineno != node.lineno:
-                self.refusal = f"multi-line `{self._class_name}.{node.attr}` at line {node.lineno}"
+                self.refusal = f'multi-line `{self._class_name}.{node.attr}` at line {node.lineno}'
                 return
             self.span_edits.append(_TextSpanEdit.for_node(node, self._name_map[node.attr]))
             return
@@ -516,89 +480,43 @@ def _visit_method_parts(
 def inspect_namespace_class_node(cls_node: ast.ClassDef) -> NamespaceClassInspection:
     """Fast pure-AST check: is `cls_node` a stateless namespace-bag class?"""
     if cls_node.keywords:
-        return NamespaceClassInspection(False, "has class keywords/metaclass", False, (), 0, 0)
+        return NamespaceClassInspection(False, 'has class keywords/metaclass', False, (), 0, 0)
     if cls_node.bases:
         if len(cls_node.bases) != 1:
-            return NamespaceClassInspection(False, "inherits base classes", False, (), 0, 0)
-        base_id = _CollapseAstProbe().name_id(cls_node.bases[0]) or ""
-        if base_id != "object":
-            return NamespaceClassInspection(False, "inherits non-object base class", False, (), 0, 0)
-
+            return NamespaceClassInspection(False, 'inherits base classes', False, (), 0, 0)
+        if (_CollapseAstProbe().name_id(cls_node.bases[0]) or '') != 'object':
+            return NamespaceClassInspection(False, 'inherits non-object base class', False, (), 0, 0)
     is_dataclass = False
     for dec in cls_node.decorator_list:
         term, dotted = _decorator_terminal(dec)
-        if term == "dataclass" and dotted in {"dataclass", "dataclasses.dataclass"}:
+        if term == 'dataclass' and dotted in {'dataclass', 'dataclasses.dataclass'}:
             is_dataclass = True
         else:
-            return NamespaceClassInspection(
-                False, f"has non-dataclass decorator `@{dotted or '?'}`", False, (), 0, 0
-            )
-
+            return NamespaceClassInspection(False, f"has non-dataclass decorator `@{dotted or '?'}`", False, (), 0, 0)
     inspector = _ClassBodyInspector(is_dataclass=is_dataclass)
     for stmt in cls_node.body:
         inspector.inspect_statement(stmt)
         if inspector.refusal:
             return NamespaceClassInspection(False, inspector.refusal, is_dataclass, (), 0, 0)
-
     if inspector.method_count == 0:
-        return NamespaceClassInspection(
-            False, "declares 0 methods (pure constant container)", is_dataclass, (), 0, 0
-        )
-
-    own_names = frozenset(m.name for m in inspector.members)
+        return NamespaceClassInspection(False, 'declares 0 methods (pure constant container)', is_dataclass, (), 0, 0)
+    own_names = frozenset((m.name for m in inspector.members))
     identity_map = {name: name for name in own_names}
     for member in inspector.members:
         fn_node = member.func_node
         if fn_node is not None:
-            probe = _MethodBodySafetyAndRewriteProbe(
-                receiver_param=member.receiver_param,
-                class_name=cls_node.name,
-                own_member_names=own_names,
-                name_map=identity_map,
-            )
-            _visit_method_parts(
-                probe,
-                fn_node,
-                frozenset(member.strip_decorator_lines),
-                class_name=cls_node.name,
-                own_member_names=own_names,
-                name_map=identity_map,
-            )
+            probe = _MethodBodySafetyAndRewriteProbe(receiver_param=member.receiver_param, class_name=cls_node.name, own_member_names=own_names, name_map=identity_map)
+            _visit_method_parts(probe, fn_node, frozenset(member.strip_decorator_lines), class_name=cls_node.name, own_member_names=own_names, name_map=identity_map)
             if probe.refusal:
-                return NamespaceClassInspection(
-                    False,
-                    f"in `{member.name}`: {probe.refusal}",
-                    is_dataclass,
-                    (),
-                    0,
-                    0,
-                )
+                return NamespaceClassInspection(False, f'in `{member.name}`: {probe.refusal}', is_dataclass, (), 0, 0)
         else:
             value_expr = member.value_expr
             if value_expr is not None:
-                rhs_probe = _ConstantRhsRewriteProbe(
-                    class_name=cls_node.name,
-                    own_member_names=own_names,
-                    name_map=identity_map,
-                )
+                rhs_probe = _ConstantRhsRewriteProbe(class_name=cls_node.name, own_member_names=own_names, name_map=identity_map)
                 rhs_probe.visit(value_expr)
                 if rhs_probe.refusal:
-                    return NamespaceClassInspection(
-                        False,
-                        f"in `{member.name}`: {rhs_probe.refusal}",
-                        is_dataclass,
-                        (),
-                        0,
-                        0,
-                    )
-    return NamespaceClassInspection(
-        True,
-        "",
-        is_dataclass,
-        tuple(inspector.members),
-        inspector.method_count,
-        inspector.constant_count,
-    )
+                    return NamespaceClassInspection(False, f'in `{member.name}`: {rhs_probe.refusal}', is_dataclass, (), 0, 0)
+    return NamespaceClassInspection(True, '', is_dataclass, tuple(inspector.members), inspector.method_count, inspector.constant_count)
 
 
 # ---------------------------------------------------------------------------
@@ -970,10 +888,7 @@ def _rewrite_import_from_replacing_class(imp_from: ast.ImportFrom, *, class_name
     mod_part = f"{'.' * imp_from.level}{imp_from.module or ''}"
     joined = ', '.join(remaining_aliases)
     single = f'from {mod_part} import {joined}\n'
-    if len(single) <= 98:
-        return single
-    body = ''.join((f'    {item},\n' for item in remaining_aliases))
-    return f'from {mod_part} import (\n{body})\n'
+    return single if len(single) <= 98 else f"from {mod_part} import (\n{''.join((f'    {item},\n' for item in remaining_aliases))})\n"
 
 
 def _module_uses_name_outside_lines(

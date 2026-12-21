@@ -16,16 +16,8 @@ from itertools import combinations
 from typing import ClassVar
 
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.factorization import (
-    FactorizationRow,
-    FormalConceptLattice,
-)
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    DataclassJsonRow,
-    json_report_field,
-    json_report_object,
-)
+from nominal_refactor_advisor.factorization import FactorizationRow, FormalConceptLattice
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, DataclassJsonRow, json_report_field, json_report_object
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 CERTIFICATE_SCHEMA = "relation-factorization-certificate/v1"
@@ -354,11 +346,10 @@ class SingleParentArrangement(DataclassJsonReport):
 
 def _validate_exact_count(value: int, field_name: str, *, positive: bool) -> None:
     if type(value) is not int:
-        raise TypeError(f"{field_name} must be an exact integer")
-    minimum = 1 if positive else 0
-    if value < minimum:
-        bound = "positive" if positive else "nonnegative"
-        raise ValueError(f"{field_name} must be {bound}")
+        raise TypeError(f'{field_name} must be an exact integer')
+    if value < (1 if positive else 0):
+        bound = 'positive' if positive else 'nonnegative'
+        raise ValueError(f'{field_name} must be {bound}')
 
 
 @dataclass(frozen=True)
@@ -395,9 +386,8 @@ class LaminarRepairCertificate(DataclassJsonReport):
     optimal_repair_count = AliasProperty[int]('statistics.optimal_subsets')
 
     def verify(self) -> None:
-        expected = factor_laminar_relation(self.required, limits=self.search_limits)
-        if self != expected:
-            raise ValueError("laminar repair certificate does not recompute exactly")
+        if self != factor_laminar_relation(self.required, limits=self.search_limits):
+            raise ValueError('laminar repair certificate does not recompute exactly')
 
 
 def factor_laminar_relation(
@@ -529,9 +519,8 @@ class ProviderCoverCertificate(DataclassJsonReport):
     optimal_cover_count = AliasProperty[int]('cover_statistics.optimal_covers')
 
     def verify(self) -> None:
-        expected = factor_provider_cover(self.relation, limits=self.search_limits)
-        if self != expected:
-            raise ValueError("provider cover certificate does not recompute exactly")
+        if self != factor_provider_cover(self.relation, limits=self.search_limits):
+            raise ValueError('provider cover certificate does not recompute exactly')
 
 
 def _provider_candidates(
@@ -577,53 +566,27 @@ def _provider_candidates(
     )
 
 
-def factor_provider_cover(
-    relation: RequiredRelation,
-    *,
-    limits: ExactSearchLimits = _DEFAULT_EXACT_SEARCH_LIMITS,
-) -> ProviderCoverCertificate:
+def factor_provider_cover(relation: RequiredRelation, *, limits: ExactSearchLimits=_DEFAULT_EXACT_SEARCH_LIMITS) -> ProviderCoverCertificate:
     """Return the exact minimum cover by maximal residual bicliques."""
-
     _validate_relation_limits(relation, limits)
     candidates, formal_statistics = _provider_candidates(relation, limits)
     target = frozenset(relation.pairs)
     if not target:
-        return ProviderCoverCertificate(
-            relation=relation,
-            rectangles=(),
-            candidate_rectangles=candidates,
-            formal_concept_statistics=formal_statistics,
-            cover_statistics=ProviderCoverSearchStatistics(0, 1),
-            search_limits=limits,
-        )
+        return ProviderCoverCertificate(relation=relation, rectangles=(), candidate_rectangles=candidates, formal_concept_statistics=formal_statistics, cover_statistics=ProviderCoverSearchStatistics(0, 1), search_limits=limits)
     examined = 0
     optimum: list[tuple[ProviderRectangle, ...]] = []
     for size in range(1, len(candidates) + 1):
         for candidate_cover in combinations(candidates, size):
             examined += 1
-            _bounded(
-                "provider_cover_combinations",
-                examined,
-                limits.max_cover_combinations,
-            )
-            union = frozenset(
-                pair for rectangle in candidate_cover for pair in rectangle.pairs
-            )
-            if union == target:
+            _bounded('provider_cover_combinations', examined, limits.max_cover_combinations)
+            if frozenset((pair for rectangle in candidate_cover for pair in rectangle.pairs)) == target:
                 optimum.append(tuple(candidate_cover))
         if optimum:
             break
     if not optimum:
-        raise ValueError("maximal biclique candidates do not cover residual relation")
+        raise ValueError('maximal biclique candidates do not cover residual relation')
     optimum = sorted(optimum)
-    return ProviderCoverCertificate(
-        relation=relation,
-        rectangles=optimum[0],
-        candidate_rectangles=candidates,
-        formal_concept_statistics=formal_statistics,
-        cover_statistics=ProviderCoverSearchStatistics(examined, len(optimum)),
-        search_limits=limits,
-    )
+    return ProviderCoverCertificate(relation=relation, rectangles=optimum[0], candidate_rectangles=candidates, formal_concept_statistics=formal_statistics, cover_statistics=ProviderCoverSearchStatistics(examined, len(optimum)), search_limits=limits)
 
 
 @dataclass(frozen=True)
@@ -634,27 +597,19 @@ class OwnerInvalidationSurface(DataclassJsonReport):
     is_choke_point: bool
 
     def __post_init__(self) -> None:
-        _validated_name(self.implementation_key, "implementation_key")
-        if self.derived_consumers != _canonical_names(
-            self.derived_consumers, "derived_consumers"
-        ):
-            raise ValueError("derived_consumers must be canonical")
-        if any(type(pair) is not RequiredRelationPair for pair in self.residual_pairs):
-            raise TypeError(
-                "residual_pairs must contain exact RequiredRelationPair values"
-            )
+        _validated_name(self.implementation_key, 'implementation_key')
+        if self.derived_consumers != _canonical_names(self.derived_consumers, 'derived_consumers'):
+            raise ValueError('derived_consumers must be canonical')
+        if any((type(pair) is not RequiredRelationPair for pair in self.residual_pairs)):
+            raise TypeError('residual_pairs must contain exact RequiredRelationPair values')
         if len(set(self.residual_pairs)) != len(self.residual_pairs):
-            raise ValueError("residual_pairs contains duplicate values")
-        if any(
-            pair.implementation_key != self.implementation_key
-            for pair in self.residual_pairs
-        ):
-            raise ValueError("residual pair implementation_key differs from surface")
+            raise ValueError('residual_pairs contains duplicate values')
+        if any((pair.implementation_key != self.implementation_key for pair in self.residual_pairs)):
+            raise ValueError('residual pair implementation_key differs from surface')
         if self.residual_pairs != sorted_tuple(self.residual_pairs):
-            raise ValueError("residual_pairs must be canonical")
-        expected = bool(self.derived_consumers) and not self.residual_pairs
-        if self.is_choke_point is not expected:
-            raise ValueError("is_choke_point must be derived from the surface")
+            raise ValueError('residual_pairs must be canonical')
+        if self.is_choke_point is not (bool(self.derived_consumers) and (not self.residual_pairs)):
+            raise ValueError('is_choke_point must be derived from the surface')
 
 
 @dataclass(frozen=True)
@@ -671,44 +626,15 @@ class RelationFactorizationCertificate(DataclassJsonReport):
     schema: str = CERTIFICATE_SCHEMA
 
     @classmethod
-    def factor(
-        cls,
-        relation: RequiredRelation,
-        *,
-        limits: ExactSearchLimits = _DEFAULT_EXACT_SEARCH_LIMITS,
-    ) -> RelationFactorizationCertificate:
+    def factor(cls, relation: RequiredRelation, *, limits: ExactSearchLimits=_DEFAULT_EXACT_SEARCH_LIMITS) -> RelationFactorizationCertificate:
         repair = factor_laminar_relation(relation, limits=limits)
-        cover = factor_provider_cover(repair.residual, limits=limits)
-        surfaces = tuple(
-            OwnerInvalidationSurface(
-                implementation_key=key,
-                derived_consumers=sorted_tuple(repair.retained.consumers_for(key)),
-                residual_pairs=tuple(
-                    pair
-                    for pair in repair.residual.pairs
-                    if pair.implementation_key == key
-                ),
-                is_choke_point=bool(repair.retained.consumers_for(key))
-                and not any(
-                    pair.implementation_key == key for pair in repair.residual.pairs
-                ),
-            )
-            for key in relation.implementation_keys
-        )
-        return cls(
-            relation=relation,
-            laminar_repair=repair,
-            provider_cover=cover,
-            invalidation_surfaces=surfaces,
-            search_limits=limits,
-        )
+        return cls(relation=relation, laminar_repair=repair, provider_cover=factor_provider_cover(repair.residual, limits=limits), invalidation_surfaces=tuple((OwnerInvalidationSurface(implementation_key=key, derived_consumers=sorted_tuple(repair.retained.consumers_for(key)), residual_pairs=tuple((pair for pair in repair.residual.pairs if pair.implementation_key == key)), is_choke_point=bool(repair.retained.consumers_for(key)) and (not any((pair.implementation_key == key for pair in repair.residual.pairs)))) for key in relation.implementation_keys)), search_limits=limits)
 
     def verify(self) -> None:
         if self.schema != CERTIFICATE_SCHEMA:
-            raise ValueError("unsupported relation factorization schema")
-        expected = type(self).factor(self.relation, limits=self.search_limits)
-        if self != expected:
-            raise ValueError("relation factorization certificate does not recompute")
+            raise ValueError('unsupported relation factorization schema')
+        if self != type(self).factor(self.relation, limits=self.search_limits):
+            raise ValueError('relation factorization certificate does not recompute')
 
     def canonical_json(self) -> str:
         return json.dumps(
@@ -755,12 +681,7 @@ class RelationFactorizationCertificate(DataclassJsonReport):
         return tuple(lines)
 
     def compounding_choke_count(self) -> int:
-        chokes = sum(
-            1
-            for surface in self.invalidation_surfaces
-            if surface.is_choke_point and len(surface.derived_consumers) >= 2
-        )
-        return chokes + len(self.provider_cover.rectangles)
+        return sum((1 for surface in self.invalidation_surfaces if surface.is_choke_point and len(surface.derived_consumers) >= 2)) + len(self.provider_cover.rectangles)
 
     def headline_action(self) -> str:
         prescriptions = self.prescription_lines()

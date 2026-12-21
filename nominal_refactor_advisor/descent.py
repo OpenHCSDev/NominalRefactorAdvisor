@@ -25,56 +25,22 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    optional_values,
-)
-from nominal_refactor_advisor.ast_projection import (
-    StatementValue,
-    ast_body_statements,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values
+from nominal_refactor_advisor.ast_projection import StatementValue, ast_body_statements
 from nominal_refactor_advisor.value_expression import CompactValueExpression
-from nominal_refactor_advisor.ast_tools import (
-    REGISTERED_TYPE_LINEAGE,
-    ParsedModule,
-    PythonSourcePathPolicy,
-)
-from nominal_refactor_advisor.class_index import (
-    PROPERTY_DECORATOR,
-    CompactModuleClassProjectionFamily,
-    ModuleNominalBindingAuthority,
-)
-from nominal_refactor_advisor.codemod_architecture_guards import (
-    ArchitectureGuardRule,
-    ArchitectureGuardTargetScope,
-    ForbiddenAttributeArchitectureGuardConstraint,
-)
+from nominal_refactor_advisor.ast_tools import REGISTERED_TYPE_LINEAGE, ParsedModule, PythonSourcePathPolicy
+from nominal_refactor_advisor.class_index import PROPERTY_DECORATOR, CompactModuleClassProjectionFamily, ModuleNominalBindingAuthority
+from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ArchitectureGuardTargetScope, ForbiddenAttributeArchitectureGuardConstraint
 from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.enum_keyed_query import (
-    EnumKeyedDerivedMapFacadeComponent,
-    EnumKeyedDerivedMapFacadeComponentBuilder,
-)
+from nominal_refactor_advisor.enum_keyed_query import EnumKeyedDerivedMapFacadeComponent, EnumKeyedDerivedMapFacadeComponentBuilder
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.lexical_bindings import (
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ImportBoundNameProjection,
-    ImportFromModuleName,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaim,
-    SemanticAuthorityKind,
-)
+from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection, ImportFromModuleName
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
@@ -144,9 +110,7 @@ def class_name(member_name: str, owner_name: str='') -> str:
 
 def alias_order(name: str) -> tuple[int, str]:
     """Ruff's order-by-type: CONSTANTS, then Classes, then other names, each caseless."""
-
-    rank = 0 if len(name) > 1 and name.isupper() else 1 if name[:1].isupper() else 2
-    return rank, name.lower()
+    return (0 if len(name) > 1 and name.isupper() else 1 if name[:1].isupper() else 2, name.lower())
 
 
 @dataclass(frozen=True)
@@ -677,15 +641,11 @@ class Rewrite:
         self.span(module, offset, offset, rendered)
 
     @staticmethod
-    def import_order(
-        module: ParsedModule, name: ImportFromModuleName
-    ) -> tuple[int, int, str]:
+    def import_order(module: ParsedModule, name: ImportFromModuleName) -> tuple[int, int, str]:
         """Ruff's from-import order: section (other packages, the module's own
-        package, relative), then furthest relative level, then module name."""
-
-        own = name.root_module_name == module.module_name.partition(".")[0]
-        section = 2 if name.is_relative else int(own)
-        return section, -name.level, name.module_name.lower()
+            package, relative), then furthest relative level, then module name."""
+        own = name.root_module_name == module.module_name.partition('.')[0]
+        return (2 if name.is_relative else int(own), -name.level, name.module_name.lower())
 
     def geometry(self, module: ParsedModule) -> SourceTextGeometry:
         return SourceTextGeometry(module.source)
@@ -718,27 +678,9 @@ class Rewrite:
         ]
         self.span(module, start, end + (trailing.end() if trailing else 0), "")
 
-    def statements_source(
-        self,
-        module: ParsedModule,
-        statements: list[ast.stmt],
-        renames: Iterable[tuple[ast.AST, str]] = (),
-    ) -> str:
+    def statements_source(self, module: ParsedModule, statements: list[ast.stmt], renames: Iterable[tuple[ast.AST, str]]=()) -> str:
         geometry = self.geometry(module)
-        start = geometry.line_offsets[statements[0].lineno - 1]
-        end = geometry.node_span_offsets(SourceNodeSpan(statements[-1]))[1]
-        replacements = tuple(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=offsets[0],
-                end_offset=offsets[1],
-                replacement_source=source,
-            )
-            for node, source in renames
-            for offsets in (geometry.required_node_offsets(node),)
-        )
-        return textwrap.dedent(
-            geometry.source_with_replacements_in_span(start, end, replacements)
-        )
+        return textwrap.dedent(geometry.source_with_replacements_in_span(geometry.line_offsets[statements[0].lineno - 1], geometry.node_span_offsets(SourceNodeSpan(statements[-1]))[1], tuple((SourceTextSpanReplacement.from_offsets(start_offset=offsets[0], end_offset=offsets[1], replacement_source=source) for node, source in renames for offsets in (geometry.required_node_offsets(node),)))))
 
     def rewritten_source(self, module: ParsedModule) -> str:
         geometry = self.geometry(module)
@@ -1378,8 +1320,7 @@ def _top_level_enum_import_visitor(_roots: Iterable[ast.AST], module: ParsedModu
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.ImportFrom():
-                source = _module.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level)
-                if source != _enum_module_name:
+                if _module.module_path_identity.resolve_import_from_module(imported_module=_node.module, level=_node.level) != _enum_module_name:
                     return
                 projection = ImportBoundNameProjection(_node)
                 for alias in _node.names:
@@ -1853,8 +1794,7 @@ class Fold(Cases):
 
     @staticmethod
     def class_source(name: str, base: str, methods: Iterable[str], indent: str) -> str:
-        body = "\n".join(methods) or f"{indent}pass\n"
-        return f"class {name}({base}):\n{body}"
+        return f"class {name}({base}):\n{'\n'.join(methods) or f'{indent}pass\n'}"
 
     def rewrite_reads(
         self,

@@ -25,17 +25,10 @@ from functools import cached_property
 from typing import ClassVar, Generic, TypeVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    ModuleSyntaxIndex,
-    ParsedModule,
-    PresenceSiteModuleFamilyMixin,
-)
+from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex, ParsedModule, PresenceSiteModuleFamilyMixin
 from nominal_refactor_advisor.foreign_family import ClassDefinition, FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteModule,
-    SiteModuleFamily,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule, SiteModuleFamily
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 from collections.abc import Iterable
 
@@ -469,17 +462,7 @@ class _ModuleFamily:
     @property
     def is_two_member_optional_wrapper(self) -> bool:
         """Whether this is a 2-member `(0-field absent, 1-field held)` `from_optional` family."""
-
-        if len(self.members) != 2:
-            return False
-        has_from_optional = any(
-            stmt.name == "from_optional"
-            for stmt in FunctionDefinition.within(self.base.body)
-        )
-        if not has_from_optional:
-            return False
-        field_counts = sorted(_annotated_instance_field_count(member) for member in self.members)
-        return field_counts == [0, 1]
+        return False if len(self.members) != 2 or not any((stmt.name == 'from_optional' for stmt in FunctionDefinition.within(self.base.body))) else sorted((_annotated_instance_field_count(member) for member in self.members)) == [0, 1]
 
 
 class _RegistryDeclProbe(ast.NodeVisitor):
@@ -539,8 +522,7 @@ def _instance_field_count_probe(_roots: Iterable[ast.AST]):
             case ast.AnnAssign():
                 if not ExpressionReference.decoded(_node.target).identifier:
                     continue
-                ann_head = ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1]
-                if ann_head != 'ClassVar':
+                if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar':
                     count += 1
     return count
 
@@ -746,8 +728,7 @@ def _non_str_attribute_collector(_roots: Iterable[ast.AST]):
                 attr_name = ExpressionReference.decoded(_node.target).identifier
                 if not attr_name:
                     continue
-                ann_text = ast.unparse(_node.annotation).strip()
-                if ann_text not in {'str', 'builtins.str', "'str'", '"str"'}:
+                if ast.unparse(_node.annotation).strip() not in {'str', 'builtins.str', "'str'", '"str"'}:
                     names.add(attr_name)
     return names
 
@@ -863,8 +844,7 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
 
     @staticmethod
     def _declared_non_str_attributes(owner: ast.ClassDef) -> frozenset[str]:
-        probe = _non_str_attribute_collector(owner.body)
-        return frozenset(probe)
+        return frozenset(_non_str_attribute_collector(owner.body))
 
     @classmethod
     def aliased_attribute(cls, method: FunctionNode, owner: ast.ClassDef) -> str | None:

@@ -187,9 +187,7 @@ class DeclaredRoot:
     @staticmethod
     def enclosing_repo_root(path: Path) -> Path | None:
         """The closest Python project or Git-verified worktree above ``path``."""
-
-        start = path.parent if path.suffix else path
-        return _enclosing_repo_root_for_parent(start)
+        return _enclosing_repo_root_for_parent(path.parent if path.suffix else path)
 
     @staticmethod
     @cache
@@ -237,16 +235,8 @@ class DeclaredRoot:
     @classmethod
     def line_length_for(cls, path: Path) -> int:
         """The line length the formatter declared for ``path``'s repository."""
-
         pyproject = cls.nearest_pyproject(path)
-        if pyproject is None:
-            return BLACK_DEFAULT_LINE_LENGTH
-        table = (
-            _pyproject_table(pyproject)
-            if ScanCache.active() is not None
-            else tomllib.loads(pyproject.read_text())
-        )
-        return cls.line_length_of(table)
+        return BLACK_DEFAULT_LINE_LENGTH if pyproject is None else cls.line_length_of(_pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text()))
 
     @classmethod
     def durable_bases_for(cls, path: Path) -> frozenset[str]:

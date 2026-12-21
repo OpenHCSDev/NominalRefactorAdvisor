@@ -37,22 +37,10 @@ from pathlib import Path
 
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.repeated_leaf_mixin import (
-    HoistRepeatedLeafMixinOperation,
-    RepeatedLeafMixinHoistProof,
-    _class_member_names,
-    _detector_hoist_mro_is_sound,
-    _identity_discriminated_names,
-    _is_hoistable_mixin,
-    _shares_domain_ancestor,
-)
+from nominal_refactor_advisor.refactors.repeated_leaf_mixin import HoistRepeatedLeafMixinOperation, RepeatedLeafMixinHoistProof, _class_member_names, _detector_hoist_mro_is_sound, _identity_discriminated_names, _is_hoistable_mixin, _shares_domain_ancestor
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -124,23 +112,16 @@ def _non_dunder_names_for_symbol(
     return result
 
 
-def _declared_names(
-    class_index: CompactClassFamilyIndex,
-    symbols: frozenset[str],
-    non_dunder_cache: dict[str, frozenset[str]] | None = None,
-) -> frozenset[str]:
+def _declared_names(class_index: CompactClassFamilyIndex, symbols: frozenset[str], non_dunder_cache: dict[str, frozenset[str]] | None=None) -> frozenset[str]:
     if not symbols:
         return frozenset()
     classes = class_index.classes_by_symbol
     if len(symbols) == 1:
-        only_symbol = next(iter(symbols))
-        return _non_dunder_names_for_symbol(classes, only_symbol, non_dunder_cache)
+        return _non_dunder_names_for_symbol(classes, next(iter(symbols)), non_dunder_cache)
     names: set[str] = set()
     for symbol in symbols:
         if symbol in classes:
-            names.update(
-                _non_dunder_names_for_symbol(classes, symbol, non_dunder_cache)
-            )
+            names.update(_non_dunder_names_for_symbol(classes, symbol, non_dunder_cache))
     return frozenset(names)
 
 
@@ -234,7 +215,7 @@ class ForgottenCapabilityCandidate:
     @classmethod
     def for_pair(cls, class_index: CompactClassFamilyIndex, base_symbol: str, mixin_symbol: str, *, members_cache: dict[str, tuple[str, ...]] | None=None, non_dunder_cache: dict[str, frozenset[str]] | None=None, is_discriminated: Callable[[str], bool] | None=None) -> ForgottenCapabilityCandidate | None:
         """The forgotten-capability relation between family `base_symbol` and capability
-            `mixin_symbol`, or None when it does not hold."""
+                `mixin_symbol`, or None when it does not hold."""
         classes = class_index.classes_by_symbol
         base = classes.get(base_symbol)
         mixin = classes.get(mixin_symbol)
@@ -254,8 +235,7 @@ class ForgottenCapabilityCandidate:
         forgetters: list[str] = []
         refusals: list[CapabilityRefusal] = []
         for member in members:
-            member_lineage = _lineage(class_index, member)
-            if mixin_symbol in member_lineage:
+            if mixin_symbol in _lineage(class_index, member):
                 holders.append(member)
                 continue
             refusal = CapabilityRefusal.of(class_index, member, base_lineage, mixin_lineage, capability_names=capability_names, non_dunder_cache=non_dunder_cache)

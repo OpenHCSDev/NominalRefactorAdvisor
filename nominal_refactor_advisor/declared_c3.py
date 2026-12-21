@@ -13,12 +13,7 @@ from collections.abc import Mapping, Sequence
 from functools import cached_property
 
 from nominal_refactor_advisor.class_index import ClassCreationOrderProof, CompactIndexedClass
-from nominal_refactor_advisor.class_mro import (
-    DeclarationMroType,
-    NativeMroBase,
-    RuntimeProofBases,
-    namespace_read_native,
-)
+from nominal_refactor_advisor.class_mro import DeclarationMroType, NativeMroBase, RuntimeProofBases, namespace_read_native
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 BASES_READ_AT_CREATION = frozenset(("typing.Protocol", "typing_extensions.Protocol"))
@@ -180,22 +175,16 @@ class DeclaredC3(ABC):
             for ancestor in mro
         )
 
-    def linearized(self, symbol: str, bases: tuple[str, ...] | None = None) -> tuple[str, ...]:
+    def linearized(self, symbol: str, bases: tuple[str, ...] | None=None) -> tuple[str, ...]:
         """Python's C3 order of `symbol`, over its declared bases or `bases`; refuses
-        when creating a class with that ancestry is not proved to keep it."""
+            when creating a class with that ancestry is not proved to keep it."""
+        return self._require_created_order(symbol, self.inert(symbol) if bases is None else self.composed(symbol, bases))
 
-        entry = self.inert(symbol) if bases is None else self.composed(symbol, bases)
-        return self._require_created_order(symbol, entry)
-
-    def linearized_with(
-        self, symbol: str, overrides: Mapping[str, tuple[str, ...]]
-    ) -> tuple[str, ...]:
+    def linearized_with(self, symbol: str, overrides: Mapping[str, tuple[str, ...]]) -> tuple[str, ...]:
         """Python's C3 order of `symbol` when each class in `overrides` takes its
-        new direct bases; refuses when C3 or class creation fails anywhere in the
-        resulting ancestry."""
-
-        entry = self._inert_with(symbol, overrides, {})
-        return self._require_created_order(symbol, entry)
+            new direct bases; refuses when C3 or class creation fails anywhere in the
+            resulting ancestry."""
+        return self._require_created_order(symbol, self._inert_with(symbol, overrides, {}))
 
     def restated_bases(
         self, symbol: str, plain: Sequence[bool], leading: tuple[str, ...] = ()

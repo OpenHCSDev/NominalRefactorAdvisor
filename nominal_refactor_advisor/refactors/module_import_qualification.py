@@ -12,14 +12,8 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.module_history import (
-    _HistoryModuleRedirect,
-    _MovedProviderBindings,
-)
-from nominal_refactor_advisor.refactors.module_move_redirects import (
-    FilesReachingModule,
-    _ImportedModuleAlias,
-)
+from nominal_refactor_advisor.refactors.module_history import _HistoryModuleRedirect, _MovedProviderBindings
+from nominal_refactor_advisor.refactors.module_move_redirects import FilesReachingModule, _ImportedModuleAlias
 
 
 @dataclass(frozen=True, kw_only=True)

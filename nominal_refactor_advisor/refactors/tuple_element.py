@@ -6,33 +6,14 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
-from nominal_refactor_advisor.codemod_declaration_source import (
-    FunctionBindingProjectionSourceAuthority,
-)
+from nominal_refactor_advisor.codemod_declaration_source import FunctionBindingProjectionSourceAuthority
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    NominalEditBatch,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, NominalEditBatch
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    PhysicalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-    SourceTargetEditor,
-)
-from nominal_refactor_advisor.declaration_dependencies import (
-    ClassScopeDependency,
-    FunctionParameterBindings,
-    ModuleLexicalDependencyProjection,
-)
-from nominal_refactor_advisor.refactors.function_operations import (
-    FunctionBindingProjectionOperationABC,
-)
-from nominal_refactor_advisor.refactors.function_projection_targets import (
-    FunctionReturnProjectionTarget,
-    ResolvedFunctionProjectionTarget,
-)
+from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement, SourceTargetEditor
+from nominal_refactor_advisor.declaration_dependencies import ClassScopeDependency, FunctionParameterBindings, ModuleLexicalDependencyProjection
+from nominal_refactor_advisor.refactors.function_operations import FunctionBindingProjectionOperationABC
+from nominal_refactor_advisor.refactors.function_projection_targets import FunctionReturnProjectionTarget, ResolvedFunctionProjectionTarget
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -264,81 +245,30 @@ class CopyProjectedReturnedTupleElementsOperation(CopyReturnedTupleElementsOpera
 
     projections: tuple[FunctionBindingProjectionOperationABC, ...]
 
-    def source_authority(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        source: FunctionReturnProjectionTarget,
-        destinations: tuple[ResolvedFunctionProjectionTarget, ...],
-    ) -> ReturnedTupleSourceAuthority:
+    def source_authority(self, snapshot: CodemodSourceSnapshot, source: FunctionReturnProjectionTarget, destinations: tuple[ResolvedFunctionProjectionTarget, ...]) -> ReturnedTupleSourceAuthority:
         if not self.projections:
-            raise ValueError(
-                "Projected tuple copy requires explicit binding projections"
-            )
+            raise ValueError('Projected tuple copy requires explicit binding projections')
         source_text = snapshot.sources_by_file_path[source.source_path]
         receiving = destinations[0].node
         signature = ast.dump(receiving.args, include_attributes=False)
-        if any(
-            ast.dump(destination.node.args, include_attributes=False) != signature
-            for destination in destinations
-        ):
-            raise ValueError(
-                "Projected tuple destinations need the same declared argument frame"
-            )
-        if any(
-            projection.target.required_target_id(snapshot.source_index)
-            != source.target.target_id
-            for projection in self.projections
-        ):
-            raise ValueError(
-                "Tuple binding projections must select the original source function"
-            )
+        if any((ast.dump(destination.node.args, include_attributes=False) != signature for destination in destinations)):
+            raise ValueError('Projected tuple destinations need the same declared argument frame')
+        if any((projection.target.required_target_id(snapshot.source_index) != source.target.target_id for projection in self.projections)):
+            raise ValueError('Tuple binding projections must select the original source function')
         context_node = copy.copy(source.node)
         context_node.args = receiving.args
-        authority = FunctionBindingProjectionSourceAuthority(
-            node=context_node, source=source_text
-        )
-        replacements = authority.replacements_for_projections(
-            tuple(
-                projection.read_projection(source.node)
-                for projection in self.projections
-            )
-        )
-        edits = authority.geometry.physical_edits(
-            file_path=source.source_path,
-            replacements=replacements,
-            rationale=self.rationale
-            or "Project tuple reads into the declared receiving frame.",
-        )
-        rendered = SourceTargetEditor(
-            snapshot.sources_by_file_path, source.target
-        ).replacement_source(NominalEditBatch(snapshot, edits).windows)
-        frame_source = f"if True:\n{rendered}" if source.node.col_offset else rendered
+        authority = FunctionBindingProjectionSourceAuthority(node=context_node, source=source_text)
+        replacements = authority.replacements_for_projections(tuple((projection.read_projection(source.node) for projection in self.projections)))
+        edits = authority.geometry.physical_edits(file_path=source.source_path, replacements=replacements, rationale=self.rationale or 'Project tuple reads into the declared receiving frame.')
+        rendered = SourceTargetEditor(snapshot.sources_by_file_path, source.target).replacement_source(NominalEditBatch(snapshot, edits).windows)
+        frame_source = f'if True:\n{rendered}' if source.node.col_offset else rendered
         parsed = ast.parse(frame_source)
         outer = parsed.body[0]
         frame = outer.body[0] if isinstance(outer, ast.If) else outer
         if not isinstance(frame, ast.FunctionDef | ast.AsyncFunctionDef):
-            raise ValueError(
-                "Rendered binding projection must remain a function declaration"
-            )
-        original_returns = tuple(
-            node
-            for node in walk_function_body_nodes(source.node.body)
-            if isinstance(node, ast.Return)
-        )
-        projected_returns = tuple(
-            node
-            for node in walk_function_body_nodes(frame.body)
-            if isinstance(node, ast.Return)
-        )
+            raise ValueError('Rendered binding projection must remain a function declaration')
+        original_returns = tuple((node for node in walk_function_body_nodes(source.node.body) if isinstance(node, ast.Return)))
+        projected_returns = tuple((node for node in walk_function_body_nodes(frame.body) if isinstance(node, ast.Return)))
         if len(original_returns) != len(projected_returns):
-            raise ValueError(
-                "Binding projection changed the function's return structure"
-            )
-        projected_source = replace(
-            source,
-            node=frame,
-            return_node=projected_returns[original_returns.index(source.return_node)],
-        )
-        return ProjectedReturnedTupleSourceAuthority(
-            projected_source, frame_source, receiving
-        )
+            raise ValueError("Binding projection changed the function's return structure")
+        return ProjectedReturnedTupleSourceAuthority(replace(source, node=frame, return_node=projected_returns[original_returns.index(source.return_node)]), frame_source, receiving)

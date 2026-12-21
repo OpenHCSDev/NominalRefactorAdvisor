@@ -26,39 +26,16 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.class_index import CompactIndexedClass
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.direct_attribute_access import _class_def_for_symbol
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.subclass_lookup_family import (
-    _ABC_NAME,
-    _DECLARED_FAMILY_NAME,
-    _INIT_SUBCLASS_NAME,
-    _FileMigrationProof,
-    _class_header_offsets,
-    _format_class_header,
-    _is_docstring_stmt,
-    _resolve_declared_family_module,
-    _statement_delete_offsets,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.subclass_lookup_family import _ABC_NAME, _DECLARED_FAMILY_NAME, _INIT_SUBCLASS_NAME, _FileMigrationProof, _class_header_offsets, _format_class_header, _is_docstring_stmt, _resolve_declared_family_module, _statement_delete_offsets
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 _AUTOREGISTER_META_NAME = "AutoRegisterMeta"
@@ -286,17 +263,7 @@ class _AttrDictToAutoRegisterStrategy(_HandRolledRegistryStrategy):
         return None
 
     @classmethod
-    def try_prove(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        root_file_path: str,
-        root_module: ast.Module,
-        root_source: str,
-        root_indexed: CompactIndexedClass,
-        root_node: ast.ClassDef,
-        init_sub: ast.FunctionDef,
-        remaining_body: list[ast.stmt],
-    ) -> HandRolledRegistrationProof | None:
+    def try_prove(cls, snapshot: CodemodSourceSnapshot, root_file_path: str, root_module: ast.Module, root_source: str, root_indexed: CompactIndexedClass, root_node: ast.ClassDef, init_sub: ast.FunctionDef, remaining_body: list[ast.stmt]) -> HandRolledRegistrationProof | None:
         if init_sub.args.kwonlyargs or len(init_sub.args.args) != 1:
             return None
         matched = cls._match_attr_store(remaining_body, root_node.name)
@@ -307,36 +274,19 @@ class _AttrDictToAutoRegisterStrategy(_HandRolledRegistryStrategy):
         if decl_stmt is None:
             return None
         if importlib.util.find_spec(_AUTOREGISTER_META_MODULE) is None:
-            raise NeedsInput(
-                f"`{_AUTOREGISTER_META_MODULE}` is not installed for `{root_node.name}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'`{_AUTOREGISTER_META_MODULE}` is not installed for `{root_node.name}`', NeededInput.SOURCE_CHANGE)
         raw_edits: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
         root_geometry = SourceTextGeometry(root_source)
         hdr_start, hdr_end = _class_header_offsets(root_geometry, root_node)
         bases = [ast.unparse(b) for b in root_node.bases]
         keywords = [ast.unparse(kw) for kw in root_node.keywords]
-        keywords.append(f"metaclass={_AUTOREGISTER_META_NAME}")
-        raw_edits[root_file_path].append(
-            (hdr_start, hdr_end, _format_class_header(root_node, bases, keywords))
-        )
-
+        keywords.append(f'metaclass={_AUTOREGISTER_META_NAME}')
+        raw_edits[root_file_path].append((hdr_start, hdr_end, _format_class_header(root_node, bases, keywords)))
         decl_start, decl_end = root_geometry.required_node_offsets(decl_stmt)
-        raw_edits[root_file_path].append(
-            (decl_start, decl_end, f"__registry_key__ = {key_attr!r}")
-        )
-        raw_edits[root_file_path].append(
-            _statement_delete_offsets(
-                root_geometry,
-                init_sub,
-                root_node.body,
-                frozenset({id(init_sub)}),
-            )
-        )
-
-        init_sub_ids = frozenset(id(n) for n in ast.walk(init_sub))
-        root_body_ids = frozenset(id(n) for n in ast.walk(root_node))
+        raw_edits[root_file_path].append((decl_start, decl_end, f'__registry_key__ = {key_attr!r}'))
+        raw_edits[root_file_path].append(_statement_delete_offsets(root_geometry, init_sub, root_node.body, frozenset({id(init_sub)})))
+        init_sub_ids = frozenset((id(n) for n in ast.walk(init_sub)))
+        root_body_ids = frozenset((id(n) for n in ast.walk(root_node)))
         for file_path, mod_node in sorted(snapshot.module_nodes_by_file_path.items()):
             mod_geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
             parents = _build_parent_map(mod_node)
@@ -344,52 +294,20 @@ class _AttrDictToAutoRegisterStrategy(_HandRolledRegistryStrategy):
                 if id(node) in init_sub_ids:
                     continue
                 match node:
-                    case ast.Attribute(value=ast.Name(id=owner), attr=attr) if (
-                        attr == dict_attr
-                        and (
-                            owner == root_node.name
-                            or (owner == "cls" and file_path == root_file_path and id(node) in root_body_ids)
-                        )
-                    ):
+                    case ast.Attribute(value=ast.Name(id=owner), attr=attr) if attr == dict_attr and (owner == root_node.name or (owner == 'cls' and file_path == root_file_path and (id(node) in root_body_ids))):
                         if _is_mutating_attr_access(node, parents):
-                            raise NeedsInput(
-                                f"`{owner}.{dict_attr}` is mutated at {file_path}:{node.lineno}",
-                                NeededInput.SOURCE_CHANGE,
-                            )
+                            raise NeedsInput(f'`{owner}.{dict_attr}` is mutated at {file_path}:{node.lineno}', NeededInput.SOURCE_CHANGE)
                         s, e = mod_geometry.required_node_offsets(node)
-                        raw_edits[file_path].append((s, e, f"{owner}.__registry__"))
-                    case ast.Attribute(
-                        value=ast.Attribute(attr=owner), attr=attr
-                    ) if owner == root_node.name and attr == dict_attr:
+                        raw_edits[file_path].append((s, e, f'{owner}.__registry__'))
+                    case ast.Attribute(value=ast.Attribute(attr=owner), attr=attr) if owner == root_node.name and attr == dict_attr:
                         if _is_mutating_attr_access(node, parents):
-                            raise NeedsInput(
-                                f"`{ast.unparse(node)}` is mutated at {file_path}:{node.lineno}",
-                                NeededInput.SOURCE_CHANGE,
-                            )
+                            raise NeedsInput(f'`{ast.unparse(node)}` is mutated at {file_path}:{node.lineno}', NeededInput.SOURCE_CHANGE)
                         s, e = mod_geometry.required_node_offsets(node)
                         val_seg = mod_geometry.segment_for_node(node.value)
                         if val_seg is None:
-                            raise NeedsInput(
-                                f"could not locate `{ast.unparse(node)}` at {file_path}:{node.lineno}",
-                                NeededInput.PROOF,
-                            )
-                        raw_edits[file_path].append((s, e, f"{val_seg}.__registry__"))
-
-        import_stmt = (
-            ""
-            if _module_imports_symbol(root_module, _AUTOREGISTER_META_NAME)
-            else f"from {_AUTOREGISTER_META_MODULE} import {_AUTOREGISTER_META_NAME}"
-        )
-        return HandRolledRegistrationProof(
-            root_file_path=root_file_path,
-            import_statement=import_stmt,
-            replacements_by_file=_validate_and_finalize_edits(raw_edits, root_node.name),
-            migrated_root=root_indexed.symbol,
-            summary_text=(
-                f"Replace `{root_node.name}` hand-rolled `__init_subclass__` dict `{dict_attr}` "
-                f"(keyed by `.{key_attr}`) with `metaclass={_AUTOREGISTER_META_NAME}` (`__registry__`)."
-            ),
-        )
+                            raise NeedsInput(f'could not locate `{ast.unparse(node)}` at {file_path}:{node.lineno}', NeededInput.PROOF)
+                        raw_edits[file_path].append((s, e, f'{val_seg}.__registry__'))
+        return HandRolledRegistrationProof(root_file_path=root_file_path, import_statement='' if _module_imports_symbol(root_module, _AUTOREGISTER_META_NAME) else f'from {_AUTOREGISTER_META_MODULE} import {_AUTOREGISTER_META_NAME}', replacements_by_file=_validate_and_finalize_edits(raw_edits, root_node.name), migrated_root=root_indexed.symbol, summary_text=f'Replace `{root_node.name}` hand-rolled `__init_subclass__` dict `{dict_attr}` (keyed by `.{key_attr}`) with `metaclass={_AUTOREGISTER_META_NAME}` (`__registry__`).')
 
 
 class _KeywordDictToDeclaredFamilyStrategy(_HandRolledRegistryStrategy):
@@ -436,88 +354,35 @@ class _KeywordDictToDeclaredFamilyStrategy(_HandRolledRegistryStrategy):
         return None
 
     @classmethod
-    def _match_keyword_store(
-        cls,
-        remaining_body: list[ast.stmt],
-        root_name: str,
-        kw_name: str,
-    ) -> tuple[str, bool] | None:
+    def _match_keyword_store(cls, remaining_body: list[ast.stmt], root_name: str, kw_name: str) -> tuple[str, bool] | None:
         """Return `(dict_attr, stores_attr_on_cls)` if `remaining_body` only stores `Root.<dict>[<kw>] = cls`."""
-
         stores_attr = False
         stmts = list(remaining_body)
         if len(stmts) == 1:
             match stmts[0]:
-                case ast.If(
-                    test=ast.Compare(
-                        left=ast.Name(id=lhs),
-                        ops=[ast.IsNot()],
-                        comparators=[ast.Constant(value=None)],
-                    ),
-                    body=inner_body,
-                    orelse=[],
-                ) if lhs == kw_name:
+                case ast.If(test=ast.Compare(left=ast.Name(id=lhs), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]), body=inner_body, orelse=[]) if lhs == kw_name:
                     stmts = list(inner_body)
-
         dict_attr: str | None = None
         for stmt in stmts:
             match stmt:
-                case ast.Assign(
-                    targets=[ast.Attribute(value=ast.Name(id="cls"), attr=attr)],
-                    value=ast.Name(id=rhs),
-                ) if attr == kw_name and rhs == kw_name:
+                case ast.Assign(targets=[ast.Attribute(value=ast.Name(id='cls'), attr=attr)], value=ast.Name(id=rhs)) if attr == kw_name and rhs == kw_name:
                     stores_attr = True
                     continue
-                case ast.Assign(
-                    targets=[
-                        ast.Subscript(
-                            value=ast.Attribute(value=ast.Name(id=owner), attr=attr),
-                            slice=ast.Name(id=rhs),
-                        )
-                    ],
-                    value=ast.Name(id="cls"),
-                ) if owner in (root_name, "cls") and rhs == kw_name:
+                case ast.Assign(targets=[ast.Subscript(value=ast.Attribute(value=ast.Name(id=owner), attr=attr), slice=ast.Name(id=rhs))], value=ast.Name(id='cls')) if owner in (root_name, 'cls') and rhs == kw_name:
                     dict_attr = attr
                     continue
             if dict_attr is None:
-                # Duplicate guard may precede assignment; check against any attr
                 match stmt:
-                    case ast.If(
-                        test=ast.Compare(
-                            left=ast.Name(id=lhs),
-                            ops=[ast.In()],
-                            comparators=[ast.Attribute(value=ast.Name(id=owner), attr=guarded_attr)],
-                        ),
-                        body=[ast.Raise()],
-                        orelse=[],
-                    ) if lhs == kw_name and owner in (root_name, "cls"):
+                    case ast.If(test=ast.Compare(left=ast.Name(id=lhs), ops=[ast.In()], comparators=[ast.Attribute(value=ast.Name(id=owner), attr=guarded_attr)]), body=[ast.Raise()], orelse=[]) if lhs == kw_name and owner in (root_name, 'cls'):
                         dict_attr = guarded_attr
                         continue
             if dict_attr is not None and _is_duplicate_guard_on(stmt, kw_name, root_name, dict_attr):
                 continue
             return None
-        if dict_attr is None:
-            return None
-        has_store = any(
-            isinstance(stmt, ast.Assign)
-            and len(stmt.targets) == 1
-            and isinstance(stmt.targets[0], ast.Subscript)
-            for stmt in stmts
-        )
-        return (dict_attr, stores_attr) if has_store else None
+        return None if dict_attr is None else (dict_attr, stores_attr) if any((isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Subscript) for stmt in stmts)) else None
 
     @classmethod
-    def try_prove(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        root_file_path: str,
-        root_module: ast.Module,
-        root_source: str,
-        root_indexed: CompactIndexedClass,
-        root_node: ast.ClassDef,
-        init_sub: ast.FunctionDef,
-        remaining_body: list[ast.stmt],
-    ) -> HandRolledRegistrationProof | None:
+    def try_prove(cls, snapshot: CodemodSourceSnapshot, root_file_path: str, root_module: ast.Module, root_source: str, root_indexed: CompactIndexedClass, root_node: ast.ClassDef, init_sub: ast.FunctionDef, remaining_body: list[ast.stmt]) -> HandRolledRegistrationProof | None:
         kw_info = cls._extract_keyword_param(init_sub)
         if kw_info is None:
             return None
@@ -531,97 +396,60 @@ class _KeywordDictToDeclaredFamilyStrategy(_HandRolledRegistryStrategy):
             return None
         import_module = _resolve_declared_family_module(snapshot, root_module)
         if import_module is None:
-            raise NeedsInput(
-                f"no `{_DECLARED_FAMILY_NAME}` owner found for `{root_node.name}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'no `{_DECLARED_FAMILY_NAME}` owner found for `{root_node.name}`', NeededInput.SOURCE_CHANGE)
         class_index = snapshot.compact_class_index
         descendants = sorted(class_index.descendant_symbols(root_indexed.symbol))
         if not descendants:
-            raise NeedsInput(
-                f"`{root_node.name}` has no scanned subclasses to migrate",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'`{root_node.name}` has no scanned subclasses to migrate', NeededInput.SOURCE_CHANGE)
         raw_edits: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
-
-        # 1. Root header + deletions
         root_geometry = SourceTextGeometry(root_source)
         hdr_start, hdr_end = _class_header_offsets(root_geometry, root_node)
-        kept_bases = [
-            ast.unparse(b)
-            for b in root_node.bases
-            if ast.unparse(b).rsplit(".", 1)[-1] not in (_ABC_NAME, _DECLARED_FAMILY_NAME)
-        ]
+        kept_bases = [ast.unparse(b) for b in root_node.bases if ast.unparse(b).rsplit('.', 1)[-1] not in (_ABC_NAME, _DECLARED_FAMILY_NAME)]
         new_bases = [_DECLARED_FAMILY_NAME, *kept_bases]
         root_keywords = [ast.unparse(kw) for kw in root_node.keywords]
-        root_keywords.append("declared_name=None")
-        raw_edits[root_file_path].append(
-            (hdr_start, hdr_end, _format_class_header(root_node, new_bases, root_keywords))
-        )
-
+        root_keywords.append('declared_name=None')
+        raw_edits[root_file_path].append((hdr_start, hdr_end, _format_class_header(root_node, new_bases, root_keywords)))
         root_deleted: list[ast.stmt] = [decl_stmt, init_sub]
         if stores_attr:
             for stmt in root_node.body:
                 match stmt:
                     case ast.AnnAssign(target=ast.Name(id=name), value=None) if name == kw_name:
                         root_deleted.append(stmt)
-        root_deleted_ids = frozenset(id(s) for s in root_deleted)
+        root_deleted_ids = frozenset((id(s) for s in root_deleted))
         for stmt in root_deleted:
-            raw_edits[root_file_path].append(
-                _statement_delete_offsets(root_geometry, stmt, root_node.body, root_deleted_ids)
-            )
-
-        # 2. Subclass headers: rewrite `<kw>=...` -> `declared_name=...` (or add `declared_name=None`)
+            raw_edits[root_file_path].append(_statement_delete_offsets(root_geometry, stmt, root_node.body, root_deleted_ids))
         seen_names: dict[str, str] = {}
         subclass_names: set[str] = {root_node.name}
         for sub_sym in descendants:
             sub_indexed = class_index.class_for(sub_sym)
             if sub_indexed is None:
-                raise NeedsInput(f"subclass `{sub_sym}` missing from index", NeededInput.PROOF)
+                raise NeedsInput(f'subclass `{sub_sym}` missing from index', NeededInput.PROOF)
             sub_node = _class_def_for_symbol(snapshot, sub_indexed)
             if sub_node is None:
-                raise NeedsInput(f"AST for `{sub_sym}` unavailable", NeededInput.PROOF)
+                raise NeedsInput(f'AST for `{sub_sym}` unavailable', NeededInput.PROOF)
             subclass_names.add(sub_node.name)
             sub_geometry = SourceTextGeometry(snapshot.sources_by_file_path[sub_indexed.file_path])
             kw_node = next((kw for kw in sub_node.keywords if kw.arg == kw_name), None)
             if kw_node is None:
                 if not is_optional:
-                    raise NeedsInput(
-                        f"subclass `{sub_indexed.qualname}` omits required `{kw_name}` keyword",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-                new_kw_list = [*(ast.unparse(kw) for kw in sub_node.keywords), "declared_name=None"]
+                    raise NeedsInput(f'subclass `{sub_indexed.qualname}` omits required `{kw_name}` keyword', NeededInput.SOURCE_CHANGE)
+                new_kw_list = [*(ast.unparse(kw) for kw in sub_node.keywords), 'declared_name=None']
             else:
                 match kw_node.value:
                     case ast.Constant(value=str() as key_val) if key_val:
                         if key_val in seen_names:
-                            raise NeedsInput(
-                                f"duplicate registration key {key_val!r} on `{seen_names[key_val]}` and `{sub_indexed.qualname}`",
-                                NeededInput.SOURCE_CHANGE,
-                            )
+                            raise NeedsInput(f'duplicate registration key {key_val!r} on `{seen_names[key_val]}` and `{sub_indexed.qualname}`', NeededInput.SOURCE_CHANGE)
                         seen_names[key_val] = sub_indexed.qualname
                     case ast.Constant(value=None) if is_optional:
                         pass
                     case _:
-                        raise NeedsInput(
-                            f"subclass `{sub_indexed.qualname}` passes non-literal `{kw_name}`",
-                            NeededInput.SOURCE_CHANGE,
-                        )
-                new_kw_list = [
-                    f"declared_name={ast.unparse(kw.value)}" if kw is kw_node else ast.unparse(kw)
-                    for kw in sub_node.keywords
-                ]
+                        raise NeedsInput(f'subclass `{sub_indexed.qualname}` passes non-literal `{kw_name}`', NeededInput.SOURCE_CHANGE)
+                new_kw_list = [f'declared_name={ast.unparse(kw.value)}' if kw is kw_node else ast.unparse(kw) for kw in sub_node.keywords]
             sh_start, sh_end = _class_header_offsets(sub_geometry, sub_node)
             sub_bases = [ast.unparse(b) for b in sub_node.bases]
-            raw_edits[sub_indexed.file_path].append(
-                (sh_start, sh_end, _format_class_header(sub_node, sub_bases, new_kw_list))
-            )
-
-        # 3. Rewrite every consumer reference to `Root.<dict_attr>` and verify unused `.<kw_name>`
-        init_sub_ids = frozenset(id(n) for n in ast.walk(init_sub))
-        root_body_ids = frozenset(id(n) for n in ast.walk(root_node))
+            raw_edits[sub_indexed.file_path].append((sh_start, sh_end, _format_class_header(sub_node, sub_bases, new_kw_list)))
+        init_sub_ids = frozenset((id(n) for n in ast.walk(init_sub)))
+        root_body_ids = frozenset((id(n) for n in ast.walk(root_node)))
         for file_path, mod_node in sorted(snapshot.module_nodes_by_file_path.items()):
             mod_geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
             parents = _build_parent_map(mod_node)
@@ -630,46 +458,12 @@ class _KeywordDictToDeclaredFamilyStrategy(_HandRolledRegistryStrategy):
                     continue
                 if stores_attr:
                     match node:
-                        case ast.Attribute(value=ast.Name(id=recv), attr=attr) if (
-                            attr == kw_name and recv in subclass_names
-                        ):
-                            raise NeedsInput(
-                                f"`{recv}.{kw_name}` is read at {file_path}:{node.lineno}; "
-                                "migrate reads to `.declared_name` in source",
-                                NeededInput.SOURCE_CHANGE,
-                            )
+                        case ast.Attribute(value=ast.Name(id=recv), attr=attr) if attr == kw_name and recv in subclass_names:
+                            raise NeedsInput(f'`{recv}.{kw_name}` is read at {file_path}:{node.lineno}; migrate reads to `.declared_name` in source', NeededInput.SOURCE_CHANGE)
                 match node:
-                    case ast.Attribute(value=ast.Name(id=owner), attr=attr) if (
-                        attr == dict_attr
-                        and (
-                            owner == root_node.name
-                            or (owner == "cls" and file_path == root_file_path and id(node) in root_body_ids)
-                        )
-                    ):
-                        cls._rewrite_dict_consumer(
-                            node,
-                            owner,
-                            file_path,
-                            mod_geometry,
-                            parents,
-                            raw_edits[file_path],
-                        )
-
-        import_stmt = (
-            f"from {import_module} import {_DECLARED_FAMILY_NAME}"
-            if import_module
-            else ""
-        )
-        return HandRolledRegistrationProof(
-            root_file_path=root_file_path,
-            import_statement=import_stmt,
-            replacements_by_file=_validate_and_finalize_edits(raw_edits, root_node.name),
-            migrated_root=root_indexed.symbol,
-            summary_text=(
-                f"Migrate `{root_node.name}` keyword `__init_subclass__` registry (`{kw_name}` -> `{dict_attr}`) "
-                f"to `{_DECLARED_FAMILY_NAME}` (`member_named` / `names`)."
-            ),
-        )
+                    case ast.Attribute(value=ast.Name(id=owner), attr=attr) if attr == dict_attr and (owner == root_node.name or (owner == 'cls' and file_path == root_file_path and (id(node) in root_body_ids))):
+                        cls._rewrite_dict_consumer(node, owner, file_path, mod_geometry, parents, raw_edits[file_path])
+        return HandRolledRegistrationProof(root_file_path=root_file_path, import_statement=f'from {import_module} import {_DECLARED_FAMILY_NAME}' if import_module else '', replacements_by_file=_validate_and_finalize_edits(raw_edits, root_node.name), migrated_root=root_indexed.symbol, summary_text=f'Migrate `{root_node.name}` keyword `__init_subclass__` registry (`{kw_name}` -> `{dict_attr}`) to `{_DECLARED_FAMILY_NAME}` (`member_named` / `names`).')
 
     @classmethod
     def _rewrite_dict_consumer(
@@ -766,73 +560,35 @@ class _ListRosterToAutoRegisterStrategy(_HandRolledRegistryStrategy):
         return None
 
     @classmethod
-    def try_prove(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        root_file_path: str,
-        root_module: ast.Module,
-        root_source: str,
-        root_indexed: CompactIndexedClass,
-        root_node: ast.ClassDef,
-        init_sub: ast.FunctionDef,
-        remaining_body: list[ast.stmt],
-    ) -> HandRolledRegistrationProof | None:
+    def try_prove(cls, snapshot: CodemodSourceSnapshot, root_file_path: str, root_module: ast.Module, root_source: str, root_indexed: CompactIndexedClass, root_node: ast.ClassDef, init_sub: ast.FunctionDef, remaining_body: list[ast.stmt]) -> HandRolledRegistrationProof | None:
         if init_sub.args.kwonlyargs or len(init_sub.args.args) != 1:
             return None
         roster_attr = cls._match_list_append(remaining_body, root_node.name)
         if roster_attr is None:
             return None
         if not _class_has_abstract_method(root_node):
-            raise NeedsInput(
-                f"`{root_node.name}` has no `@abstractmethod`; `AutoRegisterMeta` with `__name__` "
-                "would also register the root class itself",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{root_node.name}` has no `@abstractmethod`; `AutoRegisterMeta` with `__name__` would also register the root class itself', NeededInput.SOURCE_CHANGE)
         decl_stmt = _empty_container_declaration(root_node, roster_attr, expect_dict=False)
         if decl_stmt is None:
             return None
         if importlib.util.find_spec(_AUTOREGISTER_META_MODULE) is None:
-            raise NeedsInput(
-                f"`{_AUTOREGISTER_META_MODULE}` is not installed for `{root_node.name}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'`{_AUTOREGISTER_META_MODULE}` is not installed for `{root_node.name}`', NeededInput.SOURCE_CHANGE)
         descendants = sorted(snapshot.compact_class_index.descendant_symbols(root_indexed.symbol))
-        simple_names = [
-            indexed.simple_name
-            for sym in descendants
-            if (indexed := snapshot.compact_class_index.class_for(sym)) is not None
-        ]
+        simple_names = [indexed.simple_name for sym in descendants if (indexed := snapshot.compact_class_index.class_for(sym)) is not None]
         if len(simple_names) != len(set(simple_names)):
-            raise NeedsInput(
-                f"`{root_node.name}` has colliding subclass names; cannot key `AutoRegisterMeta` by `__name__`",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'`{root_node.name}` has colliding subclass names; cannot key `AutoRegisterMeta` by `__name__`', NeededInput.SOURCE_CHANGE)
         raw_edits: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
         root_geometry = SourceTextGeometry(root_source)
         hdr_start, hdr_end = _class_header_offsets(root_geometry, root_node)
         bases = [ast.unparse(b) for b in root_node.bases]
         keywords = [ast.unparse(kw) for kw in root_node.keywords]
-        keywords.append(f"metaclass={_AUTOREGISTER_META_NAME}")
-        raw_edits[root_file_path].append(
-            (hdr_start, hdr_end, _format_class_header(root_node, bases, keywords))
-        )
+        keywords.append(f'metaclass={_AUTOREGISTER_META_NAME}')
+        raw_edits[root_file_path].append((hdr_start, hdr_end, _format_class_header(root_node, bases, keywords)))
         decl_start, decl_end = root_geometry.required_node_offsets(decl_stmt)
-        raw_edits[root_file_path].append(
-            (decl_start, decl_end, "__registry_key__ = '__name__'")
-        )
-        raw_edits[root_file_path].append(
-            _statement_delete_offsets(
-                root_geometry,
-                init_sub,
-                root_node.body,
-                frozenset({id(init_sub)}),
-            )
-        )
-
-        init_sub_ids = frozenset(id(n) for n in ast.walk(init_sub))
-        root_body_ids = frozenset(id(n) for n in ast.walk(root_node))
+        raw_edits[root_file_path].append((decl_start, decl_end, "__registry_key__ = '__name__'"))
+        raw_edits[root_file_path].append(_statement_delete_offsets(root_geometry, init_sub, root_node.body, frozenset({id(init_sub)})))
+        init_sub_ids = frozenset((id(n) for n in ast.walk(init_sub)))
+        root_body_ids = frozenset((id(n) for n in ast.walk(root_node)))
         for file_path, mod_node in sorted(snapshot.module_nodes_by_file_path.items()):
             mod_geometry = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
             parents = _build_parent_map(mod_node)
@@ -840,45 +596,17 @@ class _ListRosterToAutoRegisterStrategy(_HandRolledRegistryStrategy):
                 if id(node) in init_sub_ids:
                     continue
                 match node:
-                    case ast.Attribute(value=ast.Name(id=owner), attr=attr) if (
-                        attr == roster_attr
-                        and (
-                            owner == root_node.name
-                            or (owner == "cls" and file_path == root_file_path and id(node) in root_body_ids)
-                        )
-                    ):
+                    case ast.Attribute(value=ast.Name(id=owner), attr=attr) if attr == roster_attr and (owner == root_node.name or (owner == 'cls' and file_path == root_file_path and (id(node) in root_body_ids))):
                         if _is_mutating_attr_access(node, parents):
-                            raise NeedsInput(
-                                f"`{owner}.{roster_attr}` is mutated at {file_path}:{node.lineno}",
-                                NeededInput.SOURCE_CHANGE,
-                            )
+                            raise NeedsInput(f'`{owner}.{roster_attr}` is mutated at {file_path}:{node.lineno}', NeededInput.SOURCE_CHANGE)
                         parent = parents.get(id(node))
                         match parent:
                             case ast.For(iter=it) | ast.comprehension(iter=it) if it is node:
                                 s, e = mod_geometry.required_node_offsets(node)
-                                raw_edits[file_path].append((s, e, f"{owner}.__registry__.values()"))
+                                raw_edits[file_path].append((s, e, f'{owner}.__registry__.values()'))
                             case _:
-                                raise NeedsInput(
-                                    f"`{owner}.{roster_attr}` at {file_path}:{node.lineno} is not a simple iteration; "
-                                    "migrate consumer to `__registry__.values()` in source",
-                                    NeededInput.SOURCE_CHANGE,
-                                )
-
-        import_stmt = (
-            ""
-            if _module_imports_symbol(root_module, _AUTOREGISTER_META_NAME)
-            else f"from {_AUTOREGISTER_META_MODULE} import {_AUTOREGISTER_META_NAME}"
-        )
-        return HandRolledRegistrationProof(
-            root_file_path=root_file_path,
-            import_statement=import_stmt,
-            replacements_by_file=_validate_and_finalize_edits(raw_edits, root_node.name),
-            migrated_root=root_indexed.symbol,
-            summary_text=(
-                f"Replace `{root_node.name}` hand-rolled `__init_subclass__` list roster `{roster_attr}` "
-                f"with `metaclass={_AUTOREGISTER_META_NAME}` (`__registry__.values()`)."
-            ),
-        )
+                                raise NeedsInput(f'`{owner}.{roster_attr}` at {file_path}:{node.lineno} is not a simple iteration; migrate consumer to `__registry__.values()` in source', NeededInput.SOURCE_CHANGE)
+        return HandRolledRegistrationProof(root_file_path=root_file_path, import_statement='' if _module_imports_symbol(root_module, _AUTOREGISTER_META_NAME) else f'from {_AUTOREGISTER_META_MODULE} import {_AUTOREGISTER_META_NAME}', replacements_by_file=_validate_and_finalize_edits(raw_edits, root_node.name), migrated_root=root_indexed.symbol, summary_text=f'Replace `{root_node.name}` hand-rolled `__init_subclass__` list roster `{roster_attr}` with `metaclass={_AUTOREGISTER_META_NAME}` (`__registry__.values()`).')
 
 
 def _prove_hand_rolled_registration(

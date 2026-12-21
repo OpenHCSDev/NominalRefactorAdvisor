@@ -18,31 +18,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    ParameterAnnotations,
-    declared_annotations,
-)
-from nominal_refactor_advisor.refactors.class_member_authority import (
-    ClassMemberMoveProofContext,
-    ClassMemberPromotionStatement,
-)
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassHeaderSpanSourceAuthority,
-)
+from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations
+from nominal_refactor_advisor.refactors.class_member_authority import ClassMemberMoveProofContext, ClassMemberPromotionStatement
+from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, StringArrayPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
@@ -81,10 +66,8 @@ class ServedClass(CodemodPayloadRecord):
     @property
     def header_source(self) -> str:
         """The served header as NRA renders every class header, wrapped when long."""
-
         node = self.header
-        authority = ClassHeaderSpanSourceAuthority(node=node, source=f"{self.served_header}:\n    pass\n")
-        return "".join(authority.header_lines(tuple(ast.unparse(base) for base in node.bases), ""))
+        return ''.join(ClassHeaderSpanSourceAuthority(node=node, source=f'{self.served_header}:\n    pass\n').header_lines(tuple((ast.unparse(base) for base in node.bases)), ''))
 
     served_name = AliasProperty[str]('header.name')
 

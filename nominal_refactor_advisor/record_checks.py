@@ -6,27 +6,11 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.annotation_semantics import (
-    NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
-)
+from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.ast_tools import (
-    ClassFunctionStackNodeVisitor,
-    ParsedModule,
-)
-from nominal_refactor_advisor.builtin_calls import (
-    BuiltinCall,
-    BuiltinCallName,
-    TypeQuery,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactIndexedClass,
-    CompactNominalReference,
-    ModuleNominalBindingAuthority,
-    ModuleNominalBindingSnapshot,
-)
+from nominal_refactor_advisor.ast_tools import ClassFunctionStackNodeVisitor, ParsedModule
+from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName, TypeQuery
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactNominalReference, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -206,5 +190,4 @@ class DeclaredAttributeContractResolver:
         declared = self.modules[owner.module_name].bindings.reference_for(parts)
         declared_symbol = self.class_resolver.symbol_for(module_name=owner.module_name, reference_parts=declared.resolved_parts, allow_unique_unqualified=False)
         expected_symbol = self.class_resolver.symbol_for(module_name=module_name, reference_parts=check.expected_type.resolved_parts, allow_unique_unqualified=False)
-        matches = declared_symbol == expected_symbol if declared_symbol is not None else declared.names_builtin(check.expected_type.resolved_parts)
-        return None if not matches else (SourceLocation(owner.file_path, member.line, f'{owner.qualname}.{member.name}'), member.annotation_expression)
+        return None if not (declared_symbol == expected_symbol if declared_symbol is not None else declared.names_builtin(check.expected_type.resolved_parts)) else (SourceLocation(owner.file_path, member.line, f'{owner.qualname}.{member.name}'), member.annotation_expression)

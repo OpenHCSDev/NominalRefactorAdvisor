@@ -33,12 +33,7 @@ from metaclass_registry.mro_dispatch import MroDispatch, handles
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_object, json_report_property
 from nominal_refactor_advisor.audit.family import Family
-from nominal_refactor_advisor.audit.lexical import (
-    DecoratorBinding,
-    ModuleScope,
-    NominalProof,
-    UnprovedIdentity,
-)
+from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, NominalProof, UnprovedIdentity
 from nominal_refactor_advisor.audit.measures import Measure, WholeModule, parsed, scoped
 from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.repository import ChangedPaths, ChangedSource

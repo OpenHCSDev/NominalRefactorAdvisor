@@ -8,27 +8,12 @@ from collections.abc import Callable
 from functools import cached_property
 from typing import cast
 
-from nominal_refactor_advisor.captured_reference import (
-    CapturedReferenceKernel,
-    CapturedReferenceResolution,
-)
+from nominal_refactor_advisor.captured_reference import CapturedReferenceKernel, CapturedReferenceResolution
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.native_call import (
-    CallAuthority,
-    NativeCallAuthority,
-)
+from nominal_refactor_advisor.native_call import CallAuthority, NativeCallAuthority
 from nominal_refactor_advisor.native_declarations import NativeDeclaration
 from nominal_refactor_advisor.native_subscription import NativeSubscriptionAuthority
-from nominal_refactor_advisor.product_flow import (
-    CompactDefinitionTarget,
-    CompactFlowContext,
-    CompactFlowOwner,
-    CompactFunctionCall,
-    CompactMutation,
-    CompactSubscription,
-    SourceFlowOperation,
-    SourceProductFlowProjection,
-)
+from nominal_refactor_advisor.product_flow import CompactDefinitionTarget, CompactFlowContext, CompactFlowOwner, CompactFunctionCall, CompactMutation, CompactSubscription, SourceFlowOperation, SourceProductFlowProjection
 
 
 class NativeReferenceEnvironment(ABC):

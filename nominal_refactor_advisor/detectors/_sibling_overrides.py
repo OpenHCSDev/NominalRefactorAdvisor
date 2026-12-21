@@ -7,23 +7,11 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._class_overlap import (
-    _focused_header_overlap_state,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, finding_spec_template
+from nominal_refactor_advisor.detectors._class_overlap import _focused_header_overlap_state
 from nominal_refactor_advisor.models import RefactorFinding, SiblingOverrideMetrics
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.sibling_overrides import (
-    SiblingOverrideCandidate,
-    SiblingOverrideFindingRecipeSynthesizer,
-    focused_sibling_override_candidates,
-    sibling_override_candidates,
-)
+from nominal_refactor_advisor.refactors.sibling_overrides import SiblingOverrideCandidate, SiblingOverrideFindingRecipeSynthesizer, focused_sibling_override_candidates, sibling_override_candidates
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
@@ -101,39 +89,12 @@ class SiblingOverrideDetector(
         )
 
     def _finding_for_candidate(self, candidate: SiblingOverrideCandidate) -> RefactorFinding:
-        classes = ", ".join(f"`{indexed.qualname}`" for indexed, _ in candidate.answering)
+        classes = ', '.join((f'`{indexed.qualname}`' for indexed, _ in candidate.answering))
         declaring = candidate.declaring.qualname
-        owner = (
-            f"`{declaring}.{candidate.name}` is an abstract hook, so this is the only answer they could inherit"
-            if candidate.unanswered
-            else f"`{declaring}.{candidate.name}` answers otherwise"
-        )
-        others = (
-            f"; {candidate.answering_otherwise} other class(es) override it with another answer"
-            if candidate.answering_otherwise
-            else ""
-        )
-        unordered = (
-            "; the lookup order of "
-            + ", ".join(f"`{name}`" for name in candidate.unordered)
-            + " is not proved (a base has no source the scan reads), so a base outside the scan may declare the member first"
-            if candidate.unordered
-            else ""
-        )
-        home = (
-            candidate.existing_home_note()
-        )
-        return self.build_finding(
-            f"{classes} each override `{declaring}.{candidate.name}` with the same declaration: {owner}{others}{home}{unordered}.",
-            candidate.evidence,
-            metrics=SiblingOverrideMetrics(
-                member_name=candidate.name,
-                declaring_qualname=declaring,
-                declaring_symbol=candidate.declaring.symbol,
-                sibling_count=len(candidate.answering),
-                parent_qualname=candidate.rebase_parent.qualname,
-            ),
-        )
+        owner = f'`{declaring}.{candidate.name}` is an abstract hook, so this is the only answer they could inherit' if candidate.unanswered else f'`{declaring}.{candidate.name}` answers otherwise'
+        others = f'; {candidate.answering_otherwise} other class(es) override it with another answer' if candidate.answering_otherwise else ''
+        unordered = '; the lookup order of ' + ', '.join((f'`{name}`' for name in candidate.unordered)) + ' is not proved (a base has no source the scan reads), so a base outside the scan may declare the member first' if candidate.unordered else ''
+        return self.build_finding(f'{classes} each override `{declaring}.{candidate.name}` with the same declaration: {owner}{others}{candidate.existing_home_note()}{unordered}.', candidate.evidence, metrics=SiblingOverrideMetrics(member_name=candidate.name, declaring_qualname=declaring, declaring_symbol=candidate.declaring.symbol, sibling_count=len(candidate.answering), parent_qualname=candidate.rebase_parent.qualname))
 
 
 __all__ = ("SiblingOverrideCandidate", "SiblingOverrideDetector")

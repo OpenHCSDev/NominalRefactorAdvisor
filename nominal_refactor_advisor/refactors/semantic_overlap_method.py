@@ -19,36 +19,18 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext, ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.models import RefactorFinding, RepeatedMethodMetrics
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingEvidenceActionKeysMixin,
-    FindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
 from nominal_refactor_advisor.local_dataflow import FunctionNode, names_stored_in
-from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    _class_append_edits,
-    _cross_module_imports_for_body,
-    _render_indented_statements,
-)
+from nominal_refactor_advisor.refactors.type_test_dispatch import _class_append_edits, _cross_module_imports_for_body, _render_indented_statements
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
 _ConstantValue = str | int | float | bool | bytes | None
@@ -93,8 +75,7 @@ def _is_abstractmethod_stub(method: FunctionNode) -> bool:
     if len(method.decorator_list) != 1:
         return False
     dec = method.decorator_list[0]
-    has_abstract = isinstance(dec, ast.Name) and dec.id == 'abstractmethod' or (isinstance(dec, ast.Attribute) and dec.attr == 'abstractmethod')
-    if not has_abstract:
+    if not (isinstance(dec, ast.Name) and dec.id == 'abstractmethod' or (isinstance(dec, ast.Attribute) and dec.attr == 'abstractmethod')):
         return False
     stmts = list(method.body)
     if stmts and isinstance(stmts[0], ast.Expr) and isinstance(stmts[0].value, ast.Constant) and isinstance(stmts[0].value.value, str):
@@ -215,20 +196,11 @@ def _substitute_placeholders(
     return tuple(cloned)
 
 
-def _render_method_from_template(
-    template_method: FunctionNode,
-    template_body: tuple[ast.stmt, ...],
-) -> str:
-    prefix = "async def" if isinstance(template_method, ast.AsyncFunctionDef) else "def"
+def _render_method_from_template(template_method: FunctionNode, template_body: tuple[ast.stmt, ...]) -> str:
+    prefix = 'async def' if isinstance(template_method, ast.AsyncFunctionDef) else 'def'
     args_src = ast.unparse(template_method.args)
-    ret_src = (
-        f" -> {ast.unparse(template_method.returns)}"
-        if template_method.returns is not None
-        else ""
-    )
-    header = f"{prefix} {template_method.name}({args_src}){ret_src}:"
-    body_lines = _render_indented_statements(template_body, "    ")
-    return "\n".join((header, *body_lines))
+    ret_src = f' -> {ast.unparse(template_method.returns)}' if template_method.returns is not None else ''
+    return '\n'.join((f'{prefix} {template_method.name}({args_src}){ret_src}:', *_render_indented_statements(template_body, '    ')))
 
 
 def _allocate_classvar_names(

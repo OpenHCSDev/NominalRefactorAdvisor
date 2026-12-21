@@ -20,17 +20,10 @@ from functools import singledispatch
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-    _listed,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 
@@ -223,9 +216,7 @@ class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        symbol = sites[0].symbol
-        reasons = _listed((site.group for site in sites))
-        return f'`{symbol}` raises `NotImplementedError` ({reasons}) — missing overrides will not fail at instantiation time.'
+        return f'`{sites[0].symbol}` raises `NotImplementedError` ({_listed((site.group for site in sites))}) — missing overrides will not fail at instantiation time.'
 
 
 # ---------------------------------------------------------------------------
@@ -295,8 +286,7 @@ def _record_dataclass_field(stmt: ast.stmt, required: list[str], defaulted: list
 def _collect_same_type_calls(node: ast.AST, cls_name: str, out: list[ast.Call]) -> None:
     match node:
         case ast.Call():
-            callee = _leaf_name(node.func)
-            if callee in {'cls', cls_name}:
+            if _leaf_name(node.func) in {'cls', cls_name}:
                 out.append(node)
             for child in ast.iter_child_nodes(node):
                 _collect_same_type_calls(child, cls_name, out)
@@ -386,9 +376,7 @@ class DataclassFactoryOmitsDefaultedFieldDetector(SingleFamilyRestatedFactDetect
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        symbol = sites[0].symbol
-        fields = _listed((site.group for site in sites))
-        return f'`{symbol}` constructs its own dataclass while omitting defaulted field(s) {fields} — this silently drops those fields back to defaults.'
+        return f'`{sites[0].symbol}` constructs its own dataclass while omitting defaulted field(s) {_listed((site.group for site in sites))} — this silently drops those fields back to defaults.'
 
 
 # ---------------------------------------------------------------------------
@@ -404,8 +392,7 @@ def _node_shape_token(node: ast.AST) -> str:
             name = _leaf_name(node.func)
             return f'Call:{name}' if name else 'Call'
         case ast.Compare():
-            ops = ','.join((type(op).__name__ for op in node.ops))
-            return f'Cmp:{ops}'
+            return f"Cmp:{','.join((type(op).__name__ for op in node.ops))}"
     return type(node).__name__
 
 
@@ -524,9 +511,7 @@ class IntraClassNearDuplicateSiblingDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        symbol = sites[0].symbol
-        peers = _listed((site.group for site in sites))
-        return f'`{symbol}` duplicates the control-flow body of sibling method(s) {peers} — parameterize the shared state machine into one helper.'
+        return f'`{sites[0].symbol}` duplicates the control-flow body of sibling method(s) {_listed((site.group for site in sites))} — parameterize the shared state machine into one helper.'
 
 
 # ---------------------------------------------------------------------------
@@ -725,9 +710,7 @@ class SplitPredicateFeatureEnvyDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        symbol = sites[0].symbol
-        groups = _listed((site.group for site in sites))
-        return f'`{symbol}` re-implements a compound bound predicate inline over {groups} — move the check to one predicate method on the owner.'
+        return f'`{sites[0].symbol}` re-implements a compound bound predicate inline over {_listed((site.group for site in sites))} — move the check to one predicate method on the owner.'
 
 
 __all__ = [

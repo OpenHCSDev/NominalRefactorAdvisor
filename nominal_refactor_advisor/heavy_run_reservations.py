@@ -55,13 +55,11 @@ class HostMemory:
     def available_budget(cls) -> int:
         return cls.read().spare_kib
 
-    def effective_reserve_kib(self, reserve_share: float, min_reserve_kib: int = 0) -> int:
-        capped_floor = min(min_reserve_kib, self.total_kib // 3)
-        return max(capped_floor, int(self.total_kib * reserve_share))
+    def effective_reserve_kib(self, reserve_share: float, min_reserve_kib: int=0) -> int:
+        return max(min(min_reserve_kib, self.total_kib // 3), int(self.total_kib * reserve_share))
 
-    def spare_kib_with_reserve(self, reserve_share: float, min_reserve_kib: int = 0) -> int:
-        reserve_kib = self.effective_reserve_kib(reserve_share, min_reserve_kib)
-        return max(0, self.available_kib - reserve_kib)
+    def spare_kib_with_reserve(self, reserve_share: float, min_reserve_kib: int=0) -> int:
+        return max(0, self.available_kib - self.effective_reserve_kib(reserve_share, min_reserve_kib))
 
     def critical_floor_kib(self) -> int:
         return min(self.critical_floor_cap_kib, self.total_kib // 4)
@@ -113,12 +111,9 @@ class AdmissionLane(ABC):
         """Whether host RAM permits opening an additional concurrent resident slot."""
         return available_kib >= min_available_kib
 
-    def cold_forecast_kib(self, module_count: int = 0) -> int:
+    def cold_forecast_kib(self, module_count: int=0) -> int:
         """Cold-workload memory forecast before a workload records its own measured peak."""
-        if self.cold_per_module_kib <= 0:
-            return self.cold_fallback_cap_kib
-        scaled = self.cold_base_kib + max(0, module_count) * self.cold_per_module_kib
-        return min(self.cold_max_kib, max(self.cold_fallback_cap_kib, scaled))
+        return self.cold_fallback_cap_kib if self.cold_per_module_kib <= 0 else min(self.cold_max_kib, max(self.cold_fallback_cap_kib, self.cold_base_kib + max(0, module_count) * self.cold_per_module_kib))
 
     def cohort_module_bucket(self, module_count: int) -> int:
         """Coarse power-of-two module tier (min 256) isolating scoped vs full-repo cohorts."""
@@ -312,36 +307,15 @@ class HostMemoryReservations:
             if reservation.owner.is_alive() is False:
                 path.unlink(missing_ok=True)
 
-    def claim(
-        self,
-        execution_id: str,
-        repository: str,
-        forecast_kib: int,
-        *,
-        lane: AdmissionLane = HeavyAuditLane(),
-        directory: str = "",
-        read_memory: Callable[[], HostMemory] = HostMemory.read,
-        budget: AdmissionBudget = ForecastAdmissionBudget(),
-    ) -> bool:
+    def claim(self, execution_id: str, repository: str, forecast_kib: int, *, lane: AdmissionLane=HeavyAuditLane(), directory: str='', read_memory: Callable[[], HostMemory]=HostMemory.read, budget: AdmissionBudget=ForecastAdmissionBudget()) -> bool:
         with self._locked():
             live = self._live()
             effective_lane = lane.effective_for(forecast_kib)
-            channel = effective_lane.channel_for(repository, directory or repository)
-            if not effective_lane.permits_claim(
-                channel, forecast_kib, live, read_memory(), budget=budget
-            ):
+            if not effective_lane.permits_claim(effective_lane.channel_for(repository, directory or repository), forecast_kib, live, read_memory(), budget=budget):
                 return False
             if self._path(execution_id).exists():
                 raise RuntimeError(f'Execution {execution_id} already owns a memory reservation')
-            self._write(MemoryReservation(
-                execution_id,
-                repository,
-                ProcessIdentity.current(),
-                forecast_kib,
-                forecast_kib,
-                lane=effective_lane,
-                directory=directory or repository,
-            ))
+            self._write(MemoryReservation(execution_id, repository, ProcessIdentity.current(), forecast_kib, forecast_kib, lane=effective_lane, directory=directory or repository))
             return True
 
     def delegate(self, execution_id: str, owner: ProcessIdentity) -> None:
@@ -366,8 +340,7 @@ class HostMemoryReservations:
             path = self._path(execution_id)
             if not path.exists() and owner.is_alive() is False:
                 return
-            reservation = self._read(path)
-            if reservation.owner != owner:
+            if self._read(path).owner != owner:
                 raise RuntimeError(f'Execution {execution_id}: capacity release changed owner')
             path.unlink()
 

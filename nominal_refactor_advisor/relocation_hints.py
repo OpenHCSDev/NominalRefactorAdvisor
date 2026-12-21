@@ -122,20 +122,6 @@ class MemberReaderIndex:
         return f'All {len(external_mods)} external caller module(s) of {names_preview} live in {pkgs_preview} (outside `{owner_pkg or owner_module}`) — relocate the field/method there rather than {local_fix_label}.'
 
 
-def format_member_relocation_hint(
-    member_names: Sequence[str],
-    owner_module: str,
-    modules: Sequence[ParsedModule],
-    *,
-    local_fix_label: str,
-) -> str:
+def format_member_relocation_hint(member_names: Sequence[str], owner_module: str, modules: Sequence[ParsedModule], *, local_fix_label: str) -> str:
     """Convenience wrapper building a `MemberReaderIndex` for a one-shot relocation hint."""
-    wanted = frozenset(name for name in member_names if name and not name.startswith("_"))
-    return MemberReaderIndex.from_modules_for_names(
-        modules,
-        wanted,
-    ).relocation_hint_for_members(
-        member_names,
-        owner_module,
-        local_fix_label=local_fix_label,
-    )
+    return MemberReaderIndex.from_modules_for_names(modules, frozenset((name for name in member_names if name and (not name.startswith('_'))))).relocation_hint_for_members(member_names, owner_module, local_fix_label=local_fix_label)

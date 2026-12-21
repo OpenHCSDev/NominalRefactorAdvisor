@@ -26,26 +26,15 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.latent_roster import (
-    concrete_descendants_of,
-)
+from nominal_refactor_advisor.refactors.latent_roster import concrete_descendants_of
 from nominal_refactor_advisor.source_location import SourceLineReference
 
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<!^)(?=[A-Z])")
@@ -57,12 +46,7 @@ def _class_def_for_indexed(snapshot: CodemodSourceSnapshot, indexed: CompactInde
 
 
 def _snake_name(class_name: str, affix: str) -> str:
-    stem = (
-        class_name[: -len(affix)]
-        if affix and class_name.endswith(affix) and len(class_name) > len(affix)
-        else class_name
-    )
-    return _CAMEL_BOUNDARY_RE.sub("_", stem).lower()
+    return _CAMEL_BOUNDARY_RE.sub('_', class_name[:-len(affix)] if affix and class_name.endswith(affix) and (len(class_name) > len(affix)) else class_name).lower()
 
 
 def _declared_family_affix(
@@ -217,42 +201,18 @@ def matching_declared_family_authorities(
     return tuple(sorted(matches, key=lambda c: c.symbol))
 
 
-def import_edit_for_symbol(
-    snapshot: CodemodSourceSnapshot,
-    consumer_file_path: str,
-    owner: CompactIndexedClass,
-    rationale: str,
-) -> tuple[NominalSourceEdit, ...]:
+def import_edit_for_symbol(snapshot: CodemodSourceSnapshot, consumer_file_path: str, owner: CompactIndexedClass, rationale: str) -> tuple[NominalSourceEdit, ...]:
     if owner.file_path == consumer_file_path:
         return ()
-    if snapshot.module_import_graph.import_would_create_cycle(
-        importing_file_path=consumer_file_path,
-        imported_file_path=owner.file_path,
-    ):
-        raise NeedsInput(
-            f"importing `{owner.simple_name}` from `{owner.module_name}` into "
-            f"`{consumer_file_path}` would create a module cycle",
-            NeededInput.SOURCE_CHANGE,
-        )
+    if snapshot.module_import_graph.import_would_create_cycle(importing_file_path=consumer_file_path, imported_file_path=owner.file_path):
+        raise NeedsInput(f'importing `{owner.simple_name}` from `{owner.module_name}` into `{consumer_file_path}` would create a module cycle', NeededInput.SOURCE_CHANGE)
     consumer_module = snapshot.module_nodes_by_file_path[consumer_file_path]
     for stmt in consumer_module.body:
         if isinstance(stmt, ast.ImportFrom) and stmt.module == owner.module_name:
             for alias in stmt.names:
                 if alias.name == owner.simple_name and alias.asname is None:
                     return ()
-    import_source = snapshot.module_import_graph.required_import_source(
-        importing_file_path=consumer_file_path,
-        imported_file_path=owner.file_path,
-        imported_name=owner.simple_name,
-        bound_name=owner.simple_name,
-    )
-    return (
-        ModuleImportMutation.from_source(
-            file_path=consumer_file_path,
-            import_source=import_source,
-            rationale=rationale,
-        ),
-    )
+    return (ModuleImportMutation.from_source(file_path=consumer_file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=consumer_file_path, imported_file_path=owner.file_path, imported_name=owner.simple_name, bound_name=owner.simple_name), rationale=rationale),)
 
 
 def import_dataclasses_edit(
@@ -304,12 +264,10 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
         if owner_indexed is None or '.' in owner_indexed.qualname:
             raise NeedsInput(f'authority `{resolved_owner.qualname}` is not a top-level scanned class', NeededInput.SOURCE_CHANGE)
         if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            local_names = {node.id for node in walk_function_body_nodes(enclosing_node.body) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
-            if owner_indexed.simple_name in local_names:
+            if owner_indexed.simple_name in {node.id for node in walk_function_body_nodes(enclosing_node.body) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}:
                 raise NeedsInput(f'name `{owner_indexed.simple_name}` is shadowed locally in `{enclosing_node.name}`', NeededInput.SOURCE_CHANGE)
         dc_matches = matching_dataclass_authorities(class_index, key_set)
-        df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
-        if owner_indexed in df_matches:
+        if owner_indexed in matching_declared_family_authorities(snapshot, class_index, key_set):
             authority_kind = 'declared_family'
             replacement_expr = f'frozenset({owner_indexed.simple_name}.names())' if container_kind == 'frozenset' else f'set({owner_indexed.simple_name}.names())'
             rationale = f'Derive exact key set from `DeclaredFamily` `{owner_indexed.qualname}` via `{replacement_expr}`.'
@@ -328,25 +286,10 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
             f"Derive exact key set from `{self.owner.qualname}` via `{self.replacement_expr}`."
         )
 
-    def edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.file_path])
         start, end = geometry.required_node_offsets(self.literal_node)
-        value_edit = geometry.nominal_edit(
-            file_path=self.file_path,
-            replacements=(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=self.replacement_expr,
-                ),
-            ),
-            rationale=rationale,
-        )
-        return (value_edit, *self.import_edits)
+        return (geometry.nominal_edit(file_path=self.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.replacement_expr),), rationale=rationale), *self.import_edits)
 
 
 @dataclass(frozen=True, kw_only=True)

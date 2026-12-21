@@ -4,50 +4,19 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Iterator
-from dataclasses import (
-    dataclass,
-    field,
-)
+from dataclasses import dataclass, field
 from functools import cached_property
 from heapq import merge
-from typing import (
-    ClassVar,
-    Iterable,
-    NamedTuple,
-    Self,
-    cast,
-)
+from typing import ClassVar, Iterable, NamedTuple, Self, cast
 
-from nominal_refactor_advisor.annotation_semantics import (
-    CLASSVAR_ANNOTATION_AUTHORITY,
-    NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
-    TypeWrapper,
-)
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    StatementValue,
-    StatementValues,
-    single_name_targets,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleFact,
-    PythonSourcePathPolicy,
-)
+from nominal_refactor_advisor.annotation_semantics import CLASSVAR_ANNOTATION_AUTHORITY, NOMINAL_ANNOTATION_SOURCE_AUTHORITY, TypeWrapper
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, StatementValue, StatementValues, single_name_targets
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, PythonSourcePathPolicy
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
-from nominal_refactor_advisor.class_symbols import (
-    ClassSymbolResolutionAuthority,
-    referenced_bases,
-    _terminal_reference_name,
-    iter_class_definitions,
-)
+from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, referenced_bases, _terminal_reference_name, iter_class_definitions
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.foreign_family import AssignmentStatement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
@@ -790,54 +759,20 @@ ModuleClassSyntaxFacets = declare_record('ModuleClassSyntaxFacets', [('collects_
 ModuleClassSyntaxFacetsWithoutAutoregister = declare_record('ModuleClassSyntaxFacetsWithoutAutoregister', [('collects_autoregister', 'ClassVar[bool]', False)], _bases=(ModuleClassSyntaxFacets,))
 
 
-def _compact_class_syntax_facets(
-    parsed_module: ParsedModule,
-    *,
-    collect_autoregister: bool = True,
-) -> CompactClassSyntaxFacets:
+def _compact_class_syntax_facets(parsed_module: ParsedModule, *, collect_autoregister: bool=True) -> CompactClassSyntaxFacets:
     syntax_index = parsed_module.syntax_index
     file_path = parsed_module.file_path
     is_test_module = PythonSourcePathPolicy.is_test_path(parsed_module.path)
-    collect_autoregister = collect_autoregister and not is_test_module
-    builders_by_function_id = (
-        {
-            id(function): _CompactAutoRegisterFunctionReferenceBuilder(
-                qualname=qualname,
-                receiver_attribute_refs=set(),
-            )
-            for qualname, function in syntax_index.named_functions
-        }
-        if collect_autoregister
-        else {}
-    )
-    active_function_ids_by_scope = tuple(
-        tuple(
-            id(syntax_index.depth_first_nodes[function_index])
-            for function_index in scope.function_node_indices
-        )
-        for scope in syntax_index.scopes
-    )
-    active_builders_by_scope = tuple(
-        (
-            tuple(
-                builders_by_function_id[function_id]
-                for function_id in active_function_ids
-            )
-            if builders_by_function_id
-            else ()
-        )
-        for active_function_ids in active_function_ids_by_scope
-    )
-    scope_qualnames = tuple(".".join(scope.names) for scope in syntax_index.scopes)
+    collect_autoregister = collect_autoregister and (not is_test_module)
+    builders_by_function_id = {id(function): _CompactAutoRegisterFunctionReferenceBuilder(qualname=qualname, receiver_attribute_refs=set()) for qualname, function in syntax_index.named_functions} if collect_autoregister else {}
+    active_function_ids_by_scope = tuple((tuple((id(syntax_index.depth_first_nodes[function_index]) for function_index in scope.function_node_indices)) for scope in syntax_index.scopes))
+    active_builders_by_scope = tuple((tuple((builders_by_function_id[function_id] for function_id in active_function_ids)) if builders_by_function_id else () for active_function_ids in active_function_ids_by_scope))
+    scope_qualnames = tuple(('.'.join(scope.names) for scope in syntax_index.scopes))
     enum_member_tally = _EnumMemberBranchTally()
     receiver_field_tally = _ReceiverFieldBranchTally()
-    receivers_by_function_id = {
-        id(function): _method_receiver(function)
-        for _qualname, function in syntax_index.named_functions
-    }
+    receivers_by_function_id = {id(function): _method_receiver(function) for _qualname, function in syntax_index.named_functions}
     exact_type_guards: list[CompactExactTypeGuard] = []
     indices_by_type = syntax_index.node_indices_by_type
-
     if builders_by_function_id:
         for node_index in indices_by_type.get(ast.Attribute, ()):
             node = syntax_index.depth_first_nodes[node_index]
@@ -846,51 +781,24 @@ def _compact_class_syntax_facets(
             receiver_reference = (node.value.id, node.attr)
             for builder in active_builders_by_scope[syntax_index.scope_ids[node_index]]:
                 builder.receiver_attribute_refs.add(receiver_reference)
-
     for node_index in indices_by_type.get(ast.If, ()):
-        active_function_ids = active_function_ids_by_scope[
-            syntax_index.scope_ids[node_index]
-        ]
+        active_function_ids = active_function_ids_by_scope[syntax_index.scope_ids[node_index]]
         if not active_function_ids:
             continue
         active_function_id = active_function_ids[-1]
         node = syntax_index.depth_first_nodes[node_index]
         for tally in (enum_member_tally, receiver_field_tally):
-            tally.add(
-                active_function_id,
-                (node.test,),
-                receivers_by_function_id[active_function_id],
-            )
-
+            tally.add(active_function_id, (node.test,), receivers_by_function_id[active_function_id])
     for node_index in indices_by_type.get(ast.Match, ()):
-        active_function_ids = active_function_ids_by_scope[
-            syntax_index.scope_ids[node_index]
-        ]
+        active_function_ids = active_function_ids_by_scope[syntax_index.scope_ids[node_index]]
         if not active_function_ids:
             continue
         active_function_id = active_function_ids[-1]
         node = syntax_index.depth_first_nodes[node_index]
-        branch = tuple(
-            part
-            for case in node.cases
-            for part in (case.pattern, case.guard)
-            if part is not None
-        )
+        branch = tuple((part for case in node.cases for part in (case.pattern, case.guard) if part is not None))
         for tally in (enum_member_tally, receiver_field_tally):
-            tally.add(
-                active_function_id,
-                branch,
-                receivers_by_function_id[active_function_id],
-            )
-
-    guard_node_indices = (
-        indices_by_type.get(ast.If, ())
-        if is_test_module
-        else merge(
-            indices_by_type.get(ast.If, ()),
-            indices_by_type.get(ast.Assert, ()),
-        )
-    )
+            tally.add(active_function_id, branch, receivers_by_function_id[active_function_id])
+    guard_node_indices = indices_by_type.get(ast.If, ()) if is_test_module else merge(indices_by_type.get(ast.If, ()), indices_by_type.get(ast.Assert, ()))
     for node_index in guard_node_indices:
         scope_id = syntax_index.scope_ids[node_index]
         if not active_function_ids_by_scope[scope_id]:
@@ -901,63 +809,27 @@ def _compact_class_syntax_facets(
             continue
         if isinstance(node, ast.If):
             matches_exact_type_when_true = predicate[2]
-            rejects_descendants = (
-                not matches_exact_type_when_true and _fail_loud_block(node.body)
-            ) or (matches_exact_type_when_true and _fail_loud_block(node.orelse))
-            if not rejects_descendants:
+            if not (not matches_exact_type_when_true and _fail_loud_block(node.body) or (matches_exact_type_when_true and _fail_loud_block(node.orelse))):
                 continue
         elif not predicate[2]:
             continue
-        if parsed_module.fact(ModuleFunctionScopeBindings).binds_name(
-            "type", active_function_ids_by_scope[scope_id]
-        ):
+        if parsed_module.fact(ModuleFunctionScopeBindings).binds_name('type', active_function_ids_by_scope[scope_id]):
             continue
         subject, type_reference, matches_exact_type_when_true, expression = predicate
         reference_node = ClassSymbolResolutionAuthority.reference_node(type_reference)
         parts = ExpressionReference.decoded(reference_node).attribute_chain
         if parts is None:
             continue
-        exact_type_guards.append(
-            CompactExactTypeGuard(
-                file_path=file_path,
-                line=node.lineno,
-                qualname=scope_qualnames[scope_id],
-                subject_expression=ast.unparse(subject),
-                type_reference_expression=ast.unparse(type_reference),
-                type_reference_parts=parts,
-                matches_exact_type_when_true=matches_exact_type_when_true,
-                expression=expression,
-            )
-        )
-
-    builders = (
-        tuple(
-            builders_by_function_id[id(function)]
-            for _qualname, function in syntax_index.named_functions
-        )
-        if collect_autoregister
-        else ()
-    )
+        exact_type_guards.append(CompactExactTypeGuard(file_path=file_path, line=node.lineno, qualname=scope_qualnames[scope_id], subject_expression=ast.unparse(subject), type_reference_expression=ast.unparse(type_reference), type_reference_parts=parts, matches_exact_type_when_true=matches_exact_type_when_true, expression=expression))
+    builders = tuple((builders_by_function_id[id(function)] for _qualname, function in syntax_index.named_functions)) if collect_autoregister else ()
     autoregister_index = _compact_autoregister_reference_projection(builders)
     closed_axis_functions: list[CompactClosedAxisBranchFunction] = []
     for qualname, function in syntax_index.named_functions:
         axes = enum_member_tally.facts(id(function))
         receiver_field_reads = receiver_field_tally.facts(id(function))
         if axes or receiver_field_reads:
-            closed_axis_functions.append(
-                CompactClosedAxisBranchFunction(
-                    file_path=file_path,
-                    line=function.lineno,
-                    qualname=qualname,
-                    axes=axes,
-                    receiver_field_reads=receiver_field_reads,
-                )
-            )
-    return CompactClassSyntaxFacets(
-        autoregister_reference_index=autoregister_index,
-        closed_axis_branch_functions=tuple(closed_axis_functions),
-        exact_type_guards=tuple(exact_type_guards),
-    )
+            closed_axis_functions.append(CompactClosedAxisBranchFunction(file_path=file_path, line=function.lineno, qualname=qualname, axes=axes, receiver_field_reads=receiver_field_reads))
+    return CompactClassSyntaxFacets(autoregister_reference_index=autoregister_index, closed_axis_branch_functions=tuple(closed_axis_functions), exact_type_guards=tuple(exact_type_guards))
 
 
 def _compact_class_member_declarations(

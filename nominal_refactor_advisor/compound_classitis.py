@@ -180,48 +180,36 @@ def _non_dunder_methods(record: CompactIndexedClass) -> frozenset[str]:
     )
 
 
-def _layer_references_provider(
-    layer: CompactIndexedClass,
-    provider: CompactIndexedClass,
-    added_span: tuple[str, ...],
-    forwarding_targets: frozenset[str] = frozenset(),
-) -> tuple[bool, float]:
+def _layer_references_provider(layer: CompactIndexedClass, provider: CompactIndexedClass, added_span: tuple[str, ...], forwarding_targets: frozenset[str]=frozenset()) -> tuple[bool, float]:
     """Check whether `layer` holds/constructs/forwards to `provider` and return a signal in [0, 1]."""
     prov_simple = provider.simple_name
     prov_lower = prov_simple.lower()
-    span_lower = "".join(added_span).lower()
-
+    span_lower = ''.join(added_span).lower()
     holds_provider = False
     for attr_name, ann_type in layer.init_attribute_annotations:
-        ann_tail = ann_type.rsplit(".", 1)[-1].split("[", 1)[0].strip()
-        if ann_tail == prov_simple or attr_name.lstrip("_").lower() in (prov_lower, span_lower):
+        if ann_type.rsplit('.', 1)[-1].split('[', 1)[0].strip() == prov_simple or attr_name.lstrip('_').lower() in (prov_lower, span_lower):
             holds_provider = True
             break
     if not holds_provider:
         for attr_name, callees in layer.init_attribute_calls:
-            if any(c.rsplit(".", 1)[-1] == prov_simple for c in callees) or (
-                attr_name.lstrip("_").lower() in (prov_lower, span_lower)
-            ):
+            if any((c.rsplit('.', 1)[-1] == prov_simple for c in callees)) or attr_name.lstrip('_').lower() in (prov_lower, span_lower):
                 holds_provider = True
                 break
     if not holds_provider and (prov_simple in forwarding_targets or provider.symbol in forwarding_targets):
         holds_provider = True
-
     layer_methods = _non_dunder_methods(layer)
     prov_methods = _non_dunder_methods(provider)
     overlap_methods = layer_methods & prov_methods
     has_method_overlap = bool(overlap_methods)
-
-    if not holds_provider and not has_method_overlap:
-        return False, 0.0
-
+    if not holds_provider and (not has_method_overlap):
+        return (False, 0.0)
     score = 0.0
     if holds_provider:
         score += 0.65
     if has_method_overlap:
         coverage = len(overlap_methods) / max(len(layer_methods), 1)
         score += 0.35 * coverage
-    return True, min(score, 1.0)
+    return (True, min(score, 1.0))
 
 
 def _intermediate_has_external_nominal_use(

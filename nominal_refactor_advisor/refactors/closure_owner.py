@@ -21,22 +21,8 @@ from typing import cast
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
-from nominal_refactor_advisor.foreign_family import (
-    AnnotatedAssignment,
-    ClassDefinition,
-    Expression,
-    FunctionDefinition,
-    ImportFromStatement,
-    NameExpression,
-    NameRead,
-    NestedScope,
-    NonlocalStatement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.foreign_family import AnnotatedAssignment, ClassDefinition, Expression, FunctionDefinition, ImportFromStatement, NameExpression, NameRead, NestedScope, NonlocalStatement
 from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection, ScopeBindingProjection
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.function_operations import method_deletion_offsets
@@ -363,9 +349,7 @@ class _Carve:
 
     def _construction(self, geometry: SourceTextGeometry, first_use: ast.stmt) -> tuple[int, int, str]:
         start = _line_start(self.source, geometry.required_node_offsets(first_use)[0])
-        indent = self.source[start : start + first_use.col_offset]
-        arguments = [f"{self.member(name)}={name}" for name in self.fields]
-        return start, start, _bracketed(indent, f"{self.owner_variable} = {self.owner}(", arguments, ")")
+        return (start, start, _bracketed(self.source[start:start + first_use.col_offset], f'{self.owner_variable} = {self.owner}(', [f'{self.member(name)}={name}' for name in self.fields], ')'))
 
     def _enclosing_reads(self, geometry: SourceTextGeometry) -> Iterator[tuple[int, int, str]]:
         through_owner = self.closure_names | self.rebound
@@ -433,12 +417,8 @@ class _Carve:
 
 def _bracketed(indent: str, opening: str, items: list[str], closing: str) -> str:
     """One line `opening items closing`, or one item per line when that runs past Black's width."""
-
     line = f"{indent}{opening}{', '.join(items)}{closing}\n"
-    if len(line) <= _BLACK_LINE_LENGTH:
-        return line
-    listed = "".join(f"{indent}{_INDENT}{item},\n" for item in items)
-    return f"{indent}{opening}\n{listed}{indent}{closing}\n"
+    return line if len(line) <= _BLACK_LINE_LENGTH else f"{indent}{opening}\n{''.join((f'{indent}{_INDENT}{item},\n' for item in items))}{indent}{closing}\n"
 
 
 def _line_start(source: str, offset: int) -> int:
@@ -467,8 +447,7 @@ def _reindented(text: str, column: int, where: str) -> str:
 
 def _parameters(node: _Function) -> tuple[ast.arg, ...]:
     arguments = node.args
-    variadic = (argument for argument in (arguments.vararg, arguments.kwarg) if argument)
-    return (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *variadic)
+    return (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *(argument for argument in (arguments.vararg, arguments.kwarg) if argument))
 
 
 def _parameter_names(node: _Function) -> frozenset[str]:
@@ -541,58 +520,31 @@ class ClosureToOwnerOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         qualname = self.target.qualname
         if qualname is None:
-            raise NeedsInput("closure_to_owner needs a Class.method or function target", NeededInput.OPERATION)
+            raise NeedsInput('closure_to_owner needs a Class.method or function target', NeededInput.OPERATION)
         if not self.closures:
-            raise NeedsInput("closure_to_owner needs at least one closure", NeededInput.OPERATION)
+            raise NeedsInput('closure_to_owner needs at least one closure', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         module = snapshot.module_nodes_by_file_path[source_path]
         enclosure, enclosing = _enclosing(module, qualname, source_path)
-        declared = {node.name for node in (*_functions(module.body), *_classes(module.body))}
-        if self.owner in declared:
-            raise NeedsInput(f"{source_path} already declares `{self.owner}`", NeededInput.OPERATION)
+        if self.owner in {node.name for node in (*_functions(module.body), *_classes(module.body))}:
+            raise NeedsInput(f'{source_path} already declares `{self.owner}`', NeededInput.OPERATION)
         enclosing_locals = FunctionBindingProjection.from_function(enclosing).local_names
         if snake_case(self.owner) in enclosing_locals:
-            raise NeedsInput(
-                f"{source_path}:{enclosing.lineno} `{qualname}` already binds `{snake_case(self.owner)}`",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput(f'{source_path}:{enclosing.lineno} `{qualname}` already binds `{snake_case(self.owner)}`', NeededInput.OPERATION)
         declared_in = {function.name: (function, block) for function, block in _own_definitions(enclosing)}
         definitions = {name: function for name, (function, _block) in declared_in.items()}
         missing = [name for name in self.closures if name not in definitions]
         if missing:
-            raise NeedsInput(
-                f"{source_path}:{enclosing.lineno} `{qualname}` declares no closure {missing} in its own body",
-                NeededInput.OPERATION,
-            )
-        closures = tuple(_Closure.of(definitions[name], enclosing_locals, source_path) for name in self.closures)
-        blocks = {id(declared_in[name][1]) for name in self.closures}
-        if len(blocks) != 1:
-            raise NeedsInput(
-                f"{source_path}:{enclosing.lineno} {list(self.closures)} are declared in different blocks of `{qualname}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-        closure_nodes: frozenset[ast.AST] = frozenset(closure.node for closure in closures)
+            raise NeedsInput(f'{source_path}:{enclosing.lineno} `{qualname}` declares no closure {missing} in its own body', NeededInput.OPERATION)
+        closures = tuple((_Closure.of(definitions[name], enclosing_locals, source_path) for name in self.closures))
+        if len({id(declared_in[name][1]) for name in self.closures}) != 1:
+            raise NeedsInput(f'{source_path}:{enclosing.lineno} {list(self.closures)} are declared in different blocks of `{qualname}`', NeededInput.SOURCE_CHANGE)
+        closure_nodes: frozenset[ast.AST] = frozenset((closure.node for closure in closures))
         for reference in _CapturedReferences.under(enclosing.body, frozenset(self.closures), closure_nodes).own():
             if reference.binds:
-                raise NeedsInput(
-                    f"{source_path}:{reference.name.lineno} `{qualname}` rebinds the closure `{reference.name.id}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
-        postponed = any(
-            statement.module == "__future__" and any(alias.name == "annotations" for alias in statement.names)
-            for statement in ImportFromStatement.within(module.body)
-        )
-        carve = _Carve(
-            source=snapshot.sources_by_file_path[source_path],
-            where=source_path,
-            enclosing=enclosing,
-            enclosure=enclosure,
-            block=declared_in[self.closures[0]][1],
-            closures=closures,
-            owner=self.owner,
-            postponed_annotations=postponed,
-        )
-        return (carve.edits(source_path, self.rationale or f"Declare the class `{qualname}`'s closures share: `{self.owner}`."),)
+                raise NeedsInput(f'{source_path}:{reference.name.lineno} `{qualname}` rebinds the closure `{reference.name.id}`', NeededInput.SOURCE_CHANGE)
+        postponed = any((statement.module == '__future__' and any((alias.name == 'annotations' for alias in statement.names)) for statement in ImportFromStatement.within(module.body)))
+        return (_Carve(source=snapshot.sources_by_file_path[source_path], where=source_path, enclosing=enclosing, enclosure=enclosure, block=declared_in[self.closures[0]][1], closures=closures, owner=self.owner, postponed_annotations=postponed).edits(source_path, self.rationale or f"Declare the class `{qualname}`'s closures share: `{self.owner}`."),)
 
     def factoring_follow_ups(
         self,

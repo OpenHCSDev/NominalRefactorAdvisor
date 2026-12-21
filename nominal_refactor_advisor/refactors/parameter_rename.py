@@ -11,16 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.ast_projection import (
-    CallNodeCollector,
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
+from nominal_refactor_advisor.ast_projection import CallNodeCollector, CallKeywords, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
@@ -29,27 +21,14 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.local_dataflow import FunctionNode
 from nominal_refactor_advisor.native_call import CallAuthority
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.product_flow import (
-    CompactFlowContext,
-    CompactFunctionCall,
-    CompactFunctionDeclaration,
-)
+from nominal_refactor_advisor.product_flow import CompactFlowContext, CompactFunctionCall, CompactFunctionDeclaration
 from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallResolution
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredMethod,
-    AnsweredUse,
-    MethodCall,
-    TypedReceiver,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredUse, MethodCall, TypedReceiver
 from nominal_refactor_advisor.refactors.member_rename import AnnotatedRenamePayloadMixin
 from nominal_refactor_advisor.source_execution import SourceInitializerSignatureCall
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
@@ -444,33 +423,16 @@ def geometry_for(
     return geometry
 
 
-def _top_level_function_call_replacements(
-    snapshot: CodemodSourceSnapshot,
-    target_symbol: str,
-    qualname: str,
-    parameter_name: str,
-    new_name: str,
-    geometries: dict[str, SourceTextGeometry],
-    out: dict[str, list[SourceTextSpanReplacement]],
-) -> None:
+def _top_level_function_call_replacements(snapshot: CodemodSourceSnapshot, target_symbol: str, qualname: str, parameter_name: str, new_name: str, geometries: dict[str, SourceTextGeometry], out: dict[str, list[SourceTextSpanReplacement]]) -> None:
     for parsed in snapshot.parsed_modules:
         authority = ModuleNominalBindingAuthority(parsed)
         collector = CallNodeCollector()
         collector.visit(parsed.module)
         for node in collector.calls:
-            resolved = authority.qualified_name_at(node.func, line=node.lineno)
-            if resolved != target_symbol:
+            if authority.qualified_name_at(node.func, line=node.lineno) != target_symbol:
                 continue
             geometry = geometry_for(snapshot, geometries, parsed.file_path)
-            _collect_call_keyword_replacements(
-                parsed.file_path,
-                geometry,
-                node,
-                qualname,
-                parameter_name,
-                new_name,
-                out,
-            )
+            _collect_call_keyword_replacements(parsed.file_path, geometry, node, qualname, parameter_name, new_name, out)
 
 
 

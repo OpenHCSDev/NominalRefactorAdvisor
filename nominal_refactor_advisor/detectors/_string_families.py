@@ -6,38 +6,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_identity_observations import (
-    DeclaredIdentities,
-    DeclaredIdentityFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactMultiModuleProjectionDetectorMixin,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily
+from nominal_refactor_advisor.detectors._base import CompactMultiModuleProjectionDetectorMixin, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
-from nominal_refactor_advisor.models import (
-    FindingMetrics,
-    ImpactDelta,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import FindingMetrics, ImpactDelta, RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    SourceDesignLeadRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
 from nominal_refactor_advisor.source_location import SourceLocation
-from nominal_refactor_advisor.string_families import (
-    StringFamily,
-    StringKeySiteFamily,
-)
+from nominal_refactor_advisor.string_families import StringFamily, StringKeySiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 LISTED = 6

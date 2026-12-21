@@ -21,44 +21,24 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    TYPE_PARAMETERS,
-    declared_annotations,
-)
+from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations
 from nominal_refactor_advisor.audit.family import snake_case
-from nominal_refactor_advisor.class_index import (
-    CompactIndexedClass,
-    CompactRepositoryPublicExposureIndex,
-    installed_class_declarations_declaration,
-)
+from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, installed_class_declarations_declaration
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
-from nominal_refactor_advisor.codemod_imports import (
-    ModuleImportInsertionPoint,
-    ModuleImportMutation,
-)
+from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint, ModuleImportMutation
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceFileCreation,
-)
-from nominal_refactor_advisor.codemod_spacing import (
-    DestinationInsertionSpacing,
-    SourceInsertionBoundary,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceFileCreation
+from nominal_refactor_advisor.codemod_spacing import DestinationInsertionSpacing, SourceInsertionBoundary
 from nominal_refactor_advisor.hidden_imports import ClosesCycle, GuardedImport
 from nominal_refactor_advisor.lexical_bindings import ImportFromModuleName
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.owner_candidates import ModuleImportGraph, common_package
 from nominal_refactor_advisor.refactors.class_base import AddClassBaseOperation
-from nominal_refactor_advisor.refactors.class_overlap import (
-    _line_difference_edits,
-    annotation_modes,
-    in_order_states,
-)
+from nominal_refactor_advisor.refactors.class_overlap import _line_difference_edits, annotation_modes, in_order_states
 from nominal_refactor_advisor.refactors.module_move import ImportedNameOwner, PromoteGuardedImportOperation
 from nominal_refactor_advisor.refactors.source_insertion import EnsureImportOperation
 
@@ -615,64 +595,20 @@ class ContractBaseCandidate:
         return None
 
     @classmethod
-    def _build_candidate(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        imports: ModuleImportGraph,
-        hub: str,
-        owner_module: str,
-        class_name: str,
-        items: tuple[NoLowerBase | BaseIsImplementationMixin, ...],
-        *,
-        contract_name: str | None = None,
-    ) -> ContractBaseCandidate:
+    def _build_candidate(cls, snapshot: CodemodSourceSnapshot, imports: ModuleImportGraph, hub: str, owner_module: str, class_name: str, items: tuple[NoLowerBase | BaseIsImplementationMixin, ...], *, contract_name: str | None=None) -> ContractBaseCandidate:
         owner_source = snapshot.module_import_graph.unique_source_file_for_module_name(owner_module)
         if owner_source is None:
-            raise NeedsInput(
-                f"`{owner_module}.{class_name}` has no scanned declaring module",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{owner_module}.{class_name}` has no scanned declaring module', NeededInput.SOURCE_CHANGE)
         _require_abc_compatible_class(snapshot, owner_module, class_name)
-        readers = tuple(item.file_path for item in items)
-        reader_modules = tuple(item.reader for item in items)
-        read_hubs = tuple(item.hub for item in items)
+        readers = tuple((item.file_path for item in items))
+        reader_modules = tuple((item.reader for item in items))
+        read_hubs = tuple((item.hub for item in items))
         accessed = _accessed_members_across_readers(snapshot, readers, class_name)
         importers = (owner_module, *reader_modules)
-        probe_dest = _probe_destination_module(
-            snapshot,
-            imports,
-            owner_module,
-            reader_modules,
-            contract_name=contract_name,
-        )
-        members = _extract_contract_members(
-            snapshot,
-            imports,
-            f"{owner_module}.{class_name}",
-            accessed,
-            dest_module=probe_dest or "",
-            forbidden_modules=frozenset(importers),
-        )
+        probe_dest = _probe_destination_module(snapshot, imports, owner_module, reader_modules, contract_name=contract_name)
+        members = _extract_contract_members(snapshot, imports, f'{owner_module}.{class_name}', accessed, dest_module=probe_dest or '', forbidden_modules=frozenset(importers))
         member_reads = frozenset().union(*(member.read_modules for member in members))
-        destination = _choose_destination_module(
-            snapshot,
-            imports,
-            owner_module,
-            reader_modules,
-            member_reads,
-            contract_name=contract_name,
-        )
-        return cls(
-            hub=hub,
-            owner_module=owner_module,
-            owner_file_path=owner_source.file_path,
-            class_name=class_name,
-            readers=readers,
-            reader_modules=reader_modules,
-            read_hubs=read_hubs,
-            accessed_members=accessed,
-            destination_module=destination,
-        )
+        return cls(hub=hub, owner_module=owner_module, owner_file_path=owner_source.file_path, class_name=class_name, readers=readers, reader_modules=reader_modules, read_hubs=read_hubs, accessed_members=accessed, destination_module=_choose_destination_module(snapshot, imports, owner_module, reader_modules, member_reads, contract_name=contract_name))
 
 
 def _require_valid_contract_pick(contract_name: str, docstring: str) -> None:
@@ -1046,8 +982,7 @@ def _extract_one_contract_member(snapshot: CodemodSourceSnapshot, imports: Modul
                             callee_witness = bindings.reference_or_builtin_witness_at(parsed_decl, sub.value.func, line=sub.lineno)
                             if callee_witness is not None:
                                 qn = callee_witness.qualified_name
-                                is_class_callee = snapshot.compact_class_index.class_for(qn) is not None or installed_class_declarations_declaration(qn, CompactRepositoryPublicExposureIndex(())) is not None
-                                if is_class_callee:
+                                if snapshot.compact_class_index.class_for(qn) is not None or installed_class_declarations_declaration(qn, CompactRepositoryPublicExposureIndex(())) is not None:
                                     inferred_expr = sub.value.func
                         if inferred_expr is not None:
                             req_imports, read_mods = _resolve_annotation_imports(snapshot, imports, decl.module_name, decl.file_path, member_name, (inferred_expr,), sub.lineno, class_type_params, dest_module, forbidden_modules)
@@ -1183,29 +1118,11 @@ def _render_contract_class(
     return "\n".join(lines) + "\n"
 
 
-def _render_new_contract_module(
-    contract_name: str,
-    docstring: str,
-    members: tuple[ContractMember, ...],
-) -> str:
-    needs_abstractmethod = any(m.is_abstract for m in members)
-    abc_import = (
-        "from abc import ABC, abstractmethod\n"
-        if needs_abstractmethod
-        else "from abc import ABC\n"
-    )
+def _render_new_contract_module(contract_name: str, docstring: str, members: tuple[ContractMember, ...]) -> str:
+    needs_abstractmethod = any((m.is_abstract for m in members))
+    abc_import = 'from abc import ABC, abstractmethod\n' if needs_abstractmethod else 'from abc import ABC\n'
     extra_imports = sorted({imp for m in members for imp in m.required_imports})
-    header = [
-        f'"""{docstring.strip()}"""',
-        "",
-        "from __future__ import annotations",
-        "",
-        abc_import.rstrip("\n"),
-        *(imp.rstrip("\n") for imp in extra_imports),
-        "",
-        "",
-    ]
-    return "\n".join(header) + _render_contract_class(contract_name, docstring, members)
+    return '\n'.join([f'"""{docstring.strip()}"""', '', 'from __future__ import annotations', '', abc_import.rstrip('\n'), *(imp.rstrip('\n') for imp in extra_imports), '', '']) + _render_contract_class(contract_name, docstring, members)
 
 
 def _insert_class_after_imports(source: str, file_path: str, class_source: str) -> str:
@@ -1224,24 +1141,7 @@ def _insert_class_after_imports(source: str, file_path: str, class_source: str) 
     return "".join(lines)
 
 
-@dataclass(frozen=True, kw_only=True)
-class RemoveGuardedImportOperation(RefactorRecipeOperation):
-    """Remove `name` from `module_name` inside the module's `if TYPE_CHECKING:` guard."""
-
-    module_name: str
-    name: str
-
-    def source_edits(self, context: CodemodSelectorContext) -> tuple[ModuleImportMutation, ...]:
-        source_path = self.required_source_path(context, self.operation_key())
-        return (
-            ModuleImportMutation.remove_names(
-                file_path=source_path,
-                module_name=self.module_name,
-                names=(self.name,),
-                scope=ModuleImportScope.TYPE_CHECKING,
-                rationale=self.rationale or f"Drop guarded import of `{self.name}`.",
-            ),
-        )
+RemoveGuardedImportOperation = declare_record('RemoveGuardedImportOperation', [('module_name', 'str'), ('name', 'str')], _bases=(RefactorRecipeOperation,), kw_only=True, namespace={'source_edits': lambda self, context: (ModuleImportMutation.remove_names(file_path=self.required_source_path(context, self.operation_key()), module_name=self.module_name, names=(self.name,), scope=ModuleImportScope.TYPE_CHECKING, rationale=self.rationale or f'Drop guarded import of `{self.name}`.'),)})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1289,104 +1189,38 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
             for path in self.readers
         )
 
-    def _build_state(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        owner_file_path: str,
-        owner_module: str,
-        dest_path: str,
-        dest_is_new: bool,
-        member_names: tuple[str, ...],
-    ) -> CodemodSourceSnapshot:
+    def _build_state(self, snapshot: CodemodSourceSnapshot, owner_file_path: str, owner_module: str, dest_path: str, dest_is_new: bool, member_names: tuple[str, ...]) -> CodemodSourceSnapshot:
         imports = ModuleImportGraph(snapshot.module_import_graph.import_edges_by_module)
-        reader_modules = tuple(
-            snapshot.parsed_module_for_source_path(path).module_name for path in self.readers
-        )
+        reader_modules = tuple((snapshot.parsed_module_for_source_path(path).module_name for path in self.readers))
         forbidden = frozenset((owner_module, *reader_modules))
-        members = _extract_contract_members(
-            snapshot,
-            imports,
-            f"{owner_module}.{self.class_name}",
-            member_names,
-            dest_module=self.destination_module,
-            forbidden_modules=forbidden,
-        )
+        members = _extract_contract_members(snapshot, imports, f'{owner_module}.{self.class_name}', member_names, dest_module=self.destination_module, forbidden_modules=forbidden)
         overlay: dict[str, str] = {}
         for path in self.readers:
             source = overlay.get(path, snapshot.sources_by_file_path[path])
             references = AnnotationReferences.of(ast.parse(source), self.class_name)
             if references is None:
-                raise NeedsInput(
-                    f"`{path}` reads `{self.class_name}` other than as a type",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'`{path}` reads `{self.class_name}` other than as a type', NeededInput.SOURCE_CHANGE)
             overlay[path] = references.retyped(source, self.class_name, self.contract_name)
-
         steps: list[RefactorRecipeOperation] = []
         if dest_is_new:
-            overlay[dest_path] = _render_new_contract_module(
-                self.contract_name, self.docstring, members
-            )
+            overlay[dest_path] = _render_new_contract_module(self.contract_name, self.docstring, members)
         else:
             dest_src = overlay.get(dest_path, snapshot.sources_by_file_path[dest_path])
             class_src = _render_contract_class(self.contract_name, self.docstring, members)
             overlay[dest_path] = _insert_class_after_imports(dest_src, dest_path, class_src)
-            needs_abstractmethod = any(m.is_abstract for m in members)
-            abc_imp = (
-                "from abc import ABC, abstractmethod\n"
-                if needs_abstractmethod
-                else "from abc import ABC\n"
-            )
-            steps.append(
-                EnsureImportOperation(
-                    target=SourceRewriteTarget(file_path=dest_path),
-                    import_source=abc_imp,
-                )
-            )
+            needs_abstractmethod = any((m.is_abstract for m in members))
+            abc_imp = 'from abc import ABC, abstractmethod\n' if needs_abstractmethod else 'from abc import ABC\n'
+            steps.append(EnsureImportOperation(target=SourceRewriteTarget(file_path=dest_path), import_source=abc_imp))
             for req_imp in sorted({imp for m in members for imp in m.required_imports}):
-                steps.append(
-                    EnsureImportOperation(
-                        target=SourceRewriteTarget(file_path=dest_path),
-                        import_source=req_imp,
-                    )
-                )
-
-        steps.append(
-            EnsureImportOperation(
-                target=SourceRewriteTarget(file_path=owner_file_path),
-                import_source=f"from {self.destination_module} import {self.contract_name}\n",
-            )
-        )
-        steps.append(
-            AddClassBaseOperation(
-                target=SourceRewriteTarget(
-                    file_path=owner_file_path, qualname=self.class_name
-                ),
-                base_name=self.contract_name,
-            )
-        )
+                steps.append(EnsureImportOperation(target=SourceRewriteTarget(file_path=dest_path), import_source=req_imp))
+        steps.append(EnsureImportOperation(target=SourceRewriteTarget(file_path=owner_file_path), import_source=f'from {self.destination_module} import {self.contract_name}\n'))
+        steps.append(AddClassBaseOperation(target=SourceRewriteTarget(file_path=owner_file_path, qualname=self.class_name), base_name=self.contract_name))
         for path, hub in zip(self.readers, self.hubs, strict=True):
             spelled = RetypeTypeOnlyReadsOperation.spelled(snapshot, path, hub)
-            steps.append(
-                RemoveGuardedImportOperation(
-                    target=SourceRewriteTarget(file_path=path),
-                    module_name=spelled,
-                    name=self.class_name,
-                )
-            )
+            steps.append(RemoveGuardedImportOperation(target=SourceRewriteTarget(file_path=path), module_name=spelled, name=self.class_name))
             if path != dest_path:
-                steps.append(
-                    EnsureImportOperation(
-                        target=SourceRewriteTarget(file_path=path),
-                        import_source=f"from {self.destination_module} import {self.contract_name}\n",
-                    )
-                )
-        states = in_order_states(
-            snapshot.with_virtual_sources(overlay),
-            tuple(steps),
-            f"declare-contract-{self.contract_name}",
-        )
-        return states[-1]
+                steps.append(EnsureImportOperation(target=SourceRewriteTarget(file_path=path), import_source=f'from {self.destination_module} import {self.contract_name}\n'))
+        return in_order_states(snapshot.with_virtual_sources(overlay), tuple(steps), f'declare-contract-{self.contract_name}')[-1]
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

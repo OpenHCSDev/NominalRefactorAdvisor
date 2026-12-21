@@ -9,12 +9,7 @@ from functools import cached_property
 
 from nominal_refactor_advisor.annotation_semantics import CLASSVAR_ANNOTATION_AUTHORITY
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactModuleClassProjection
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.source_location import SourceLocation
 
@@ -144,10 +139,7 @@ class TypeKeyedBehaviorProjectionComponentBuilder:
         if bindings is None:
             return None
         target_root = self._declared_target_root(projection_root, key_attribute_name=key_attribute_name)
-        if target_root is None or target_root.symbol == projection_root.symbol:
-            return None
-        target_symbols = frozenset((binding.target_class.symbol for binding in bindings))
-        if target_root.symbol not in target_symbols or any((binding.target_class.symbol != target_root.symbol and target_root.symbol not in self.class_index.ancestor_symbols(binding.target_class.symbol) and binding.target_class.base_resolution_is_complete for binding in bindings)):
+        if target_root is None or target_root.symbol == projection_root.symbol or target_root.symbol not in frozenset((binding.target_class.symbol for binding in bindings)) or any((binding.target_class.symbol != target_root.symbol and target_root.symbol not in self.class_index.ancestor_symbols(binding.target_class.symbol) and binding.target_class.base_resolution_is_complete for binding in bindings)):
             return None
         behavior_method_names = self._behavior_method_names(projection_root, bindings)
         return None if not behavior_method_names else TypeKeyedBehaviorProjectionComponent(projection_root=projection_root, target_root=target_root, key_attribute_name=key_attribute_name, behavior_method_names=behavior_method_names, bindings=bindings)

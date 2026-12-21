@@ -12,25 +12,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    end_column_offsets,
-    end_line_numbers,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, end_column_offsets, end_line_numbers, variadic_parameters
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-)
+from nominal_refactor_advisor.codemod_selection_context import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.codemod_declaration_source import ClassSourceAuthority
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast, name_id
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
@@ -51,40 +38,16 @@ class _HelperKind:
         return False
 
 
-class _StaticHelperKind(_HelperKind):
-    def render_header(
-        self, helper_name: str, formatted_params: list[str], indent: str
-    ) -> str:
-        sig_args = ", ".join(formatted_params)
-        return (
-            f"{indent}@staticmethod\n"
-            f"{indent}def {helper_name}({sig_args}) -> bool:\n"
-        )
+_StaticHelperKind = declare_member('_StaticHelperKind', (_HelperKind,), render_header=lambda self, helper_name, formatted_params, indent: f"{indent}@staticmethod\n{indent}def {helper_name}({', '.join(formatted_params)}) -> bool:\n")
 
 
 _BoundHelperKind = declare_member('_BoundHelperKind', (_HelperKind,), allows_classmethod_helper=lambda self: True)
 
 
-class _ClassmethodHelperKind(_BoundHelperKind):
-    def render_header(
-        self, helper_name: str, formatted_params: list[str], indent: str
-    ) -> str:
-        sig_args = ", ".join(["cls", *formatted_params])
-        return (
-            f"{indent}@classmethod\n"
-            f"{indent}def {helper_name}({sig_args}) -> bool:\n"
-        )
+_ClassmethodHelperKind = declare_member('_ClassmethodHelperKind', (_BoundHelperKind,), render_header=lambda self, helper_name, formatted_params, indent: f"{indent}@classmethod\n{indent}def {helper_name}({', '.join(['cls', *formatted_params])}) -> bool:\n")
 
 
-class _InstanceHelperKind(_BoundHelperKind):
-    def render_header(
-        self, helper_name: str, formatted_params: list[str], indent: str
-    ) -> str:
-        sig_args = ", ".join(["self", *formatted_params])
-        return f"{indent}def {helper_name}({sig_args}) -> bool:\n"
-
-    def allows_instance_helper(self) -> bool:
-        return True
+_InstanceHelperKind = declare_member('_InstanceHelperKind', (_BoundHelperKind,), render_header=lambda self, helper_name, formatted_params, indent: f"{indent}def {helper_name}({', '.join(['self', *formatted_params])}) -> bool:\n", allows_instance_helper=lambda self: True)
 
 
 _STATIC_HELPER: _HelperKind = _StaticHelperKind()
@@ -122,10 +85,7 @@ class _ClassLocateVisitor(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._stack.append(node.name)
-        qualname = ".".join(self._stack)
-        if qualname == self.target_qualname or (
-            "." not in self.target_qualname and node.name == self.target_qualname
-        ):
+        if '.'.join(self._stack) == self.target_qualname or ('.' not in self.target_qualname and node.name == self.target_qualname):
             if self.matched_class is None:
                 self.matched_class = node
         self.generic_visit(node)
@@ -442,20 +402,15 @@ def _line_start_offsets(source: str) -> list[int]:
     return offsets
 
 
-def _expr_char_span(
-    node: ast.expr, line_offsets: list[int], lines: list[str]
-) -> tuple[int, int]:
+def _expr_char_span(node: ast.expr, line_offsets: list[int], lines: list[str]) -> tuple[int, int]:
     start_line_offset = line_offsets[node.lineno - 1]
     end_lines = end_line_numbers(node)
     end_line = end_lines[0] if end_lines else node.lineno
     end_line_offset = line_offsets[end_line - 1]
-    start_col = len(
-        lines[node.lineno - 1].encode("utf-8")[: node.col_offset].decode("utf-8")
-    )
+    start_col = len(lines[node.lineno - 1].encode('utf-8')[:node.col_offset].decode('utf-8'))
     end_cols = end_column_offsets(node)
     end_col_byte = end_cols[0] if end_cols else node.col_offset
-    end_col = len(lines[end_line - 1].encode("utf-8")[:end_col_byte].decode("utf-8"))
-    return start_line_offset + start_col, end_line_offset + end_col
+    return (start_line_offset + start_col, end_line_offset + len(lines[end_line - 1].encode('utf-8')[:end_col_byte].decode('utf-8')))
 
 
 def _method_start_line(method: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
@@ -545,19 +500,9 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
             params.append(name)
         return tuple(params)
 
-    def _render_helper(
-        self,
-        helper_kind: _HelperKind,
-        params: tuple[str, ...],
-        annotations: dict[str, str],
-        indent: str,
-    ) -> str:
-        formatted_params = [
-            f"{param}: {annotations[param]}" if param in annotations else param
-            for param in params
-        ]
-        header = helper_kind.render_header(self.helper_name, formatted_params, indent)
-        return f"{header}{indent}    return {self.predicate_expr.strip()}\n\n"
+    def _render_helper(self, helper_kind: _HelperKind, params: tuple[str, ...], annotations: dict[str, str], indent: str) -> str:
+        formatted_params = [f'{param}: {annotations[param]}' if param in annotations else param for param in params]
+        return f'{helper_kind.render_header(self.helper_name, formatted_params, indent)}{indent}    return {self.predicate_expr.strip()}\n\n'
 
     def _call_expression(
         self,
@@ -937,8 +882,7 @@ class _ReplaceReceiverTransformer(ast.NodeTransformer):
         return ast.copy_location(ast.Name(id='self', ctx=ast.Load()), node) if node.id == self._receiver and _is_load_ctx(node.ctx) else node
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
-        arg_names = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
-        return node if self._receiver in arg_names else self.generic_visit(node)
+        return node if self._receiver in {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)} else self.generic_visit(node)
 
     def _comprehension_shadows_receiver(
         self, generators: list[ast.comprehension]
@@ -1036,28 +980,15 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
             ) from exc
         return parsed.body, ast.dump(parsed.body, include_attributes=False)
 
-    def _prove_receiver_for_functions(
-        self,
-        receiver_name: str,
-        owner: _DeclaredOwnerClass,
-        matched_funcs: Sequence[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]],
-        resolver: _ModuleTypeResolver,
-    ) -> str | None:
+    def _prove_receiver_for_functions(self, receiver_name: str, owner: _DeclaredOwnerClass, matched_funcs: Sequence[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]], resolver: _ModuleTypeResolver) -> str | None:
         expected = owner.declaration_key
         for qualname, func in matched_funcs:
             binding_state = _collect_receiver_bindings(func, receiver_name, resolver)
             if binding_state.has_unproved_binding or not binding_state.proved_types:
-                return (
-                    f"cannot prove receiver {receiver_name!r} binds to "
-                    f"{owner.fqn!r} in {qualname!r}"
-                )
+                return f'cannot prove receiver {receiver_name!r} binds to {owner.fqn!r} in {qualname!r}'
             for bound in binding_state.proved_types:
                 if bound != expected:
-                    found_fqn = f"{bound[0]}.{bound[1]}" if bound[0] else bound[1]
-                    return (
-                        f"receiver {receiver_name!r} in {qualname!r} is bound to "
-                        f"{found_fqn!r}, not declared owner {owner.fqn!r}"
-                    )
+                    return f"receiver {receiver_name!r} in {qualname!r} is bound to {(f'{bound[0]}.{bound[1]}' if bound[0] else bound[1])!r}, not declared owner {owner.fqn!r}"
         return None
 
     def _select_receiver(
@@ -1197,5 +1128,4 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
             for expr_node in nodes:
                 start_off, end_off = _expr_char_span(expr_node, consumer_offsets, consumer_lines)
                 replacements_by_file.setdefault(consumer_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start_off, end_offset=end_off, replacement_source=call_expr))
-        edits: list[NominalSourceEdit] = [SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(sorted(file_replacements, key=lambda item: item.start_offset))) for file_path, file_replacements in replacements_by_file.items()]
-        return tuple(edits)
+        return tuple([SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(sorted(file_replacements, key=lambda item: item.start_offset))) for file_path, file_replacements in replacements_by_file.items()])

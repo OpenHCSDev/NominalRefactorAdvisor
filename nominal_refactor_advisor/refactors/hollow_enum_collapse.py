@@ -22,57 +22,20 @@ from enum import Enum
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceSpanEdit,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.collapse_mixin import (
-    _REGISTERING_FAMILY_BASE_NAMES,
-    _append_import_lines_edit,
-    _bindings_for_parsed_module,
-    _class_line_bounds,
-    _CollapseAstProbe,
-    _declared_member_names,
-    _non_direct_import_refusal_reason,
-    _open_extension_ancestor_refusal_reason,
-    _registered_family_refusal_reason,
-    _TopLevelBindingsCollector,
-)
-from nominal_refactor_advisor.refactors.collapse_protocol import (
-    _AllExportFinder,
-    _has_dataclass_decorator,
-    _import_from_remaining_line,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
-from nominal_refactor_advisor.refactors.horizontal_collapse import (
-    CollapseHollowSubclassesOperation,
-    _active_targets_in_module,
-    _coalesce_line_span_edits,
-    _find_declared_family_usage_hit,
-    _module_calls_subclasses_on_names,
-    _node_accesses_subclasses_dunder,
-    _prune_all_exports_edits,
-    _prune_dropped_imports_and_add_canonical,
-    _TextSpanEdit,
-)
-from nominal_refactor_advisor.refactors.inheritance_family_recipes import (
-    _registered_detectors,
-)
+from nominal_refactor_advisor.refactors.collapse_mixin import _REGISTERING_FAMILY_BASE_NAMES, _append_import_lines_edit, _bindings_for_parsed_module, _class_line_bounds, _CollapseAstProbe, _declared_member_names, _non_direct_import_refusal_reason, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _TopLevelBindingsCollector
+from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _has_dataclass_decorator, _import_from_remaining_line
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.refactors.horizontal_collapse import CollapseHollowSubclassesOperation, _active_targets_in_module, _coalesce_line_span_edits, _find_declared_family_usage_hit, _module_calls_subclasses_on_names, _node_accesses_subclasses_dunder, _prune_all_exports_edits, _prune_dropped_imports_and_add_canonical, _TextSpanEdit
+from nominal_refactor_advisor.refactors.inheritance_family_recipes import _registered_detectors
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
@@ -1171,8 +1134,7 @@ def is_stateless_hollow_enum_candidate_ast(base_node: ast.ClassDef, base_source:
             schema_attrs.add(attr)
         leaf_attr_sets.append(set(leaf_body.attr_order))
     for attr in schema_attrs:
-        base_has_default = attr in base_body.attr_values and base_body.attr_is_pure.get(attr, False)
-        if not base_has_default and (not all((attr in aset for aset in leaf_attr_sets))):
+        if not (attr in base_body.attr_values and base_body.attr_is_pure.get(attr, False)) and (not all((attr in aset for aset in leaf_attr_sets))):
             return False
     return True
 
@@ -1200,31 +1162,18 @@ class HorizontalSubclassExplosionFindingRecipeSynthesizer(
     def target_detector_types(cls) -> tuple[type[IssueDetector], ...]:
         return _registered_detectors("horizontal_subclass_explosion")
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "horizontal_subclass_explosion synthesis requires source context and base evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('horizontal_subclass_explosion synthesis requires source context and base evidence', (NeededInput.PROOF,))
         primary = finding.evidence[0]
         base_target = SourceRewriteTarget.for_symbol(primary.file_path, primary.symbol)
         enum_op = CollapseHollowHierarchyToEnumOperation(target=base_target)
         try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{enum_op.operation_key()}",
-                reason=f"Collapses hollow subclasses of `{primary.symbol}` into a single `Enum` owner (P158).",
-            ).with_proved_operation(enum_op, context)
-            return self.executable_evaluation(recipe)
+            return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{enum_op.operation_key()}', reason=f'Collapses hollow subclasses of `{primary.symbol}` into a single `Enum` owner (P158).').with_proved_operation(enum_op, context))
         except (NeedsInput, ValueError):
             pass
         param_op = CollapseHollowSubclassesOperation(target=base_target)
-        return self.prove_operation_for_finding(
-            finding, context, param_op, f"Collapses hollow subclasses of `{primary.symbol}` into parameterized base calls (P158).", recipe_id=f"{finding.stable_id}-{param_op.operation_key()}"
-        )
+        return self.prove_operation_for_finding(finding, context, param_op, f'Collapses hollow subclasses of `{primary.symbol}` into parameterized base calls (P158).', recipe_id=f'{finding.stable_id}-{param_op.operation_key()}')
 
 
 __all__ = (

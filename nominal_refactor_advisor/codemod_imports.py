@@ -10,43 +10,20 @@ import sys
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Iterable
-from dataclasses import (
-    dataclass,
-    replace,
-)
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import end_column_offsets
 from nominal_refactor_advisor.ast_projection import ast_line_span
-from nominal_refactor_advisor.codemod_import_scopes import (
-    ImportStatement,
-    ModuleImportScope,
-    TypeCheckingGuardProjection,
-)
+from nominal_refactor_advisor.codemod_import_scopes import ImportStatement, ModuleImportScope, TypeCheckingGuardProjection
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_source_edits import (
-    KeyedSourceEditCoalescence,
-    PhysicalSourceEdit,
-    PhysicalSourceEditConflictError,
-    SingleFileNominalSourceEditABC,
-    SourceInsertion,
-    SourceLineSpan,
-    SourceSpanDeletion,
-    SourceSpanReplacement,
-    SourceTextGeometry,
-    SourceTextSpan,
-)
+from nominal_refactor_advisor.codemod_source_edits import KeyedSourceEditCoalescence, PhysicalSourceEdit, PhysicalSourceEditConflictError, SingleFileNominalSourceEditABC, SourceInsertion, SourceLineSpan, SourceSpanDeletion, SourceSpanReplacement, SourceTextGeometry, SourceTextSpan
 from nominal_refactor_advisor.codemod_spacing import DestinationInsertionSpacing, SourceInsertionLayer
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportAlias as ImportAlias,
-    ImportBoundNameProjection,
-    ImportDeclarationABC,
-    ImportFromModuleName as ImportFromModuleName,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportAlias as ImportAlias, ImportBoundNameProjection, ImportDeclarationABC, ImportFromModuleName as ImportFromModuleName
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -456,55 +433,45 @@ def _function_def_collector(_root: ast.AST):
     return functions
 
 
-class _DirectLocalImportCollector(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.imports: list[tuple[ImportStatement, int]] = []
-        self._suite_len = 0
+def _direct_local_import_collector(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[ImportStatement, int]]:
+    (imports): list[tuple[ImportStatement, int]] = []
+    _suite_len = 0
 
-    def collect(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[ImportStatement, int]]:
-        self._visit_suites(fn.body)
-        return self.imports
-
-    def _visit_suites(self, *suites: list[ast.stmt]) -> None:
-        previous = self._suite_len
+    def _visit_suites(*suites: list[ast.stmt]) -> None:
+        nonlocal _suite_len
+        previous = _suite_len
         for suite in suites:
-            self._suite_len = len(suite)
+            _suite_len = len(suite)
             for stmt in suite:
-                self.visit(stmt)
-        self._suite_len = previous
+                _visit(stmt)
+        _suite_len = previous
 
-    def visit_Import(self, node: ast.Import) -> None:
-        self.imports.append((node, self._suite_len))
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.imports.append((node, self._suite_len))
-
-    def visit_If(self, node: ast.If) -> None:
-        self._visit_suites(node.body, node.orelse)
-
-    def visit_For(self, node: ast.For) -> None:
-        self._visit_suites(node.body, node.orelse)
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        self._visit_suites(node.body, node.orelse)
-
-    def visit_While(self, node: ast.While) -> None:
-        self._visit_suites(node.body, node.orelse)
-
-    def visit_With(self, node: ast.With) -> None:
-        self._visit_suites(node.body)
-
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
-        self._visit_suites(node.body)
-
-    def visit_Try(self, node: ast.Try) -> None:
-        self._visit_suites(node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
-
-    def visit_TryStar(self, node: ast.TryStar) -> None:
-        self._visit_suites(node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
-
-    def visit_Match(self, node: ast.Match) -> None:
-        self._visit_suites(*(case.body for case in node.cases))
+    def _visit(_node):
+        match _node:
+            case ast.Import() as node:
+                imports.append((node, _suite_len))
+            case ast.ImportFrom() as node:
+                imports.append((node, _suite_len))
+            case ast.If() as node:
+                _visit_suites(node.body, node.orelse)
+            case ast.For() as node:
+                _visit_suites(node.body, node.orelse)
+            case ast.AsyncFor() as node:
+                _visit_suites(node.body, node.orelse)
+            case ast.While() as node:
+                _visit_suites(node.body, node.orelse)
+            case ast.With() as node:
+                _visit_suites(node.body)
+            case ast.AsyncWith() as node:
+                _visit_suites(node.body)
+            case ast.Try() as node:
+                _visit_suites(node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
+            case ast.TryStar() as node:
+                _visit_suites(node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
+            case ast.Match() as node:
+                _visit_suites(*(case.body for case in node.cases))
+    _visit_suites(fn.body)
+    return imports
 
 
 DeferredExpressionImportPrune = declare_record('DeferredExpressionImportPrune', [('replaced_spans', 'tuple[_AstNodeSpan, ...]'), ('kept_capture_spans', 'tuple[_AstNodeSpan, ...]'), ('introduced_names', 'frozenset[str]')])
@@ -631,103 +598,36 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         )
 
     @classmethod
-    def _coalesced_group(
-        cls,
-        mutations: tuple[ModuleImportMutation, ...],
-    ) -> ModuleImportMutation:
+    def _coalesced_group(cls, mutations: tuple[ModuleImportMutation, ...]) -> ModuleImportMutation:
         first = mutations[0]
-        additions = cls._coalesced_additions(
-            (addition for mutation in mutations for addition in mutation.additions),
-            first.file_path,
-        )
-        removals = cls._coalesced_removals(
-            removal for mutation in mutations for removal in mutation.removals
-        )
-        bound_name_removals = tuple(
-            sorted(
-                {
-                    removal
-                    for mutation in mutations
-                    for removal in mutation.bound_name_removals
-                },
-                key=lambda removal: (removal.scope.canonical_rank, removal.name),
-            )
-        )
-        removed_names_by_module = {
-            (removal.scope, removal.module_name): frozenset(removal.names)
-            for removal in removals
-        }
-        conflicts = tuple(
-            (addition.scope.value, addition.module_name.source, alias.name)
-            for addition in additions
-            if addition.module_name is not None
-            for alias in addition.aliases
-            if alias.name
-            in removed_names_by_module.get(
-                (addition.scope, addition.module_name),
-                frozenset(),
-            )
-        )
-        bound_name_conflicts = tuple(
-            sorted(
-                {
-                    (addition.scope.value, removal.name)
-                    for addition in additions
-                    for removal in bound_name_removals
-                    if addition.scope is removal.scope
-                    and removal.name in addition.bound_names
-                }
-            )
-        )
+        additions = cls._coalesced_additions((addition for mutation in mutations for addition in mutation.additions), first.file_path)
+        removals = cls._coalesced_removals((removal for mutation in mutations for removal in mutation.removals))
+        bound_name_removals = tuple(sorted({removal for mutation in mutations for removal in mutation.bound_name_removals}, key=lambda removal: (removal.scope.canonical_rank, removal.name)))
+        removed_names_by_module = {(removal.scope, removal.module_name): frozenset(removal.names) for removal in removals}
+        conflicts = tuple(((addition.scope.value, addition.module_name.source, alias.name) for addition in additions if addition.module_name is not None for alias in addition.aliases if alias.name in removed_names_by_module.get((addition.scope, addition.module_name), frozenset())))
+        bound_name_conflicts = tuple(sorted({(addition.scope.value, removal.name) for addition in additions for removal in bound_name_removals if addition.scope is removal.scope and removal.name in addition.bound_names}))
         if conflicts or bound_name_conflicts:
-            raise PhysicalSourceEditConflictError(
-                "Import mutations both add and remove names: "
-                f"{(*conflicts, *bound_name_conflicts)!r}"
-            )
-        deferred_expression_prunes = tuple(
-            prune
-            for mutation in mutations
-            for prune in mutation.deferred_expression_prunes
-        )
-        return replace(
-            first,
-            additions=additions,
-            removals=removals,
-            bound_name_removals=bound_name_removals,
-            deferred_expression_prunes=deferred_expression_prunes,
-        )
+            raise PhysicalSourceEditConflictError(f'Import mutations both add and remove names: {(*conflicts, *bound_name_conflicts)!r}')
+        return replace(first, additions=additions, removals=removals, bound_name_removals=bound_name_removals, deferred_expression_prunes=tuple((prune for mutation in mutations for prune in mutation.deferred_expression_prunes)))
 
     @classmethod
-    def composed_sequence(
-        cls,
-        mutations: Iterable[ModuleImportMutation],
-        *,
-        rationale: str = "",
-    ) -> ModuleImportMutation | None:
+    def composed_sequence(cls, mutations: Iterable[ModuleImportMutation], *, rationale: str='') -> ModuleImportMutation | None:
         """Compose import mutations applied sequentially to one file into one
-        equivalent mutation against the initial source state.
+            equivalent mutation against the initial source state.
 
-        An addition cancelled by a later removal in the same sequence drops out
-        (for example, relocating a guarded import and then promoting it leaves a
-        single removal of the old guarded import and addition of the new runtime
-        import). Returns ``None`` when any step uses bound-name removals that
-        cannot be cancelled syntactically without resolving the original AST."""
-
+            An addition cancelled by a later removal in the same sequence drops out
+            (for example, relocating a guarded import and then promoting it leaves a
+            single removal of the old guarded import and addition of the new runtime
+            import). Returns ``None`` when any step uses bound-name removals that
+            cannot be cancelled syntactically without resolving the original AST."""
         ordered = tuple(mutations)
         if not ordered:
             return None
         file_path = ordered[0].file_path
-        if any(
-            mutation.file_path != file_path
-            or mutation.bound_name_removals
-            or mutation.deferred_expression_prunes
-            for mutation in ordered
-        ):
+        if any((mutation.file_path != file_path or mutation.bound_name_removals or mutation.deferred_expression_prunes for mutation in ordered)):
             return None
         net_removals: dict[tuple[ModuleImportScope, ImportFromModuleName], list[str]] = {}
-        net_additions: dict[
-            tuple[ModuleImportScope, ImportFromModuleName], list[ImportAlias]
-        ] = {}
+        net_additions: dict[tuple[ModuleImportScope, ImportFromModuleName], list[ImportAlias]] = {}
         direct_additions: list[RequestedImportStatement] = []
         for mutation in ordered:
             for removal in mutation.removals:
@@ -735,14 +635,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
                 added = net_additions.get(key)
                 for name in removal.names:
                     if added is not None:
-                        cancelled = next(
-                            (
-                                index
-                                for index, alias in enumerate(added)
-                                if alias.name == name and type(alias) is ImportAlias
-                            ),
-                            None,
-                        )
+                        cancelled = next((index for index, alias in enumerate(added) if alias.name == name and type(alias) is ImportAlias), None)
                         if cancelled is not None:
                             added.pop(cancelled)
                             if not added:
@@ -758,11 +651,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
                 key = (addition.scope, addition.module_name)
                 removed = net_removals.get(key)
                 for alias in addition.aliases:
-                    if (
-                        removed is not None
-                        and type(alias) is ImportAlias
-                        and alias.name in removed
-                    ):
+                    if removed is not None and type(alias) is ImportAlias and (alias.name in removed):
                         removed.remove(alias.name)
                         if not removed:
                             del net_removals[key]
@@ -770,37 +659,8 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
                     added = net_additions.setdefault(key, [])
                     if alias not in added:
                         added.append(alias)
-        from_additions = tuple(
-            RequestedImportStatement(
-                ast.ImportFrom(
-                    module=module_name.module_name or None,
-                    names=[alias.ast_alias for alias in aliases],
-                    level=module_name.level,
-                ),
-                scope=scope,
-            )
-            for (scope, module_name), aliases in net_additions.items()
-            if aliases
-        )
-        additions = cls._coalesced_additions(
-            (*from_additions, *direct_additions),
-            file_path,
-        )
-        removals = cls._coalesced_removals(
-            ImportNameRemoval(
-                module_name=module_name,
-                names=tuple(names),
-                scope=scope,
-            )
-            for (scope, module_name), names in net_removals.items()
-            if names
-        )
-        return cls(
-            file_path=file_path,
-            additions=additions,
-            removals=removals,
-            rationale=rationale or ordered[-1].rationale,
-        )
+        from_additions = tuple((RequestedImportStatement(ast.ImportFrom(module=module_name.module_name or None, names=[alias.ast_alias for alias in aliases], level=module_name.level), scope=scope) for (scope, module_name), aliases in net_additions.items() if aliases))
+        return cls(file_path=file_path, additions=cls._coalesced_additions((*from_additions, *direct_additions), file_path), removals=cls._coalesced_removals((ImportNameRemoval(module_name=module_name, names=tuple(names), scope=scope) for (scope, module_name), names in net_removals.items() if names)), rationale=rationale or ordered[-1].rationale)
 
     @staticmethod
     def _coalesced_additions(
@@ -963,7 +823,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
             )
             if not obsolete_local:
                 continue
-            for stmt, block_len in _DirectLocalImportCollector().collect(fn):
+            for stmt, block_len in _direct_local_import_collector(fn):
                 if node_contains_comment(source, stmt):
                     continue
                 end_line = stmt.end_lineno or stmt.lineno
@@ -1545,8 +1405,7 @@ class ImportLayout(ABC):
 
     @staticmethod
     def column(head: str, alias_sources: tuple[str, ...]) -> str:
-        alias_lines = "".join(f"    {alias_source},\n" for alias_source in alias_sources)
-        return f"{head}(\n{alias_lines})\n"
+        return f"{head}(\n{''.join((f'    {alias_source},\n' for alias_source in alias_sources))})\n"
 
     @classmethod
     def of(cls, statement: ast.Import | ast.ImportFrom, file_path: str) -> ImportLayout:

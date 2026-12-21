@@ -9,16 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.codemod_arguments import ExtractArguments
-from nominal_refactor_advisor.query_index import (
-    QueryResult,
-    RepositoryQueryIndex,
-    _tarjan_sccs,
-)
-from nominal_refactor_advisor.query_records import (
-    ClassDecl,
-    QueryModuleRecord,
-    QuerySymbolRecord,
-)
+from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex, _tarjan_sccs
+from nominal_refactor_advisor.query_records import ClassDecl, QueryModuleRecord, QuerySymbolRecord
 from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, _FileTargetQueryVerb
 
 

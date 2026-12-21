@@ -103,7 +103,6 @@ class SymbolDependencyGraph:
     @classmethod
     def from_query_index(cls, index: RepositoryQueryIndex) -> SymbolDependencyGraph:
         """Build the symbol-level dependency graph directly from a cached `RepositoryQueryIndex`."""
-
         inputs: list[_ModuleGraphInput] = []
         for mod in index.modules:
             top_syms: list[tuple[str, int, str, tuple[str, ...]]] = []
@@ -113,7 +112,7 @@ class SymbolDependencyGraph:
                     attached[sym.registered_owner].append(sym.free_names)
             seen: set[str] = set()
             for sym in mod.symbols:
-                if sym.registered_owner or "." in sym.local_qualname:
+                if sym.registered_owner or '.' in sym.local_qualname:
                     continue
                 if sym.local_qualname in seen:
                     continue
@@ -121,40 +120,16 @@ class SymbolDependencyGraph:
                 free = set(sym.free_names)
                 for extra in attached.get(sym.local_qualname, ()):
                     free.update(extra)
-                top_syms.append(
-                    (
-                        sym.local_qualname,
-                        sym.line_span[0],
-                        sym.decl_kind,
-                        tuple(sorted(free)),
-                    )
-                )
-            inputs.append(
-                _ModuleGraphInput(
-                    import_name=mod.import_name,
-                    file_path=index.relpath(mod.source_path),
-                    import_edges=mod.import_edges,
-                    top_import_bindings=mod.top_import_bindings,
-                    type_checking_imports=mod.type_checking_imports,
-                    symbol_local_imports=mod.symbol_local_imports,
-                    symbols=tuple(top_syms),
-                )
-            )
-        repo_roots = frozenset(m.import_name.split(".", 1)[0] for m in inputs if m.import_name)
-        return cls._build_from_inputs(inputs, repo_roots)
+                top_syms.append((sym.local_qualname, sym.line_span[0], sym.decl_kind, tuple(sorted(free))))
+            inputs.append(_ModuleGraphInput(import_name=mod.import_name, file_path=index.relpath(mod.source_path), import_edges=mod.import_edges, top_import_bindings=mod.top_import_bindings, type_checking_imports=mod.type_checking_imports, symbol_local_imports=mod.symbol_local_imports, symbols=tuple(top_syms)))
+        return cls._build_from_inputs(inputs, frozenset((m.import_name.split('.', 1)[0] for m in inputs if m.import_name)))
 
     @classmethod
-    def from_parsed_modules(
-        cls,
-        modules: Sequence[ParsedModule],
-    ) -> SymbolDependencyGraph:
+    def from_parsed_modules(cls, modules: Sequence[ParsedModule]) -> SymbolDependencyGraph:
         """Build the exact same symbol-level dependency graph from a `ParsedModuleSet`."""
-
         inputs: list[_ModuleGraphInput] = []
         for parsed in modules:
-            edges, top_bindings, tc_imports, local_imports = _collect_imports(
-                parsed.module, parsed.module_path_identity
-            )
+            edges, top_bindings, tc_imports, local_imports = _collect_imports(parsed.module, parsed.module_path_identity)
             free_facts = _DeclarationFreeNames()
             top_syms: list[tuple[str, int, str, tuple[str, ...]]] = []
             seen: set[str] = set()
@@ -164,22 +139,9 @@ class SymbolDependencyGraph:
                     if sym_name in seen:
                         continue
                     seen.add(sym_name)
-                    top_syms.append(
-                        (sym_name, line, decl_kind, free_facts.for_node(stmt))
-                    )
-            inputs.append(
-                _ModuleGraphInput(
-                    import_name=parsed.module_name,
-                    file_path=parsed.file_path,
-                    import_edges=edges,
-                    top_import_bindings=tuple(sorted(top_bindings.items())),
-                    type_checking_imports=tc_imports,
-                    symbol_local_imports=local_imports,
-                    symbols=tuple(top_syms),
-                )
-            )
-        repo_roots = frozenset(m.import_name.split(".", 1)[0] for m in inputs if m.import_name)
-        return cls._build_from_inputs(inputs, repo_roots)
+                    top_syms.append((sym_name, line, decl_kind, free_facts.for_node(stmt)))
+            inputs.append(_ModuleGraphInput(import_name=parsed.module_name, file_path=parsed.file_path, import_edges=edges, top_import_bindings=tuple(sorted(top_bindings.items())), type_checking_imports=tc_imports, symbol_local_imports=local_imports, symbols=tuple(top_syms)))
+        return cls._build_from_inputs(inputs, frozenset((m.import_name.split('.', 1)[0] for m in inputs if m.import_name)))
 
     @classmethod
     def _build_from_inputs(
@@ -525,8 +487,7 @@ class SymbolDependencyGraph:
             upper_bound_mut: set[str] = set()
             for sym in upper_syms_all:
                 s_mod = self.nodes[sym].module_name
-                has_other_upper = any((dep in upper_syms_all and self.nodes[dep].module_name != s_mod for dep in self.transitive_dependencies(sym))) or any((dep_mod in upper_mods and dep_mod != s_mod for dep_mod, _kind in self.module_deps_by_symbol.get(sym, ())))
-                if has_other_upper:
+                if any((dep in upper_syms_all and self.nodes[dep].module_name != s_mod for dep in self.transitive_dependencies(sym))) or any((dep_mod in upper_mods and dep_mod != s_mod for dep_mod, _kind in self.module_deps_by_symbol.get(sym, ()))):
                     upper_bound_mut.add(sym)
             upper_bound_syms = frozenset(upper_bound_mut)
         pure_hoists: list[ModuleBridgeSummary] = []

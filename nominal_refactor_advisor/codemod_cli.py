@@ -35,14 +35,7 @@ from nominal_refactor_advisor.source_operand_provenance import SnapshotSourceOpe
 
 from nominal_refactor_advisor.agent_tasks import CHANGE, render_sections
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, InvocationScope
-from nominal_refactor_advisor.move_string_audit import (
-    StringRewriteOutcome,
-    format_string_audit_lines,
-    format_string_rewrite_lines,
-    infer_module_name_for_path,
-    moved_module_names_for_result,
-    rewrite_and_audit_moved_module_strings,
-)
+from nominal_refactor_advisor.move_string_audit import StringRewriteOutcome, format_string_audit_lines, format_string_rewrite_lines, infer_module_name_for_path, moved_module_names_for_result, rewrite_and_audit_moved_module_strings
 from nominal_refactor_advisor.codemod_arguments import AdoptMixinArguments, BindLeadingArgArguments, CodemodArguments, ComposeBasesArguments, DEFAULT_CLOSURE_MAX_SYMBOLS, ExtractArguments, ExtractMixinArguments, HoistBaseArguments, MoveArguments, MovePackageArguments, RenameMemberArguments, RenameParamArguments, ReplacePatternArguments, add_shared_codemod_flags
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
@@ -50,100 +43,42 @@ from nominal_refactor_advisor.query_limit import AllRows, FirstRows, ResultLimit
 from nominal_refactor_advisor.query_verbs.leverage import LeverageQueryVerb
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModuleSet,
-    PythonModuleInputs,
-    PythonSourcePathPolicy,
-    parse_python_module_roots,
-    release_process_heap_pages,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs, PythonSourcePathPolicy, parse_python_module_roots, release_process_heap_pages
 from nominal_refactor_advisor.heavy_run_messages import NativeExecutionOptions, ParsedAnalysisInvocation
 from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, CodemodFastLane
 from nominal_refactor_advisor.heavy_run_client import heavy_run
-from nominal_refactor_advisor.codemod_module_declarations import (
-    ModuleSymbolTable,
-)
-from nominal_refactor_advisor.refactors.hidden_imports import (
-    NormalizeRelativeImportsOperation,
-    PromoteLocalImportsOperation,
-)
-from nominal_refactor_advisor.codemod_operations import (
-    RefactorRecipeOperation,
-)
-from nominal_refactor_advisor.codemod_scope_validation import (
-    CodemodLexicalScopeError,
-)
+from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
+from nominal_refactor_advisor.refactors.hidden_imports import NormalizeRelativeImportsOperation, PromoteLocalImportsOperation
+from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
+from nominal_refactor_advisor.codemod_scope_validation import CodemodLexicalScopeError
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
-from nominal_refactor_advisor.codemod_selector_models import (
-    SourceRewriteTarget,
-)
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodPlanPreflightError,
-)
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodPlanPreflightError
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.heavy_run_client import HeavyRun
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal, RetainedPreviewPatch
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodPlanRoot,
-    CodemodPlanDocument,
-    CodemodPlanDocumentPreflight,
-    CodemodPlanSequence,
-    CodemodPlanSequenceSimulation,
-    CodemodPlanSequenceStageReport,
-    CodemodSourceSnapshot,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodPlanRoot, CodemodPlanDocument, CodemodPlanDocumentPreflight, CodemodPlanSequence, CodemodPlanSequenceSimulation, CodemodPlanSequenceStageReport, CodemodSourceSnapshot
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.refactors.adopt_mixin import AdoptMixinOperation
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
-from nominal_refactor_advisor.refactors.class_overlap import (
-    ConstructionKeywording,
-    KeywordizeConstructionOperation,
-    OverlapClass,
-)
+from nominal_refactor_advisor.refactors.class_overlap import ConstructionKeywording, KeywordizeConstructionOperation, OverlapClass
 from nominal_refactor_advisor.refactors.extract_mixin import ExtractMixinOperation
 from nominal_refactor_advisor.refactors.compose_bases import ComposeBasesOperation
-from nominal_refactor_advisor.refactors.rebase_class import (
-    RebaseClassOperation,
-    ReorderShadowedBasesOperation,
-)
+from nominal_refactor_advisor.refactors.rebase_class import RebaseClassOperation, ReorderShadowedBasesOperation
 from nominal_refactor_advisor.refactors.bind_leading_arg import BindLeadingArgOperation
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
-from nominal_refactor_advisor.refactors.collapse_namespace_class import (
-    CollapseNamespaceClassOperation,
-)
-from nominal_refactor_advisor.refactors.converter_chain import (
-    CollapseConverterChainOperation,
-)
+from nominal_refactor_advisor.refactors.collapse_namespace_class import CollapseNamespaceClassOperation
+from nominal_refactor_advisor.refactors.converter_chain import CollapseConverterChainOperation
 from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtocolOperation
-from nominal_refactor_advisor.refactors.collapse_shadow_enum import (
-    CollapseShadowEnumStrategyOperation,
-)
-from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    PushInferredTypeTestDispatchOperation,
-)
-from nominal_refactor_advisor.refactors.enum_switch_push import (
-    PushEnumSwitchToOwnerOperation,
-)
-from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
-    CollapseHollowHierarchyToEnumOperation,
-)
-from nominal_refactor_advisor.refactors.classitis_codemods import (
-    CollapseStatefulLeavesToEnumOperation,
-)
-from nominal_refactor_advisor.refactors.collapse_ast_probe import (
-    CollapseShallowAstProbeOperation,
-)
-from nominal_refactor_advisor.refactors.collapse_wrapper import (
-    CollapseSingleCallerWrapperOperation,
-    CollapseWrapperTowerOperation,
-)
-from nominal_refactor_advisor.refactors.horizontal_collapse import (
-    CollapseHollowSubclassesOperation,
-    MergeParallelClassesOperation,
-    ParallelBoundaryReplacement,
-)
+from nominal_refactor_advisor.refactors.collapse_shadow_enum import CollapseShadowEnumStrategyOperation
+from nominal_refactor_advisor.refactors.type_test_dispatch import PushInferredTypeTestDispatchOperation
+from nominal_refactor_advisor.refactors.enum_switch_push import PushEnumSwitchToOwnerOperation
+from nominal_refactor_advisor.refactors.hollow_enum_collapse import CollapseHollowHierarchyToEnumOperation
+from nominal_refactor_advisor.refactors.classitis_codemods import CollapseStatefulLeavesToEnumOperation
+from nominal_refactor_advisor.refactors.collapse_ast_probe import CollapseShallowAstProbeOperation
+from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation, CollapseWrapperTowerOperation
+from nominal_refactor_advisor.refactors.horizontal_collapse import CollapseHollowSubclassesOperation, MergeParallelClassesOperation, ParallelBoundaryReplacement
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.merge_fact_pair import MergeFactPairOperation
 from nominal_refactor_advisor.refactors.twin_classes import MergeTwinClassesOperation
@@ -151,71 +86,28 @@ from nominal_refactor_advisor.refactors.closure_owner import ClosureToOwnerOpera
 from nominal_refactor_advisor.refactors.method_to_classvar import MethodToClassVarOperation
 from nominal_refactor_advisor.refactors.fold_keywords import FoldKeywordBundleOperation
 from nominal_refactor_advisor.refactors.require_param import RequireParameterOperation
-from nominal_refactor_advisor.refactors.binding_rename import (
-    RenameTopLevelBindingAuthorityOperation,
-    RenameTopLevelDeclarationAuthorityOperation,
-)
+from nominal_refactor_advisor.refactors.binding_rename import RenameTopLevelBindingAuthorityOperation, RenameTopLevelDeclarationAuthorityOperation
 from nominal_refactor_advisor.refactors.target_deletion import DeleteUnusedDeclarationOperation
-from nominal_refactor_advisor.refactors.class_base import (
-    DeleteUnusedBaseOperation,
-    HoistSharedBaseOperation,
-)
-from nominal_refactor_advisor.refactors.restated_bases import (
-    DropRestatedBasesOperation,
-)
-from nominal_refactor_advisor.refactors.expression_pattern import (
-    _imported_binding_names,
-    ReplaceExpressionPatternOperation,
-)
+from nominal_refactor_advisor.refactors.class_base import DeleteUnusedBaseOperation, HoistSharedBaseOperation
+from nominal_refactor_advisor.refactors.restated_bases import DropRestatedBasesOperation
+from nominal_refactor_advisor.refactors.expression_pattern import _imported_binding_names, ReplaceExpressionPatternOperation
 from nominal_refactor_advisor.refactors.member_delete import DeleteClassMemberOperation
-from nominal_refactor_advisor.refactors.member_rename import (
-    RenameClassMemberOperation,
-)
-from nominal_refactor_advisor.refactors.extract_method import (
-    ExtractMethodOperation,
-)
-from nominal_refactor_advisor.refactors.extract_predicate import (
-    ExtractPredicateOperation,
-    ExtractPredicateToOwnerOperation,
-)
-from nominal_refactor_advisor.refactors.module_collapse import (
-    DeleteDeadModuleOperation,
-    InlineThinModuleOperation,
-    PruneUnusedImportsOperation,
-    reexport_blocked_unused_imports,
-    RetargetReexportsOperation,
-    is_package_entry_path,
-    module_is_declaration_empty,
-    newly_unused_import_names,
-)
-from nominal_refactor_advisor.refactors.module_import_qualification import (
-    RequalifyModuleImportsOperation,
-)
-from nominal_refactor_advisor.refactors.module_move import (
-    CutoverModuleToExistingModuleOperation,
-    DependencyClosureModuleSymbolSelectionOperationABC,
-    DissolveModuleOperation,
-    PromoteGuardedImportOperation,
-    ExtractSymbolClosureOperation,
-    RelocateSymbolClosureOperation,
-    WholeModuleRelocationOperationABC,
-)
+from nominal_refactor_advisor.refactors.member_rename import RenameClassMemberOperation
+from nominal_refactor_advisor.refactors.extract_method import ExtractMethodOperation
+from nominal_refactor_advisor.refactors.extract_predicate import ExtractPredicateOperation, ExtractPredicateToOwnerOperation
+from nominal_refactor_advisor.refactors.module_collapse import DeleteDeadModuleOperation, InlineThinModuleOperation, PruneUnusedImportsOperation, reexport_blocked_unused_imports, RetargetReexportsOperation, is_package_entry_path, module_is_declaration_empty, newly_unused_import_names
+from nominal_refactor_advisor.refactors.module_import_qualification import RequalifyModuleImportsOperation
+from nominal_refactor_advisor.refactors.module_move import CutoverModuleToExistingModuleOperation, DependencyClosureModuleSymbolSelectionOperationABC, DissolveModuleOperation, PromoteGuardedImportOperation, ExtractSymbolClosureOperation, RelocateSymbolClosureOperation, WholeModuleRelocationOperationABC
 from nominal_refactor_advisor.refactors.module_move_registration_wiring import DestinationRegistrationWiring
 from nominal_refactor_advisor.refactors.module_relocation_batch import ModuleRelocationBatchOperation
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.lexical_bindings import ImportFromModuleName
 from nominal_refactor_advisor.foreign_family import AssignmentStatement, ImportFromStatement
-from nominal_refactor_advisor.refactors.parameter_object import (
-    IntroduceParameterObjectOperation,
-)
-from nominal_refactor_advisor.refactors.return_record import (
-    IntroduceReturnRecordOperation,
-)
+from nominal_refactor_advisor.refactors.parameter_object import IntroduceParameterObjectOperation
+from nominal_refactor_advisor.refactors.return_record import IntroduceReturnRecordOperation
 from nominal_refactor_advisor.refactors.parameter_addition import AddParameterOperation
-from nominal_refactor_advisor.refactors.parameter_rename import (
-    RenameFunctionParameterOperation,
-)
+from nominal_refactor_advisor.refactors.parameter_rename import RenameFunctionParameterOperation
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -395,19 +287,8 @@ class CodemodExecutionResult:
     @cached_property
     def classes_delta(self) -> int:
         touched = frozenset((*self.changed_file_paths, *self.deleted_file_paths))
-        before_count = sum(
-            1
-            for target in self.snapshot.source_index.ast_targets
-            if target.file_path in touched
-            and target.node_kind is AstTargetNodeKind.CLASS
-        )
-        after_count = sum(
-            1
-            for target in self.simulation.final_snapshot.source_index.ast_targets
-            if target.file_path in touched
-            and target.node_kind is AstTargetNodeKind.CLASS
-        )
-        return after_count - before_count
+        before_count = sum((1 for target in self.snapshot.source_index.ast_targets if target.file_path in touched and target.node_kind is AstTargetNodeKind.CLASS))
+        return sum((1 for target in self.simulation.final_snapshot.source_index.ast_targets if target.file_path in touched and target.node_kind is AstTargetNodeKind.CLASS)) - before_count
 
 
 _ACTIVE_CODEMOD_ROOTS: ContextVar[tuple[Path, ...]] = ContextVar(
@@ -498,76 +379,24 @@ def _respect_explicit_split_subtrees(
 
 
 @ScanCache.scope()
-def snapshot_from_paths(
-    paths: str | Path | Iterable[str | Path] = ".",
-    *,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    mutate_siblings: bool = False,
-    read_only_paths: Iterable[str | Path] = (),
-) -> CodemodSourceSnapshot:
+def snapshot_from_paths(paths: str | Path | Iterable[str | Path]='.', *, include_tests: bool=True, auto_context: bool=True, context_roots: Iterable[str | Path]=(), exclude_paths: Iterable[str | Path]=(), mutate_siblings: bool=False, read_only_paths: Iterable[str | Path]=()) -> CodemodSourceSnapshot:
     """Parse one or more repo paths into a `CodemodSourceSnapshot` using the disk cache."""
-
     requested_roots = _normalize_roots(paths)
     inputs = PythonModuleInputs.current()
     missing = [str(root) for root in requested_roots if not inputs.exists(root)]
     if missing:
         raise FileNotFoundError(f"codemod root path(s) do not exist: {', '.join(missing)}")
-    explicit_context = tuple(Path(root) for root in context_roots)
-    scope = AnalysisPathScope.from_requested_roots(
-        requested_roots,
-        explicit_context,
-        auto_context=auto_context,
-        include_tests=include_tests,
-    )
-    analysis_roots = (
-        scope.analysis_roots
-        if explicit_context or not auto_context
-        else _respect_explicit_split_subtrees(requested_roots, scope.analysis_roots)
-    )
-    # Keep declared child readers that parent git rosters omit. Enclosing
-    # admission readers must not widen the selected read paths.
-    context_readers = inputs.context_roots(
-        lambda: tuple(dict.fromkeys(
-            path
-            for root in analysis_roots
-            for path in (root, *RepositoryQueryIndex.vendored_import_bases(root))
-        ))
-    )
+    explicit_context = tuple((Path(root) for root in context_roots))
+    scope = AnalysisPathScope.from_requested_roots(requested_roots, explicit_context, auto_context=auto_context, include_tests=include_tests)
+    analysis_roots = scope.analysis_roots if explicit_context or not auto_context else _respect_explicit_split_subtrees(requested_roots, scope.analysis_roots)
+    context_readers = inputs.context_roots(lambda: tuple(dict.fromkeys((path for root in analysis_roots for path in (root, *RepositoryQueryIndex.vendored_import_bases(root))))))
     selected_roots = frozenset(analysis_roots)
-    reader_roots = tuple(dict.fromkeys((
-        *analysis_roots,
-        *(path for path in context_readers
-          if not selected_roots.isdisjoint((path, *path.parents))),
-    )))
-    modules = parse_python_module_roots(
-        reader_roots,
-        source_policy=PythonSourcePathPolicy(include_tests=include_tests),
-    )
-    excluded_roots = tuple(inputs.normalized_path(Path(path)) for path in exclude_paths)
+    reader_roots = tuple(dict.fromkeys((*analysis_roots, *(path for path in context_readers if not selected_roots.isdisjoint((path, *path.parents))))))
+    modules = parse_python_module_roots(reader_roots, source_policy=PythonSourcePathPolicy(include_tests=include_tests))
+    excluded_roots = tuple((inputs.normalized_path(Path(path)) for path in exclude_paths))
     if excluded_roots:
-        modules = ParsedModuleSet(
-            tuple(
-                module
-                for module in modules.modules
-                if not _path_excluded(Path(module.file_path), excluded_roots)
-            )
-        )
-    writable_roots = AnalysisPathScope.writable_roots_for(
-        requested_roots,
-        explicit_context,
-        auto_context=auto_context,
-        mutate_siblings=mutate_siblings,
-    )
-    return CodemodSourceSnapshot.from_modules(
-        modules,
-        writable_roots=writable_roots,
-        read_only_paths=tuple(dict.fromkeys(
-            inputs.normalized_path(Path(path)) for path in read_only_paths
-        )),
-    )
+        modules = ParsedModuleSet(tuple((module for module in modules.modules if not _path_excluded(Path(module.file_path), excluded_roots))))
+    return CodemodSourceSnapshot.from_modules(modules, writable_roots=AnalysisPathScope.writable_roots_for(requested_roots, explicit_context, auto_context=auto_context, mutate_siblings=mutate_siblings), read_only_paths=tuple(dict.fromkeys((inputs.normalized_path(Path(path)) for path in read_only_paths))))
 
 
 def _as_sequence(
@@ -1472,41 +1301,10 @@ def relocate_package_operations(
     )
 
 
-def relocate_package(
-    source_dir: str | Path,
-    destination_dir: str | Path,
-    *,
-    allow_existing_destination: bool = False,
-    paths: str | Path | Iterable[str | Path] = ".",
-    apply: bool = False,
-    include_tests: bool = True,
-    auto_context: bool = True,
-    context_roots: Iterable[str | Path] = (),
-    exclude_paths: Iterable[str | Path] = (),
-    snapshot: CodemodSourceSnapshot | None = None,
-    rationale: str = "",
-) -> CodemodExecutionResult:
+def relocate_package(source_dir: str | Path, destination_dir: str | Path, *, allow_existing_destination: bool=False, paths: str | Path | Iterable[str | Path]='.', apply: bool=False, include_tests: bool=True, auto_context: bool=True, context_roots: Iterable[str | Path]=(), exclude_paths: Iterable[str | Path]=(), snapshot: CodemodSourceSnapshot | None=None, rationale: str='') -> CodemodExecutionResult:
     """Relocate a whole Python package subtree topologically and rewrite every importer."""
-
-    resolved_snapshot = snapshot or snapshot_from_paths(
-        paths,
-        include_tests=include_tests,
-        auto_context=auto_context,
-        context_roots=context_roots,
-        exclude_paths=exclude_paths,
-    )
-    operations = relocate_package_operations(
-        source_dir,
-        destination_dir,
-        resolved_snapshot,
-        allow_existing_destination=allow_existing_destination,
-        rationale=rationale,
-    )
-    return run_codemod(
-        operations,
-        apply=apply,
-        snapshot=resolved_snapshot,
-    )
+    resolved_snapshot = snapshot or snapshot_from_paths(paths, include_tests=include_tests, auto_context=auto_context, context_roots=context_roots, exclude_paths=exclude_paths)
+    return run_codemod(relocate_package_operations(source_dir, destination_dir, resolved_snapshot, allow_existing_destination=allow_existing_destination, rationale=rationale), apply=apply, snapshot=resolved_snapshot)
 
 
 def dissolve_module_operation(
@@ -1702,13 +1500,11 @@ def _resolve_class_spec(spec: str, snapshot: CodemodSourceSnapshot | None=None) 
 
 def _qualified_class_name(spec: str, snapshot: CodemodSourceSnapshot) -> str:
     """`pkg.mod:Class`, `pkg.mod.Class`, or `path/to/file.py:Class` as one qualified name."""
-
-    location_text, separator, qualname = (part.strip() for part in spec.partition(":"))
+    location_text, separator, qualname = (part.strip() for part in spec.partition(':'))
     if not separator:
         return location_text
     resolved = ResolvedClassTarget.from_rewrite_target(snapshot, _resolve_class_spec(spec, snapshot))
-    module_name = snapshot.module_import_graph.required_module_name_for_file_path(resolved.file_path)
-    return f"{module_name}.{qualname}"
+    return f'{snapshot.module_import_graph.required_module_name_for_file_path(resolved.file_path)}.{qualname}'
 
 
 def rebase_class_operation(
@@ -1916,11 +1712,9 @@ def rename_top_level_operation(target_path: str | Path, name: str, new_name: str
     """Rename a module-level class, function or assignment and every import and use
     of it across the snapshot's roots."""
     resolved = _resolved_posix(target_path)
-    declared = ModuleSymbolTable.indexed(snapshot, resolved).declared_names
-    if name not in declared:
+    if name not in ModuleSymbolTable.indexed(snapshot, resolved).declared_names:
         raise NeedsInput(f'{resolved} declares no top-level {name!r}', NeededInput.SOURCE_CHANGE)
-    assignment = any((AssignmentStatement.decoded(statement) is not None and name in ModuleSymbolTable.bound_names_for_statement(statement) for statement in snapshot.module_nodes_by_file_path[resolved].body))
-    return RenameTopLevelBindingAuthorityOperation(target=SourceRewriteTarget(file_path=resolved), binding_name=name, new_name=new_name, rationale=rationale) if assignment else RenameTopLevelDeclarationAuthorityOperation(target=_qualified_rewrite_target(resolved, name), new_name=new_name, rationale=rationale)
+    return RenameTopLevelBindingAuthorityOperation(target=SourceRewriteTarget(file_path=resolved), binding_name=name, new_name=new_name, rationale=rationale) if any((AssignmentStatement.decoded(statement) is not None and name in ModuleSymbolTable.bound_names_for_statement(statement) for statement in snapshot.module_nodes_by_file_path[resolved].body)) else RenameTopLevelDeclarationAuthorityOperation(target=_qualified_rewrite_target(resolved, name), new_name=new_name, rationale=rationale)
 
 
 def _module_has_function_local_import(module_node: ast.Module) -> bool:
@@ -1954,8 +1748,7 @@ def promote_guarded_import_operations(source_path: str | Path, snapshot: Codemod
 
 def promote_local_import_operations(source_path: str | Path, snapshot: CodemodSourceSnapshot | Path | str | None=None, *, only: Iterable[str]=()) -> tuple[PromoteLocalImportsOperation, ...]:
     """Cycle-checked promotion of unconditional function-local imports to module top."""
-    resolved = _resolved_posix(source_path)
-    return (PromoteLocalImportsOperation(target=SourceRewriteTarget(file_path=resolved), only=tuple(only)),)
+    return (PromoteLocalImportsOperation(target=SourceRewriteTarget(file_path=_resolved_posix(source_path)), only=tuple(only)),)
 
 
 def require_param_operation(
@@ -2053,20 +1846,9 @@ def collapse_phantom_abc_operation(
     )
 
 
-def inline_forwarder_operation(
-    target_path: str | Path,
-    target_class: str,
-    method_name: str | None = None,
-    *,
-    rationale: str = "",
-) -> InlineForwarderOperation:
+def inline_forwarder_operation(target_path: str | Path, target_class: str, method_name: str | None=None, *, rationale: str='') -> InlineForwarderOperation:
     """Build an atomic operation inlining a forwarding method or top-level function at every call site and deleting it."""
-
-    qualname = f"{target_class}.{method_name}" if method_name is not None else target_class
-    return InlineForwarderOperation(
-        target=_qualified_rewrite_target(target_path, qualname),
-        rationale=rationale,
-    )
+    return InlineForwarderOperation(target=_qualified_rewrite_target(target_path, f'{target_class}.{method_name}' if method_name is not None else target_class), rationale=rationale)
 
 
 def method_to_classvar_operation(
@@ -2777,32 +2559,9 @@ class _MovedModuleStringAuditMixin:
         return {}
 
     @classmethod
-    def post_execution_string_outcome(
-        cls,
-        *,
-        args: argparse.Namespace,
-        snapshot: CodemodSourceSnapshot,
-        result: CodemodExecutionResult,
-        roots: Sequence[str],
-    ) -> StringRewriteOutcome:
+    def post_execution_string_outcome(cls, *, args: argparse.Namespace, snapshot: CodemodSourceSnapshot, result: CodemodExecutionResult, roots: Sequence[str]) -> StringRewriteOutcome:
         deleted = result.deleted_file_paths
-        if not deleted:
-            return StringRewriteOutcome()
-        module_map = cls.moved_module_mapping(
-            args=args,
-            snapshot=snapshot,
-            result=result,
-            roots=roots,
-        )
-        return rewrite_and_audit_moved_module_strings(
-            module_map,
-            roots=roots,
-            rewritten_text_by_path=result.simulation.simulation.rewritten_sources,
-            deleted_paths=frozenset(deleted),
-            rewrite_strings=bool(args.rewrite_strings),
-            rewrite_configs=bool(args.rewrite_configs),
-            apply=result.applied,
-        )
+        return StringRewriteOutcome() if not deleted else rewrite_and_audit_moved_module_strings(cls.moved_module_mapping(args=args, snapshot=snapshot, result=result, roots=roots), roots=roots, rewritten_text_by_path=result.simulation.simulation.rewritten_sources, deleted_paths=frozenset(deleted), rewrite_strings=bool(args.rewrite_strings), rewrite_configs=bool(args.rewrite_configs), apply=result.applied)
 
 
 class MoveCodemodVerb(_MovedModuleStringAuditMixin, MoveArguments, SingleOperationCodemodVerb):
@@ -3303,18 +3062,11 @@ class RenameCodemodVerb(CodemodCliVerb):
 def _build_collapse_converter_chain_op(args: argparse.Namespace) -> RefactorRecipeOperation:
     raw_file = str(args.target_file)
     call_line = args.line
-    if call_line is None and not Path(raw_file).exists():
-        stem, _sep, line_part = raw_file.rpartition(":")
+    if call_line is None and (not Path(raw_file).exists()):
+        stem, _sep, line_part = raw_file.rpartition(':')
         if stem and line_part.isdigit():
-            raw_file, call_line = stem, int(line_part)
-    target = (
-        _qualified_rewrite_target(raw_file, args.target_symbol)
-        if args.target_symbol
-        else SourceRewriteTarget(file_path=str(Path(raw_file).resolve()))
-    )
-    return CollapseConverterChainOperation(
-        target=target, min_copied_fields=max(int(args.min_fields), 2), projector=args.projector, call_line=call_line,
-    )
+            raw_file, call_line = (stem, int(line_part))
+    return CollapseConverterChainOperation(target=_qualified_rewrite_target(raw_file, args.target_symbol) if args.target_symbol else SourceRewriteTarget(file_path=str(Path(raw_file).resolve())), min_copied_fields=max(int(args.min_fields), 2), projector=args.projector, call_line=call_line)
 
 
 def _build_collapse_phantom_abc_op(args: argparse.Namespace) -> RefactorRecipeOperation:
@@ -4208,8 +3960,7 @@ class ChainCodemodVerb(CodemodCliVerb):
         repo_ctx = nullcontext() if first is None else InstalledModule.in_repo(first.path.resolve())
         chain_path_roots = tuple((Path(root) for root in args.root)) if args.root else snapshot.writable_roots
         with ScanCache.scope(), repo_ctx, _codemod_path_roots(chain_path_roots):
-            has_explicit_steps = args.plan is not None or bool(args.step)
-            if has_explicit_steps:
+            if args.plan is not None or bool(args.step):
                 initial_tokens: list[list[str]] = _load_chain_step_tokens(args)
             elif fixpoint_mode:
                 CodemodProgress.phase(f'fixpoint round 1/{max_rounds}: discovering net-negative targets')

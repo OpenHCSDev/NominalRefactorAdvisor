@@ -21,54 +21,15 @@ from typing import ClassVar, Generic
 
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactCallableMemberDeclaration,
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-    DefinedOrAbsent,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactModuleProjectionDetectorMixin,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-)
-from nominal_refactor_advisor.detectors._restated_facts import (
-    ContextT,
-    RestatedFact,
-    RestatedFactDetector,
-    _listed,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, DefinedOrAbsent
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactModuleProjectionDetectorMixin, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext
+from nominal_refactor_advisor.detectors._restated_facts import ContextT, RestatedFact, RestatedFactDetector, _listed
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.restated_fact_recipes import (
-    AttributeAliasMethodFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.relocation_escape_observations import (
-    AttributeAliasSiteFamily,
-    ClassMethods,
-    DefinitionNames,
-    ModuleDefinitionNames,
-    NumberedDefinitionSite,
-    NumberedDefinitionSiteFamily,
-    ScanFactsT,
-    ScanModule,
-    ScanSiteFamily,
-    ScanSiteT,
-    SingleSiteFamilySite,
-    SingleSiteFamilySiteFamily,
-    SingleSiteModuleUses,
-)
+from nominal_refactor_advisor.refactors.restated_fact_recipes import AttributeAliasMethodFindingRecipeSynthesizer
+from nominal_refactor_advisor.relocation_escape_observations import AttributeAliasSiteFamily, ClassMethods, DefinitionNames, ModuleDefinitionNames, NumberedDefinitionSite, NumberedDefinitionSiteFamily, ScanFactsT, ScanModule, ScanSiteFamily, ScanSiteT, SingleSiteFamilySite, SingleSiteFamilySiteFamily, SingleSiteModuleUses
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 
@@ -108,8 +69,7 @@ def is_test_module_path(file_path: str | PurePath) -> bool:
     normalized = text.replace('\\', '/') if '\\' in text else text
     trimmed = normalized.rstrip('/') if normalized.endswith('/') else normalized
     slash = trimmed.rfind('/')
-    leaf = trimmed[slash + 1:] if slash != -1 else trimmed
-    return True if leaf.startswith('test_') else False if 'test' not in trimmed else any((part in ('tests', 'test') for part in trimmed.split('/')))
+    return True if (trimmed[slash + 1:] if slash != -1 else trimmed).startswith('test_') else False if 'test' not in trimmed else any((part in ('tests', 'test') for part in trimmed.split('/')))
 
 
 class NumberedSiblingDetector(
@@ -277,8 +237,7 @@ class SingleSiteFamilyDetector(
                 for attr, count in uses.attr_read_counts:
                     if attr in needed_attr_counts:
                         attr_reads_by_name[attr] += count
-        context = NamedElsewhere({name: frozenset(named_in) for name, named_in in modules_by_name.items()}, dict(attr_reads_by_name))
-        return self.findings_from_sites(target_sites, context)
+        return self.findings_from_sites(target_sites, NamedElsewhere({name: frozenset(named_in) for name, named_in in modules_by_name.items()}, dict(attr_reads_by_name)))
 
     def joined(
         self, modules: Sequence[ScanModule[SingleSiteFamilySite, SingleSiteModuleUses]]

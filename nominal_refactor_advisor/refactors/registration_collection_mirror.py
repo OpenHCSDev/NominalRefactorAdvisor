@@ -19,50 +19,20 @@ from functools import cached_property
 from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.class_families.parsed_index import (
-    ClassFamilyIndex,
-    IndexedClass,
-)
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.autoregister import (
-    AutoRegisterClassRegistryConcept,
-)
-from nominal_refactor_advisor.refactors.mapping_read_decode import (
-    OutcomeBackedSemanticMirrorRecipeBuilder,
-    SemanticMirrorBuilderOutcome,
-    _immutable_constant_repr,
-    _import_edit_for_class,
-    _name_conflicts_in_module,
-)
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    RegistrationSemanticMirrorRecipeBuilder,
-    SemanticMirrorImportBoundary,
-    SemanticMirrorOperationTargets,
-    SemanticMirrorRecipeSeedLocations,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    AutoRegisterClassAuthority,
-    SemanticAuthorityKind,
-)
+from nominal_refactor_advisor.refactors.autoregister import AutoRegisterClassRegistryConcept
+from nominal_refactor_advisor.refactors.mapping_read_decode import OutcomeBackedSemanticMirrorRecipeBuilder, SemanticMirrorBuilderOutcome, _immutable_constant_repr, _import_edit_for_class, _name_conflicts_in_module
+from nominal_refactor_advisor.refactors.semantic_mirror import RegistrationSemanticMirrorRecipeBuilder, SemanticMirrorImportBoundary, SemanticMirrorOperationTargets, SemanticMirrorRecipeSeedLocations
+from nominal_refactor_advisor.semantic_descent import AutoRegisterClassAuthority, SemanticAuthorityKind
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -518,18 +488,11 @@ def _extract_init_subclass_registry(class_node: ast.ClassDef) -> tuple[str, str,
     return None if len(found) != 1 else found[0]
 
 
-def _last_end_line_by_file(
-    authority_file: str,
-    authority_node: ast.ClassDef,
-    descendants: Sequence[IndexedClass],
-) -> tuple[tuple[str, int], ...]:
-    end_by_file: dict[str, int] = {
-        authority_file: authority_node.end_lineno or authority_node.lineno,
-    }
+def _last_end_line_by_file(authority_file: str, authority_node: ast.ClassDef, descendants: Sequence[IndexedClass]) -> tuple[tuple[str, int], ...]:
+    end_by_file: dict[str, int] = {authority_file: authority_node.end_lineno or authority_node.lineno}
     for desc in descendants:
         end_line = desc.node.end_lineno or desc.node.lineno
-        prev = end_by_file.get(desc.file_path, 0)
-        if end_line > prev:
+        if end_line > end_by_file.get(desc.file_path, 0):
             end_by_file[desc.file_path] = end_line
     return tuple(sorted(end_by_file.items()))
 
@@ -596,87 +559,38 @@ def _class_has_abstractmethod(class_node: ast.ClassDef) -> bool:
     return False
 
 
-def _resolve_closed_family_model(
-    snapshot: CodemodSourceSnapshot,
-    authority: ResolvedClassTarget,
-    proj_file: str,
-) -> _ClosedFamilyModel:
-    if "." in authority.qualname:
-        raise NeedsInput(
-            f"family authority `{authority.qualname}` is not a top-level class",
-            NeededInput.SOURCE_CHANGE,
-        )
+def _resolve_closed_family_model(snapshot: CodemodSourceSnapshot, authority: ResolvedClassTarget, proj_file: str) -> _ClosedFamilyModel:
+    if '.' in authority.qualname:
+        raise NeedsInput(f'family authority `{authority.qualname}` is not a top-level class', NeededInput.SOURCE_CHANGE)
     class_index = snapshot.required_class_family_index
-    authority_symbol = class_index.symbol_for(
-        file_path=authority.file_path,
-        qualname=authority.qualname,
-    )
+    authority_symbol = class_index.symbol_for(file_path=authority.file_path, qualname=authority.qualname)
     if authority_symbol is None:
-        raise NeedsInput(
-            f"family authority `{authority.qualname}` is missing from class index",
-            NeededInput.PROOF,
-        )
-
+        raise NeedsInput(f'family authority `{authority.qualname}` is missing from class index', NeededInput.PROOF)
     auth_name = authority.name
     auth_file = authority.file_path
     auth_node = authority.node
     auth_qualname = authority.qualname
-
     if _has_enum_base(auth_node):
-        descendants = _collect_closed_descendants(
-            snapshot,
-            class_index,
-            authority_symbol,
-            auth_file,
-            auth_name,
-            proj_file,
-        )
+        descendants = _collect_closed_descendants(snapshot, class_index, authority_symbol, auth_file, auth_name, proj_file)
         enum_members = None if descendants else _enum_member_facts(auth_node)
         if enum_members is not None:
-            return _EnumFamilyModel(
-                authority_name=auth_name,
-                authority_file_path=auth_file,
-                members=enum_members,
-                last_member_end_line_by_file=((auth_file, auth_node.end_lineno or auth_node.lineno),),
-                member_class_names=frozenset((auth_name,)),
-                member_file_paths=frozenset((auth_file,)),
-            )
-
-    # If the finding anchored on a concrete leaf member, climb to its unique closed family root.
+            return _EnumFamilyModel(authority_name=auth_name, authority_file_path=auth_file, members=enum_members, last_member_end_line_by_file=((auth_file, auth_node.end_lineno or auth_node.lineno),), member_class_names=frozenset((auth_name,)), member_file_paths=frozenset((auth_file,)))
     if not class_index.children_by_symbol.get(authority_symbol):
-        climbed = _autoregister_root_for(class_index, authority_symbol) or _declared_family_root_for(
-            class_index, authority_symbol
-        )
-        if climbed is not None and climbed.symbol != authority_symbol and "." not in climbed.qualname:
+        climbed = _autoregister_root_for(class_index, authority_symbol) or _declared_family_root_for(class_index, authority_symbol)
+        if climbed is not None and climbed.symbol != authority_symbol and ('.' not in climbed.qualname):
             authority_symbol = climbed.symbol
             auth_name = climbed.simple_name
             auth_file = climbed.file_path
             auth_node = climbed.node
             auth_qualname = climbed.qualname
-
-    is_autoregister = _has_autoregister_metaclass(auth_node) and AutoRegisterClassAuthority(
-        auth_node
-    ).declares_registry
+    is_autoregister = _has_autoregister_metaclass(auth_node) and AutoRegisterClassAuthority(auth_node).declares_registry
     declared_root = _declared_family_root_for(class_index, authority_symbol)
-
-    descendants = _collect_closed_descendants(
-        snapshot,
-        class_index,
-        authority_symbol,
-        auth_file,
-        auth_name,
-        proj_file,
-    )
+    descendants = _collect_closed_descendants(snapshot, class_index, authority_symbol, auth_file, auth_name, proj_file)
     if not descendants:
-        raise NeedsInput(
-            f"family `{auth_qualname}` has no scanned concrete descendants",
-            NeededInput.PROOF,
-        )
-
+        raise NeedsInput(f'family `{auth_qualname}` has no scanned concrete descendants', NeededInput.PROOF)
     end_by_file = _last_end_line_by_file(auth_file, auth_node, descendants)
     member_class_names = frozenset({auth_name, *(desc.simple_name for desc in descendants)})
-    desc_files = frozenset(desc.file_path for desc in descendants)
-
+    desc_files = frozenset((desc.file_path for desc in descendants))
     if is_autoregister:
         key_attr = _resolve_registry_key_attr(class_index, authority_symbol, auth_node)
         seen_keys: set[str] = set()
@@ -688,81 +602,27 @@ def _resolve_closed_family_model(
                 continue
             key_str = attrs[key_attr]
             if key_str in seen_keys:
-                raise NeedsInput(
-                    f"family `{auth_qualname}` has duplicate registry key {key_str!r}",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'family `{auth_qualname}` has duplicate registry key {key_str!r}', NeededInput.PROOF)
             seen_keys.add(key_str)
             member_files.add(desc.file_path)
-            members.append(
-                _FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=attrs)
-            )
+            members.append(_FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=attrs))
         if len(members) < 2:
-            raise NeedsInput(
-                f"family `{auth_qualname}` has fewer than 2 registered concrete members",
-                NeededInput.PROOF,
-            )
-        return _AutoRegisterFamilyModel(
-            authority_name=auth_name,
-            authority_file_path=auth_file,
-            members=tuple(members),
-            last_member_end_line_by_file=end_by_file,
-            member_class_names=member_class_names,
-            member_file_paths=frozenset(member_files),
-            cross_file_order_unknown=len(member_files) > 1,
-        )
-
+            raise NeedsInput(f'family `{auth_qualname}` has fewer than 2 registered concrete members', NeededInput.PROOF)
+        return _AutoRegisterFamilyModel(authority_name=auth_name, authority_file_path=auth_file, members=tuple(members), last_member_end_line_by_file=end_by_file, member_class_names=member_class_names, member_file_paths=frozenset(member_files), cross_file_order_unknown=len(member_files) > 1)
     if declared_root is not None:
-        concrete_descs = tuple(
-            desc for desc in descendants if not _class_keyword_is_none(desc.node, "declared_name")
-        )
-        member_files = frozenset(desc.file_path for desc in concrete_descs)
-        return _DeclaredFamilyModel(
-            authority_name=auth_name,
-            authority_file_path=auth_file,
-            members=_declared_family_members(
-                auth_qualname,
-                declared_root.node,
-                concrete_descs,
-            ),
-            last_member_end_line_by_file=end_by_file,
-            member_class_names=member_class_names,
-            member_file_paths=member_files,
-            cross_file_order_unknown=len(member_files) > 1,
-        )
-
-    # Capability mixin: every concrete descendant belongs to one common DeclaredFamily root.
-    concrete_descendants = tuple(
-        desc for desc in descendants if not _class_keyword_is_none(desc.node, "declared_name")
-    )
+        concrete_descs = tuple((desc for desc in descendants if not _class_keyword_is_none(desc.node, 'declared_name')))
+        member_files = frozenset((desc.file_path for desc in concrete_descs))
+        return _DeclaredFamilyModel(authority_name=auth_name, authority_file_path=auth_file, members=_declared_family_members(auth_qualname, declared_root.node, concrete_descs), last_member_end_line_by_file=end_by_file, member_class_names=member_class_names, member_file_paths=member_files, cross_file_order_unknown=len(member_files) > 1)
+    concrete_descendants = tuple((desc for desc in descendants if not _class_keyword_is_none(desc.node, 'declared_name')))
     if len(concrete_descendants) >= 2:
-        desc_roots = [
-            _declared_family_root_for(class_index, desc.symbol)
-            for desc in concrete_descendants
-        ]
-        if all(root is not None for root in desc_roots):
+        desc_roots = [_declared_family_root_for(class_index, desc.symbol) for desc in concrete_descendants]
+        if all((root is not None for root in desc_roots)):
             unique_roots = {root.symbol: root for root in desc_roots if root is not None}
             if len(unique_roots) == 1:
                 common_root = next(iter(unique_roots.values()))
-                if "." not in common_root.qualname:
-                    member_files = frozenset(desc.file_path for desc in concrete_descendants)
-                    return _CapabilityMixinFamilyModel(
-                        authority_name=auth_name,
-                        authority_file_path=auth_file,
-                        root_name=common_root.simple_name,
-                        root_file_path=common_root.file_path,
-                        members=_declared_family_members(
-                            auth_qualname,
-                            common_root.node,
-                            concrete_descendants,
-                        ),
-                        last_member_end_line_by_file=end_by_file,
-                        member_class_names=member_class_names | {common_root.simple_name},
-                        member_file_paths=member_files,
-                        cross_file_order_unknown=len(member_files) > 1,
-                    )
-
-    # Hand-rolled `__init_subclass__` registry dict (`Owner.members[cls.name] = cls`).
+                if '.' not in common_root.qualname:
+                    member_files = frozenset((desc.file_path for desc in concrete_descendants))
+                    return _CapabilityMixinFamilyModel(authority_name=auth_name, authority_file_path=auth_file, root_name=common_root.simple_name, root_file_path=common_root.file_path, members=_declared_family_members(auth_qualname, common_root.node, concrete_descendants), last_member_end_line_by_file=end_by_file, member_class_names=member_class_names | {common_root.simple_name}, member_file_paths=member_files, cross_file_order_unknown=len(member_files) > 1)
     init_sub_reg = _extract_init_subclass_registry(auth_node)
     if init_sub_reg is not None:
         reg_attr, key_attr, is_guarded = init_sub_reg
@@ -783,56 +643,14 @@ def _resolve_closed_family_model(
                 break
             seen_keys.add(key_str)
             reg_files.add(desc.file_path)
-            reg_members.append(
-                _FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=attrs)
-            )
+            reg_members.append(_FamilyMemberFact.from_descendant(desc, key_name=key_str, attrs=attrs))
         if all_have_key and len(reg_members) >= 2:
-            return _InitSubclassRegistryFamilyModel(
-                authority_name=auth_name,
-                authority_file_path=auth_file,
-                registry_attr=reg_attr,
-                members=tuple(reg_members),
-                last_member_end_line_by_file=end_by_file,
-                member_class_names=member_class_names,
-                member_file_paths=frozenset(reg_files),
-                cross_file_order_unknown=len(reg_files) > 1,
-            )
-
-    # Closed direct subclasses enumerated via `Authority.__subclasses__()` (which returns only
-    # direct subclasses regardless of whether those subclasses have descendants of their own).
-    direct_subclasses = tuple(
-        desc for desc in descendants if authority_symbol in desc.resolved_base_symbols
-    )
-    if len(direct_subclasses) >= 2 and all(
-        not _class_has_abstractmethod(desc.node) for desc in direct_subclasses
-    ):
-        direct_files = frozenset(desc.file_path for desc in direct_subclasses)
-        leaf_members = tuple(
-            _FamilyMemberFact.from_descendant(
-                desc,
-                key_name="",
-                attrs=_class_string_attr_assignments(desc.node),
-            )
-            for desc in direct_subclasses
-        )
-        return _DirectSubclassesFamilyModel(
-            authority_name=auth_name,
-            authority_file_path=auth_file,
-            members=leaf_members,
-            last_member_end_line_by_file=_last_end_line_by_file(
-                auth_file, auth_node, direct_subclasses
-            ),
-            member_class_names=frozenset(
-                {auth_name, *(desc.simple_name for desc in direct_subclasses)}
-            ),
-            member_file_paths=direct_files,
-            cross_file_order_unknown=len(direct_files) > 1,
-        )
-
-    raise NeedsInput(
-        f"authority `{auth_qualname}` is neither a root AutoRegisterMeta nor {DeclaredFamily.__name__} class",
-        NeededInput.PROOF,
-    )
+            return _InitSubclassRegistryFamilyModel(authority_name=auth_name, authority_file_path=auth_file, registry_attr=reg_attr, members=tuple(reg_members), last_member_end_line_by_file=end_by_file, member_class_names=member_class_names, member_file_paths=frozenset(reg_files), cross_file_order_unknown=len(reg_files) > 1)
+    direct_subclasses = tuple((desc for desc in descendants if authority_symbol in desc.resolved_base_symbols))
+    if len(direct_subclasses) >= 2 and all((not _class_has_abstractmethod(desc.node) for desc in direct_subclasses)):
+        direct_files = frozenset((desc.file_path for desc in direct_subclasses))
+        return _DirectSubclassesFamilyModel(authority_name=auth_name, authority_file_path=auth_file, members=tuple((_FamilyMemberFact.from_descendant(desc, key_name='', attrs=_class_string_attr_assignments(desc.node)) for desc in direct_subclasses)), last_member_end_line_by_file=_last_end_line_by_file(auth_file, auth_node, direct_subclasses), member_class_names=frozenset({auth_name, *(desc.simple_name for desc in direct_subclasses)}), member_file_paths=direct_files, cross_file_order_unknown=len(direct_files) > 1)
+    raise NeedsInput(f'authority `{auth_qualname}` is neither a root AutoRegisterMeta nor {DeclaredFamily.__name__} class', NeededInput.PROOF)
 
 
 def _inline_in_collections(expr: ast.expr, target_line: int) -> list[ast.expr]:
@@ -1086,17 +904,10 @@ def _common_string_attr_names(family: _ClosedFamilyModel) -> tuple[str, ...]:
     return tuple(sorted(common_attrs))
 
 
-def _derive_collection_rhs(
-    value_expr: ast.expr,
-    family: _ClosedFamilyModel,
-    *,
-    order_independent: bool = False,
-) -> str:
+def _derive_collection_rhs(value_expr: ast.expr, family: _ClosedFamilyModel, *, order_independent: bool=False) -> str:
     """Prove and render the derived RHS expression for `value_expr` from `family`."""
-
     ordered_classes = family.ordered_class_names()
     common_attrs = _common_string_attr_names(family)
-
     if not family.cross_file_order_unknown:
         uniform_dict = _extract_uniform_constant_dict(value_expr)
         if uniform_dict is not None:
@@ -1105,44 +916,31 @@ def _derive_collection_rhs(
             if canonical_dict is not None:
                 return canonical_dict
             for attr_name in common_attrs:
-                attr_vals = tuple(dict(member.string_attrs)[attr_name] for member in family.members)
+                attr_vals = tuple((dict(member.string_attrs)[attr_name] for member in family.members))
                 if dict_keys == attr_vals:
-                    return f"{{member.{attr_name}: {const_repr} for member in {family.classes_expr()}}}"
-
+                    return f'{{member.{attr_name}: {const_repr} for member in {family.classes_expr()}}}'
         uniform_class_dict = _extract_uniform_class_key_dict(value_expr)
         if uniform_class_dict is not None:
             dict_classes, const_repr = uniform_class_dict
             if dict_classes == ordered_classes:
                 return family.derive_uniform_class_dict_expr(const_repr)
-
     str_coll = _extract_string_collection(value_expr)
     if str_coll is not None:
         shape, items = str_coll
         if family.accepts_collection_shape(shape, order_independent=order_independent):
-            canonical_keys = family.derive_canonical_keys_expr(
-                shape, items, order_independent=order_independent
-            )
+            canonical_keys = family.derive_canonical_keys_expr(shape, items, order_independent=order_independent)
             if canonical_keys is not None:
                 return canonical_keys
             if shape.matches_items(items, ordered_classes, order_independent=order_independent):
                 return family.derive_class_names_expr(shape)
             for attr_name in common_attrs:
-                attr_vals = tuple(dict(member.string_attrs)[attr_name] for member in family.members)
+                attr_vals = tuple((dict(member.string_attrs)[attr_name] for member in family.members))
                 if shape.matches_items(items, attr_vals, order_independent=order_independent):
-                    gen = f"member.{attr_name} for member in {family.classes_expr()}"
-                    return shape.comprehension_expr(gen)
-
-    member_expr = family.derive_member_collection_expr(
-        value_expr,
-        order_independent=order_independent,
-    )
+                    return shape.comprehension_expr(f'member.{attr_name} for member in {family.classes_expr()}')
+    member_expr = family.derive_member_collection_expr(value_expr, order_independent=order_independent)
     if member_expr is not None:
         return member_expr
-
-    raise NeedsInput(
-        f"literal collection does not match the exact closed members/keys of `{family.authority_name}`",
-        NeededInput.PROOF,
-    )
+    raise NeedsInput(f'literal collection does not match the exact closed members/keys of `{family.authority_name}`', NeededInput.PROOF)
 
 
 @dataclass(frozen=True, kw_only=True)

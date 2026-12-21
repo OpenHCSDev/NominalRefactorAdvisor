@@ -4,21 +4,11 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodPlanDocumentSimulation,
-    CodemodSourceSnapshot,
-)
-from nominal_refactor_advisor.codemod_selector_models import (
-    SourceRewriteTargetPreflightDetail,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulation, CodemodSourceSnapshot
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTargetPreflightDetail
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
-from nominal_refactor_advisor.codemod_source_correspondence import (
-    SourceReadCorrespondence,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-)
+from nominal_refactor_advisor.codemod_source_correspondence import SourceReadCorrespondence
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry
 from nominal_refactor_advisor.native_call import CopiedNativeNamespace
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.product_flow import SourceFlowOperation

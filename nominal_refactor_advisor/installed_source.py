@@ -14,24 +14,12 @@ from importlib.machinery import ModuleSpec, PathFinder
 from pathlib import Path
 from typing import ClassVar, TypeVar, cast
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    SourceModule,
-)
-from nominal_refactor_advisor.cache_paths import (
-    ParseCacheDirectory,
-    advisor_cache_layout,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, SourceModule
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, advisor_cache_layout
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
-from nominal_refactor_advisor.source_identity import (
-    PACKAGE_INIT_FILE_NAME,
-    STUB_SUFFIX,
-    source_path_is_package_init,
-)
+from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME, STUB_SUFFIX, source_path_is_package_init
 from nominal_refactor_advisor.sdk_environment import current_virtual_env
 
 
@@ -124,25 +112,10 @@ class InstalledModule:
             cls._family_cache_dir.reset(cache_token)
 
     @classmethod
-    def cached_for_parse_cache(
-        cls,
-        *,
-        parse_cache_dir: Path | None,
-        use_parse_cache: bool,
-        scanned: Path | None,
-    ) -> AbstractContextManager[None]:
+    def cached_for_parse_cache(cls, *, parse_cache_dir: Path | None, use_parse_cache: bool, scanned: Path | None) -> AbstractContextManager[None]:
         """Use the collected-family cache directory derived from `parse_cache_dir` when unset."""
-
-        effective_parse_cache_dir = (
-            parse_cache_dir
-            if parse_cache_dir is not None or not use_parse_cache
-            else advisor_cache_layout.parse_cache_dir()
-        )
-        family_cache_dir = ParseCacheDirectory(
-            parse_cache_dir=effective_parse_cache_dir,
-            use_parse_cache=use_parse_cache,
-        ).collected_family_cache_dir
-        return cls.cached_if_unset(family_cache_dir, scanned=scanned)
+        effective_parse_cache_dir = parse_cache_dir if parse_cache_dir is not None or not use_parse_cache else advisor_cache_layout.parse_cache_dir()
+        return cls.cached_if_unset(ParseCacheDirectory(parse_cache_dir=effective_parse_cache_dir, use_parse_cache=use_parse_cache).collected_family_cache_dir, scanned=scanned)
 
     @classmethod
     @contextmanager
@@ -265,12 +238,7 @@ class InstalledModule:
         main_root = InstalledModule._linked_worktree_main_root(repo_root)
         if main_root is not None and main_root != repo_root:
             roots.append(main_root)
-        lib_dirs = tuple(
-            root / venv_name / "lib"
-            for root in roots
-            for venv_name in (".venv", "venv")
-        )
-        return InstalledModule._collect_site_packages(lib_dirs)
+        return InstalledModule._collect_site_packages(tuple((root / venv_name / 'lib' for root in roots for venv_name in ('.venv', 'venv'))))
 
     @staticmethod
     def _pth_directories(site_packages: Path) -> Iterator[Path]:
@@ -438,18 +406,10 @@ class InstalledModule:
         return None if path is None else (path, path.read_text())
 
     @staticmethod
-    def located_source(
-        module_name: str, stub: bool = False, repo_root: Path | None = None
-    ) -> tuple[Path, str] | None:
+    def located_source(module_name: str, stub: bool=False, repo_root: Path | None=None) -> tuple[Path, str] | None:
         """The installed or sibling-repo file and its text, or None when it has none."""
-
         raw_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
-        effective_root = (
-            None if raw_root is None else DeclaredRoot.enclosing_repo_root(raw_root)
-        )
-        return InstalledModule._located_source(
-            module_name, stub, effective_root, InstalledModule.current_virtual_env()
-        )
+        return InstalledModule._located_source(module_name, stub, None if raw_root is None else DeclaredRoot.enclosing_repo_root(raw_root), InstalledModule.current_virtual_env())
 
     @staticmethod
     def parse_located(
@@ -526,15 +486,9 @@ class InstalledModule:
         return InstalledModule.parse_located(path, module_name, source)
 
     @staticmethod
-    def parsed(
-        module_name: str, stub: bool = False, repo_root: Path | None = None
-    ) -> ParsedModule | None:
+    def parsed(module_name: str, stub: bool=False, repo_root: Path | None=None) -> ParsedModule | None:
         """The module parsed from its installed or sibling-repo source, or None."""
-
-        effective_root = repo_root if repo_root is not None else InstalledModule._repo_root.get()
-        return InstalledModule._parsed(
-            module_name, stub, effective_root, InstalledModule.current_virtual_env()
-        )
+        return InstalledModule._parsed(module_name, stub, repo_root if repo_root is not None else InstalledModule._repo_root.get(), InstalledModule.current_virtual_env())
 
     @staticmethod
     def is_stub_c_extension_metaclass_alias(alias_name: str, module_name: str) -> bool:

@@ -20,30 +20,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    statement_start_line,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import statement_start_line, variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceInsertion,
-    SourceTargetEditor,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion, SourceTargetEditor, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
@@ -390,19 +376,11 @@ def _camel_case(snake: str) -> str:
 
 
 def _pick_helper_name(output_var: str, taken: frozenset[str]) -> str:
-    base = f"_{output_var.lstrip('_')}" if output_var.lstrip("_") else "_shared_value"
-    alt = f"_derive_{output_var.lstrip('_')}"
-    return require_fresh_declaration_name(
-        base, taken, kind="helper method", alternatives=(alt,)
-    )
+    return require_fresh_declaration_name(f"_{output_var.lstrip('_')}" if output_var.lstrip('_') else '_shared_value', taken, kind='helper method', alternatives=(f"_derive_{output_var.lstrip('_')}",))
 
 
 def _pick_mixin_name(output_var: str, method_name: str, taken: frozenset[str]) -> str:
-    base = f"_{_camel_case(output_var)}CapabilityMixin"
-    alt = f"_{_camel_case(output_var)}{_camel_case(method_name)}Mixin"
-    return require_fresh_declaration_name(
-        base, taken, kind="mixin class", alternatives=(alt,)
-    )
+    return require_fresh_declaration_name(f'_{_camel_case(output_var)}CapabilityMixin', taken, kind='mixin class', alternatives=(f'_{_camel_case(output_var)}{_camel_case(method_name)}Mixin',))
 
 
 def _prepend_base_edit(
@@ -537,8 +515,7 @@ class ExtractSiblingOverrideBlockOperation(RepositorySourceReprovedOperation):
             blk_end_off = geometry.line_anchor_offset(blk_end_line + 1) if blk_end_line < len(geometry.lines) else len(geometry.source)
             indent = geometry.line_indent(blk_start_off)
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=blk_start_off, end_offset=blk_end_off, replacement_source=f'{indent}{blk.output_var} = {prefix}.{helper_name}({call_args})\n'))
-        body_edit = geometry.nominal_edit(file_path=file_path, replacements=tuple(sorted(replacements, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale)
-        return (body_edit, *insertions)
+        return (geometry.nominal_edit(file_path=file_path, replacements=tuple(sorted(replacements, key=lambda r: (r.start_offset, r.end_offset))), rationale=rationale), *insertions)
 
 
 

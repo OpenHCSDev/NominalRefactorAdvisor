@@ -11,18 +11,8 @@ from dataclasses import dataclass
 from functools import singledispatch
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    IssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -102,8 +92,7 @@ def _nested_self_attr(node: ast.AST) -> str | None:
 def _dict_values_attr_and_line(node: ast.AST) -> tuple[str, int] | None:
     match node:
         case ast.Call():
-            method = _attr_name(node.func)
-            if method not in ('values', 'items'):
+            if _attr_name(node.func) not in ('values', 'items'):
                 return None
             attr = _nested_self_attr(node.func)
             return None if attr is None else (attr, node.lineno)
@@ -429,30 +418,10 @@ class ConstantKeyDeferredCallbackOverwriteDetector(IssueDetector):
         (ObservationTag.PARTIAL_VIEW,),
     )
 
-    def _build_collision_finding(
-        self,
-        method_name: str,
-        key_literal: str,
-        dict_attr: str,
-        producer_locs: tuple[SourceLocation, ...],
-        drain_locs: tuple[SourceLocation, ...],
-    ) -> RefactorFinding:
+    def _build_collision_finding(self, method_name: str, key_literal: str, dict_attr: str, producer_locs: tuple[SourceLocation, ...], drain_locs: tuple[SourceLocation, ...]) -> RefactorFinding:
         drain = drain_locs[0]
-        producer_summary = ", ".join(
-            f"{Path(loc.file_path).name}:{loc.line} ({loc.symbol or '<module>'})"
-            for loc in producer_locs
-        )
-        summary = (
-            f"{len(producer_locs)} distinct producer sites call "
-            f"`{method_name}({key_literal!r}, ...)` into "
-            f"single-slot deferred callback dict `self.{dict_attr}` "
-            f"(drained at `{Path(drain.file_path).name}:{drain.line}` in "
-            f"`{drain.symbol}`). "
-            f"Producers: {producer_summary}. Confirm whether {key_literal!r} "
-            f"is a latest-state snapshot (last-write-wins) or distinct occurrences that "
-            f"need a unique per-call token so queued callbacks are not silently overwritten."
-        )
-        return self.build_finding(summary, (*producer_locs, *drain_locs))
+        producer_summary = ', '.join((f"{Path(loc.file_path).name}:{loc.line} ({loc.symbol or '<module>'})" for loc in producer_locs))
+        return self.build_finding(f'{len(producer_locs)} distinct producer sites call `{method_name}({key_literal!r}, ...)` into single-slot deferred callback dict `self.{dict_attr}` (drained at `{Path(drain.file_path).name}:{drain.line}` in `{drain.symbol}`). Producers: {producer_summary}. Confirm whether {key_literal!r} is a latest-state snapshot (last-write-wins) or distinct occurrences that need a unique per-call token so queued callbacks are not silently overwritten.', (*producer_locs, *drain_locs))
 
     def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
         return [self._build_collision_finding(method_name, key_literal, dict_attr, producer_locs, drain_locs) for method_name, key_literal, dict_attr, producer_locs, drain_locs in _collect_collisions(modules)]

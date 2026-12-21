@@ -29,129 +29,37 @@ from typing import ClassVar, Generic, TypeVar, cast
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.expression_span import ReceiverSpan
-from nominal_refactor_advisor.refactors.target_deletion import (
-    EraseDeadCompatibilityOperation,
-)
+from nominal_refactor_advisor.refactors.target_deletion import EraseDeadCompatibilityOperation
 from nominal_refactor_advisor.codemod import RefactorRecipeOperation
-from nominal_refactor_advisor.class_index import (
-    ProvedUnbound,
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-    ModuleClassTypingProjection,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    CollectedFamilyCacheContext,
-    ParsedModuleSet,
-    PythonSourcePathDiscovery,
-    PythonSourcePathPolicy,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
+from nominal_refactor_advisor.class_index import ProvedUnbound, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, ModuleClassTypingProjection
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, CollectedFamilyCacheContext, ParsedModuleSet, PythonSourcePathDiscovery, PythonSourcePathPolicy, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
-from nominal_refactor_advisor.probe_owner import (
-    InferredReceiverType,
-    ProbeOwnerContext,
-    ScannedClasses,
-)
+from nominal_refactor_advisor.probe_owner import InferredReceiverType, ProbeOwnerContext, ScannedClasses
 from nominal_refactor_advisor.refactors.absent_attribute_probe import FoldAbsentAttributeProbeOperation
 from nominal_refactor_advisor.refactors.direct_attribute_access import DirectAttributeAccessOperation
 from nominal_refactor_advisor.refactors.exact_key_set import DeriveExactKeySetOperation
-from nominal_refactor_advisor.refactors.dispatch_polymorphism import (
-    DispatchToPolymorphismOperation,
-    LiteralDispatchFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.dispatch_polymorphism import DispatchToPolymorphismOperation, LiteralDispatchFindingRecipeSynthesizer
 from nominal_refactor_advisor.source_location import SourceLocation
-from nominal_refactor_advisor.type_checker_session import (
-    SourceFiles,
-    SourceTexts,
-    TypeCheckerSession,
-    TypeCheckerSources,
-)
+from nominal_refactor_advisor.type_checker_session import SourceFiles, SourceTexts, TypeCheckerSession, TypeCheckerSources
 from nominal_refactor_advisor.refactors.coincident_spelling import RealignCoincidentSpellingOperation
-from nominal_refactor_advisor.refactors.erased_decode_record import (
-    ErasedDecodeRecordFindingRecipeSynthesizer,
-    TypeErasedDecodeRecordOperation,
-)
+from nominal_refactor_advisor.refactors.erased_decode_record import ErasedDecodeRecordFindingRecipeSynthesizer, TypeErasedDecodeRecordOperation
 from nominal_refactor_advisor.refactors.function_operations import InlineForwarderOperation
 from nominal_refactor_advisor.refactors.module_move import DissolveModuleOperation
 from nominal_refactor_advisor.refactors.restated_fact_recipes import ForwarderInlineFindingRecipeSynthesizer
-from nominal_refactor_advisor.refactors.foreign_absence_branch import (
-    ForeignAbsenceProbeFindingRecipeSynthesizer,
-    PushForeignAbsenceBranchOperation,
-)
-from nominal_refactor_advisor.refactors.optional_ast_field import (
-    OptionalAstFieldDecoder,
-    RouteOptionalAstFieldProbesOperation,
-)
-from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    OwnTypeTestFindingRecipeSynthesizer,
-    PushTypeTestDispatchOperation,
-)
-from nominal_refactor_advisor.models import (
-    DispatchCountMetrics,
-    ForeignAbsenceProbeMetrics,
-    ForwardingFacadeMetrics,
-    OwnTypeTestMetrics,
-    RefactorFinding,
-)
-from nominal_refactor_advisor.observation_families import (
-    FieldObservationFamily,
-    TypeTestModuleFamily,
-    resolve_declared_union_type_aliases,
-    resolve_declared_union_type_aliases_from_modules,
-)
-from nominal_refactor_advisor.observation_shapes import (
-    DeclaredClassScope,
-    FieldObservation,
-    ForeignUnionSubject,
-    ImportedTypeAliasSubject,
-    TypeTestModule,
-    TypeTestShape,
-)
+from nominal_refactor_advisor.refactors.foreign_absence_branch import ForeignAbsenceProbeFindingRecipeSynthesizer, PushForeignAbsenceBranchOperation
+from nominal_refactor_advisor.refactors.optional_ast_field import OptionalAstFieldDecoder, RouteOptionalAstFieldProbesOperation
+from nominal_refactor_advisor.refactors.type_test_dispatch import OwnTypeTestFindingRecipeSynthesizer, PushTypeTestDispatchOperation
+from nominal_refactor_advisor.models import DispatchCountMetrics, ForeignAbsenceProbeMetrics, ForwardingFacadeMetrics, OwnTypeTestMetrics, RefactorFinding
+from nominal_refactor_advisor.observation_families import FieldObservationFamily, TypeTestModuleFamily, resolve_declared_union_type_aliases, resolve_declared_union_type_aliases_from_modules
+from nominal_refactor_advisor.observation_shapes import DeclaredClassScope, FieldObservation, ForeignUnionSubject, ImportedTypeAliasSubject, TypeTestModule, TypeTestShape
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.restated_fact_observations import (
-    DeadModuleSiteFamily,
-    ErasedRecordSite,
-    ErasedRecordSiteFamily,
-    ExactKeySetSiteFamily,
-    ForwardingFacadeSiteFamily,
-    ForeignAbsenceSite,
-    ForeignAbsenceSiteFamily,
-    ForeignAbsenceSiteModule,
-    LegacyMarkerSiteFamily,
-    ModuleReferenceFacts,
-    ModuleReferenceFamily,
-    NamedAttributeSite,
-    NamedAttributeSiteFamily,
-    ReceiverMethodCallModule,
-    ReceiverMethodCallSite,
-    ReceiverMethodCallSiteFamily,
-    ReferenceIndex,
-    RestatingSiteFamily,
-    RestatingSiteModule,
-    StringDispatchSiteFamily,
-    UnreachedModules,
-    is_dunder,
-)
+from nominal_refactor_advisor.restated_fact_observations import DeadModuleSiteFamily, ErasedRecordSite, ErasedRecordSiteFamily, ExactKeySetSiteFamily, ForwardingFacadeSiteFamily, ForeignAbsenceSite, ForeignAbsenceSiteFamily, ForeignAbsenceSiteModule, LegacyMarkerSiteFamily, ModuleReferenceFacts, ModuleReferenceFamily, NamedAttributeSite, NamedAttributeSiteFamily, ReceiverMethodCallModule, ReceiverMethodCallSite, ReceiverMethodCallSiteFamily, ReferenceIndex, RestatingSiteFamily, RestatingSiteModule, StringDispatchSiteFamily, UnreachedModules, is_dunder
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._base import (
-    CompactModuleProjectionDetectorMixin,
-    CompactMultiModuleProjectionDetectorMixin,
-    CompactProjectionGroupContextCacheKey,
-    CompactProjectionGroups,
-    ImpureFocusedCompactProjectionMixin,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    high_confidence_certified_spec,
-)
+from nominal_refactor_advisor.detectors._base import CompactModuleProjectionDetectorMixin, CompactMultiModuleProjectionDetectorMixin, CompactProjectionGroupContextCacheKey, CompactProjectionGroups, ImpureFocusedCompactProjectionMixin, DetectorConfig, FocusedCompactScopeContext, IssueDetector, high_confidence_certified_spec
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
@@ -279,49 +187,7 @@ LISTED_SITES = 8
 EVIDENCED_CONSUMERS = 25
 
 
-@dataclass(frozen=True)
-class RestatedFact:
-    """The claim every restated-fact finding makes.
-
-    `fact` is what the sites restate, `owner` is what should hold it, `factoring`
-    is the move from one to the other, and `operations` are the codemod
-    operations that perform it, empty when only the prescription exists.
-    """
-
-    fact: str
-    owner: str
-    factoring: str
-    operations: tuple[type[RefactorRecipeOperation], ...] = ()
-
-    @property
-    def why(self) -> str:
-        return f"{self.fact} {self.owner}"
-
-    @property
-    def recipe_status(self) -> str:
-        if not self.operations:
-            return "No codemod operation performs this factoring yet; this finding is the prescription."
-        named = " or ".join(f"`{operation.__name__}`" for operation in self.operations)
-        return f"Recipe: {named}, proved against current source before it is offered; a site no recipe rewrites keeps this prescription."
-
-    def spec(
-        self,
-        pattern_id: PatternId,
-        title: str,
-        capability_gap: str,
-        relation_context: str,
-        capability_tags: tuple[CapabilityTag, ...],
-        observation_tags: tuple[ObservationTag, ...],
-    ):
-        return high_confidence_certified_spec(
-            pattern_id,
-            title,
-            self.why,
-            capability_gap,
-            relation_context,
-            (CapabilityTag.PROVENANCE, *capability_tags),
-            observation_tags,
-        )
+RestatedFact = declare_record('RestatedFact', [('fact', 'str'), ('owner', 'str'), ('factoring', 'str'), ('operations', 'tuple[type[RefactorRecipeOperation], ...]', ())], namespace={'why': property(lambda self: f'{self.fact} {self.owner}'), 'recipe_status': property(lambda self: 'No codemod operation performs this factoring yet; this finding is the prescription.' if not self.operations else f"Recipe: {' or '.join((f'`{operation.__name__}`' for operation in self.operations))}, proved against current source before it is offered; a site no recipe rewrites keeps this prescription."), 'spec': lambda self, pattern_id, title, capability_gap, relation_context, capability_tags, observation_tags: high_confidence_certified_spec(pattern_id, title, self.why, capability_gap, relation_context, (CapabilityTag.PROVENANCE, *capability_tags), observation_tags)})
 
 
 def _listed(items: Iterable[str]) -> str:
@@ -499,8 +365,7 @@ class OwnTypeTestDetector(
 
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        has_target_sites = any((isinstance(item, TypeTestModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(TypeTestModuleFamily, ())))
-        return {} if not has_target_sites else {TypeTestModuleFamily: scope_context.target_module_names}
+        return {} if not any((isinstance(item, TypeTestModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(TypeTestModuleFamily, ()))) else {TypeTestModuleFamily: scope_context.target_module_names}
 
     restated = RestatedFact(
         fact="The test re-derives at the consumer which class the value is, a fact the class already is; every own class added later must find this site.",
@@ -528,19 +393,8 @@ class OwnTypeTestDetector(
             f"{_listed(f'line {site.lineno}' for site in sites)}."
         )
 
-    def finding_context(
-        self, sites: Sequence[TypeTestShape], context: DeclaredClassScope
-    ) -> dict[str, object]:
-        tested_symbols = tuple(
-            sorted({name for site in sites for name in site.own_type_names(context)})
-        )
-        return {
-            "metrics": OwnTypeTestMetrics(
-                consumer_symbol=sites[0].symbol,
-                test_line=sites[0].lineno,
-                tested_symbols=tested_symbols,
-            )
-        }
+    def finding_context(self, sites: Sequence[TypeTestShape], context: DeclaredClassScope) -> dict[str, object]:
+        return {'metrics': OwnTypeTestMetrics(consumer_symbol=sites[0].symbol, test_line=sites[0].lineno, tested_symbols=tuple(sorted({name for site in sites for name in site.own_type_names(context)})))}
 
 
 @dataclass(frozen=True)
@@ -601,8 +455,7 @@ class CoincidentSpellingDetector(
 
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        has_target_sites = any((isinstance(item, TypeTestModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(TypeTestModuleFamily, ())))
-        return {} if not has_target_sites else {TypeTestModuleFamily: scope_context.target_module_names}
+        return {} if not any((isinstance(item, TypeTestModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(TypeTestModuleFamily, ()))) else {TypeTestModuleFamily: scope_context.target_module_names}
 
     restated = RestatedFact(
         fact="The value is compared with the declared names of members of families that share no abstract ancestor, so at least one comparison names a class only because its spelling coincides with the value's; the consumer is coupled to a family that does not own the value and moves when that family renames.",
@@ -768,13 +621,8 @@ class StringKindDispatchDetector(
             f"{sites[0].symbol}."
         )
 
-    def finding_context(
-        self, sites: Sequence[RestatingSite], context: None
-    ) -> dict[str, object]:
-        arms = tuple(sorted({literal for site in sites for literal in site.detail}))
-        return {
-            "metrics": DispatchCountMetrics.from_literal_family(sites[0].group, arms)
-        }
+    def finding_context(self, sites: Sequence[RestatingSite], context: None) -> dict[str, object]:
+        return {'metrics': DispatchCountMetrics.from_literal_family(sites[0].group, tuple(sorted({literal for site in sites for literal in site.detail})))}
 
 
 @dataclass(frozen=True)
@@ -1093,13 +941,7 @@ class ExactKeySetDetector(
 
     def owner(self, sites: Sequence[RestatingSite], context: DeclaredRecords) -> str:
         declared = self.declared(sites, context)
-        if not declared:
-            return self.restated.owner
-        names = _listed(
-            f"`{location.symbol}` ({location.file_path}:{location.line})"
-            for location in declared
-        )
-        return f"{names} already declares exactly these fields."
+        return self.restated.owner if not declared else f"{_listed((f'`{location.symbol}` ({location.file_path}:{location.line})' for location in declared))} already declares exactly these fields."
 
     def evidence(
         self, sites: Sequence[RestatingSite], context: DeclaredRecords
@@ -1428,8 +1270,7 @@ class ForeignAbsenceProbeDetector(
 
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        has_target_sites = any((isinstance(item, ForeignAbsenceSiteModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(ForeignAbsenceSiteFamily, ())))
-        return {} if not has_target_sites else {ForeignAbsenceSiteFamily: scope_context.target_module_names, ModuleReferenceFamily: None}
+        return {} if not any((isinstance(item, ForeignAbsenceSiteModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(ForeignAbsenceSiteFamily, ()))) else {ForeignAbsenceSiteFamily: scope_context.target_module_names, ModuleReferenceFamily: None}
 
     @classmethod
     def prefers_in_process_execution(cls) -> bool:
@@ -1465,48 +1306,20 @@ class ForeignAbsenceProbeDetector(
             grouped: CompactProjectionGroups = {family: projections_by_family[family] for family in families}
             shared_contexts[key] = ProbeOwnerQuery.of(grouped)
 
-    def detect_with_prepared_projections(
-        self,
-        modules: ParsedModuleSet,
-        projections_by_family: Mapping[type[CollectedFamily], Sequence[object]],
-        shared_contexts: Mapping[Hashable, object],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
+    def detect_with_prepared_projections(self, modules: ParsedModuleSet, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: Mapping[Hashable, object], config: DetectorConfig) -> list[RefactorFinding]:
         families = type(self).compact_projection_families()
-        if not all(family in projections_by_family for family in families):
+        if not all((family in projections_by_family for family in families)):
             return self.detect(modules, config)
-        grouped: CompactProjectionGroups = {
-            family: projections_by_family[family] for family in families
-        }
+        grouped: CompactProjectionGroups = {family: projections_by_family[family] for family in families}
         key = CompactProjectionGroupContextCacheKey(ProbeOwnerQuery.of)
         cached_query = shared_contexts.get(key)
-        query = (
-            cast(ProbeOwnerQuery, cached_query)
-            if cached_query is not None
-            else ProbeOwnerQuery.of(grouped)
-        )
-        return self._normalize_findings(
-            self._findings_from_compact_projection_groups_context(
-                grouped,
-                _probe_owner_context_from_modules(query, modules),
-                config,
-            ),
-            config,
-        )
+        return self._normalize_findings(self._findings_from_compact_projection_groups_context(grouped, _probe_owner_context_from_modules(cast(ProbeOwnerQuery, cached_query) if cached_query is not None else ProbeOwnerQuery.of(grouped), modules), config), config)
 
-    def _collect_findings(
-        self, modules: ParsedModuleSet, config: DetectorConfig
-    ) -> list[RefactorFinding]:
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
         """Parsed modules type as their own text, so a state held only in memory
-        types as itself, not as the files on disk."""
-
+            types as itself, not as the files on disk."""
         projections_by_family = type(self).compact_module_projection_groups(modules)
-        query = ProbeOwnerQuery.of(projections_by_family)
-        return self._findings_from_compact_projection_groups_context(
-            projections_by_family,
-            _probe_owner_context_from_modules(query, modules),
-            config,
-        )
+        return self._findings_from_compact_projection_groups_context(projections_by_family, _probe_owner_context_from_modules(ProbeOwnerQuery.of(projections_by_family), modules), config)
 
     def restates(self, site: ForeignAbsenceSite, context: ProbeOwnerContext) -> bool:
         """A probe restates state only when its owner is a scanned class outside
@@ -1605,13 +1418,8 @@ class LegacyPathMarkerDetector(
         site = sites[0]
         kind, why = site.detail
         consumers = self.consumers(sites, context)
-        where = _listed(f"{path}:{line}" for path, line in consumers)
-        still = (
-            f"{len(consumers)} module(s) still use the identifier `{site.group}`: {where}."
-            if consumers
-            else f"no scanned module uses the identifier `{site.group}`."
-        )
-        return f"`{site.symbol}` ({kind}, {why}) is the old path; {still}"
+        where = _listed((f'{path}:{line}' for path, line in consumers))
+        return f"`{site.symbol}` ({kind}, {why}) is the old path; {(f'{len(consumers)} module(s) still use the identifier `{site.group}`: {where}.' if consumers else f'no scanned module uses the identifier `{site.group}`.')}"
 
     def evidence(
         self, sites: Sequence[RestatingSite], context: ReferenceIndex
@@ -1882,8 +1690,7 @@ class DeadModuleDetector(
         if not remaining:
             return []
         all_facts = tuple((facts for module in modules for facts in collect_family_items(module, ModuleReferenceFamily)))
-        context = UnreachedModules.from_facts(all_facts)
-        return self.findings_from_sites(target_sites, context)
+        return self.findings_from_sites(target_sites, UnreachedModules.from_facts(all_facts))
 
     def admits(self, sites: Sequence[RestatingSite], context: UnreachedModules) -> bool:
         return sites[0].group in context.module_names

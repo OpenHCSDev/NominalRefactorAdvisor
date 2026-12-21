@@ -40,19 +40,8 @@ from typing import Any
 
 from nominal_refactor_advisor.class_overlap import ClassOverlapMetrics, ExtractMixin
 from nominal_refactor_advisor.json_reports import SemanticRecord
-from nominal_refactor_advisor.models import (
-    ConsumerMethodPick,
-    DeclaredBasePick,
-    DeclaredBasePickMetrics,
-    ProductAxisPick,
-    RefactorFinding,
-)
-from nominal_refactor_advisor.owner_candidates import (
-    BlockOwnerCandidate,
-    OwnerPick,
-    OwnerPickOutcome,
-    PickedOwner,
-)
+from nominal_refactor_advisor.models import ConsumerMethodPick, DeclaredBasePick, DeclaredBasePickMetrics, ProductAxisPick, RefactorFinding
+from nominal_refactor_advisor.owner_candidates import BlockOwnerCandidate, OwnerPick, OwnerPickOutcome, PickedOwner
 
 
 OwnerPickReport = declare_record('OwnerPickReport', [('picks_file', 'str'), ('picks_sha256', 'str'), ('outcomes', 'tuple[OwnerPickOutcome, ...]'), ('unmatched', 'tuple[str, ...]')], _bases=(SemanticRecord,))
@@ -174,7 +163,7 @@ class OwnerPicks:
     @classmethod
     def from_named_values(cls, findings: Iterable[RefactorFinding], named: Mapping[str, str]) -> OwnerPicks:
         """One pick per finding from `nra fix --pick NAME=VALUE`; `owner` and
-            `because` default to what the finding's own template offers."""
+                `because` default to what the finding's own template offers."""
         settable = cls.named_pick_fields()
         unknown = sorted(set(named) - set(settable))
         if unknown:
@@ -186,8 +175,7 @@ class OwnerPicks:
             if not pick.owner:
                 raise ValueError(f'{finding.detector_id} offers no default owner; pass --pick owner=CANDIDATE')
             picks.append(pick)
-        content = json.dumps(dict(named), sort_keys=True).encode()
-        return cls(path='<nra fix --pick>', digest=hashlib.sha256(content).hexdigest(), picks=tuple(picks))
+        return cls(path='<nra fix --pick>', digest=hashlib.sha256(json.dumps(dict(named), sort_keys=True).encode()).hexdigest(), picks=tuple(picks))
 
     @classmethod
     def read(cls, path: Path) -> OwnerPicks:

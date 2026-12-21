@@ -5,19 +5,11 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_selection_context import (
-    ResolvedClassTarget,
-)
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 
 
@@ -154,12 +146,9 @@ def _binds(statement: ast.stmt, name: str) -> bool:
 
 def _whole_lines(geometry: SourceTextGeometry, method: ast.FunctionDef) -> tuple[int, int]:
     """A method's lines from its first decorator through its last, without the final newline."""
-
     lines = geometry.source.splitlines(keepends=True)
     first = statement_start_line(method)
-    start = sum(len(line) for line in lines[: first - 1])
-    end = sum(len(line) for line in lines[: method.end_lineno or method.lineno])
-    return start, end - (1 if lines[(method.end_lineno or method.lineno) - 1].endswith("\n") else 0)
+    return (sum((len(line) for line in lines[:first - 1])), sum((len(line) for line in lines[:method.end_lineno or method.lineno])) - (1 if lines[(method.end_lineno or method.lineno) - 1].endswith('\n') else 0))
 
 
 def _indented(text: str, method: ast.FunctionDef) -> str:

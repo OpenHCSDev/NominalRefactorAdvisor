@@ -188,54 +188,32 @@ def semantic_root_labels(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
 
 def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]:
     """Infer one presentation root for APIs that are not given scan roots."""
-
     if not paths:
         return ()
-    lexical_parents = tuple(str(lexical_absolute_path(path).parent) for path in paths)
-    common_parent = Path(os.path.commonpath(lexical_parents))
-    return (common_parent,)
+    lexical_parents = tuple((str(lexical_absolute_path(path).parent) for path in paths))
+    return (Path(os.path.commonpath(lexical_parents)),)
 
 
-def _checkout_relative_with_roots(
-    path: Path | str,
-    observed_roots: tuple[CheckoutRoot, ...],
-) -> str:
+def _checkout_relative_with_roots(path: Path | str, observed_roots: tuple[CheckoutRoot, ...]) -> str:
     raw = os.fspath(path)
     if os.path.isabs(raw):
         if _is_clean_absolute_posix(raw):
-            cleaned = raw.rstrip("/") if raw != "/" else "/"
-            return _admitted_checkout_text(cleaned, observed_roots)
+            return _admitted_checkout_text(raw.rstrip('/') if raw != '/' else '/', observed_roots)
         lexical_path = lexical_absolute_path(raw)
         return _admitted_checkout_text(lexical_path.as_posix(), observed_roots)
     candidate_path = Path(raw)
     _validate_relative_text(candidate_path.as_posix())
     if len(observed_roots) != 1:
-        raise CacheCheckoutPathError(
-            f"relative path {candidate_path} is ambiguous across {len(observed_roots)} roots"
-        )
-    (root,) = observed_roots
+        raise CacheCheckoutPathError(f'relative path {candidate_path} is ambiguous across {len(observed_roots)} roots')
+    root, = observed_roots
     cwd_lexical = lexical_absolute_path(candidate_path)
-    lexical_path = (
-        root.path
-        if root.is_file
-        and (
-            candidate_path == Path(root.path.name)
-            or cwd_lexical == root.path
-        )
-        else cwd_lexical
-        if not root.is_file and root.relative_path(cwd_lexical) is not None
-        else lexical_absolute_path(root.path / candidate_path)
-    )
+    lexical_path = root.path if root.is_file and (candidate_path == Path(root.path.name) or cwd_lexical == root.path) else cwd_lexical if not root.is_file and root.relative_path(cwd_lexical) is not None else lexical_absolute_path(root.path / candidate_path)
     return _admitted_checkout_text(lexical_path.as_posix(), observed_roots)
 
 
-def checkout_relative_path(
-    path: Path | str,
-    roots: tuple[Path | str, ...],
-) -> str:
+def checkout_relative_path(path: Path | str, roots: tuple[Path | str, ...]) -> str:
     """Encode a path under the current complete root set, preserving lexical links."""
-    observed_roots = tuple(CheckoutRoot.capture(root) for root in roots)
-    return _checkout_relative_with_roots(path, observed_roots)
+    return _checkout_relative_with_roots(path, tuple((CheckoutRoot.capture(root) for root in roots)))
 
 
 def checkout_relative_paths(

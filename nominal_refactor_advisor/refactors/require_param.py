@@ -8,30 +8,15 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from typing import cast
 
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    LoadContextProbe,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, LoadContextProbe
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceSpanEdit,
-    SourceTextGeometry,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanEdit, SourceTextGeometry
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.foreign_family import (
-    FunctionDefinition,
-    IfStatement,
-    StarredArgument,
-    Statement,
-)
+from nominal_refactor_advisor.foreign_family import FunctionDefinition, IfStatement, StarredArgument, Statement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod
 from nominal_refactor_advisor.refactors.parameter_rename import parameter_body_names
@@ -218,9 +203,7 @@ class StatementBlocks:
 
     def emptied(self, statement: ast.stmt) -> tuple[str, ...]:
         """What replaces a deleted statement: `pass` when its block would be empty."""
-
-        sole = len(self.block_of.get(id(statement), ())) == 1
-        return (f"{' ' * statement.col_offset}pass\n",) if sole else ()
+        return (f"{' ' * statement.col_offset}pass\n",) if len(self.block_of.get(id(statement), ())) == 1 else ()
 
 
 class _Slot:
@@ -347,21 +330,10 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
 
     def _signature_edit(self, file_path: str, source: str, argument: ast.arg, default: ast.expr) -> NominalSourceEdit:
         """`p: X | None = None` becomes `p: X`."""
-
         if argument.lineno != default.end_lineno:
-            raise NeedsInput(
-                f"{file_path}:{argument.lineno} needs `{self.parameter_name}` and its default on one line",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'{file_path}:{argument.lineno} needs `{self.parameter_name}` and its default on one line', NeededInput.SOURCE_CHANGE)
         line = source.splitlines(keepends=True)[argument.lineno - 1]
-        kept = cast(_OptionalAnnotation, _OptionalAnnotation.decoded(argument.annotation)).present(source)
-        return SourceSpanEdit.from_replacement_lines(
-            file_path=file_path,
-            start_line=argument.lineno,
-            end_line=argument.lineno,
-            replacement_lines=(line[: argument.col_offset] + self.parameter_name + kept + line[default.end_col_offset :],),
-            rationale=self.rationale_text(f"`{self.parameter_name}` is required."),
-        )
+        return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=argument.lineno, end_line=argument.lineno, replacement_lines=(line[:argument.col_offset] + self.parameter_name + cast(_OptionalAnnotation, _OptionalAnnotation.decoded(argument.annotation)).present(source) + line[default.end_col_offset:],), rationale=self.rationale_text(f'`{self.parameter_name}` is required.'))
 
     def _guards(self, function: FunctionDefinition, where: str) -> tuple[tuple[_Guard, bool], ...]:
         """Every conditional testing the parameter against None; any other read of its

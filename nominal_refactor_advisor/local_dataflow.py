@@ -11,13 +11,7 @@ import ast
 import textwrap
 from collections.abc import Sequence
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    exception_types,
-    match_guards,
-    match_patterns,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, exception_types, match_guards, match_patterns, variadic_parameters
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 

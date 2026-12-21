@@ -8,47 +8,18 @@ import copy
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Sequence
-from contextlib import (
-    contextmanager,
-    nullcontext,
-)
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
 from typing import Callable, ClassVar, TypeAlias
 
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    NoStatementValue,
-    StatementValue,
-    StatementValueQuestion,
-    SuppliedValue,
-)
-from nominal_refactor_advisor.annotation_semantics import (
-    ModuleNameReferenceScope,
-    StringizedAnnotationSurface,
-)
-from nominal_refactor_advisor.assignment_projection import (
-    NamedAssignmentSelection,
-    SingleAssignmentAndValueNameProjection,
-)
-from nominal_refactor_advisor.lexical_scopes import (
-    ClassNamespaceScope,
-    FunctionBindingProjection as FunctionBindingProjection,
-    LexicalNameResolution,
-    LexicalScopeContext as LexicalScopeContext,
-    ModuleNamespaceScope,
-    TypeParameterScope,
-)
-from nominal_refactor_advisor.lexical_bindings import (
-    DictionaryEvaluationVisitor,
-    FunctionAnnotationVisitor,
-    ImportBoundNameProjection,
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ScopeBindingCollector,
-    _store_names,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
+from nominal_refactor_advisor.annotation_semantics import ModuleNameReferenceScope, StringizedAnnotationSurface
+from nominal_refactor_advisor.assignment_projection import NamedAssignmentSelection, SingleAssignmentAndValueNameProjection
+from nominal_refactor_advisor.lexical_scopes import ClassNamespaceScope, FunctionBindingProjection as FunctionBindingProjection, LexicalNameResolution, LexicalScopeContext as LexicalScopeContext, ModuleNamespaceScope, TypeParameterScope
+from nominal_refactor_advisor.lexical_bindings import DictionaryEvaluationVisitor, FunctionAnnotationVisitor, ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector, _store_names
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
@@ -631,67 +602,22 @@ class ModuleLexicalDependencyProjection:
 
     def referenced_names_among(self, names: Iterable[str]) -> frozenset[str]:
         """Project candidate module references from retained source evidence."""
-
         candidates = frozenset(names)
-        direct_names = frozenset(
-            surface.reference.id
-            for surface in self.direct_name_surfaces
-            if surface.reference.id in candidates
-        )
-        deferred_names = frozenset(
-            name
-            for name in candidates
-            if any(
-                surface.reference_count(name)
-                and surface.resolves_module_name(name, None)
-                for surface in self.stringized_annotations
-            )
-        )
-        return direct_names | deferred_names
+        return frozenset((surface.reference.id for surface in self.direct_name_surfaces if surface.reference.id in candidates)) | frozenset((name for name in candidates if any((surface.reference_count(name) and surface.resolves_module_name(name, None) for surface in self.stringized_annotations))))
 
-    def referenced_names_excluding_statements(
-        self,
-        excluded_stmt_indices: frozenset[int],
-        names: Iterable[str],
-    ) -> frozenset[str]:
+    def referenced_names_excluding_statements(self, excluded_stmt_indices: frozenset[int], names: Iterable[str]) -> frozenset[str]:
         """Project candidate module references outside excluded top-level statements."""
-
         if not excluded_stmt_indices:
             return self.referenced_names_among(names)
         candidates = frozenset(names)
         if not candidates:
             return frozenset()
-        direct_names = frozenset(
-            surface.reference.id
-            for surface, stmt_idx in zip(
-                self.name_surfaces, self.name_surface_stmt_indices
-            )
-            if stmt_idx not in excluded_stmt_indices
-            and surface.use.is_direct_source
-            and surface.reference.id in candidates
-        )
+        direct_names = frozenset((surface.reference.id for surface, stmt_idx in zip(self.name_surfaces, self.name_surface_stmt_indices) if stmt_idx not in excluded_stmt_indices and surface.use.is_direct_source and (surface.reference.id in candidates)))
         remaining = candidates - direct_names
         if not remaining or not self.stringized_annotations:
             return direct_names
-        retained_stringized = tuple(
-            surface
-            for surface, stmt_idx in zip(
-                self.stringized_annotations, self.stringized_stmt_indices
-            )
-            if stmt_idx not in excluded_stmt_indices
-        )
-        if not retained_stringized:
-            return direct_names
-        deferred_names = frozenset(
-            name
-            for name in remaining
-            if any(
-                surface.reference_count(name)
-                and surface.resolves_module_name(name, None)
-                for surface in retained_stringized
-            )
-        )
-        return direct_names | deferred_names
+        retained_stringized = tuple((surface for surface, stmt_idx in zip(self.stringized_annotations, self.stringized_stmt_indices) if stmt_idx not in excluded_stmt_indices))
+        return direct_names if not retained_stringized else direct_names | frozenset((name for name in remaining if any((surface.reference_count(name) and surface.resolves_module_name(name, None) for surface in retained_stringized))))
 
 
 _MODULE_LEXICAL_DEPENDENCY_CACHE: weakref.WeakKeyDictionary[

@@ -6,54 +6,19 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModuleSet,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
 
-from nominal_refactor_advisor.class_identity_observations import (
-    DeclaredIdentities,
-    DeclaredIdentityFamily,
-    IdentityBaselineAccumulator,
-    IdentitySpelling,
-    IdentitySpellingFamily,
-    ModuleDeclarations,
-)
-from nominal_refactor_advisor.detectors._base import (
-    cached_quoted_literal_to_modules,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-)
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily, IdentityBaselineAccumulator, IdentitySpelling, IdentitySpellingFamily, ModuleDeclarations
+from nominal_refactor_advisor.detectors._base import cached_quoted_literal_to_modules, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.refactors.declaration_reference import (
-    DeclarationReferenceFindingRecipeSynthesizer,
-    ReferenceClassNameOperation,
-    ReferenceEnumMemberOperation,
-    ReferenceImportedModuleOperation,
-    ReferenceLookedUpMemberOperation,
-    ReferenceMemberSpellingOperation,
-    UnquoteResolvedTypeNamesOperation,
-)
-from nominal_refactor_advisor.models import (
-    CarriedReferenceRewrites,
-    CoveredReferenceRewrites,
-    RefactorFinding,
-    StoppedReferenceRewrites,
-)
+from nominal_refactor_advisor.refactors.declaration_reference import DeclarationReferenceFindingRecipeSynthesizer, ReferenceClassNameOperation, ReferenceEnumMemberOperation, ReferenceImportedModuleOperation, ReferenceLookedUpMemberOperation, ReferenceMemberSpellingOperation, UnquoteResolvedTypeNamesOperation
+from nominal_refactor_advisor.models import CarriedReferenceRewrites, CoveredReferenceRewrites, RefactorFinding, StoppedReferenceRewrites
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._restated_facts import (
-    JoinedRestatedFactDetector,
-    RestatedFact,
-    _listed,
-)
+from nominal_refactor_advisor.detectors._restated_facts import JoinedRestatedFactDetector, RestatedFact, _listed
 
 
 @dataclass(frozen=True)
@@ -209,8 +174,7 @@ class RestatedIdentityDetector(
                 if decls_sem_equal:
                     resolved: list[RestatingSite] = []
                     for sm in site_modules:
-                        old_sm = base_site_mod_by_name.get(sm.module_name)
-                        if old_sm is sm:
+                        if base_site_mod_by_name.get(sm.module_name) is sm:
                             cached_sites = base_resolved_by_name.get(sm.module_name)
                             if cached_sites:
                                 resolved.extend(cached_sites)
@@ -306,13 +270,7 @@ class RestatedIdentityDetector(
 
     def owner(self, sites: Sequence[RestatingSite], context: DeclaredIdentities) -> str:
         declared = context.declarations_of(sites)
-        if not declared:
-            return self.restated.owner
-        where = _listed(
-            f"`{location.symbol}` ({location.file_path}:{location.line})"
-            for location in declared
-        )
-        return f"{self.restated.owner} Declared at {where}."
+        return self.restated.owner if not declared else f"{self.restated.owner} Declared at {_listed((f'`{location.symbol}` ({location.file_path}:{location.line})' for location in declared))}."
 
     def evidence(
         self, sites: Sequence[RestatingSite], context: DeclaredIdentities

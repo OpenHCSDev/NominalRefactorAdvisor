@@ -21,21 +21,10 @@ from pathlib import Path
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import NestedScope
 from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
-from nominal_refactor_advisor.ast_field_decoders import (
-    end_column_offsets,
-    end_line_numbers,
-)
-from nominal_refactor_advisor.ast_projection import (
-    EXIT_STATEMENT_NODES,
-    YIELD_EXPRESSION_NODES,
-    ExpressionReference,
-)
+from nominal_refactor_advisor.ast_field_decoders import end_column_offsets, end_line_numbers
+from nominal_refactor_advisor.ast_projection import EXIT_STATEMENT_NODES, YIELD_EXPRESSION_NODES, ExpressionReference
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.probe_owner import (
-    FailedReceiverType,
-    InferredReceiverType,
-    ReceiverType,
-)
+from nominal_refactor_advisor.probe_owner import FailedReceiverType, InferredReceiverType, ReceiverType
 
 _BUILTIN_TYPE_NAMES: frozenset[str] = frozenset(
     name
@@ -409,16 +398,13 @@ class AstAnnotationResolver:
                 return True
         return False
 
-    def _is_non_class_instance_symbol(
-        self, symbol: str, anchor_file_path: str
-    ) -> bool:
+    def _is_non_class_instance_symbol(self, symbol: str, anchor_file_path: str) -> bool:
         """Whether every instance of `symbol` is proved not to be a class object.
 
-        Matches `InferredReceiverType.instances`: `type`, `object`, `Any`, `Callable`,
-        metaclasses (transitively inheriting `type`), and `Protocol` classes (PEP 544
-        direct `Protocol` bases) can hold class objects and must answer `False`.
-        """
-
+            Matches `InferredReceiverType.instances`: `type`, `object`, `Any`, `Callable`,
+            metaclasses (transitively inheriting `type`), and `Protocol` classes (PEP 544
+            direct `Protocol` bases) can hold class objects and must answer `False`.
+            """
         if symbol in _CLASS_CAPABLE_SYMBOLS:
             return False
         cached = self._non_class_instance_cache.get(symbol)
@@ -433,8 +419,7 @@ class AstAnnotationResolver:
             chain = ExpressionReference.decoded(base).attribute_chain
             if chain is None:
                 continue
-            base_sym = self._resolve_base_symbol(".".join(chain), cls_idx)
-            if base_sym in _PROTOCOL_BASES:
+            if self._resolve_base_symbol('.'.join(chain), cls_idx) in _PROTOCOL_BASES:
                 self._non_class_instance_cache[symbol] = False
                 return False
         is_non_class = not self._inherits_metaclass(symbol, anchor_file_path, set())
@@ -443,8 +428,8 @@ class AstAnnotationResolver:
 
     def _resolve_annotation(self, ann: ast.expr, idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...], expanding: frozenset[str]=frozenset()) -> InferredReceiverType | None:
         """The type an annotation declares. A bare name the module binds once by
-            assignment (`Value = str | Rows | None`) is what it is bound to; `expanding`
-            holds the aliases being expanded, so two that name each other resolve to nothing."""
+                assignment (`Value = str | Rows | None`) is what it is bound to; `expanding`
+                holds the aliases being expanded, so two that name each other resolve to nothing."""
         expr = _parse_annotation_expr(ann)
         if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.BitOr):
             return self._merge_union_branches((expr.left, expr.right), idx, cls_stack, expanding)
@@ -454,8 +439,7 @@ class AstAnnotationResolver:
             if short == 'Optional':
                 return self._merge_union_branches((expr.slice, ast.Constant(value=None)), idx, cls_stack)
             if short == 'Union':
-                elts = tuple(expr.slice.elts) if isinstance(expr.slice, ast.Tuple) else (expr.slice,)
-                return self._merge_union_branches(elts, idx, cls_stack)
+                return self._merge_union_branches(tuple(expr.slice.elts) if isinstance(expr.slice, ast.Tuple) else (expr.slice,), idx, cls_stack)
             if short in _TRANSPARENT_QUALIFIERS:
                 return self._resolve_annotation(expr.slice, idx, cls_stack)
             if short in _ANNOTATED_QUALIFIERS:
@@ -822,38 +806,21 @@ class AstAnnotationResolver:
                     )
         return None
 
-    def _resolve_unpacked_element(
-        self,
-        rhs: ast.expr,
-        element_index: int,
-        idx: _AstModuleIndex,
-        cls_stack: tuple[ast.ClassDef, ...],
-        fn_stack: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...],
-        depth: int,
-    ) -> InferredReceiverType | None:
+    def _resolve_unpacked_element(self, rhs: ast.expr, element_index: int, idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...], fn_stack: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...], depth: int) -> InferredReceiverType | None:
         if isinstance(rhs, ast.Call):
-            ret = self._resolve_call_return_annotation(
-                rhs, idx, cls_stack, fn_stack, depth
-            )
+            ret = self._resolve_call_return_annotation(rhs, idx, cls_stack, fn_stack, depth)
             if ret is None:
                 return None
             ret_idx, ret_cls_stack, ret_ann = ret
             parsed = _parse_annotation_expr(ret_ann)
             if isinstance(parsed, ast.Subscript):
                 base_name = _dotted_name(parsed.value)
-                short = base_name.rpartition(".")[2] if base_name else ""
-                if short in _TUPLE_NAMES and isinstance(parsed.slice, ast.Tuple):
+                if (base_name.rpartition('.')[2] if base_name else '') in _TUPLE_NAMES and isinstance(parsed.slice, ast.Tuple):
                     elts = parsed.slice.elts
-                    if (
-                        len(elts) == 2
-                        and isinstance(elts[1], ast.Constant)
-                        and elts[1].value is Ellipsis
-                    ):
+                    if len(elts) == 2 and isinstance(elts[1], ast.Constant) and (elts[1].value is Ellipsis):
                         return self._resolve_annotation(elts[0], ret_idx, ret_cls_stack)
                     if element_index < len(elts):
-                        return self._resolve_annotation(
-                            elts[element_index], ret_idx, ret_cls_stack
-                        )
+                        return self._resolve_annotation(elts[element_index], ret_idx, ret_cls_stack)
         return None
 
     def _resolve_local_binding(self, name: str, before_line: int, idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...], fn_stack: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...], depth: int) -> InferredReceiverType | None:

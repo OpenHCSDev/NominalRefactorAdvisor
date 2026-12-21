@@ -24,17 +24,16 @@ _ERASED_TYPE_ATOMS: frozenset[str] = frozenset({
 
 def is_erased_type_text(text: str) -> bool:
     """Return True when an unparsed annotation is `object`/`Any` (or `Optional`/union of it)."""
-    cleaned = text.strip().strip("'\"")
+    cleaned = text.strip().strip('\'"')
     if cleaned in _ERASED_TYPE_ATOMS:
         return True
-    if "|" in cleaned:
-        parts = [p.strip() for p in cleaned.split("|")]
-        non_none = [p for p in parts if p != "None"]
-        return bool(non_none) and all(p in _ERASED_TYPE_ATOMS for p in non_none)
-    for prefix in ("Optional[", "typing.Optional["):
-        if cleaned.startswith(prefix) and cleaned.endswith("]"):
-            inner = cleaned[len(prefix) : -1].strip()
-            return inner in _ERASED_TYPE_ATOMS
+    if '|' in cleaned:
+        parts = [p.strip() for p in cleaned.split('|')]
+        non_none = [p for p in parts if p != 'None']
+        return bool(non_none) and all((p in _ERASED_TYPE_ATOMS for p in non_none))
+    for prefix in ('Optional[', 'typing.Optional['):
+        if cleaned.startswith(prefix) and cleaned.endswith(']'):
+            return cleaned[len(prefix):-1].strip() in _ERASED_TYPE_ATOMS
     return False
 
 

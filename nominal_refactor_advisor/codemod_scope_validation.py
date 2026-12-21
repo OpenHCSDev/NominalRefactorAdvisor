@@ -22,33 +22,13 @@ from functools import cached_property
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import capture_names
-from nominal_refactor_advisor.ast_tools import (
-    AstParentIndex,
-    ParsedModule,
-    SourceModule,
-    is_docstring_statement,
-)
-from nominal_refactor_advisor.codemod_import_scopes import (
-    TypeCheckingGuardProjection,
-    TypeCheckingGuardReference,
-)
+from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, SourceModule, is_docstring_statement
+from nominal_refactor_advisor.codemod_import_scopes import TypeCheckingGuardProjection, TypeCheckingGuardReference
 from nominal_refactor_advisor.codemod_source_edits import Include
-from nominal_refactor_advisor.declaration_dependencies import (
-    ModuleLexicalDependencyProjection,
-    ModuleNameReferenceSurface,
-)
-from nominal_refactor_advisor.lexical_bindings import (
-    AsyncCompoundStatementVisitor,
-    FunctionDefaultVisitor,
-    ImportBoundNameProjection,
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ScopeBindingCollector,
-)
+from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection, ModuleNameReferenceSurface
+from nominal_refactor_advisor.lexical_bindings import AsyncCompoundStatementVisitor, FunctionDefaultVisitor, ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
-from nominal_refactor_advisor.local_dataflow import (
-    pattern_bound_names,
-    target_binding_names,
-)
+from nominal_refactor_advisor.local_dataflow import pattern_bound_names, target_binding_names
 from nominal_refactor_advisor.module_node_index import ModuleImportStatements, ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -507,7 +487,7 @@ class _ModuleScopeContext:
 
     def issues_in(self, parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:
         """Undefined-name, unbound-local and read-after-del issues in `parsed`'s
-            statements, judged against this module context."""
+                statements, judged against this module context."""
         tree = parsed.module
         node_index = parsed.fact(ModuleNodeIndex)
         tc_guards = _type_checking_guards(parsed, self.type_checking_references)
@@ -518,8 +498,7 @@ class _ModuleScopeContext:
             for surface in projection.direct_external_bindings:
                 if id(surface.reference) in skipped_node_ids:
                     continue
-                allowed = self.annotation_globals | frozenset((owner.name for owner in surface.owner_classes)) if _is_deferred_annotation_surface(surface, node_index.parents, future_annotations=self.future_annotations) else self.runtime_globals
-                if surface.reference.id not in allowed:
+                if surface.reference.id not in (self.annotation_globals | frozenset((owner.name for owner in surface.owner_classes)) if _is_deferred_annotation_surface(surface, node_index.parents, future_annotations=self.future_annotations) else self.runtime_globals):
                     issues.append(LexicalScopeIssue(scope=_scope_qualname(node_index.parents, surface.reference), kind='undefined_name', name=surface.reference.id, line=surface.reference.lineno))
         for _, fn in (*parsed.syntax_index.indexed_nodes_of_type(ast.FunctionDef), *parsed.syntax_index.indexed_nodes_of_type(ast.AsyncFunctionDef)):
             if id(fn) in skipped_node_ids:
@@ -611,12 +590,8 @@ def _collect_lexical_scope_issues_for_parsed(
 
 
 @ScanCache.cached
-def _lexical_scope_issues_for_source(
-    source: str,
-    file_path: str,
-) -> tuple[LexicalScopeIssue, ...]:
-    parsed = SourceModule.from_source_path(Path(file_path), source).parse()
-    return _collect_lexical_scope_issues_for_parsed(parsed)
+def _lexical_scope_issues_for_source(source: str, file_path: str) -> tuple[LexicalScopeIssue, ...]:
+    return _collect_lexical_scope_issues_for_parsed(SourceModule.from_source_path(Path(file_path), source).parse())
 
 
 def _before_lexical_scope_issues(

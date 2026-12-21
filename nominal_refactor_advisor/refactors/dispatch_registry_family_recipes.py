@@ -9,26 +9,13 @@ from dataclasses import replace
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
-from nominal_refactor_advisor.refactors.constant_subtype_answer import (
-    ConstantSubtypeAnswerFindingRecipeSynthesizer,
-    ConstantSubtypeAnswerMetrics,
-)
-from nominal_refactor_advisor.refactors.dispatch_polymorphism import (
-    LiteralDispatchFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.constant_subtype_answer import ConstantSubtypeAnswerFindingRecipeSynthesizer, ConstantSubtypeAnswerMetrics
+from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchFindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeEvaluation
-from nominal_refactor_advisor.refactors.owned_single_dispatch import (
-    OwnedSingleDispatchFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.restated_fact_recipes import (
-    ForwarderInlineFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.subclass_lookup_family import (
-    SubclassLookupFamilyFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.type_test_dispatch import (
-    OwnTypeTestFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.owned_single_dispatch import OwnedSingleDispatchFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.restated_fact_recipes import ForwarderInlineFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.subclass_lookup_family import SubclassLookupFamilyFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.type_test_dispatch import OwnTypeTestFindingRecipeSynthesizer
 
 
 OwnedDispatchStandaloneSynthesizer = declare_member('OwnedDispatchStandaloneSynthesizer', (OwnedSingleDispatchFindingRecipeSynthesizer,), target_detector_names=('repeated_concrete_type_case_analysis', 'residual_closed_axis_branching', 'residual_closed_axis_indirection', 'church_encoded_dispatch', 'dispatch_trampoline_method', 'predicate_selected_concrete_family'))
@@ -71,18 +58,15 @@ class ConstantDiscriminantStandaloneSynthesizer(ConstantSubtypeAnswerFindingReci
         return initial if adapted is None else super().evaluate_recipe_for_finding(adapted, context)
 
 
-def _adapt_constant_discriminant_finding(
-    finding: RefactorFinding,
-    snapshot: CodemodSourceSnapshot,
-) -> RefactorFinding | None:
+def _adapt_constant_discriminant_finding(finding: RefactorFinding, snapshot: CodemodSourceSnapshot) -> RefactorFinding | None:
     index = snapshot.overlap_class_index
     family_index = snapshot.required_class_family_index
     declaring_syms: list[str] = []
     member_names: list[str] = []
     consumers: list[SourceLocation] = []
     for loc in finding.evidence:
-        if "." in loc.symbol:
-            cls_part, member_part = loc.symbol.rsplit(".", 1)
+        if '.' in loc.symbol:
+            cls_part, member_part = loc.symbol.rsplit('.', 1)
             sym = index.symbol_for(file_path=loc.file_path, qualname=cls_part)
             if sym is not None and sym in family_index.classes_by_symbol:
                 if sym not in declaring_syms:
@@ -93,26 +77,9 @@ def _adapt_constant_discriminant_finding(
         consumers.append(replace(loc, symbol=enclosing) if enclosing is not None else loc)
     if not declaring_syms or not member_names:
         return None
-    anc_sets = [
-        {a for a in (set(family_index.ancestor_symbols(s)) | {s}) if a in family_index.classes_by_symbol}
-        for s in declaring_syms
-    ]
+    anc_sets = [{a for a in set(family_index.ancestor_symbols(s)) | {s} if a in family_index.classes_by_symbol} for s in declaring_syms]
     shared = set.intersection(*anc_sets) if anc_sets else set()
-    declaring_family = (
-        max(shared, key=lambda a: len(family_index.ancestor_symbols(a)))
-        if shared
-        else declaring_syms[0]
-    )
-    return replace(
-        finding,
-        metrics=ConstantSubtypeAnswerMetrics(
-            base_pick=None,
-            member_name=member_names[0],
-            declaring_family=declaring_family,
-            consumer_symbol=consumers[0].symbol if consumers else "",
-            consumer_locations=tuple(consumers),
-        ),
-    )
+    return replace(finding, metrics=ConstantSubtypeAnswerMetrics(base_pick=None, member_name=member_names[0], declaring_family=max(shared, key=lambda a: len(family_index.ancestor_symbols(a))) if shared else declaring_syms[0], consumer_symbol=consumers[0].symbol if consumers else '', consumer_locations=tuple(consumers)))
 
 
 def _enclosing_callable_qualname(

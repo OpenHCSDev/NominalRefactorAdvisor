@@ -10,10 +10,7 @@ from dataclasses import dataclass
 from typing import ClassVar, Final, Generic, Self, TypeVar, cast
 
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.value_expression import (
-    CompactValueExpression,
-    UnassignedValueExpression,
-)
+from nominal_refactor_advisor.value_expression import CompactValueExpression, UnassignedValueExpression
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 

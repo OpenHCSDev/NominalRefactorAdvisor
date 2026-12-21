@@ -21,219 +21,57 @@ import typing
 from abc import ABC, abstractmethod
 from bisect import bisect_left
 from collections import defaultdict, deque
-from collections.abc import (
-    Collection,
-    Hashable,
-    Iterator,
-    Mapping,
-    Sequence,
-)
+from collections.abc import Collection, Hashable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import MISSING, Field, dataclass, field, replace
 from dataclasses import fields as dataclass_fields
 from enum import StrEnum
-from functools import (
-    cache,
-    cached_property,
-    singledispatchmethod,
-)
+from functools import cache, cached_property, singledispatchmethod
 from pathlib import Path
 from types import MappingProxyType
 from tree_sitter import Node
-from typing import (
-    Any,
-    Callable,
-    ClassVar,
-    Generic,
-    Iterable,
-    NamedTuple,
-    Self,
-    TypeAlias,
-    TypeVar,
-    cast,
-)
+from typing import Any, Callable, ClassVar, Generic, Iterable, NamedTuple, Self, TypeAlias, TypeVar, cast
 
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
-from nominal_refactor_advisor.resident_store import (
-    ResidentRepoStore,
-    SingletonValue,
-    sheddable_lru_cache,
-)
-from nominal_refactor_advisor.annotation_semantics import (
-    NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
-)
-from nominal_refactor_advisor.ast_field_decoders import (
-    TYPE_PARAMETERS,
-    declared_annotations,
-    end_line_numbers,
-    optional_values,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.codemod_import_scopes import (
-    ModuleImportScope,
-    TypeCheckingGuardProjection,
-)
+from nominal_refactor_advisor.resident_store import ResidentRepoStore, SingletonValue, sheddable_lru_cache
+from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
+from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, end_line_numbers, optional_values, variadic_parameters
+from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope, TypeCheckingGuardProjection
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.ast_projection import CallKeyword, ExpressionReference
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    KeyT,
-    NoStatementValue,
-    StatementValue,
-    StatementValueQuestion,
-    StatementValues,
-    SuppliedValue,
-    single_name_targets,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, KeyT, NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue, single_name_targets
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    StableCacheDigest,
-    fast_portable_cache_digest,
-    CollectedFamilyCacheContext,
-    CompactModuleIdentity,
-    CollectedFamily,
-    suspend_cyclic_gc,
-    CollectedFamilyDemand,
-    LexicalSyntaxScope,
-    ModuleAnnotationEvaluationMode,
-    ParsedModule,
-    ParsedModuleFact,
-    SourceModule,
-    collect_family_items,
-    fast_ast_dump,
-    statements_without_docstring,
-)
-from nominal_refactor_advisor.class_method_facets import (
-    CompactClassMethod,
-    DecoratorBindings,
-    _compact_class_methods,
-    _is_classmethod,
-)
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, StableCacheDigest, fast_portable_cache_digest, CollectedFamilyCacheContext, CompactModuleIdentity, CollectedFamily, suspend_cyclic_gc, CollectedFamilyDemand, LexicalSyntaxScope, ModuleAnnotationEvaluationMode, ParsedModule, ParsedModuleFact, SourceModule, collect_family_items, fast_ast_dump, statements_without_docstring
+from nominal_refactor_advisor.class_method_facets import CompactClassMethod, DecoratorBindings, _compact_class_methods, _is_classmethod
 from nominal_refactor_advisor.field_order_summaries import FunctionOrderSummary
-from nominal_refactor_advisor.class_references import (
-    ClassReferenceRole,
-    CompactClassReference,
-    CompactScriptScope,
-    reads_as_type,
-    subclass_test_subject,
-)
-from nominal_refactor_advisor.class_symbols import (
-    ClassSymbolResolutionAuthority,
-    _UniqueKnownSymbolSuffixIndex,
-    referenced_bases,
-    _terminal_reference_name,
-    _unique_known_symbol_by_suffix,
-    followed_reexports,
-    iter_class_definitions,
-)
-from nominal_refactor_advisor.class_syntax_facets import (
-    CompactClassMemberDeclaration,
-    CompactClassSyntaxFacets,
-    CompactKeyedTableAxis,
-    CompactNamedProjectionSurface,
-    CompactClosedAxisBranchFunction,
-    CompactNamedProjectionSurface,
-    CompactSortedKeyCall,
-    CompactSourceLocation,
-    ModuleClassSyntaxFacets,
-    ModuleClassSyntaxFacetsWithoutAutoregister,
-    _class_nominal_reference_root_names,
-    _class_reference_root_names,
-    _compact_base_argument_sources,
-    _compact_base_key_type_names,
-    _compact_class_member_declarations,
-    _compact_keyed_table_axes,
-    _compact_named_projection_surfaces,
-    _compact_sorted_key_calls,
-    _trim_leading_docstring,
-)
-from nominal_refactor_advisor.collection_algebra import (
-    IdentityHandleMultiplicityProjection,
-    SequenceViews,
-    UniqueIdentityIndexAuthority,
-    sorted_tuple,
-)
-from nominal_refactor_advisor.class_mro import (
-    ClassMroAuthority,
-    NativeMroBase,
-    DeclarationMroType,
-    DeclaredBases,
-    ProvedCreationBases,
-)
+from nominal_refactor_advisor.class_references import ClassReferenceRole, CompactClassReference, CompactScriptScope, reads_as_type, subclass_test_subject
+from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _UniqueKnownSymbolSuffixIndex, referenced_bases, _terminal_reference_name, _unique_known_symbol_by_suffix, followed_reexports, iter_class_definitions
+from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration, CompactClassSyntaxFacets, CompactKeyedTableAxis, CompactNamedProjectionSurface, CompactClosedAxisBranchFunction, CompactNamedProjectionSurface, CompactSortedKeyCall, CompactSourceLocation, ModuleClassSyntaxFacets, ModuleClassSyntaxFacetsWithoutAutoregister, _class_nominal_reference_root_names, _class_reference_root_names, _compact_base_argument_sources, _compact_base_key_type_names, _compact_class_member_declarations, _compact_keyed_table_axes, _compact_named_projection_surfaces, _compact_sorted_key_calls, _trim_leading_docstring
+from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplicityProjection, SequenceViews, UniqueIdentityIndexAuthority, sorted_tuple
+from nominal_refactor_advisor.class_mro import ClassMroAuthority, NativeMroBase, DeclarationMroType, DeclaredBases, ProvedCreationBases
 from nominal_refactor_advisor.overlap_receipts import OverlapReceiptKind
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.public_exports import (
-    CompactModulePublicExportContract,
-    CompactPublicNameExposure,
-    module_public_export_contract,
-)
-from nominal_refactor_advisor.registration_facets import (
-    CompactManualSelectorAxis,
-    CompactManualSubclassRosterRoot,
-    FamilyWalkRoot,
-    NoWalkRoot,
-    _autoregister_registry_key_attr_name,
-    _compact_manual_selector_axes,
-    _compact_manual_subclass_roster_roots,
-    _compact_predicate_selected_methods,
-    _direct_class_assignments,
-    _is_registration_authority,
-    _string_constant,
-    registry_config_walk_root,
-)
+from nominal_refactor_advisor.public_exports import CompactModulePublicExportContract, CompactPublicNameExposure, module_public_export_contract
+from nominal_refactor_advisor.registration_facets import CompactManualSelectorAxis, CompactManualSubclassRosterRoot, FamilyWalkRoot, NoWalkRoot, _autoregister_registry_key_attr_name, _compact_manual_selector_axes, _compact_manual_subclass_roster_roots, _compact_predicate_selected_methods, _direct_class_assignments, _is_registration_authority, _string_constant, registry_config_walk_root
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_entry import ImportedSourceModuleEntryPremise
-from nominal_refactor_advisor.value_expression import (
-    LexicalValueReference,
-    MappingKeyResolverABC,
-)
-from nominal_refactor_advisor.declaration_dependencies import (
-    ModuleLexicalDependencyProjection,
-)
+from nominal_refactor_advisor.value_expression import LexicalValueReference, MappingKeyResolverABC
+from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.enum_semantics import (
-    PYTHON_ENUM_BASE_AUTHORITY,
-    NoEnumDeclaration,
-    PythonEnumDeclarationFacet,
-)
+from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY, NoEnumDeclaration, PythonEnumDeclarationFacet
 from nominal_refactor_advisor.export_tools import PYTHON_PUBLIC_EXPORT_ASSIGNMENT
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportBoundNameProjection,
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ScopeBindingCollector,
-)
-from nominal_refactor_advisor.native_declarations import (
-    DataclassRuntimeDeclaration as DataclassRuntimeDeclaration,
-    NativeDeclaration,
-    QualifiedDeclaration,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector
+from nominal_refactor_advisor.native_declarations import DataclassRuntimeDeclaration as DataclassRuntimeDeclaration, NativeDeclaration, QualifiedDeclaration
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.read_sources import EmbeddedSource, EmbeddedSources
-from nominal_refactor_advisor.product_flow import (
-    SourceProductFlowProjection,
-    source_product_flow_projection,
-)
-from nominal_refactor_advisor.class_creation_store import (
-    AUTO_REGISTER_META,
-    MODELLED_BINDINGS,
-    MODELLED_METACLASSES,
-    NO_BINDINGS,
-    CreatedClassStore,
-    CreationBindings,
-    CreationCallee,
-    FunctionNode,
-    _functions,
-    module_callees,
-)
+from nominal_refactor_advisor.product_flow import SourceProductFlowProjection, source_product_flow_projection
+from nominal_refactor_advisor.class_creation_store import AUTO_REGISTER_META, MODELLED_BINDINGS, MODELLED_METACLASSES, NO_BINDINGS, CreatedClassStore, CreationBindings, CreationCallee, FunctionNode, _functions, module_callees
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.source_execution import SourceModuleExecution
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
-from nominal_refactor_advisor.source_geometry import (
-    ClassHeaderSourceSpan as ClassHeaderSourceSpan,
-)
+from nominal_refactor_advisor.source_geometry import ClassHeaderSourceSpan as ClassHeaderSourceSpan
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
@@ -2546,13 +2384,7 @@ class LatentRosterObservation:
 
     @property
     def projection_policy_hint(self) -> str | None:
-        policy_tokens = tuple(
-            token.lower()
-            for token in re.findall(r"[A-Za-z][A-Za-z0-9]*", self.roster_name)
-            if token.lower() not in self.policy_noise_tokens
-            and token.lower() in self.policy_tokens
-        )
-        return "_".join(policy_tokens) or None
+        return '_'.join(tuple((token.lower() for token in re.findall('[A-Za-z][A-Za-z0-9]*', self.roster_name) if token.lower() not in self.policy_noise_tokens and token.lower() in self.policy_tokens))) or None
 
     def match(self, authority_member_names: tuple[str, ...]) -> LatentRosterMatch | None:
         roster_members = set(self.member_names)
@@ -2607,12 +2439,7 @@ class RegistryLookupShape:
     def _raise_type_name_in(statements: Sequence[ast.stmt]) -> str | None:
         for statement in statements:
             if isinstance(statement, ast.Raise) and statement.exc is not None:
-                expression = (
-                    statement.exc.func
-                    if isinstance(statement.exc, ast.Call)
-                    else statement.exc
-                )
-                return _terminal_reference_name(expression)
+                return _terminal_reference_name(statement.exc.func if isinstance(statement.exc, ast.Call) else statement.exc)
         return None
 
     @classmethod
@@ -3009,58 +2836,17 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
 
     _has_duplicate_symbols: bool = field(default=False, repr=False, compare=False)
 
-    def with_composed_dataclass(
-        self,
-        composer_symbol: str,
-        owner_symbols: tuple[str, ...],
-        removed_fields: frozenset[str],
-    ) -> Self:
+    def with_composed_dataclass(self, composer_symbol: str, owner_symbols: tuple[str, ...], removed_fields: frozenset[str]) -> Self:
         """Project inherited field owners without changing the composer's decorator.
 
-        This is a declaration projection, not a construction proof. Callers
-        still compare constructor binding and establish that field order is
-        unobserved before applying the corresponding source edits.
-        """
-
+            This is a declaration projection, not a construction proof. Callers
+            still compare constructor binding and establish that field order is
+            unobserved before applying the corresponding source edits.
+            """
         declaration = self.classes_by_symbol[composer_symbol]
-        references = tuple(
-            BoundNominalReference(
-                (self.classes_by_symbol[symbol].simple_name,),
-                CompactNominalBinding(
-                    symbol, CompactNominalBindingKind.LOCAL_DECLARATION
-                ),
-            )
-            for symbol in owner_symbols
-        )
-        facet = declaration.dataclass_declaration.require_standard(
-            "Composed construction requires a standard dataclass"
-        )
-        projected = replace(
-            declaration,
-            declared_base_names=(*owner_symbols, *declaration.declared_base_names),
-            base_references=(*references, *declaration.base_references),
-            resolved_base_symbols=(
-                *owner_symbols, *declaration.resolved_base_symbols
-            ),
-            direct_base_count=len(owner_symbols) + declaration.direct_base_count,
-            base_key_type_names=(
-                *(None for _owner in owner_symbols), *declaration.base_key_type_names
-            ),
-            subscripted_base_positions=tuple(
-                position + len(owner_symbols)
-                for position in declaration.subscripted_base_positions
-            ),
-            dataclass_declaration=replace(
-                facet,
-                fields=tuple(
-                    field for field in facet.fields if field.name not in removed_fields
-                ),
-            ),
-        )
-        return replace(
-            self,
-            classes_by_symbol={**self.classes_by_symbol, composer_symbol: projected},
-        )
+        references = tuple((BoundNominalReference((self.classes_by_symbol[symbol].simple_name,), CompactNominalBinding(symbol, CompactNominalBindingKind.LOCAL_DECLARATION)) for symbol in owner_symbols))
+        facet = declaration.dataclass_declaration.require_standard('Composed construction requires a standard dataclass')
+        return replace(self, classes_by_symbol={**self.classes_by_symbol, composer_symbol: replace(declaration, declared_base_names=(*owner_symbols, *declaration.declared_base_names), base_references=(*references, *declaration.base_references), resolved_base_symbols=(*owner_symbols, *declaration.resolved_base_symbols), direct_base_count=len(owner_symbols) + declaration.direct_base_count, base_key_type_names=(*(None for _owner in owner_symbols), *declaration.base_key_type_names), subscripted_base_positions=tuple((position + len(owner_symbols) for position in declaration.subscripted_base_positions)), dataclass_declaration=replace(facet, fields=tuple((field for field in facet.fields if field.name not in removed_fields))))})
 
     @cached_property
     def creation(self) -> ClassCreationOrderProof:
@@ -3646,8 +3432,7 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             return direct
         resolution = self.mro_authority.resolve(class_symbol)
         mro_type = resolution.require_mro_type()
-        inherited = any((member_name in ancestor.direct_value_writes_by_name for ancestor in mro_type.declarations[1:]))
-        if inherited:
+        if any((member_name in ancestor.direct_value_writes_by_name for ancestor in mro_type.declarations[1:])):
             raise ValueError('Class value is inherited rather than directly declared')
         return None
 
@@ -4150,8 +3935,7 @@ class ModuleNominalBindingView(ABC):
         return {}
 
     def reference_or_builtin_witness_at(self, module: ParsedModule, reference: ast.expr, *, line: int, preceding_class_bound_names: frozenset[str]=frozenset()) -> ModuleNominalBindingWitness | None:
-        root = nominal_reference_root_name(reference)
-        if root in preceding_class_bound_names:
+        if nominal_reference_root_name(reference) in preceding_class_bound_names:
             return None
         witness = self.reference_witness_at(module, reference, line=line)
         return self.unshadowed_builtin_witness(module, reference.id, line=line, preceding_class_bound_names=preceding_class_bound_names) if witness is None and isinstance(reference, ast.Name) else witness
@@ -4566,33 +4350,15 @@ class ClassBodyNormalForm:
         return False if any((_terminal_reference_name(decorator) == 'abstractmethod' for decorator in normalized.decorator_list)) else all((isinstance(stmt, ast.Pass) or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and (stmt.value.value is Ellipsis)) or (isinstance(stmt, ast.Return) and all((_is_none_constant_node(optional_value) for optional_value in optional_values(stmt)))) for stmt in normalized.body))
 
     @classmethod
-    def of_method(
-        cls,
-        method: ast.FunctionDef | ast.AsyncFunctionDef,
-        scope: ClassBodyModuleScope,
-        class_bound_names: frozenset[str] = frozenset(),
-    ) -> ClassBodyNormalForm:
+    def of_method(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, scope: ClassBodyModuleScope, class_bound_names: frozenset[str]=frozenset()) -> ClassBodyNormalForm:
         """A method's header evaluates in the class scope and its body in the module's.
 
-        A free name the class body binds is recorded as a class-scope name and,
-        when the module binds it too, with that binding, so equality holds only
-        when both scopes agree.
-        """
-
+            A free name the class body binds is recorded as a class-scope name and,
+            when the module binds it too, with that binding, so equality holds only
+            when both scopes agree.
+            """
         normalized = cls._normalized_method(method)
-        kind = (
-            ClassBodyDeclarationKind.NOOP_METHOD
-            if cls._is_noop_stub_method(normalized)
-            else ClassBodyDeclarationKind.METHOD
-        )
-        return cls._of_statement(
-            kind,
-            method.name,
-            method,
-            normalized,
-            scope,
-            class_bound_names,
-        )
+        return cls._of_statement(ClassBodyDeclarationKind.NOOP_METHOD if cls._is_noop_stub_method(normalized) else ClassBodyDeclarationKind.METHOD, method.name, method, normalized, scope, class_bound_names)
 
     @classmethod
     def of_assignment(cls, statement: ast.AnnAssign | ast.Assign, scope: ClassBodyModuleScope, class_bound_names: frozenset[str]) -> tuple[ClassBodyNormalForm, ...]:
@@ -4776,30 +4542,8 @@ class ClassBodyNormalForm:
 class NamedImportModuleBindingProjection(ModuleNominalBindingView):
     """Module-local binding view whose star-import obligations remain explicit."""
 
-    def unshadowed_builtin_witness(
-        self,
-        module: ParsedModule,
-        name: str,
-        *,
-        line: int,
-        preceding_class_bound_names: frozenset[str],
-    ) -> ModuleNominalBindingWitness | None:
-        is_unshadowed = (
-            ModuleNominalBindingAuthority(module)
-            .snapshot_before(
-                line,
-                policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION,
-            )
-            .resolves_unshadowed_builtin(
-                name,
-                preceding_class_bound_names=preceding_class_bound_names,
-            )
-        )
-        return (
-            ModuleNominalBindingWitness(f"builtins.{name}", name)
-            if is_unshadowed
-            else None
-        )
+    def unshadowed_builtin_witness(self, module: ParsedModule, name: str, *, line: int, preceding_class_bound_names: frozenset[str]) -> ModuleNominalBindingWitness | None:
+        return ModuleNominalBindingWitness(f'builtins.{name}', name) if ModuleNominalBindingAuthority(module).snapshot_before(line, policy=ModuleNominalBindingSnapshotPolicy.NAMED_IMPORT_PROJECTION).resolves_unshadowed_builtin(name, preceding_class_bound_names=preceding_class_bound_names) else None
 
     def reference_witness_at(self, module: ParsedModule, reference: ast.expr, *, line: int) -> ModuleNominalBindingWitness | None:
         root_name = nominal_reference_root_name(reference)
@@ -5132,23 +4876,19 @@ def _native_definition_child(node: Node, definition_type: str) -> Node | None:
     return node if node_type == definition_type else None if node_type != 'decorated_definition' else next((child for child in node.named_children if child.type == definition_type), None)
 
 
-def _native_sparse_class_header(
-    syntax_index: NativePythonSyntaxIndex,
-    node: object,
-) -> ast.ClassDef:
+def _native_sparse_class_header(syntax_index: NativePythonSyntaxIndex, node: object) -> ast.ClassDef:
     class_node = copy.deepcopy(syntax_index.class_header_for(node))
-    body_node = node.child_by_field_name("body")
+    body_node = node.child_by_field_name('body')
     body: list[ast.stmt] = []
     if body_node is not None:
         for child in body_node.named_children:
-            nested = _native_definition_child(child, "class_definition")
+            nested = _native_definition_child(child, 'class_definition')
             if nested is not None:
                 body.append(_native_sparse_class_header(syntax_index, nested))
                 continue
-            function = _native_definition_child(child, "function_definition")
-            if function is not None:
+            if _native_definition_child(child, 'function_definition') is not None:
                 continue
-            if child.type != "expression_statement":
+            if child.type != 'expression_statement':
                 continue
     if body:
         class_node.body = body
@@ -5795,9 +5535,7 @@ def _try_incremental_field_declaration_settlement(projections: tuple[ClassProjec
     changed_module_names: set[str] = set()
     for projection, old_projection in changed:
         changed_module_names.add(projection.module_name)
-        if projection.field_declaration_wrappers != old_projection.field_declaration_wrappers or projection.field_declaration_constants != old_projection.field_declaration_constants:
-            return None
-        if projection.module_name in touched_modules and projection.import_aliases != old_projection.import_aliases:
+        if projection.field_declaration_wrappers != old_projection.field_declaration_wrappers or projection.field_declaration_constants != old_projection.field_declaration_constants or (projection.module_name in touched_modules and projection.import_aliases != old_projection.import_aliases):
             return None
         old_sigs = {c.symbol: _field_role_class_signature(c) for c in old_projection.classes}
         new_sigs = {c.symbol: _field_role_class_signature(c) for c in projection.classes}
@@ -7210,14 +6948,10 @@ class FieldDeclarationIndex:
             or qualified_name in ("typing.Generic", "typing_extensions.Generic")
         )
 
-    def keeps_type_call(
-        self, reference: CompactNominalReference, module_name: str, pending: frozenset[str]
-    ) -> bool:
+    def keeps_type_call(self, reference: CompactNominalReference, module_name: str, pending: frozenset[str]) -> bool:
         """A metaclass that calls its classes with `type.__call__`: neither it nor
-        an ancestor defines `__call__`. `type` and `abc.ABCMeta` define none."""
-
-        qualified_name = reference.settled_qualified_name(self.classes, module_name)
-        if qualified_name in ("builtins.type", "abc.ABCMeta"):
+            an ancestor defines `__call__`. `type` and `abc.ABCMeta` define none."""
+        if reference.settled_qualified_name(self.classes, module_name) in ('builtins.type', 'abc.ABCMeta'):
             return True
         metaclass = self.classes.declaration_for(reference, module_name)
         if metaclass is None or metaclass.symbol in pending:
@@ -7225,14 +6959,7 @@ class FieldDeclarationIndex:
         cached = self.kept_metaclasses.get(metaclass.symbol)
         if cached is not None:
             return cached
-        kept = (
-            "__call__" not in metaclass.member_binding_names
-            and metaclass.base_references_are_complete
-            and all(
-                self.keeps_type_call(base, metaclass.module_name, pending | {metaclass.symbol})
-                for base in metaclass.registry_facts.base_references
-            )
-        )
+        kept = '__call__' not in metaclass.member_binding_names and metaclass.base_references_are_complete and all((self.keeps_type_call(base, metaclass.module_name, pending | {metaclass.symbol}) for base in metaclass.registry_facts.base_references))
         self.kept_metaclasses[metaclass.symbol] = kept
         return kept
 
@@ -7344,10 +7071,9 @@ class FieldDeclarationIndex:
         aliases = self.import_aliases_by_module.get(module_name, _EMPTY_STR_MAPPING)
         match node:
             case ast.Name(id=name):
-                return aliases.get(name, f"{module_name}.{name}")
+                return aliases.get(name, f'{module_name}.{name}')
             case ast.Attribute(value=ast.Name(id=root), attr=attr):
-                base = aliases.get(root, f"{module_name}.{root}")
-                return f"{base}.{attr}"
+                return f"{aliases.get(root, f'{module_name}.{root}')}.{attr}"
             case _:
                 return None
 
@@ -7425,10 +7151,8 @@ class FieldDeclarationIndex:
 
     def supplies(self, call: CompactFieldDeclarationCall, parameter: str) -> bool:
         """Whether the call, or a declaration it reaches, names this parameter."""
-
         signature = self.signatures[call.callee]
-        supplied = signature.supplied(call) or frozenset()
-        return parameter in supplied or parameter in signature.supplied_on_the_way
+        return parameter in (signature.supplied(call) or frozenset()) or parameter in signature.supplied_on_the_way
 
 
 def _dataclass_role_reference(annotation: ast.expr) -> ast.expr | None:
@@ -7858,9 +7582,8 @@ _MODULE_TYPE_ALIAS_LINE_RE = re.compile(
 
 def _module_type_aliases(parsed_module: ParsedModule) -> tuple[tuple[str, str], ...]:
     """Module-level type alias declarations `(name, expression_source)`."""
-
     source = parsed_module.source
-    has_type_alias_import = "TypeAlias" in source
+    has_type_alias_import = 'TypeAlias' in source
     if not has_type_alias_import and _MODULE_TYPE_ALIAS_LINE_RE.search(source) is None:
         return ()
     aliases: Mapping[str, str] | None = None
@@ -7878,31 +7601,23 @@ def _module_type_aliases(parsed_module: ParsedModule) -> tuple[tuple[str, str], 
     found: list[tuple[str, str]] = []
     for statement in parsed_module.module.body:
         match statement:
-            case ast.TypeAlias(
-                name=ast.Name(id=name), type_params=[], value=value
-            ) if assigned_counts[name] == 1:
+            case ast.TypeAlias(name=ast.Name(id=name), type_params=[], value=value) if assigned_counts[name] == 1:
                 found.append((name, ast.unparse(value)))
-            case ast.AnnAssign(
-                target=ast.Name(id=name), annotation=annotation, value=ast.expr() as value
-            ) if assigned_counts[name] == 1 and has_type_alias_import:
+            case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=ast.expr() as value) if assigned_counts[name] == 1 and has_type_alias_import:
                 parts = ExpressionReference.decoded(annotation).attribute_chain
                 if parts:
                     if aliases is None:
                         aliases = module_import_aliases(parsed_module)
                     if parts[0] in aliases:
-                        qualified = ".".join((aliases[parts[0]], *parts[1:]))
-                        if qualified in TYPE_ALIAS_ANNOTATIONS:
+                        if '.'.join((aliases[parts[0]], *parts[1:])) in TYPE_ALIAS_ANNOTATIONS:
                             found.append((name, ast.unparse(value)))
-            case ast.Assign(
-                targets=[ast.Name(id=name)], value=value
-            ) if assigned_counts[name] == 1 and _is_type_union_expression(value):
+            case ast.Assign(targets=[ast.Name(id=name)], value=value) if assigned_counts[name] == 1 and _is_type_union_expression(value):
                 found.append((name, ast.unparse(value)))
     return tuple(found)
 
 
 def _module_type_variable_names(parsed_module: ParsedModule) -> tuple[str, ...]:
     """Names the module binds at top level to a type variable constructor."""
-
     aliases = module_import_aliases(parsed_module)
     names: list[str] = []
     for statement in parsed_module.module.body:
@@ -7911,11 +7626,8 @@ def _module_type_variable_names(parsed_module: ParsedModule) -> tuple[str, ...]:
                 parts = ExpressionReference.decoded(constructor).attribute_chain
                 if not parts or parts[0] not in aliases:
                     continue
-                qualified = ".".join((aliases[parts[0]], *parts[1:]))
-                if qualified in TYPE_VARIABLE_CONSTRUCTORS:
-                    names.extend(
-                        target.id for target in targets if isinstance(target, ast.Name)
-                    )
+                if '.'.join((aliases[parts[0]], *parts[1:])) in TYPE_VARIABLE_CONSTRUCTORS:
+                    names.extend((target.id for target in targets if isinstance(target, ast.Name)))
     return tuple(names)
 
 
@@ -8233,13 +7945,8 @@ def _module(
     (projection,) = found
     return projection
 
-def installed_class_declarations_module(
-    module_name: str, repo_root: Path | None = None
-) -> CompactModuleClassHeader | None:
-    effective_root = (
-        repo_root if repo_root is not None else InstalledModule.current_repo_root()
-    )
-    return _module(module_name, effective_root)
+def installed_class_declarations_module(module_name: str, repo_root: Path | None=None) -> CompactModuleClassHeader | None:
+    return _module(module_name, repo_root if repo_root is not None else InstalledModule.current_repo_root())
 
 @sheddable_lru_cache(maxsize=2048)
 def _stub(
@@ -8256,16 +7963,10 @@ def _stub(
     (projection,) = found
     return projection
 
-def installed_class_declarations_stub(
-    module_name: str, repo_root: Path | None = None
-) -> CompactModuleClassHeader | None:
+def installed_class_declarations_stub(module_name: str, repo_root: Path | None=None) -> CompactModuleClassHeader | None:
     """What the stub beside the module's `.py` states, for a name the `.py`
     binds only at run time."""
-
-    effective_root = (
-        repo_root if repo_root is not None else InstalledModule.current_repo_root()
-    )
-    return _stub(module_name, effective_root)
+    return _stub(module_name, repo_root if repo_root is not None else InstalledModule.current_repo_root())
 
 @sheddable_lru_cache(maxsize=2048)
 def _import_aliases_map(
@@ -8274,17 +7975,9 @@ def _import_aliases_map(
     projection = _module(module_name, repo_root)
     return dict(projection.import_aliases) if projection is not None else {}
 
-def import_aliases_map(
-    module_name: str, repo_root: Path | None = None
-) -> Mapping[str, str]:
+def import_aliases_map(module_name: str, repo_root: Path | None=None) -> Mapping[str, str]:
     """Import aliases of an installed module, cached once per module."""
-
-    effective_root = (
-        repo_root if repo_root is not None else InstalledModule.current_repo_root()
-    )
-    return _import_aliases_map(
-        module_name, effective_root
-    )
+    return _import_aliases_map(module_name, repo_root if repo_root is not None else InstalledModule.current_repo_root())
 
 def is_nominal_non_protocol_class(
     qualified_name: str,
@@ -8395,19 +8088,11 @@ def _lazy_getattr_aliases(
                 aliases[alias.asname or alias.name] = f"{resolved_module}.{alias.name}"
     return aliases
 
-def lazy_getattr_aliases(
-    module_name: str, repo_root: Path | None = None
-) -> Mapping[str, str]:
+def lazy_getattr_aliases(module_name: str, repo_root: Path | None=None) -> Mapping[str, str]:
     """Re-export targets declared under `if TYPE_CHECKING:` in an installed
     module that lazily resolves exports (`def __getattr__` or
     `sys.modules[__name__] = ...`)."""
-
-    effective_root = (
-        repo_root if repo_root is not None else InstalledModule.current_repo_root()
-    )
-    return _lazy_getattr_aliases(
-        module_name, effective_root
-    )
+    return _lazy_getattr_aliases(module_name, repo_root if repo_root is not None else InstalledModule.current_repo_root())
 
 _IDENTIFIER_RE: re.Pattern[str] = re.compile(r"[A-Za-z_]\w*")
 

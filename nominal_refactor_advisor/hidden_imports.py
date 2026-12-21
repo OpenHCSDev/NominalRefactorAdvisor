@@ -22,30 +22,13 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleFact,
-    ParsedModuleSet,
-    ParsedModuleSetFact,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, ParsedModuleSet, ParsedModuleSetFact
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
-from nominal_refactor_advisor.codemod_import_scopes import (
-    ModuleImportScope,
-    TypeCheckingGuardProjection,
-)
-from nominal_refactor_advisor.codemod_imports import (
-    ModuleImportMutation,
-    node_contains_comment,
-)
+from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope, TypeCheckingGuardProjection
+from nominal_refactor_advisor.codemod_imports import ModuleImportMutation, node_contains_comment
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.declared_root import DeclaredRoot, ForbiddenImportEdge
-from nominal_refactor_advisor.import_cycle_cuts import (
-    CycleCutEdge,
-    TopLevelImportEdge,
-    collect_module_lightweight_declarations,
-    collect_top_level_import_edges,
-    rank_backpath_cut_edges,
-)
+from nominal_refactor_advisor.import_cycle_cuts import CycleCutEdge, TopLevelImportEdge, collect_module_lightweight_declarations, collect_top_level_import_edges, rank_backpath_cut_edges
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.observation_families import ShapeFamily

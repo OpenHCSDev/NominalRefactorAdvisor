@@ -49,97 +49,26 @@ from nominal_refactor_advisor.amortization import IntrospectionSource, NoTrace
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardSuite
 from nominal_refactor_advisor.codemod_source_edits import FileText
-from nominal_refactor_advisor.codemod_workflow import (
-    CodemodRefactorGoalRunner,
-    CodemodRefactorTrajectoryBudget,
-    CodemodWorkflowScan,
-    CodemodWorkflowStopReason,
-    FindingCoverage,
-    ProvedWorkflowScan,
-    _enlarge_pipe,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactModuleClassProjectionFamily,
-    register_base_modules_for_class_digests,
-)
-from nominal_refactor_advisor.class_identity_observations import (
-    DeclaredIdentities,
-    DeclaredIdentityFamily,
-    IdentitySpellingFamily,
-)
+from nominal_refactor_advisor.codemod_workflow import CodemodRefactorGoalRunner, CodemodRefactorTrajectoryBudget, CodemodWorkflowScan, CodemodWorkflowStopReason, FindingCoverage, ProvedWorkflowScan, _enlarge_pipe
+from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily, register_base_modules_for_class_digests
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily, IdentitySpellingFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
-from nominal_refactor_advisor.false_distinction_observations import (
-    EmptySubclassSiteFamily,
-    _EmptySubclassBaseline,
-    _base_empty_subclass_slot,
-    _build_empty_subclass_baseline,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    ModuleReferenceFamily,
-    ProjectEntryPoints,
-    ReferenceIndex,
-    _base_reference_index_slot,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryContext,
-    DetectorConfig,
-)
-from nominal_refactor_advisor.detectors._helpers import (
-    _MethodFamilyMethodPlan,
-    _MethodFamilyPlanBaseline,
-    _base_method_family_plan_slot,
-)
-from nominal_refactor_advisor.detectors._record_checks import (
-    RedundantTypeCheckDetector,
-)
-from nominal_refactor_advisor.detectors._registration_owners import (
-    HandRolledRegistrationDetector,
-)
-from nominal_refactor_advisor.detectors._restated_bases import (
-    RestatedBaseDetector,
-    _base_restated_base_slot,
-)
-from nominal_refactor_advisor.detectors._restated_identity import (
-    RestatedIdentityDetector,
-    _base_restated_identity_slot,
-)
-from nominal_refactor_advisor.detectors._restated_overrides import (
-    RestatedOverrideDetector,
-    _base_restated_override_slot,
-)
-from nominal_refactor_advisor.detectors._runtime import (
-    _LatentRosterBaseline,
-    _base_latent_roster_slots,
-    _compact_concrete_family_context,
-    _compact_latent_implementation_roster_candidates,
-)
-from nominal_refactor_advisor.refactors.sibling_overrides import (
-    _base_sibling_override_slots,
-    sibling_override_candidates,
-)
-from nominal_refactor_advisor.refactors.sibling_override_steps import (
-    _base_sibling_override_steps_slots,
-    sibling_override_step_candidates,
-)
-from nominal_refactor_advisor.semantic_descent import (
-    CompactSemanticDescentRepository,
-    CompactSemanticModuleProjectionFamily,
-    _base_semantic_descent_slot,
-)
-from nominal_refactor_advisor.hidden_imports import (
-    CompactHiddenImportPlan,
-    HiddenImportModuleFamily,
-    _base_hidden_import_plan_slot,
-)
-from nominal_refactor_advisor.json_reports import (
-    SemanticRecord,
-    json_report_field,
-    json_report_property,
-)
-from nominal_refactor_advisor.member_census import (
-    CensusCorpus,
-    MemberAwarenessCensusBuilder,
-)
+from nominal_refactor_advisor.false_distinction_observations import EmptySubclassSiteFamily, _EmptySubclassBaseline, _base_empty_subclass_slot, _build_empty_subclass_baseline
+from nominal_refactor_advisor.restated_fact_observations import ModuleReferenceFamily, ProjectEntryPoints, ReferenceIndex, _base_reference_index_slot
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryContext, DetectorConfig
+from nominal_refactor_advisor.detectors._helpers import _MethodFamilyMethodPlan, _MethodFamilyPlanBaseline, _base_method_family_plan_slot
+from nominal_refactor_advisor.detectors._record_checks import RedundantTypeCheckDetector
+from nominal_refactor_advisor.detectors._registration_owners import HandRolledRegistrationDetector
+from nominal_refactor_advisor.detectors._restated_bases import RestatedBaseDetector, _base_restated_base_slot
+from nominal_refactor_advisor.detectors._restated_identity import RestatedIdentityDetector, _base_restated_identity_slot
+from nominal_refactor_advisor.detectors._restated_overrides import RestatedOverrideDetector, _base_restated_override_slot
+from nominal_refactor_advisor.detectors._runtime import _LatentRosterBaseline, _base_latent_roster_slots, _compact_concrete_family_context, _compact_latent_implementation_roster_candidates
+from nominal_refactor_advisor.refactors.sibling_overrides import _base_sibling_override_slots, sibling_override_candidates
+from nominal_refactor_advisor.refactors.sibling_override_steps import _base_sibling_override_steps_slots, sibling_override_step_candidates
+from nominal_refactor_advisor.semantic_descent import CompactSemanticDescentRepository, CompactSemanticModuleProjectionFamily, _base_semantic_descent_slot
+from nominal_refactor_advisor.hidden_imports import CompactHiddenImportPlan, HiddenImportModuleFamily, _base_hidden_import_plan_slot
+from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_field, json_report_property
+from nominal_refactor_advisor.member_census import CensusCorpus, MemberAwarenessCensusBuilder
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.package_walks import ModuleWalks
@@ -1011,40 +940,13 @@ class RefactorSearch:
         targets = len(scan.concept_findings(concept))
         return UnscoredMove(key, 'no targets') if not targets else CappedMove(key, f'{targets} targets exceed the per-concept cap of {self.budget.max_targets}', target_count=targets, max_targets=self.budget.max_targets) if targets > self.budget.max_targets else None
 
-    def move(
-        self, scan: CodemodWorkflowScan, start: StateScore, concept: type[RefactorConcept]
-    ) -> SearchMove:
+    def move(self, scan: CodemodWorkflowScan, start: StateScore, concept: type[RefactorConcept]) -> SearchMove:
         key = concept.concept_key()
-        report = BudgetedCodemodRefactorGoalRunner(
-            roots=self.roots,
-            config=self.config,
-            dry_run=True,
-            guard_suite=ArchitectureGuardSuite(),
-            initial_scan=scan,
-            migration_type=concept,
-            trajectory_budget=CodemodRefactorTrajectoryBudget(),
-            worker_budget=SearchWorkerBudget.current(),
-        ).run()
+        report = BudgetedCodemodRefactorGoalRunner(roots=self.roots, config=self.config, dry_run=True, guard_suite=ArchitectureGuardSuite(), initial_scan=scan, migration_type=concept, trajectory_budget=CodemodRefactorTrajectoryBudget(), worker_budget=SearchWorkerBudget.current()).run()
         if not report.stop_reason.completed or not report.stages:
-            return UnscoredMove(key, f"goal search stopped: {report.stop_reason.value}")
+            return UnscoredMove(key, f'goal search stopped: {report.stop_reason.value}')
         end = report.trajectory_proof.proved_terminal.state.scan
-        move_cls: type[PlayableMove] = (
-            AchievedOneStagePlayableMove
-            if (
-                report.stop_reason is CodemodWorkflowStopReason.ACHIEVED
-                and len(report.stages) == 1
-                and not report.trajectory_proof.obstacles
-            )
-            else PlayableMove
-        )
-        return move_cls(
-            concept=key,
-            stages=len(report.stages),
-            tokens=edit_tokens(scan.sources_by_file_path, end.sources_by_file_path),
-            before=start,
-            after=self.score(end),
-            end=EndState.of(scan, end),
-        )
+        return (AchievedOneStagePlayableMove if report.stop_reason is CodemodWorkflowStopReason.ACHIEVED and len(report.stages) == 1 and (not report.trajectory_proof.obstacles) else PlayableMove)(concept=key, stages=len(report.stages), tokens=edit_tokens(scan.sources_by_file_path, end.sources_by_file_path), before=start, after=self.score(end), end=EndState.of(scan, end))
 
 
 @dataclass(frozen=True)
@@ -1074,21 +976,7 @@ class _DeltaEndState:
                         break
             refs.append(finding if found_idx is None else found_idx)
         start_text_files = start.text_files
-        changed_text = {
-            path: text
-            for path, text in end.text_files.items()
-            if start_text_files.get(path) != text
-        }
-        removed_text = tuple(
-            path for path in start_text_files if path not in end.text_files
-        )
-        return cls(
-            sources=end.sources,
-            changed_text_files=changed_text,
-            removed_text_files=removed_text,
-            finding_refs=tuple(refs),
-            coverage=end.coverage,
-        )
+        return cls(sources=end.sources, changed_text_files={path: text for path, text in end.text_files.items() if start_text_files.get(path) != text}, removed_text_files=tuple((path for path in start_text_files if path not in end.text_files)), finding_refs=tuple(refs), coverage=end.coverage)
 
     def decode(self, start: CodemodWorkflowScan) -> EndState:
         start_findings = start.findings

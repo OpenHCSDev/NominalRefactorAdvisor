@@ -134,42 +134,14 @@ class NativePythonSyntaxIndex:
     def top_level_assignment_statements(self) -> tuple[Node, ...]:
         """Return module-body assignment statements in lexical order.
 
-        Tree-sitter represents chained assignment as nested ``assignment``
-        nodes.  Selecting the enclosing expression statement once preserves
-        Python AST assignment semantics without a second module-wide walk.
-        """
-
-        statements = {
-            assignment.parent
-            for assignment in self.common_captures().assignments
-            if assignment.parent is not None
-            and assignment.parent.type == "expression_statement"
-            and assignment.parent.parent == self.tree.root_node
-        }
-        return tuple(
-            sorted(
-                statements,
-                key=lambda node: (node.start_byte, -node.end_byte),
-            )
-        )
+            Tree-sitter represents chained assignment as nested ``assignment``
+            nodes.  Selecting the enclosing expression statement once preserves
+            Python AST assignment semantics without a second module-wide walk.
+            """
+        return tuple(sorted({assignment.parent for assignment in self.common_captures().assignments if assignment.parent is not None and assignment.parent.type == 'expression_statement' and (assignment.parent.parent == self.tree.root_node)}, key=lambda node: (node.start_byte, -node.end_byte)))
 
     def _top_level_nodes(self, nodes: tuple[Node, ...]) -> tuple[Node, ...]:
-        declarations = (
-            node
-            for node in nodes
-            if node.parent == self.tree.root_node
-            or (
-                node.parent is not None
-                and node.parent.type == "decorated_definition"
-                and node.parent.parent == self.tree.root_node
-            )
-        )
-        return tuple(
-            sorted(
-                declarations,
-                key=lambda node: (node.start_byte, -node.end_byte),
-            )
-        )
+        return tuple(sorted((node for node in nodes if node.parent == self.tree.root_node or (node.parent is not None and node.parent.type == 'decorated_definition' and (node.parent.parent == self.tree.root_node))), key=lambda node: (node.start_byte, -node.end_byte)))
 
     def top_level_classes(self) -> tuple[Node, ...]:
         """Return captured class declarations owned by the module."""

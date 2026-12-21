@@ -11,6 +11,7 @@ existing owner the others fold into.
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
@@ -33,40 +34,11 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.dataclass_projectors import CONSTRUCTOR_DATACLASS_PROJECTOR
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    optional_values,
-)
-from nominal_refactor_advisor.refactors.converter_chain import (
-    _build_module_default_context,
-    _CachedModuleDefaultContext,
-    _has_kw_splat,
-    _is_class_only_local,
-    _is_instance_method,
-    _iter_named_keywords,
-    _load_module_default_context,
-    _LocalBindingCollector,
-    _node_end_line,
-    collect_class_body_field_facts,
-    collect_loaded_names,
-    collect_scope_rebindings,
-    extract_annotation_base,
-    extract_field_projection,
-    extract_pure_attr_chain,
-    iter_simple_ann_assigns,
-    resolve_omitted_dataclass_field_defaults,
-)
-from nominal_refactor_advisor.query_records import (
-    DeclareAccess,
-    ReadAccess,
-    WriteAccess,
-    matches_subtrees,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values
+from nominal_refactor_advisor.refactors.converter_chain import _build_module_default_context, _CachedModuleDefaultContext, _has_kw_splat, _is_class_only_local, _is_instance_method, _iter_named_keywords, _load_module_default_context, _LocalBindingCollector, _node_end_line, collect_class_body_field_facts, collect_loaded_names, collect_scope_rebindings, extract_annotation_base, extract_field_projection, extract_pure_attr_chain, iter_simple_ann_assigns, resolve_omitted_dataclass_field_defaults
+from nominal_refactor_advisor.query_records import DeclareAccess, ReadAccess, WriteAccess, matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextReportRow
-from nominal_refactor_advisor.query_verbs.shared_members import (
-    SharedDeclarations,
-    _pascal_token,
-)
+from nominal_refactor_advisor.query_verbs.shared_members import SharedDeclarations, _pascal_token
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _CAMEL_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
@@ -238,14 +210,13 @@ class StateSlotGroup:
         needed = max(_MIN_SHARED_WORDS, (len(role_words) + 1) // 2)
         return len(self.field_words & role_words) >= needed
 
-    def line_text(self, new_keys: frozenset[str] = frozenset()) -> str:
-        lifecycle = ""
+    def line_text(self, new_keys: frozenset[str]=frozenset()) -> str:
+        lifecycle = ''
         if self.writers:
             lifecycle += f"; written in {', '.join(self.writers[:4])}"
         if self.readers:
             lifecycle += f"; read in {', '.join(self.readers[:4])}"
-        mark = "+" if self.key in new_keys else "-"
-        return f"    {mark} [{self.form.form_name}] {self.form.describe(self)} ({self.location}){lifecycle}"
+        return f"    {('+' if self.key in new_keys else '-')} [{self.form.form_name}] {self.form.describe(self)} ({self.location}){lifecycle}"
 
 
 @dataclass(frozen=True)
@@ -259,23 +230,9 @@ class StateShapeCluster(QueryReportRow):
     members: tuple[str, ...]
     codemod_hint: str
 
-    def slot_lines(
-        self, groups: Sequence[StateSlotGroup], new_keys: frozenset[str] = frozenset()
-    ) -> list[str]:
-        owner_note = (
-            f"  existing owner: {', '.join(self.declared_owners)}"
-            if self.declared_owners
-            else "  no declared owner yet"
-        )
-        header = (
-            f"  [{self.token}_*] {self.owner_count} owners restate one state role; shared fields: "
-            f"{', '.join(self.shared_words)} |{owner_note}"
-        )
-        return [
-            header,
-            *(group.line_text(new_keys) for group in groups),
-            f"    Next: {self.codemod_hint}",
-        ]
+    def slot_lines(self, groups: Sequence[StateSlotGroup], new_keys: frozenset[str]=frozenset()) -> list[str]:
+        owner_note = f"  existing owner: {', '.join(self.declared_owners)}" if self.declared_owners else '  no declared owner yet'
+        return [f"  [{self.token}_*] {self.owner_count} owners restate one state role; shared fields: {', '.join(self.shared_words)} |{owner_note}", *(group.line_text(new_keys) for group in groups), f'    Next: {self.codemod_hint}']
 
 
 @dataclass
@@ -1070,9 +1027,7 @@ _FILE_AST_FACTS_MEMO: dict[tuple[str, str, int, int], _FileAstFacts] = {}
 
 
 def _file_ast_content_key(source_path: str, import_name: str, raw_bytes: bytes) -> str:
-    is_pkg = "1" if Path(source_path).name == "__init__.py" else "0"
-    digest = hashlib.blake2s(raw_bytes, digest_size=16).hexdigest()
-    return f"{import_name}\0{is_pkg}\0{digest}"
+    return f"{import_name}\x00{('1' if Path(source_path).name == '__init__.py' else '0')}\x00{hashlib.blake2s(raw_bytes, digest_size=16).hexdigest()}"
 
 
 def _extract_file_ast_facts_from_bytes(
@@ -1095,12 +1050,8 @@ def _extract_file_ast_facts_from_bytes(
             for owner, (names, writers, line) in nl_visitor.found.items()
         )
 
-    conv_scanner = _RawConverterCallScanner(
-        import_name=import_name,
-        module_context=_build_module_default_context(source_path, import_name, tree),
-    )
-    conv_scanner.visit(tree)
-    return nonlocal_facts, tuple(conv_scanner.facts)
+    _conv_scanner_facts = _raw_converter_call_scanner(tree, import_name=import_name, module_context=_build_module_default_context(source_path, import_name, tree))
+    return nonlocal_facts, tuple(_conv_scanner_facts)
 
 
 def _record_file_ast_facts(
@@ -1247,110 +1198,55 @@ def _load_file_ast_facts_batch(
     return result
 
 
-class _RawConverterCallScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Extract pure field-forwarding constructor calls per function with local source type hints."""
+def _raw_converter_call_scanner(_root, *, import_name: str, module_context: _CachedModuleDefaultContext, min_fields: int=2):
+    _import_name = import_name
+    _module_context = module_context
+    _min_fields = min_fields
+    (_class_stack): list[str] = []
+    (_class_node_stack): list[ast.ClassDef] = []
+    (_active_fn): ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    (_active_fn_id): int = 0
+    (_next_fn_id): int = 0
+    (_self_param): str = ''
+    (_param_types): dict[str, tuple[str, ...]] = {}
+    _local_bindings = _LocalBindingCollector(module_context=module_context, shadowed_names=frozenset())
+    (_local_shadowed): tuple[str, ...] = ()
+    (facts): list[_ConverterCallFact] = []
 
-    def __init__(
-        self,
-        *,
-        import_name: str,
-        module_context: _CachedModuleDefaultContext,
-        min_fields: int = 2,
-    ) -> None:
-        self._import_name = import_name
-        self._module_context = module_context
-        self._min_fields = min_fields
-        self._class_stack: list[str] = []
-        self._class_node_stack: list[ast.ClassDef] = []
-        self._active_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-        self._active_fn_id: int = 0
-        self._next_fn_id: int = 0
-        self._self_param: str = ""
-        self._param_types: dict[str, tuple[str, ...]] = {}
-        self._local_bindings = _LocalBindingCollector(
-            module_context=module_context, shadowed_names=frozenset()
-        )
-        self._local_shadowed: tuple[str, ...] = ()
-        self.facts: list[_ConverterCallFact] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_stack.append(node.name)
-        self._class_node_stack.append(node)
-        self.generic_visit(node)
-        self._class_node_stack.pop()
-        self._class_stack.pop()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scan_function(node)
-
-    def _scan_function(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        prev_state = (
-            self._active_fn,
-            self._active_fn_id,
-            self._self_param,
-            self._param_types,
-            self._local_bindings,
-            self._local_shadowed,
-        )
-        self._next_fn_id += 1
-        self._active_fn = fn
-        self._active_fn_id = self._next_fn_id
-
+    def _scan_function(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        nonlocal _active_fn, _active_fn_id, _local_bindings, _local_shadowed, _next_fn_id, _param_types, _self_param
+        prev_state = (_active_fn, _active_fn_id, _self_param, _param_types, _local_bindings, _local_shadowed)
+        _next_fn_id += 1
+        _active_fn = fn
+        _active_fn_id = _next_fn_id
         all_params = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
-        in_cls = bool(self._class_stack and all_params)
-        self._self_param = all_params[0].arg if in_cls and _is_instance_method(fn) else ""
+        in_cls = bool(_class_stack and all_params)
+        _self_param = all_params[0].arg if in_cls and _is_instance_method(fn) else ''
         param_types: dict[str, tuple[str, ...]] = {}
         for param in all_params:
             for ann_expr in declared_annotations(param):
                 ann = extract_annotation_base(ann_expr)
                 if ann:
                     param_types[param.arg] = ann
-        self._param_types = param_types
-        self_field_elems = (
-            collect_class_body_field_facts(self._class_node_stack[-1]).field_iterable_elems
-            if self._class_node_stack and self._self_param
-            else {}
-        )
-        bindings = _LocalBindingCollector.collect_for_function(
-            fn,
-            module_context=self._module_context,
-            self_param=self._self_param,
-            self_field_iterable_elems=self_field_elems,
-        )
-        self._local_bindings = bindings
-        self._local_shadowed = tuple(sorted(bindings.shadowed_names))
+        _param_types = param_types
+        self_field_elems = collect_class_body_field_facts(_class_node_stack[-1]).field_iterable_elems if _class_node_stack and _self_param else {}
+        bindings = _LocalBindingCollector.collect_for_function(fn, module_context=_module_context, self_param=_self_param, self_field_iterable_elems=self_field_elems)
+        _local_bindings = bindings
+        _local_shadowed = tuple(sorted(bindings.shadowed_names))
+        visit_children(fn, _visit)
+        _active_fn, _active_fn_id, _self_param, _param_types, _local_bindings, _local_shadowed = prev_state
 
-        self.generic_visit(fn)
-        (
-            self._active_fn,
-            self._active_fn_id,
-            self._self_param,
-            self._param_types,
-            self._local_bindings,
-            self._local_shadowed,
-        ) = prev_state
-
-    def visit_Call(self, node: ast.Call) -> None:
-        fn = self._active_fn
-        if fn is not None and len(node.keywords) >= self._min_fields:
-            self._record_call_if_converter(fn, node)
-        self.generic_visit(node)
-
-    def _resolve_root_type_parts(self, root_name: str, lineno: int) -> tuple[str, ...]:
-        loop_t = self._local_bindings.loop_var_type_at(root_name, lineno)
+    def _resolve_root_type_parts(root_name: str, lineno: int) -> tuple[str, ...]:
+        loop_t = _local_bindings.loop_var_type_at(root_name, lineno)
         if loop_t:
             return loop_t
-        param_t = self._param_types.get(root_name)
+        param_t = _param_types.get(root_name)
         if param_t:
             return param_t
-        ann_t = self._local_bindings.annotated_vars.get(root_name)
-        return ann_t if ann_t else self._local_bindings.assigned_calls.get(root_name, ())
+        ann_t = _local_bindings.annotated_vars.get(root_name)
+        return ann_t if ann_t else _local_bindings.assigned_calls.get(root_name, ())
 
-    def _record_call_if_converter(
-        self,
-        fn: ast.FunctionDef | ast.AsyncFunctionDef,
-        node: ast.Call,
-    ) -> None:
+    def _record_call_if_converter(fn: ast.FunctionDef | ast.AsyncFunctionDef, node: ast.Call) -> None:
         callee_parts = extract_pure_attr_chain(node.func)
         if not callee_parts:
             return
@@ -1364,51 +1260,45 @@ class _RawConverterCallScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
                 continue
             src_parts, field_name, is_sub = proj
             if field_name == kw_name:
-                by_src[(src_parts, is_sub)].append((kw_name, kw))
+                by_src[src_parts, is_sub].append((kw_name, kw))
         if not by_src:
             return
         (src_parts, is_sub), copied_pairs = max(by_src.items(), key=lambda item: len(item[1]))
-        if len(copied_pairs) < self._min_fields:
+        if len(copied_pairs) < _min_fields:
             return
-
         copied_lines: set[int] = set()
         for _name, kw in copied_pairs:
             copied_lines.update(range(kw.lineno, _node_end_line(kw) + 1))
         copy_span_loc = max(len(copied_lines) - 1, 1)
-
-        owner_cls = ".".join(self._class_stack)
-        conv_fqn = (
-            f"{self._import_name}.{owner_cls}.{fn.name}"
-            if owner_cls
-            else f"{self._import_name}.{fn.name}"
-        )
+        owner_cls = '.'.join(_class_stack)
+        conv_fqn = f'{_import_name}.{owner_cls}.{fn.name}' if owner_cls else f'{_import_name}.{fn.name}'
         root_name = src_parts[0]
-        is_self_root = bool(self._self_param and root_name == self._self_param)
-        root_type_parts = (
-            tuple(self._class_stack)
-            if is_self_root
-            else self._resolve_root_type_parts(root_name, node.lineno)
-        )
-        copied_names = tuple(dict.fromkeys(name for name, _ in copied_pairs))
+        is_self_root = bool(_self_param and root_name == _self_param)
+        root_type_parts = tuple(_class_stack) if is_self_root else _resolve_root_type_parts(root_name, node.lineno)
+        copied_names = tuple(dict.fromkeys((name for name, _ in copied_pairs)))
         copied_set = frozenset(copied_names)
-        override_names = tuple(name for name in named_kw_names if name not in copied_set)
-        self.facts.append(
-            (
-                self._active_fn_id,
-                conv_fqn,
-                node.lineno,
-                copy_span_loc,
-                callee_parts,
-                src_parts,
-                is_self_root,
-                root_type_parts,
-                copied_names,
-                override_names,
-                is_sub,
-                has_pos_or_splat,
-                self._local_shadowed,
-            )
-        )
+        override_names = tuple((name for name in named_kw_names if name not in copied_set))
+        facts.append((_active_fn_id, conv_fqn, node.lineno, copy_span_loc, callee_parts, src_parts, is_self_root, root_type_parts, copied_names, override_names, is_sub, has_pos_or_splat, _local_shadowed))
+
+    def _visit(_node):
+        match _node:
+            case ast.ClassDef() as node:
+                _class_stack.append(node.name)
+                _class_node_stack.append(node)
+                visit_children(node, _visit)
+                _class_node_stack.pop()
+                _class_stack.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
+                _scan_function(node)
+            case ast.Call() as node:
+                fn = _active_fn
+                if fn is not None and len(node.keywords) >= _min_fields:
+                    _record_call_if_converter(fn, node)
+                visit_children(node, _visit)
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return facts
 
 
 def _resolve_class_parts_in_module(
@@ -1554,10 +1444,7 @@ def _prove_converter_call_executable(
 
 
 def find_converter_chains(index: RepositoryQueryIndex, subtrees: Sequence[str]=(), *, target_filter: str='', min_copied_fields: int=3) -> list[ConverterChainRow]:
-    dto_short_names: dict[str, str] = {}
-    for fqn, record in index.classes_by_fqn.items():
-        if _dto_typed_fields(index, fqn):
-            dto_short_names[record.short_name] = fqn
+    dto_short_names: dict[str, str] = {record.short_name: fqn for fqn, record in index.classes_by_fqn.items() if _dto_typed_fields(index, fqn)}
     if not dto_short_names:
         return []
     has_proj = index_has_project_dataclass(index)
@@ -1580,9 +1467,8 @@ def find_converter_chains(index: RepositoryQueryIndex, subtrees: Sequence[str]=(
             except (OSError, SyntaxError, UnicodeDecodeError):
                 calls_by_path[src_path] = ()
                 continue
-            scanner = _RawConverterCallScanner(import_name=import_name, module_context=_build_module_default_context(src_path, import_name, tree), min_fields=min_copied_fields)
-            scanner.visit(tree)
-            calls_by_path[src_path] = tuple(scanner.facts)
+            _scanner_facts = _raw_converter_call_scanner(tree, import_name=import_name, module_context=_build_module_default_context(src_path, import_name, tree), min_fields=min_copied_fields)
+            calls_by_path[src_path] = tuple(_scanner_facts)
     else:
         facts_by_path = _load_file_ast_facts_batch([(src_path, import_name) for src_path, import_name, _rel in scoped_modules])
         calls_by_path = {src_path: facts_by_path[src_path][1] for src_path, _imp, _rel in scoped_modules}
@@ -1729,10 +1615,8 @@ def _select_provable_dto_hoist_group(index: RepositoryQueryIndex, bucket_classes
         for cls_fqn in group_cls:
             rec = index.classes_by_fqn[cls_fqn]
             if not rec.kw_only_default:
-                hoisted_has_pos_default = any((sigs_by_cls[cls_fqn][fn][3] for fn in fields_tuple))
-                if hoisted_has_pos_default:
-                    retains_required_pos = any((df[0] not in field_set and (not df[2]) for df in rec.dataclass_fields))
-                    if retains_required_pos:
+                if any((sigs_by_cls[cls_fqn][fn][3] for fn in fields_tuple)):
+                    if any((df[0] not in field_set and (not df[2]) for df in rec.dataclass_fields)):
                         return False
         return True
 
@@ -1774,50 +1658,24 @@ def _select_provable_dto_hoist_group(index: RepositoryQueryIndex, bucket_classes
     return None if best_pair_or_group is None else (best_pair_or_group[1], best_pair_or_group[2])
 
 
-def _find_pure_dto_owner(
-    index: RepositoryQueryIndex,
-    group_tuple: tuple[str, ...],
-    shared_set: frozenset[str],
-    import_cache: dict[str, frozenset[str]],
-) -> str | None:
+def _find_pure_dto_owner(index: RepositoryQueryIndex, group_tuple: tuple[str, ...], shared_set: frozenset[str], import_cache: dict[str, frozenset[str]]) -> str | None:
     for fqn in group_tuple:
         rec = index.classes_by_fqn[fqn]
-        own_non_dunder = frozenset(
-            m[0] for m in rec.members if not (m[0].startswith("__") and m[0].endswith("__"))
-        )
-        if own_non_dunder != shared_set:
+        if frozenset((m[0] for m in rec.members if not (m[0].startswith('__') and m[0].endswith('__')))) != shared_set:
             continue
-        other_mods = {
-            index.classes_by_fqn[other].owner_module for other in group_tuple if other != fqn
-        } - {rec.owner_module}
-        if other_mods and (
-            SharedDeclarations.transitive_internal_imports_for(
-                index, rec.owner_module, import_cache
-            )
-            & other_mods
-        ):
+        other_mods = {index.classes_by_fqn[other].owner_module for other in group_tuple if other != fqn} - {rec.owner_module}
+        if other_mods and SharedDeclarations.transitive_internal_imports_for(index, rec.owner_module, import_cache) & other_mods:
             continue
         return fqn
     return None
 
 
-def dto_overlap_hoist_steps(
-    index: RepositoryQueryIndex,
-    dto_overlaps: Sequence[DtoOverlapCluster],
-    *,
-    import_cache: dict[str, frozenset[str]],
-    used_names: set[str],
-    min_shared: int = 3,
-) -> list[tuple[DtoOverlapCluster, str, tuple[str, ...]]]:
+def dto_overlap_hoist_steps(index: RepositoryQueryIndex, dto_overlaps: Sequence[DtoOverlapCluster], *, import_cache: dict[str, frozenset[str]], used_names: set[str], min_shared: int=3) -> list[tuple[DtoOverlapCluster, str, tuple[str, ...]]]:
     results: list[tuple[DtoOverlapCluster, str, tuple[str, ...]]] = []
     claimed_classes: set[str] = set()
     net_positive_floor = min(min_shared, 2)
     for dto in dto_overlaps:
-        candidate_names = tuple(
-            label.split(":", 1)[0].strip()
-            for label in dto.shared_fields
-            if label.split(":", 1)[0].strip()
-        )
+        candidate_names = tuple((label.split(':', 1)[0].strip() for label in dto.shared_fields if label.split(':', 1)[0].strip()))
         if len(candidate_names) < net_positive_floor:
             continue
         candidate_set = frozenset(candidate_names)
@@ -1828,38 +1686,26 @@ def dto_overlap_hoist_steps(
             rec = index.classes_by_fqn.get(cls_fqn)
             if rec is None:
                 continue
-            if not rec.is_dataclass_class or "." in rec.local_qualname:
+            if not rec.is_dataclass_class or '.' in rec.local_qualname:
                 continue
-            own_field_names = {df[0] for df in rec.dataclass_fields}
-            if len(own_field_names & candidate_set) < net_positive_floor:
+            if len({df[0] for df in rec.dataclass_fields} & candidate_set) < net_positive_floor:
                 continue
-            by_dc_mode[(rec.is_frozen, rec.kw_only_default)].append(cls_fqn)
-
-        ordered_buckets = [
-            bucket for bucket in sorted(by_dc_mode.values(), key=len, reverse=True) if len(bucket) >= 2
-        ]
+            by_dc_mode[rec.is_frozen, rec.kw_only_default].append(cls_fqn)
+        ordered_buckets = [bucket for bucket in sorted(by_dc_mode.values(), key=len, reverse=True) if len(bucket) >= 2]
         selected_group: tuple[tuple[str, ...], tuple[str, ...]] | None = None
         pure_owner: str | None = None
         for bucket in ordered_buckets:
-            picked = _select_provable_dto_hoist_group(
-                index, bucket, candidate_names, min_shared=min_shared
-            )
+            picked = _select_provable_dto_hoist_group(index, bucket, candidate_names, min_shared=min_shared)
             if picked is not None:
                 selected_group = picked
-                pure_owner = _find_pure_dto_owner(
-                    index, picked[0], frozenset(picked[1]), import_cache
-                )
+                pure_owner = _find_pure_dto_owner(index, picked[0], frozenset(picked[1]), import_cache)
                 break
         if selected_group is None and net_positive_floor < min_shared:
             for bucket in ordered_buckets:
-                picked = _select_provable_dto_hoist_group(
-                    index, bucket, candidate_names, min_shared=net_positive_floor
-                )
+                picked = _select_provable_dto_hoist_group(index, bucket, candidate_names, min_shared=net_positive_floor)
                 if picked is None:
                     continue
-                owner = _find_pure_dto_owner(
-                    index, picked[0], frozenset(picked[1]), import_cache
-                )
+                owner = _find_pure_dto_owner(index, picked[0], frozenset(picked[1]), import_cache)
                 if owner is not None or len(picked[0]) >= 3:
                     selected_group = picked
                     pure_owner = owner
@@ -1869,47 +1715,24 @@ def dto_overlap_hoist_steps(
         group_tuple, shared_names = selected_group
         if pure_owner is not None:
             owner_rec = index.classes_by_fqn[pure_owner]
-            owner_sel = f"{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}"
-            adopters = tuple(
-                f"{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}"
-                for f in group_tuple
-                if f != pure_owner
-            )
-            step: tuple[str, ...] = (
-                "adopt-mixin",
-                "--base",
-                owner_sel,
-                "--targets",
-                *adopters,
-                "--drop-member",
-                ",".join(shared_names),
-            )
-            results.append((dto, "adopt-mixin", step))
+            owner_sel = f'{index.module_source_path(owner_rec.owner_module)}:{owner_rec.local_qualname}'
+            adopters = tuple((f'{index.module_source_path(index.classes_by_fqn[f].owner_module)}:{index.classes_by_fqn[f].local_qualname}' for f in group_tuple if f != pure_owner))
+            step: tuple[str, ...] = ('adopt-mixin', '--base', owner_sel, '--targets', *adopters, '--drop-member', ','.join(shared_names))
+            results.append((dto, 'adopt-mixin', step))
             claimed_classes.update(group_tuple)
             continue
-
-        stem = "".join(_pascal_token(n) for n in shared_names[:2]) or "SharedDto"
-        base_name = stem if stem.endswith("Fields") else f"{stem}Fields"
+        stem = ''.join((_pascal_token(n) for n in shared_names[:2])) or 'SharedDto'
+        base_name = stem if stem.endswith('Fields') else f'{stem}Fields'
         candidate = base_name
         counter = 2
         while candidate in used_names:
-            candidate = f"{base_name}{counter}"
+            candidate = f'{base_name}{counter}'
             counter += 1
         used_names.add(candidate)
-        dest_path, ordered_sources = SharedDeclarations.choose_acyclic_destination(
-            index, group_tuple, candidate, import_cache
-        )
-        step_list = [
-            "extract-mixin",
-            "--members",
-            ",".join(shared_names),
-            "--from",
-            ",".join(ordered_sources),
-            "--to",
-            f"{dest_path}:{candidate}",
-        ]
+        dest_path, ordered_sources = SharedDeclarations.choose_acyclic_destination(index, group_tuple, candidate, import_cache)
+        step_list = ['extract-mixin', '--members', ','.join(shared_names), '--from', ','.join(ordered_sources), '--to', f'{dest_path}:{candidate}']
         if len(ordered_sources) >= 3:
-            step_list.append("--partial")
-        results.append((dto, "extract-mixin", tuple(step_list)))
+            step_list.append('--partial')
+        results.append((dto, 'extract-mixin', tuple(step_list)))
         claimed_classes.update(group_tuple)
     return results

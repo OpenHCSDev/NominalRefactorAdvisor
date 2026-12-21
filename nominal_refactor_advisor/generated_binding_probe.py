@@ -134,8 +134,7 @@ class GeneratedBindingObservation(GenerationIdentity):
 
     @classmethod
     def from_request(cls, request: BindingProbeInputs, name: str, producer: str) -> GeneratedBindingObservation:
-        context = {item.name: getattr(request, item.name) for item in fields(GenerationIdentity)}
-        return cls(**context, name=name, producer_name=producer)
+        return cls(**{item.name: getattr(request, item.name) for item in fields(GenerationIdentity)}, name=name, producer_name=producer)
 
     @classmethod
     def read(cls, path: Path) -> tuple[GeneratedBindingObservation, ...]:
@@ -277,14 +276,9 @@ class GeneratedBindingProbe(BindingProbe[GeneratedBindingProbeRequest]):
         for capture in self.captured:
             if not capture.belongs_to(self.request):
                 continue
-            previous = captures.setdefault(id(capture.exported), capture)
-            if previous.producer is not capture.producer:
-                raise ValueError("One generated object has ambiguous source producers")
-        return tuple(
-            GeneratedBindingObservation.from_request(self.request, name, captures[id(value)].producer.__qualname__)
-            for name, value in sorted(vars(module).items())
-            if id(value) in captures
-        )
+            if captures.setdefault(id(capture.exported), capture).producer is not capture.producer:
+                raise ValueError('One generated object has ambiguous source producers')
+        return tuple((GeneratedBindingObservation.from_request(self.request, name, captures[id(value)].producer.__qualname__) for name, value in sorted(vars(module).items()) if id(value) in captures))
 
 
 @dataclass(kw_only=True)
@@ -433,23 +427,21 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         directory_module = importlib.import_module(self.request.directory_module)
         require_source(directory_module, self.request.directory_source, self.request.directory_sha256)
         factory: object = directory_module
-        for name in self.request.directory_factory.split("."):
+        for name in self.request.directory_factory.split('.'):
             factory = getattr(factory, name)
         if not callable(factory):
-            raise ValueError("Recorded source directory factory is not callable")
+            raise ValueError('Recorded source directory factory is not callable')
         inspect.signature(factory).bind()
         directory = Path(getattr(factory(), self.request.directory_attribute)).resolve()
-        home = Path(os.environ["HOME"]).resolve()
-        if not directory.is_relative_to(home):
-            raise ValueError("Source directory factory escaped the private input home")
+        if not directory.is_relative_to(Path(os.environ['HOME']).resolve()):
+            raise ValueError('Source directory factory escaped the private input home')
         target = directory / Path(self.request.source_file).name
         directory.mkdir(parents=True, exist_ok=True)
-        with target.open("xb") as stream:
+        with target.open('xb') as stream:
             stream.write(self.source_bytes)
         module = super().load_namespace()
-        exported = getattr(module, self.request.source_name)
-        if id(exported) not in self.captured:
-            raise ValueError("Lazy namespace did not return the captured loader projection")
+        if id(getattr(module, self.request.source_name)) not in self.captured:
+            raise ValueError('Lazy namespace did not return the captured loader projection')
         return module
 
     def run(self) -> tuple[GeneratedBindingObservation, ...]:

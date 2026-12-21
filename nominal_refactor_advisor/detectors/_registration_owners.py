@@ -8,30 +8,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactIndexedClass,
-    CompactModuleClassHeader,
-)
+from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactModuleClassHeader
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.installed_owners import (
-    InstalledOwner,
-    RegistrationOwners,
-    RegistrationRole,
-)
+from nominal_refactor_advisor.installed_owners import InstalledOwner, RegistrationOwners, RegistrationRole
 from nominal_refactor_advisor.owner_candidates import OwnerCandidate, ranked
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.hand_rolled_registration import (
-    HandRolledRegistrationFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.hand_rolled_registration import HandRolledRegistrationFindingRecipeSynthesizer
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, finding_spec_template
 
 
 HandRolledRegistration = declare_record('HandRolledRegistration', [('indexed_class', 'CompactIndexedClass'), ('role', 'RegistrationRole'), ('owners', 'tuple[InstalledOwner, ...]'), ('scope', 'RegistrationOwners')], namespace={'location': property(lambda self: SourceLocation(self.indexed_class.file_path, self.indexed_class.line, self.indexed_class.symbol))})

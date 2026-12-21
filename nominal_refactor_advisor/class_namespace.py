@@ -8,53 +8,18 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
-from typing import (
-    ClassVar,
-    TYPE_CHECKING,
-    cast,
-)
+from typing import ClassVar, TYPE_CHECKING, cast
 
-from nominal_refactor_advisor.ast_projection import (
-    NoStatementValue,
-    StatementValue,
-    StatementValueQuestion,
-    SuppliedValue,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ModuleAnnotationEvaluationMode,
-    ParsedModule,
-)
+from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
+from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode, ParsedModule
 from nominal_refactor_advisor.captured_reference import SingleFlowPrefix
-from nominal_refactor_advisor.declaration_dependencies import (
-    DeclarationDependencyUse,
-    ModuleBindingResolutionPhase,
-    _DeclarationDependencyCollector,
-)
-from nominal_refactor_advisor.lexical_scopes import (
-    _LexicalScopeGuard,
-    LexicalNameResolution,
-    LexicalScopeABC,
-)
+from nominal_refactor_advisor.declaration_dependencies import DeclarationDependencyUse, ModuleBindingResolutionPhase, _DeclarationDependencyCollector
+from nominal_refactor_advisor.lexical_scopes import _LexicalScopeGuard, LexicalNameResolution, LexicalScopeABC
 from nominal_refactor_advisor.native_compilation import NativeCreationBackend
 from nominal_refactor_advisor.native_call import NativeDecoratorContract
-from nominal_refactor_advisor.product_flow import (
-    CompactCallableReferenceUse,
-    CompactDefinitionTarget,
-    CompactEvaluatedResult,
-    CompactFlowPosition,
-    CompactFunctionCall,
-    CompactMutation,
-    CompactSubscription,
-    CompactValueUse,
-    SourceFlowEvaluation,
-    SourceFlowEvent,
-    SourceFlowOperation,
-    SourceProductFlowProjection,
-)
+from nominal_refactor_advisor.product_flow import CompactCallableReferenceUse, CompactDefinitionTarget, CompactEvaluatedResult, CompactFlowPosition, CompactFunctionCall, CompactMutation, CompactSubscription, CompactValueUse, SourceFlowEvaluation, SourceFlowEvent, SourceFlowOperation, SourceProductFlowProjection
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
-from nominal_refactor_advisor.value_expression import (
-    LiteralExpressionEffects as LiteralExpressionEffects,
-)
+from nominal_refactor_advisor.value_expression import LiteralExpressionEffects as LiteralExpressionEffects
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 if TYPE_CHECKING:

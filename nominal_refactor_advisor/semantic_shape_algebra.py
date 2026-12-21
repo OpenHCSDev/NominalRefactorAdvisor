@@ -3,10 +3,7 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
-from collections import (
-    Counter,
-    defaultdict,
-)
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
@@ -199,30 +196,19 @@ class ProjectionSurfaceCatalog(Generic[KeyT, RowT]):
 
     def __post_init__(self) -> None:
         if not self.surface_names:
-            raise ValueError(
-                "projection surface catalog must contain at least one surface"
-            )
+            raise ValueError('projection surface catalog must contain at least one surface')
         for surface_name in self.surface_names:
-            decompression_key = self.decompression_key_of(surface_name)
-            if not decompression_key:
-                raise ValueError(
-                    f"projection surface {surface_name!r} lacks a decompression key"
-                )
+            if not self.decompression_key_of(surface_name):
+                raise ValueError(f'projection surface {surface_name!r} lacks a decompression key')
             duplicate_keys = self.duplicate_keys_for_surface(surface_name)
             if duplicate_keys:
-                keys = ", ".join((repr(key) for key in duplicate_keys))
-                raise ValueError(
-                    f"projection surface {surface_name!r} has duplicate keys: {keys}"
-                )
+                keys = ', '.join((repr(key) for key in duplicate_keys))
+                raise ValueError(f'projection surface {surface_name!r} has duplicate keys: {keys}')
             actual_keys = self.keys_for_surface(surface_name)
             if actual_keys != self.expected_keys:
                 missing = sorted_tuple(self.expected_keys - actual_keys, key=repr)
                 unexpected = sorted_tuple(actual_keys - self.expected_keys, key=repr)
-                raise ValueError(
-                    "projection surface coverage mismatch: "
-                    f"surface={surface_name!r}, missing={missing!r}, "
-                    f"unexpected={unexpected!r}"
-                )
+                raise ValueError(f'projection surface coverage mismatch: surface={surface_name!r}, missing={missing!r}, unexpected={unexpected!r}')
 
     @classmethod
     def for_enum(

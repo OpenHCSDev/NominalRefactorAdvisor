@@ -14,13 +14,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    Include,
-    NominalSourceEdit,
-    SourceNodeSpan,
-    SourceSpanEdit,
-    SourceTextGeometry,
-)
+from nominal_refactor_advisor.codemod_source_edits import Include, NominalSourceEdit, SourceNodeSpan, SourceSpanEdit, SourceTextGeometry
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import AttributeAccess, Statement
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -65,14 +59,13 @@ class _Construction:
 
     def replacement(self, class_text: str, factory: str, source_name: str, bundle: frozenset[str], required: frozenset[str]) -> str:
         """`Class.factory(source, required...)`, or `replace(Class.factory(...), rest...)`,
-            each kept keyword spelled as the source spells it."""
+                each kept keyword spelled as the source spells it."""
         entries = CallKeywords.of(self.call.keywords).entries
         segments = self.parsed.source_segments
         spelled = {keyword.names[0] if keyword.names else '': segments.segment_for_node(keyword.node) or keyword.source() for keyword in entries}
         arguments = (source_name, *(spelled[name] for name in sorted(required)))
         rest = [text for name, text in spelled.items() if name not in bundle and name not in required]
-        call_text = segments.segment_for_node(self.call) or ''
-        if '\n' not in call_text:
+        if '\n' not in (segments.segment_for_node(self.call) or ''):
             built = f"{class_text}.{factory}({', '.join(arguments)})"
             return built if not rest else f"replace({built}, {', '.join(rest)})"
         line = segments.lines[self.call.lineno - 1]

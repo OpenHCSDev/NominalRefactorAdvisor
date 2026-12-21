@@ -19,37 +19,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from nominal_refactor_advisor.analysis_scope import (
-    AnalysisPathScope,
-    SubmittedAnalysisPathScope,
-)
+from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.resident_store import ExecutionCancelled, ExecutionWorkingDirectory
-from nominal_refactor_advisor.heavy_run_envelope import (
-    AdmittedInLane as AdmittedInLane,
-    ExecutionOptions as ExecutionOptions,
-    HeavyAnswer as HeavyAnswer,
-    HeavyRequest as HeavyRequest,
-    HeavyRequestOwner as HeavyRequestOwner,
-    NativeExecutionOptions as NativeExecutionOptions,
-    SubmittedInputReceipt as SubmittedInputReceipt,
-    ThinCliExecutionOptions as ThinCliExecutionOptions,
-    code_identity as code_identity,
-    detector_suite_semantic_identity as detector_suite_semantic_identity,
-    type_checker_semantic_identity as type_checker_semantic_identity,
-    unification_semantic_identity as unification_semantic_identity,
-)
+from nominal_refactor_advisor.heavy_run_envelope import AdmittedInLane as AdmittedInLane, ExecutionOptions as ExecutionOptions, HeavyAnswer as HeavyAnswer, HeavyRequest as HeavyRequest, HeavyRequestOwner as HeavyRequestOwner, NativeExecutionOptions as NativeExecutionOptions, SubmittedInputReceipt as SubmittedInputReceipt, ThinCliExecutionOptions as ThinCliExecutionOptions, code_identity as code_identity, detector_suite_semantic_identity as detector_suite_semantic_identity, type_checker_semantic_identity as type_checker_semantic_identity, unification_semantic_identity as unification_semantic_identity
 from nominal_refactor_advisor.sdk_environment import with_virtual_env
-from nominal_refactor_advisor.heavy_run_reservations import (
-    AdmissionLane,
-    ResidentDiffLane,
-    ResidentQueryLane,
-)
-from nominal_refactor_advisor.submission_inputs import (
-    SubmittedDiffInputs,
-    SubmittedSourceCorpus,
-)
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionLane, ResidentDiffLane, ResidentQueryLane
+from nominal_refactor_advisor.submission_inputs import SubmittedDiffInputs, SubmittedSourceCorpus
 from nominal_refactor_advisor.sdk_environment import current_virtual_env
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
@@ -146,8 +123,7 @@ class QueryRequest(CapturedSourceRequest):
 
     def invoke(self) -> int:
         with with_virtual_env(self.virtual_env):
-            query_mod = import_module(".query", __package__)
-            return int(query_mod.run_query_argv(self.invocation.query_argv))
+            return int(import_module('.query', __package__).run_query_argv(self.invocation.query_argv))
 
 
 class AnalysisInvocation(HeavyRequestOwner):

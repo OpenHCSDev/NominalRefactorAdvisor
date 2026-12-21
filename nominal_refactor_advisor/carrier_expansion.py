@@ -10,20 +10,10 @@ from enum import StrEnum
 from functools import cached_property
 from typing import Callable, ClassVar, Self, TypeAlias
 
-from nominal_refactor_advisor.carrier_collapse import (
-    CarrierCollapseAuthorityProof,
-    CarrierCollapseBuilder,
-    CarrierCollapseCallEdge,
-    CarrierCollapseFieldBinding,
-    CarrierCollapseParticipant,
-    ClosedCarrierCollapseComponent,
-)
+from nominal_refactor_advisor.carrier_collapse import CarrierCollapseAuthorityProof, CarrierCollapseBuilder, CarrierCollapseCallEdge, CarrierCollapseFieldBinding, CarrierCollapseParticipant, ClosedCarrierCollapseComponent
 from nominal_refactor_advisor.class_index import CompactProductAuthority
 from nominal_refactor_advisor.product_flow import CompactFlowPosition
-from nominal_refactor_advisor.product_flow_authority import (
-    CompactFunctionCallIdentity,
-    CompactResolvedFunctionCall,
-)
+from nominal_refactor_advisor.product_flow_authority import CompactFunctionCallIdentity, CompactResolvedFunctionCall
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum

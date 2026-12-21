@@ -19,30 +19,13 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.codemod_cli import (
-    CodemodCliVerb,
-    CodemodExecutionResult,
-    CodemodOperationPreflightError,
-    CodemodPlanPreflightError,
-    RefactorRecipeOperation,
-    _parse_chain_step_args,
-    run_codemod,
-    snapshot_from_paths,
-)
+from nominal_refactor_advisor.codemod_cli import CodemodCliVerb, CodemodExecutionResult, CodemodOperationPreflightError, CodemodPlanPreflightError, RefactorRecipeOperation, _parse_chain_step_args, run_codemod, snapshot_from_paths
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_verbs.base import PlanEmittingQueryMixin, UnscopedQueryVerb
 from nominal_refactor_advisor.stratum_contract import StratumGraph
-from nominal_refactor_advisor.subgraph_leverage import (
-    LayerHubRank,
-    compute_layer_hub_ranking,
-    parse_layer_rule,
-)
-from nominal_refactor_advisor.symbol_graph import (
-    BoundaryPlan,
-    SymbolDependencyGraph,
-    SymbolStratumBounds,
-)
+from nominal_refactor_advisor.subgraph_leverage import LayerHubRank, compute_layer_hub_ranking, parse_layer_rule
+from nominal_refactor_advisor.symbol_graph import BoundaryPlan, SymbolDependencyGraph, SymbolStratumBounds
 
 
 def _resolve_layer_spec(
@@ -485,8 +468,7 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
             for lower_decl in stratum_graph.strata:
                 upper_strata = [other for other in stratum_graph.strata if other.name != lower_decl.name and (not stratum_graph.allows(lower_decl.name, other.name))]
                 upper_prefixes = tuple(dict.fromkeys((p for u in upper_strata for p in u.modules)))
-                has_constraint = bool(upper_prefixes or lower_decl.forbid_external or extra_forbid)
-                if not has_constraint:
+                if not bool(upper_prefixes or lower_decl.forbid_external or extra_forbid):
                     continue
                 upper_label = ','.join((u.name for u in upper_strata)) or '(externals)'
                 plans.append(sym_graph.plan_boundary(lower_prefixes=lower_decl.modules, upper_prefixes=upper_prefixes, forbid_externals=lower_decl.forbid_external | frozenset(extra_forbid), lower_label=lower_decl.name, upper_label=upper_label))
@@ -532,8 +514,7 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
                 return QueryResult.from_lines(outcome.format_lines(), outcome.to_json_dict())
             plan_payload: dict[str, object] = {'steps': steps}
             return QueryResult.from_lines([json.dumps(plan_payload, indent=2)], plan_payload)
-        payload: dict[str, object] = {'plans': [p.to_json_dict() for p in plans], 'stratum_audit': bounds_payload}
-        return QueryResult.from_lines(lines, payload)
+        return QueryResult.from_lines(lines, {'plans': [p.to_json_dict() for p in plans], 'stratum_audit': bounds_payload})
 
 
 __all__ = (

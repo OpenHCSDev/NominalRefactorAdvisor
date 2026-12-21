@@ -25,39 +25,18 @@ from nominal_refactor_advisor.ast_field_decoders import end_line_numbers
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceFileDeletion,
-)
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceFileDeletion
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.composition_layering import CompositionRootLayering
 from nominal_refactor_advisor.hidden_imports import ClosesCycle, HiddenImportPlan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.type_only_readers import (
-    RetypeTypeOnlyReadsOperation,
-    TypeOnlyRead,
-    TypeOnlyReadRefused,
-)
+from nominal_refactor_advisor.refactors.type_only_readers import RetypeTypeOnlyReadsOperation, TypeOnlyRead, TypeOnlyReadRefused
 from nominal_refactor_advisor.owner_candidates import ModuleImportGraph, common_package
-from nominal_refactor_advisor.refactors.class_overlap import (
-    MovedClosure,
-    RelocationStep,
-    annotation_modes,
-    in_order_edits,
-    in_order_states,
-    relocation_to,
-)
+from nominal_refactor_advisor.refactors.class_overlap import MovedClosure, RelocationStep, annotation_modes, in_order_edits, in_order_states, relocation_to
 from nominal_refactor_advisor.refactors.hidden_imports import PromoteHiddenImportsOperation
-from nominal_refactor_advisor.refactors.module_move import (
-    ImportedNameOwner,
-    RelocateSymbolsToModuleOperation,
-    RelocateSymbolsToNewModuleOperation,
-)
+from nominal_refactor_advisor.refactors.module_move import ImportedNameOwner, RelocateSymbolsToModuleOperation, RelocateSymbolsToNewModuleOperation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -103,11 +82,7 @@ class CentralClassReadsBack(ReadsBack):
         super().__init__(hub, closure, through, pins)
 
     def head(self, hub: str, closure: MovedClosure, below: tuple[str, ...]) -> str:
-        roots = ", ".join(f"`{root}`" for root in closure.roots)
-        return (
-            f"{roots} read back through {len(self.through)} modules, more than {self.limit}: "
-            "a central class, its readers' layering is the input"
-        )
+        return f"{', '.join((f'`{root}`' for root in closure.roots))} read back through {len(self.through)} modules, more than {self.limit}: a central class, its readers' layering is the input"
 
 
 HubFanReadsBack = declare_member('HubFanReadsBack', (ReadsBack,), shape='{roots} read back toward {below}: a hub fan, inverting it is a design input')
@@ -211,54 +186,23 @@ class CutHiddenCycleOperation(RelocationStep, RepositorySourceReprovedOperation)
         source_module = moved.module_import_graph.module_name_for_file_path(source_path)
         return False if source_module is None or any((source_module in edges for edges in moved.module_import_graph.import_edges_by_module.values())) else not any((source_module in hidden.targets for hidden in (*moved_plan.accepted, *(refusal.hidden for refusal in moved_plan.refused))))
 
-    def _cut_outcome(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[tuple[NominalSourceEdit, ...], tuple[SourceFileDeletion, ...]]:
+    def _cut_outcome(self, snapshot: CodemodSourceSnapshot) -> tuple[tuple[NominalSourceEdit, ...], tuple[SourceFileDeletion, ...]]:
+
         def derive() -> tuple[tuple[NominalSourceEdit, ...], tuple[SourceFileDeletion, ...]]:
             relocation = self.relocation(snapshot)
-            (_, moved) = in_order_states(snapshot, (relocation,), f"cut-{self.moved[0]}")
+            _, moved = in_order_states(snapshot, (relocation,), f'cut-{self.moved[0]}')
             moved_plan = moved.module_set.fact(HiddenImportPlan)
             freed = moved_plan.freed_by(snapshot.module_set.fact(HiddenImportPlan))
             by_file: dict[str, list[str]] = defaultdict(list)
             for hidden in freed:
                 by_file[hidden.module.file_path].append(hidden.identity)
-            edits = in_order_edits(
-                snapshot,
-                (
-                    relocation,
-                    *(
-                        PromoteHiddenImportsOperation(
-                            target=SourceRewriteTarget(file_path=path),
-                            only=tuple(identities),
-                        )
-                        for path, identities in sorted(by_file.items())
-                    ),
-                ),
-                f"cut-{self.moved[0]}",
-                self.rationale_text(
-                    f"Move {', '.join(f'`{name}`' for name in self.moved)} to `{self.destination}` "
-                    f"and import the {len(freed)} hidden import(s) that move frees at their modules' tops."
-                ),
-            )
+            edits = in_order_edits(snapshot, (relocation, *(PromoteHiddenImportsOperation(target=SourceRewriteTarget(file_path=path), only=tuple(identities)) for path, identities in sorted(by_file.items()))), f'cut-{self.moved[0]}', self.rationale_text(f"Move {', '.join((f'`{name}`' for name in self.moved))} to `{self.destination}` and import the {len(freed)} hidden import(s) that move frees at their modules' tops."))
             source_path = relocation.required_source_path(snapshot, relocation.operation_key())
             if self._is_emptied_dead_husk(moved, moved_plan, source_path, frozenset(by_file)):
-                edits = tuple(edit for edit in edits if edit.file_path != source_path)
-                deletions = (
-                    SourceFileDeletion(
-                        operation_type=type(self),
-                        file_path=source_path,
-                        rationale=self.rationale_text(
-                            f"Delete emptied module {source_path!r} after moving its declarations to `{self.destination}`."
-                        ),
-                    ),
-                )
-                return (edits, deletions)
+                edits = tuple((edit for edit in edits if edit.file_path != source_path))
+                return (edits, (SourceFileDeletion(operation_type=type(self), file_path=source_path, rationale=self.rationale_text(f'Delete emptied module {source_path!r} after moving its declarations to `{self.destination}`.')),))
             return (edits, ())
-
-        return snapshot.retained_operation_derivation(
-            (self, CutHiddenCycleOperation._cut_outcome),
-            derive,
-        )
+        return snapshot.retained_operation_derivation((self, CutHiddenCycleOperation._cut_outcome), derive)
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         return self._cut_outcome(snapshot)[0]
@@ -324,24 +268,7 @@ class HiddenImportCuts:
 
     def hubs(self) -> tuple[HubPlan, ...]:
         """Every hub's plans, cuts first by edges dissolved per declaration moved."""
-
-        plans = tuple(
-            plan
-            for hub in sorted(self.edges_by_hub)
-            for plan in self.plans_for_hub(hub)
-        )
-        return tuple(
-            sorted(
-                plans,
-                key=lambda plan: (
-                    not isinstance(plan, HubCut),
-                    not isinstance(plan, HubRetype),
-                    -plan.yield_per_declaration if isinstance(plan, HubCut) else 0,
-                    -len(plan.dissolved),
-                    plan.hub,
-                ),
-            )
-        )
+        return tuple(sorted(tuple((plan for hub in sorted(self.edges_by_hub) for plan in self.plans_for_hub(hub))), key=lambda plan: (not isinstance(plan, HubCut), not isinstance(plan, HubRetype), -plan.yield_per_declaration if isinstance(plan, HubCut) else 0, -len(plan.dissolved), plan.hub)))
 
     def retyped(self, plans: tuple[HubPlan, ...]) -> tuple[HubPlan, ...]:
         """Each edge no cut dissolves whose reader imports the hub's classes only

@@ -10,15 +10,8 @@ from dataclasses import dataclass, replace
 
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
-from nominal_refactor_advisor.codemod_imports import (
-    ImportFromSource,
-    ImportLayout,
-    RequestedImportStatement,
-)
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_property,
-)
+from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout, RequestedImportStatement
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
@@ -133,24 +126,10 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
             asname=None if bound_name == default_bound_name else bound_name,
         )
 
-    def source_for(
-        self,
-        import_graph: SourceModuleImportGraph,
-        *,
-        importing_file_path: str,
-        scope: ModuleImportScope,
-        bound_name: str,
-    ) -> str:
+    def source_for(self, import_graph: SourceModuleImportGraph, *, importing_file_path: str, scope: ModuleImportScope, bound_name: str) -> str:
         """Render this binding relative to its new importing module."""
-
         source_name, default_bound_name = self._alias_source_names()
-        alias = self.alias_for_bound_name(source_name, default_bound_name, bound_name)
-        return self._render_source_for_alias(
-            import_graph,
-            importing_file_path=importing_file_path,
-            scope=scope,
-            alias=alias,
-        )
+        return self._render_source_for_alias(import_graph, importing_file_path=importing_file_path, scope=scope, alias=self.alias_for_bound_name(source_name, default_bound_name, bound_name))
 
     @abstractmethod
     def _alias_source_names(self) -> tuple[str, str]:
@@ -322,5 +301,4 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
 
     def _render_source_for_alias(self, import_graph: SourceModuleImportGraph, *, importing_file_path: str, scope: ModuleImportScope, alias: ast.alias) -> str:
         imported_file = import_graph.unique_source_file_for_module_name(self.module_name)
-        module_reference = scope.required_module_reference(import_graph, importing_file_path=importing_file_path, imported_file_path=imported_file.file_path, imported_name=self.imported_name) if imported_file is not None else self.module_name
-        return ImportFromSource(module_name=module_reference, aliases=(alias,), layout=ImportLayout.fitted(importing_file_path)).source
+        return ImportFromSource(module_name=scope.required_module_reference(import_graph, importing_file_path=importing_file_path, imported_file_path=imported_file.file_path, imported_name=self.imported_name) if imported_file is not None else self.module_name, aliases=(alias,), layout=ImportLayout.fitted(importing_file_path)).source

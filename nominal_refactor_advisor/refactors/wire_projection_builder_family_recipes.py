@@ -7,34 +7,15 @@ from dataclasses import replace
 
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
-from nominal_refactor_advisor.refactors.class_base import (
-    PartialSiblingCapabilityFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.collection_projection_property import (
-    CollectionProjectionPropertyFamilyFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.declaration_reference import (
-    DeclarationReferenceFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.erased_decode_record import (
-    ErasedDecodeRecordFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeEvaluation,
-    KeyedMirrorFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.repeated_builder import (
-    RepeatedBuilderCallFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.repeated_literal_roster import (
-    RepeatedLiteralRosterFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.repeated_module_expression import (
-    RepeatedModuleExpressionFindingRecipeSynthesizer,
-)
-from nominal_refactor_advisor.refactors.silent_exception_fallback import (
-    SilentExceptionFallbackFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.class_base import PartialSiblingCapabilityFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.collection_projection_property import CollectionProjectionPropertyFamilyFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.declaration_reference import DeclarationReferenceFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.erased_decode_record import ErasedDecodeRecordFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeEvaluation, KeyedMirrorFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.repeated_builder import RepeatedBuilderCallFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.repeated_literal_roster import RepeatedLiteralRosterFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.repeated_module_expression import RepeatedModuleExpressionFindingRecipeSynthesizer
+from nominal_refactor_advisor.refactors.silent_exception_fallback import SilentExceptionFallbackFindingRecipeSynthesizer
 
 
 WireBoundaryCodecStandaloneSynthesizer = declare_member('WireBoundaryCodecStandaloneSynthesizer', (ErasedDecodeRecordFindingRecipeSynthesizer,), target_detector_names=('inline_wire_hand_map', 'stringly_typed_wire_read', 'family_member_flattened_to_builtin', 'dropped_carrier_field', 'misplaced_carrier_field', 'literal_sentinel_coercion', 'bare_primitive_unit_scope_conflation', 'format_then_parse'))

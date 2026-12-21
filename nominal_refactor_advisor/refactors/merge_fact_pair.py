@@ -13,11 +13,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.foreign_family import AttributeAccess, BooleanOperation, Expression, ForeignFamily, FunctionDefinition, NestedScope, ReturnStatement
 from nominal_refactor_advisor.name_algebra import ClassNameAlgebra
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -126,13 +122,11 @@ class _LenientShape:
 
 def _strict_or(value: ast.expr, strict: str, lenient: str) -> ast.BoolOp | None:
     """`CONV(self.STRICT(...)) or D`: the strict view, or the sentinel when it is falsy."""
-
     either = next(BooleanOperation.within((value,)), None)
     if either is None or next(_OrOperator.within((either.op,)), None) is None:
         return None
     first, *rest = either.values
-    strict_first = len(rest) == 1 and _StrictRead.of(first, strict, lenient) is not None
-    return cast(ast.BoolOp, either) if strict_first else None
+    return cast(ast.BoolOp, either) if len(rest) == 1 and _StrictRead.of(first, strict, lenient) is not None else None
 
 
 def _returns(statements: Iterable[ast.AST]) -> Iterator[ast.Return]:
@@ -270,37 +264,4 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         return method
 
 
-@dataclass(frozen=True)
-class _FactNames:
-    family: str
-    known: str
-    unknown: str
-    method: str
-
-    def declarations(
-        self, strict_type: str, view_type: str, conversion: _Conversion, sentinel: str, strict: str, lenient: str
-    ) -> str:
-        viewed = conversion.applied("self.value")
-        return (
-            f"\n\nclass {self.family}(ABC):\n"
-            f'    """One fact, known or explicitly unknown: `{strict}` raised for the unknown, and\n'
-            f'    `{lenient}` answered it with `{sentinel}`."""\n\n'
-            f"    @abstractmethod\n"
-            f"    def require(self) -> {strict_type}:\n"
-            f'        """The value; an unknown fact raises."""\n\n'
-            f"    @abstractmethod\n"
-            f"    def view(self) -> {view_type}:\n"
-            f'        """The value as `{lenient}` gave it, or `{sentinel}` when unknown."""\n\n\n'
-            f"@dataclass(frozen=True)\n"
-            f"class {self.known}({self.family}):\n"
-            f"    value: {strict_type}\n\n"
-            f"    def require(self) -> {strict_type}:\n"
-            f"        return self.value\n\n"
-            f"    def view(self) -> {view_type}:\n"
-            f"        return {viewed}\n\n\n"
-            f"class {self.unknown}({self.family}):\n"
-            f"    def require(self) -> {strict_type}:\n"
-            f'        raise LookupError("{self.method} is unknown")\n\n'
-            f"    def view(self) -> {view_type}:\n"
-            f"        return {sentinel}\n"
-        )
+_FactNames = declare_record('_FactNames', [('family', 'str'), ('known', 'str'), ('unknown', 'str'), ('method', 'str')], namespace={'declarations': lambda self, strict_type, view_type, conversion, sentinel, strict, lenient: f'''\n\nclass {self.family}(ABC):\n    """One fact, known or explicitly unknown: `{strict}` raised for the unknown, and\n    `{lenient}` answered it with `{sentinel}`."""\n\n    @abstractmethod\n    def require(self) -> {strict_type}:\n        """The value; an unknown fact raises."""\n\n    @abstractmethod\n    def view(self) -> {view_type}:\n        """The value as `{lenient}` gave it, or `{sentinel}` when unknown."""\n\n\n@dataclass(frozen=True)\nclass {self.known}({self.family}):\n    value: {strict_type}\n\n    def require(self) -> {strict_type}:\n        return self.value\n\n    def view(self) -> {view_type}:\n        return {conversion.applied('self.value')}\n\n\nclass {self.unknown}({self.family}):\n    def require(self) -> {strict_type}:\n        raise LookupError("{self.method} is unknown")\n\n    def view(self) -> {view_type}:\n        return {sentinel}\n'''})

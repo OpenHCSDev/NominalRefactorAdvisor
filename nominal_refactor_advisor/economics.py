@@ -20,17 +20,9 @@ from nominal_refactor_advisor.analysis import analyze_modules
 from nominal_refactor_advisor.ast_tools import parse_python_modules
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.detectors._base import DetectorConfig
-from nominal_refactor_advisor.models import (
-    CompressionCertificate,
-    ImpactDelta,
-    RefactorFinding,
-    RefactorPlan,
-)
+from nominal_refactor_advisor.models import CompressionCertificate, ImpactDelta, RefactorFinding, RefactorPlan
 from nominal_refactor_advisor.planner import build_refactor_plans
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
 
 
 _DEFAULT_SCAN_BUDGET_SECONDS = 600.0
@@ -380,84 +372,28 @@ class RepositoryChangeBudget(DataclassJsonReport):
         normalized = path.replace('\\', '/')
         return 'tests' if normalized.startswith('tests/') or '/tests/' in normalized else 'detectors' if normalized.startswith('nominal_refactor_advisor/detectors/') else 'advisor_backend' if normalized.startswith('nominal_refactor_advisor/') else 'docs' if normalized.startswith('docs/') else 'generated' if normalized.startswith('build/') or normalized.startswith('dist/') or '.egg-info/' in normalized else 'other'
 
-def _scan_modules_for_proof(
-    label: str,
-    path: Path,
-    modules: ParsedModuleSet,
-    config: DetectorConfig,
-    scan_budget_seconds: float,
-) -> ScanEconomicsProof:
+def _scan_modules_for_proof(label: str, path: Path, modules: ParsedModuleSet, config: DetectorConfig, scan_budget_seconds: float) -> ScanEconomicsProof:
     started = perf_counter()
     findings = analyze_modules(modules, config)
     plans = build_refactor_plans(findings, path)
-    elapsed = perf_counter() - started
-    return ScanEconomicsProof.from_findings_and_plans(
-        label=label,
-        path=path,
-        elapsed_seconds=elapsed,
-        scan_budget_seconds=scan_budget_seconds,
-        findings=findings,
-        plans=plans,
-    )
+    return ScanEconomicsProof.from_findings_and_plans(label=label, path=path, elapsed_seconds=perf_counter() - started, scan_budget_seconds=scan_budget_seconds, findings=findings, plans=plans)
 
 
-def build_economics_proof_report(
-    root: Path,
-    *,
-    config: DetectorConfig | None = None,
-    compare_ref: str = "HEAD",
-    scan_budget_seconds: float | None = None,
-    cache_dir: Path | None = None,
-    use_parse_cache: bool = True,
-) -> EconomicsProofReport:
+def build_economics_proof_report(root: Path, *, config: DetectorConfig | None=None, compare_ref: str='HEAD', scan_budget_seconds: float | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True) -> EconomicsProofReport:
     """Run the standard proof scans for long-term advisor economics.
 
     Each scan is judged against `scan_budget_seconds`, the proof's own default
     when the caller gives none."""
-
     if scan_budget_seconds is None:
         scan_budget_seconds = _DEFAULT_SCAN_BUDGET_SECONDS
-
     config = config or DetectorConfig()
     repo_root = _git_root(root)
-    package_path = repo_root / "nominal_refactor_advisor"
+    package_path = repo_root / 'nominal_refactor_advisor'
     if not package_path.exists():
         package_path = root
-        parsed_modules = parse_python_modules(
-            root,
-            cache_dir=cache_dir,
-            use_parse_cache=use_parse_cache,
-        )
+        parsed_modules = parse_python_modules(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
     else:
-        parsed_modules = parse_python_modules(
-            repo_root,
-            cache_dir=cache_dir,
-            use_parse_cache=use_parse_cache,
-        )
+        parsed_modules = parse_python_modules(repo_root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
     package_root = package_path.resolve()
-    package_modules = ParsedModuleSet.of(
-        module
-        for module in parsed_modules
-        if module.path.resolve().is_relative_to(package_root)
-    )
-    package_scan = _scan_modules_for_proof(
-        "package",
-        package_path,
-        package_modules,
-        config,
-        scan_budget_seconds,
-    )
-    repository_scan = _scan_modules_for_proof(
-        "repository",
-        repo_root,
-        parsed_modules,
-        config,
-        scan_budget_seconds,
-    )
-    return EconomicsProofReport(
-        package_scan=package_scan,
-        repository_scan=repository_scan,
-        change_budget=RepositoryChangeBudget.from_git_diff(
-            repo_root, compare_ref=compare_ref
-        ),
-    )
+    package_modules = ParsedModuleSet.of((module for module in parsed_modules if module.path.resolve().is_relative_to(package_root)))
+    return EconomicsProofReport(package_scan=_scan_modules_for_proof('package', package_path, package_modules, config, scan_budget_seconds), repository_scan=_scan_modules_for_proof('repository', repo_root, parsed_modules, config, scan_budget_seconds), change_budget=RepositoryChangeBudget.from_git_diff(repo_root, compare_ref=compare_ref))

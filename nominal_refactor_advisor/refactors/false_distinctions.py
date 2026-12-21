@@ -7,69 +7,27 @@ from abc import abstractmethod
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import (
-    ClassVar,
-    TypeVar,
-    cast,
-)
+from typing import ClassVar, TypeVar, cast
 
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_foreign_family_source import RewrittenLineFit
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-    SourceReprovedOperation,
-)
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    FindingRecipeEvaluation,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceSpanDeletion,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanDeletion, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.declaration_authority_rename import (
-    DeclarationAuthorityModuleRedirectProof,
-    DeclarationAuthorityModuleRenameProof,
-    DeclarationAuthorityRenameProof,
-    DeclarationRedirectProof,
-)
+from nominal_refactor_advisor.declaration_authority_rename import DeclarationAuthorityModuleRedirectProof, DeclarationAuthorityModuleRenameProof, DeclarationAuthorityRenameProof, DeclarationRedirectProof
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.public_exports import ModulePublicExportSourceAuthority
 from nominal_refactor_advisor.enum_semantics import PythonEnumBaseKind
-from nominal_refactor_advisor.false_distinction_observations import (
-    EmptySubclass,
-    EmptySubclassIndex,
-    EnumClassUse,
-    EnumMemberIndex,
-    EnumMemberUse,
-    EnumMembers,
-    EnumUseKind,
-    IdenticalArms,
-    MemberGroup,
-    MentioningSiblingTests,
-    NameUse,
-    NameUseKind,
-    Scope,
-    ScopeNode,
-    SiblingTestModules,
-    UndistinguishedTypeArms,
-    enum_uses,
-)
+from nominal_refactor_advisor.false_distinction_observations import EmptySubclass, EmptySubclassIndex, EnumClassUse, EnumMemberIndex, EnumMemberUse, EnumMembers, EnumUseKind, IdenticalArms, MemberGroup, MentioningSiblingTests, NameUse, NameUseKind, Scope, ScopeNode, SiblingTestModules, UndistinguishedTypeArms, enum_uses
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import FalseDistinctionErasureConcept
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
@@ -100,13 +58,9 @@ class ScopeBranchOperation(SourceReprovedOperation):
 
         raise NotImplementedError
 
-    def replacements(
-        self, scope: Scope, geometry: SourceTextGeometry, fit: RewrittenLineFit
-    ) -> tuple[SourceTextSpanReplacement, ...]:
+    def replacements(self, scope: Scope, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
         """The edits for the one branch at `line`; a ValueError when it is gone or unsafe."""
-
-        target = self.only(self.matching_targets(scope), self.target_description)
-        return self.collapse_target(target, geometry, fit)
+        return self.collapse_target(self.only(self.matching_targets(scope), self.target_description), geometry, fit)
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -296,85 +250,41 @@ class RedirectEmptySubclassOperation(ClassRedirectOperationABC):
     and names the site.
     """
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _, target, node = self.target_node_from_context(snapshot)
         found = list(EmptySubclass.decoded(node))
         if len(found) != 1:
-            raise ValueError(
-                f"`{target.qualname}` is not one undecorated class with a single named base and no body"
-            )
-        (subclass,) = found
+            raise ValueError(f'`{target.qualname}` is not one undecorated class with a single named base and no body')
+        subclass, = found
         index = snapshot.compact_class_index
         symbol = index.symbol_for(file_path=target.file_path, qualname=target.qualname)
         if symbol is not None:
             indexed = index.classes_by_symbol.get(symbol)
             if indexed is not None and len(indexed.resolved_base_symbols) == 1:
                 base_symbol = indexed.resolved_base_symbols[0]
-                base_name = base_symbol.rpartition(".")[2]
-                base_uses = frozenset(
-                    use.kind
-                    for module in snapshot.parsed_modules
-                    for use in NameUse.in_module(module)
-                    if use.name == base_name
-                )
-                if EmptySubclassIndex.is_unconstructed_polymorphic_base(
-                    index, base_symbol, symbol, {base_name: base_uses}
-                ):
-                    raise ValueError(
-                        f"`{subclass.name}` is the default empty member of unconstructed "
-                        f"polymorphic family `{base_name}`; redirecting it would force "
-                        f"direct `{base_name}()` instantiation beside overriding siblings"
-                    )
-            StoredRecords.of(snapshot, target.file_path).require_unstored(
-                frozenset((symbol, *index.ancestor_symbols(symbol))), f"`{subclass.name}`"
-            )
-        proof = DeclarationRedirectProof.require_redirect(
-            snapshot.parsed_modules, target, node, bound_name=subclass.base.id
-        )
-        tests = SiblingTestModules.beside(
-            snapshot.module_set,
-            test_filter=MentioningSiblingTests.for_names(frozenset((subclass.name,))),
-        )
+                base_name = base_symbol.rpartition('.')[2]
+                if EmptySubclassIndex.is_unconstructed_polymorphic_base(index, base_symbol, symbol, {base_name: frozenset((use.kind for module in snapshot.parsed_modules for use in NameUse.in_module(module) if use.name == base_name))}):
+                    raise ValueError(f'`{subclass.name}` is the default empty member of unconstructed polymorphic family `{base_name}`; redirecting it would force direct `{base_name}()` instantiation beside overriding siblings')
+            StoredRecords.of(snapshot, target.file_path).require_unstored(frozenset((symbol, *index.ancestor_symbols(symbol))), f'`{subclass.name}`')
+        proof = DeclarationRedirectProof.require_redirect(snapshot.parsed_modules, target, node, bound_name=subclass.base.id)
+        tests = SiblingTestModules.beside(snapshot.module_set, test_filter=MentioningSiblingTests.for_names(frozenset((subclass.name,))))
         refusals = (*self.refusals(proof, subclass), *self.test_refusals(tests, subclass.name))
         if refusals:
-            raise ValueError("; ".join(dict.fromkeys(refusals)))
-        rationale = self.rationale or (
-            f"Delete `{subclass.name}`: it differs from `{subclass.base.id}` only by name."
-        )
-        return (
-            SourceSpanDeletion.for_statement(snapshot, target, rationale=rationale),
-            *(
-                edit
-                for module in proof.modules
-                for edit in self.module_edits(module, subclass.base.id, rationale)
-            ),
-        )
+            raise ValueError('; '.join(dict.fromkeys(refusals)))
+        rationale = self.rationale or f'Delete `{subclass.name}`: it differs from `{subclass.base.id}` only by name.'
+        return (SourceSpanDeletion.for_statement(snapshot, target, rationale=rationale), *(edit for module in proof.modules for edit in self.module_edits(module, subclass.base.id, rationale)))
 
     @staticmethod
-    def refusals(
-        proof: DeclarationAuthorityRenameProof, subclass: EmptySubclass
-    ) -> Iterator[str]:
+    def refusals(proof: DeclarationAuthorityRenameProof, subclass: EmptySubclass) -> Iterator[str]:
         for module in proof.modules:
             parents = module.module.syntax_index.parent_by_node
             for reference in (*module.direct_references, *module.qualified_references):
-                kind = NameUseKind.of(reference, parents)
-                if kind not in NameUseKind.only_builds():
-                    yield (
-                        f"{module.module.file_path}:{reference.lineno} uses "
-                        f"`{subclass.name}` as more than a constructor"
-                    )
+                if NameUseKind.of(reference, parents) not in NameUseKind.only_builds():
+                    yield f'{module.module.file_path}:{reference.lineno} uses `{subclass.name}` as more than a constructor'
             for annotation in module.annotation_references:
-                yield (
-                    f"{module.module.file_path}:{annotation.literal.lineno} spells "
-                    f"`{subclass.name}` in a string annotation"
-                )
+                yield f'{module.module.file_path}:{annotation.literal.lineno} spells `{subclass.name}` in a string annotation'
             for export in (*module.public_exports, *module.stable_public_exports):
-                yield (
-                    f"{module.module.file_path}:{export.literal.lineno} spells "
-                    f"`{subclass.name}` in a public export string"
-                )
+                yield f'{module.module.file_path}:{export.literal.lineno} spells `{subclass.name}` in a public export string'
 
 
 class ClassTargetFindingRecipeSynthesizer(

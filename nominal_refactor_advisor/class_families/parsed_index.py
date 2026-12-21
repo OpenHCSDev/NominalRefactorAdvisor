@@ -9,43 +9,11 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Iterable
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleFact,
-    ParsedModuleSet,
-    ParsedModuleSetFact,
-)
-from nominal_refactor_advisor.class_index import (
-    ModuleClassHeaderCore,
-    ClassDeclaration,
-    ClassDeclarationIndex,
-    ClassLineBindingSnapshots,
-    ClassMethodPromotionSafeDecorator,
-    ClassRegistryFacts,
-    CompactClassFamilyIndexBuilder,
-    CompactModuleClassProjectionFamily,
-    CompactRepositoryPublicExposureIndex,
-    ModuleClassOverlapProjection,
-    ModuleNominalBindingAuthority,
-    ModuleNominalBindingSnapshot,
-    RegisteringMetaclassAuthority,
-    _class_scope_qualified_import_name,
-    _dataclass_declaration,
-    _single_assignment_target_name,
-    module_import_aliases,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleFact, ParsedModuleSet, ParsedModuleSetFact
+from nominal_refactor_advisor.class_index import ModuleClassHeaderCore, ClassDeclaration, ClassDeclarationIndex, ClassLineBindingSnapshots, ClassMethodPromotionSafeDecorator, ClassRegistryFacts, CompactClassFamilyIndexBuilder, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex, ModuleClassOverlapProjection, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot, RegisteringMetaclassAuthority, _class_scope_qualified_import_name, _dataclass_declaration, _single_assignment_target_name, module_import_aliases
 from nominal_refactor_advisor.class_namespace import ClassNamespaceExecutionEvidence
-from nominal_refactor_advisor.class_symbols import (
-    ClassSymbolResolutionAuthority,
-    _unique_known_symbol_by_suffix,
-    _UniqueKnownSymbolSuffixIndex,
-    iter_class_definitions,
-)
-from nominal_refactor_advisor.collection_algebra import (
-    UniqueIdentityIndexAuthority,
-    sorted_tuple,
-)
+from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority, _unique_known_symbol_by_suffix, _UniqueKnownSymbolSuffixIndex, iter_class_definitions
+from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.native_declarations import ClassNamespaceDeclaration
 

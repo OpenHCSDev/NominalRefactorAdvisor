@@ -15,109 +15,28 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from functools import (
-    cached_property,
-    partial,
-)
+from functools import cached_property, partial
 from itertools import chain
-from typing import (
-    Callable,
-    ClassVar,
-    Generic,
-    Self,
-    TYPE_CHECKING,
-    TypeAlias,
-    TypeVar,
-    cast,
-)
+from typing import Callable, ClassVar, Generic, Self, TYPE_CHECKING, TypeAlias, TypeVar, cast
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    capture_names,
-    declared_annotations,
-    exception_types,
-    match_guards,
-)
-from nominal_refactor_advisor.ast_projection import (
-    NoStatementValue,
-    StatementValue,
-    StatementValueQuestion,
-    SuppliedValue,
-)
-from nominal_refactor_advisor.annotation_semantics import (
-    NOMINAL_ANNOTATION_SOURCE_AUTHORITY,
-)
+from nominal_refactor_advisor.ast_field_decoders import capture_names, declared_annotations, exception_types, match_guards
+from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, SuppliedValue
+from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOURCE_AUTHORITY
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    StableCacheDigest,
-    fast_portable_cache_digest,
-    CollectedFamily,
-    CompactModuleIdentity,
-    EagerFunctionAnnotationVisitor,
-    ModuleAnnotationEvaluationMode,
-    ParsedModule,
-    VariableAnnotationVisitorABC,
-    is_docstring_statement,
-)
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, StableCacheDigest, fast_portable_cache_digest, CollectedFamily, CompactModuleIdentity, EagerFunctionAnnotationVisitor, ModuleAnnotationEvaluationMode, ParsedModule, VariableAnnotationVisitorABC, is_docstring_statement
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
-from nominal_refactor_advisor.call_binding import (
-    CallValueT,
-    CompactBoundCallArgument as CompactBoundCallArgument,
-    CompactCallArgument as CompactCallArgument,
-    CompactCallBinding as CompactCallBinding,
-    CompactCallBindingViolation as CompactCallBindingViolation,
-    CompactFunctionParameter as CompactFunctionParameter,
-    CompactFunctionSignature as CompactFunctionSignature,
-    CompactKeywordArgument as CompactKeywordArgument,
-    ExactCompactCallBinding as ExactCompactCallBinding,
-    ViolatedCompactCallBinding as ViolatedCompactCallBinding,
-)
+from nominal_refactor_advisor.call_binding import CallValueT, CompactBoundCallArgument as CompactBoundCallArgument, CompactCallArgument as CompactCallArgument, CompactCallBinding as CompactCallBinding, CompactCallBindingViolation as CompactCallBindingViolation, CompactFunctionParameter as CompactFunctionParameter, CompactFunctionSignature as CompactFunctionSignature, CompactKeywordArgument as CompactKeywordArgument, ExactCompactCallBinding as ExactCompactCallBinding, ViolatedCompactCallBinding as ViolatedCompactCallBinding
 from nominal_refactor_advisor.case_root import Case
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.lexical_bindings import (
-    AsyncCompoundStatementVisitor,
-    CompactParameterKind as CompactParameterKind,
-    DictionaryEvaluationVisitor,
-    ImportBoundNameProjection,
-    ImportedNameOrigin,
-)
-from nominal_refactor_advisor.native_compilation import (
-    CPythonClassConstructionField,
-    ExactNativeClassCapture,
-    NativeCaptureSite,
-    NativeClassCapture,
-    NativeClassCaptureResolverABC,
-    NativeCompilationIdentity,
-    NativeCompilationOutcome,
-    NativeFunctionExecution,
-    NativeItemStoreOperand,
-    NativeItemStoreValue,
-    NativeProducedValue,
-    NativeReturn,
-    OpenNativeClassCapture,
-)
+from nominal_refactor_advisor.lexical_bindings import AsyncCompoundStatementVisitor, CompactParameterKind as CompactParameterKind, DictionaryEvaluationVisitor, ImportBoundNameProjection, ImportedNameOrigin
+from nominal_refactor_advisor.native_compilation import CPythonClassConstructionField, ExactNativeClassCapture, NativeCaptureSite, NativeClassCapture, NativeClassCaptureResolverABC, NativeCompilationIdentity, NativeCompilationOutcome, NativeFunctionExecution, NativeItemStoreOperand, NativeItemStoreValue, NativeProducedValue, NativeReturn, OpenNativeClassCapture
 from nominal_refactor_advisor.public_exports import CompactPublicNameExposure
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
-from nominal_refactor_advisor.value_expression import (
-    CompactValueExpression as CompactValueExpression,
-    LexicalValueReference as LexicalValueReference,
-    NonLexicalValueShape,
-    OpaqueValueExpression as OpaqueValueExpression,
-    ResolutionContextT as ResolutionContextT,
-    TargetResolutionT as TargetResolutionT,
-    ValueExpressionNode,
-    ValueExpressionResolverABC as ValueExpressionResolverABC,
-    ValueExpressionShapeABC,
-)
-from nominal_refactor_advisor.value_graph import (
-    DataclassGraphNode,
-    DataclassGraphValue,
-    FastSlottedState,
-    StoredDataclassState,
-)
+from nominal_refactor_advisor.value_expression import CompactValueExpression as CompactValueExpression, LexicalValueReference as LexicalValueReference, NonLexicalValueShape, OpaqueValueExpression as OpaqueValueExpression, ResolutionContextT as ResolutionContextT, TargetResolutionT as TargetResolutionT, ValueExpressionNode, ValueExpressionResolverABC as ValueExpressionResolverABC, ValueExpressionShapeABC
+from nominal_refactor_advisor.value_graph import DataclassGraphNode, DataclassGraphValue, FastSlottedState, StoredDataclassState
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
@@ -891,30 +810,10 @@ class CompactCallArguments(Generic[CallValueT], DataclassGraphValue):
     keywords: tuple[CompactKeywordArgument[CallValueT], ...]
 
     @classmethod
-    def from_call(
-        cls, node: ast.Call, project_value: Callable[[ast.expr], CallValueT]
-    ) -> Self:
+    def from_call(cls, node: ast.Call, project_value: Callable[[ast.expr], CallValueT]) -> Self:
         args = node.args
         keywords = node.keywords
-        positional = (
-            tuple(
-                CompactCallArgument(project_value(argument.value), is_unpacked=True)
-                if isinstance(argument, ast.Starred)
-                else CompactCallArgument(project_value(argument), is_unpacked=False)
-                for argument in args
-            )
-            if args
-            else ()
-        )
-        keyword_args = (
-            tuple(
-                CompactKeywordArgument(keyword.arg, project_value(keyword.value))
-                for keyword in keywords
-            )
-            if keywords
-            else ()
-        )
-        return cls(positional=positional, keywords=keyword_args)
+        return cls(positional=tuple((CompactCallArgument(project_value(argument.value), is_unpacked=True) if isinstance(argument, ast.Starred) else CompactCallArgument(project_value(argument), is_unpacked=False) for argument in args)) if args else (), keywords=tuple((CompactKeywordArgument(keyword.arg, project_value(keyword.value)) for keyword in keywords)) if keywords else ())
 
     @property
     def values(self) -> tuple[CallValueT, ...]:
@@ -1028,12 +927,9 @@ class CompactCallTargetReference(FastSlottedState, ABC):
 
     __slots__ = ()
 
-    def capture_callable_reference(
-        self, collector: _CompactFlowCollector, expression: ast.expr,
-    ) -> CompactCallableReferenceUse:
+    def capture_callable_reference(self, collector: _CompactFlowCollector, expression: ast.expr) -> CompactCallableReferenceUse:
         """Retain a non-lexical callable's actual evaluated-reference state."""
-        value = collector._capture_callable_value(expression)
-        return collector._evaluated_callable_reference_use(expression, self, value)
+        return collector._evaluated_callable_reference_use(expression, self, collector._capture_callable_value(expression))
 
     def resolve_target(
         self,
@@ -1403,10 +1299,7 @@ class CompactFlowPosition(FastSlottedState):
         if self.branch_path == other.branch_path:
             indices = self._comparison_indices(other)
             return indices is not None and indices[0] < indices[1]
-        if len(self.branch_path) >= len(other.branch_path) or other.branch_path[:len(self.branch_path)] != self.branch_path:
-            return False
-        child_branch = other.branch_path[len(self.branch_path)]
-        return self.statement_index < child_branch.parent_statement_index
+        return False if len(self.branch_path) >= len(other.branch_path) or other.branch_path[:len(self.branch_path)] != self.branch_path else self.statement_index < other.branch_path[len(self.branch_path)].parent_statement_index
 
 
 class CompactMutationResolverABC(ABC, Generic[ResolutionContextT, TargetResolutionT]):
@@ -1823,26 +1716,13 @@ class CompactBindingValueResolverABC(ABC, Generic[TargetResolutionT]):
 class CompactBindingResolverABC(CompactBindingValueResolverABC[TargetResolutionT]):
     """Shared interpretation of a source selected in its actual flow."""
 
-    def _selected_binding_resolution(
-        self,
-        context: CompactFlowContext,
-        reference: LexicalValueReference,
-        binding: CompactMutation,
-        use_position: CompactFlowPosition | None,
-        pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]],
-    ) -> TargetResolutionT:
-        visit = CompactBindingVisit(context, binding)
-        if visit in pending_bindings:
+    def _selected_binding_resolution(self, context: CompactFlowContext, reference: LexicalValueReference, binding: CompactMutation, use_position: CompactFlowPosition | None, pending_bindings: frozenset[CompactBindingVisit[CompactFlowContext]]) -> TargetResolutionT:
+        if CompactBindingVisit(context, binding) in pending_bindings:
             return self._cyclic_binding_resolution(pending_bindings)
         operation = binding.kind.binding_operation
         pending = operation.pending_after(context, binding, pending_bindings)
         alias = context.flow.exact_alias_for(binding)
-        if alias is not None:
-            resolution = self._captured_alias_resolution(
-                alias, context, reference, use_position, pending
-            )
-            return self._installed_alias_resolution(resolution, alias, context)
-        return operation.resolve_source(self, context, reference, binding, pending)
+        return self._installed_alias_resolution(self._captured_alias_resolution(alias, context, reference, use_position, pending), alias, context) if alias is not None else operation.resolve_source(self, context, reference, binding, pending)
 
     @abstractmethod
     def _cyclic_binding_resolution(
@@ -1926,30 +1806,14 @@ class ExactCompactBindingMutation(CompactBindingSource):
             pending_bindings,
         )
 
-    def value_origin(
-        self,
-        flow: CompactFunctionFlow,
-        reference: LexicalValueReference,
-        visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]],
-    ) -> CompactValueOriginResolution:
+    def value_origin(self, flow: CompactFunctionFlow, reference: LexicalValueReference, visited_bindings: frozenset[CompactBindingVisit[CompactFunctionFlow]]) -> CompactValueOriginResolution:
         mutation = self.selected_mutation
-        possible_origins = flow._possible_alias_origins(
-            reference, flow.mutations_by_root_name[reference.root_name]
-        )
+        possible_origins = flow._possible_alias_origins(reference, flow.mutations_by_root_name[reference.root_name])
         visit = CompactBindingVisit(flow, mutation)
         if visit in visited_bindings:
-            return OpenCompactValueOrigin(
-                possible_origins, CompactValueOriginViolation.CYCLIC_ALIAS
-            )
+            return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.CYCLIC_ALIAS)
         alias = flow.exact_alias_for(mutation)
-        if alias is None:
-            return OpenCompactValueOrigin(
-                possible_origins, CompactValueOriginViolation.INTERVENING_REBINDING
-            )
-        source_resolution = flow._value_origin_for(
-            alias.source, alias.source_position, visited_bindings | {visit}
-        )
-        return source_resolution.through_alias(reference.attribute_path, mutation)
+        return OpenCompactValueOrigin(possible_origins, CompactValueOriginViolation.INTERVENING_REBINDING) if alias is None else flow._value_origin_for(alias.source, alias.source_position, visited_bindings | {visit}).through_alias(reference.attribute_path, mutation)
 
 
 class UnresolvedCompactBindingSource(CompactBindingSource):
@@ -2318,15 +2182,9 @@ class CompactCompilerOperandUse(CompactValueUse):
             SourceByteSpan.require_node(operation.node), NativeItemStoreValue
         )
 
-    def native_operand(
-        self, source: SourceProductFlowProjection, read: CompactFlowValue
-    ) -> NativeProducedValue:
+    def native_operand(self, source: SourceProductFlowProjection, read: CompactFlowValue) -> NativeProducedValue:
         receipt = self.native_receipt(source, read)
-        effect = receipt.effect_for(
-            SourceByteSpan.require_node(source.value_operation(read).node),
-            NativeItemStoreValue,
-        )
-        return self.value.role.select(effect)
+        return self.value.role.select(receipt.effect_for(SourceByteSpan.require_node(source.value_operation(read).node), NativeItemStoreValue))
 
     def require_native_origin(
         self,
@@ -2826,17 +2684,7 @@ class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwne
 
     @cached_property
     def signature_decorator_hazard(self) -> bool:
-        binding_decorator_count = sum(
-            decorator.matches_any(self.decorators)
-            for decorator in (
-                CompactTransparentSignatureDecorator.CLASS_METHOD,
-                CompactTransparentSignatureDecorator.STATIC_METHOD,
-            )
-        )
-        return binding_decorator_count > 1 or any(
-            not CompactTransparentSignatureDecorator.recognizes(decorator)
-            for decorator in self.decorators
-        )
+        return sum((decorator.matches_any(self.decorators) for decorator in (CompactTransparentSignatureDecorator.CLASS_METHOD, CompactTransparentSignatureDecorator.STATIC_METHOD))) > 1 or any((not CompactTransparentSignatureDecorator.recognizes(decorator) for decorator in self.decorators))
 
     @property
     def nominal_receiver_name(self) -> str | None:
@@ -2881,8 +2729,7 @@ class CompactFunctionDeclaration(StoredDataclassState, CompactDefinitionFlowOwne
         if self.nominal_receiver_name is None:
             return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.UNSUPPORTED_RECEIVER)
         reference = LexicalValueReference(self.nominal_receiver_name)
-        origin = context.flow.value_origin_for(reference, position)
-        return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING) if origin.exact_origin != reference else resolution
+        return owner._receiver_attribute_target(names, resolution.possible_symbols, CompactFunctionTargetResolutionViolation.DYNAMIC_BINDING) if context.flow.value_origin_for(reference, position).exact_origin != reference else resolution
 
 
 CompactNativeCapture = declare_record('CompactNativeCapture', [('site', 'NativeCaptureSite'), ('position', 'CompactFlowPosition')], _bases=(DataclassGraphNode,), slots=True)
@@ -2982,39 +2829,19 @@ class CompactFunctionFlow(StoredDataclassState, DataclassGraphValue):
         """Retained source nodes, derived once from this immutable flow graph."""
         return {id(node): node for node in self.graph_nodes()}
 
-    def stored_binding_resolution_for(
-        self,
-        root_name: str,
-        cut: CompactFlowPosition | None,
-    ) -> CompactBindingSource | None:
+    def stored_binding_resolution_for(self, root_name: str, cut: CompactFlowPosition | None) -> CompactBindingSource | None:
         """Select actual storage before a cut, excluding the operation at that cut.
 
-        Incomparable possibly earlier writes remain candidates. Lexical forward
-        binding and outer lookup are separate scope obligations, not storage facts.
-        """
-        candidates = tuple(
-            mutation
-            for mutation in self.mutations_by_root_name.get(root_name, ())
-            if cut is None or mutation.position.may_precede_cut(cut)
-        )
-        return self._binding_resolution_for_mutations(candidates, cut, root_name)
+            Incomparable possibly earlier writes remain candidates. Lexical forward
+            binding and outer lookup are separate scope obligations, not storage facts.
+            """
+        return self._binding_resolution_for_mutations(tuple((mutation for mutation in self.mutations_by_root_name.get(root_name, ()) if cut is None or mutation.position.may_precede_cut(cut))), cut, root_name)
 
-    def stored_binding_resolution_for_activation(
-        self,
-        root_name: str,
-        cut: CompactFlowPosition,
-        resolver: CompactBranchPredicateResolverABC,
-    ) -> CompactBindingSource | None:
+    def stored_binding_resolution_for_activation(self, root_name: str, cut: CompactFlowPosition, resolver: CompactBranchPredicateResolverABC) -> CompactBindingSource | None:
         """Select storage after removing branches disproved by this activation."""
         if cut.is_proved_excluded(resolver):
-            raise ValueError("Excluded source event has no activation binding")
-        candidates = tuple(
-            mutation
-            for mutation in self.mutations_by_root_name.get(root_name, ())
-            if mutation.position.may_precede_cut(cut)
-            and not mutation.position.is_proved_excluded(resolver)
-        )
-        return self._binding_resolution_for_mutations(candidates, cut, root_name)
+            raise ValueError('Excluded source event has no activation binding')
+        return self._binding_resolution_for_mutations(tuple((mutation for mutation in self.mutations_by_root_name.get(root_name, ()) if mutation.position.may_precede_cut(cut) and (not mutation.position.is_proved_excluded(resolver)))), cut, root_name)
 
     @property
     def reference_uses(self) -> Iterator[CompactCallableReferenceUse]:
@@ -3527,21 +3354,14 @@ class SourceProductFlowProjection:
     evaluations: tuple[SourceFlowEvaluation, ...] = field(repr=False)
     operations: tuple[SourceFlowOperation, ...] = field(repr=False)
 
-    def node_operation(
-        self, node: ast.AST, event_type: type[SourceFlowEvent]
-    ) -> SourceFlowOperation:
+    def node_operation(self, node: ast.AST, event_type: type[SourceFlowEvent]) -> SourceFlowOperation:
         """Join one declared event family at its original source node."""
-        operations = tuple(
-            operation
-            for operation in self.operations_by_node.get(node, ())
-            if isinstance(operation.event, event_type)
-        )
+        operations = tuple((operation for operation in self.operations_by_node.get(node, ()) if isinstance(operation.event, event_type)))
         if len(operations) != 1:
-            raise ValueError("Source node has no unique actual operation")
+            raise ValueError('Source node has no unique actual operation')
         operation = operations[0]
-        canonical = self.event_operation(operation.event)
-        if canonical is not operation or operation.node is not node:
-            raise ValueError("Source operation has no original node association")
+        if self.event_operation(operation.event) is not operation or operation.node is not node:
+            raise ValueError('Source operation has no original node association')
         return operation
 
     def definition_operation(self, node: ast.AST) -> SourceFlowOperation:
@@ -3959,16 +3779,10 @@ class _CompactFlowCollector(
             self.evaluation_path = parent_path
             self.event_index = parent_slot + 1
 
-    def _capture_result(
-        self,
-        expression: ast.expr | None,
-        destination: CompactValueDestination,
-        statement: SourcePositionedNode,
-    ) -> CompactEvaluatedResult:
+    def _capture_result(self, expression: ast.expr | None, destination: CompactValueDestination, statement: SourcePositionedNode) -> CompactEvaluatedResult:
         if isinstance(expression, ast.Call):
             self.call_results[id(expression)] = destination
-        value_use = None if expression is None else self._capture_value(expression)
-        return self._record_evaluated_result(value_use, destination, statement)
+        return self._record_evaluated_result(None if expression is None else self._capture_value(expression), destination, statement)
 
     def _record_evaluated_result(
         self,
@@ -4036,14 +3850,7 @@ class _CompactFlowCollector(
         )
 
     def _capture_callable_value(self, expression: ast.expr) -> CompactValueUse:
-        if isinstance(expression, ast.Attribute):
-            # The terminal callable reference is recorded by visit_Call. Retain
-            # the receiver's original value without replay or a duplicate access.
-            receiver_use = self._capture_value(expression.value)
-            return self._capture_evaluated_value(
-                expression, AttributeResultValue(receiver_use, expression.attr),
-            )
-        return self._capture_value(expression)
+        return self._capture_evaluated_value(expression, AttributeResultValue(self._capture_value(expression.value), expression.attr)) if isinstance(expression, ast.Attribute) else self._capture_value(expression)
 
     def __init__(
         self,

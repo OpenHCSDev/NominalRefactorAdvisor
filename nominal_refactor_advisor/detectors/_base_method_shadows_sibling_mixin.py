@@ -9,38 +9,15 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_mro import ClassMroAuthority, DeclaredBases
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    ShallowMethodVisitor,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.severed_cooperative_super import (
-    FunctionNode,
-    _is_abstract_method,
-    _MethodBodyDefaultProbe,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.refactors.severed_cooperative_super import FunctionNode, _is_abstract_method, _MethodBodyDefaultProbe
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -227,8 +204,7 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
                     if binding_name not in ancestor_methods:
                         first_non_method_binding_idx.setdefault(binding_name, anc_idx)
         own_member_names = frozenset(own_methods) | own_bindings
-        is_genuinely_abstract = indexed_sub.is_abstract or bool(indexed_sub.abstract_method_names) or 'affix' in indexed_sub.class_keyword_names or any((method_name not in own_member_names and method_name not in first_non_method_binding_idx and all((site.is_abstract for _, _, site in all_providers)) for method_name, all_providers in all_providers_by_method.items()))
-        if not is_genuinely_abstract:
+        if not (indexed_sub.is_abstract or bool(indexed_sub.abstract_method_names) or 'affix' in indexed_sub.class_keyword_names or any((method_name not in own_member_names and method_name not in first_non_method_binding_idx and all((site.is_abstract for _, _, site in all_providers)) for method_name, all_providers in all_providers_by_method.items()))):
             for method_name, all_providers in sorted(all_providers_by_method.items()):
                 if method_name in own_member_names or len(all_providers) < 2:
                     continue
@@ -263,8 +239,7 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
             winner_site = winner_methods[method_name]
             if not winner_site.is_shadowing_base_default():
                 continue
-            winner_is_base = winner_cls.is_abstract or ((winner, method_name) in overridden_in_subclasses if overridden_in_subclasses is not None else _is_overridden_in_subclasses(class_index, winner, method_name, overridden_cache))
-            if not winner_is_base:
+            if not (winner_cls.is_abstract or ((winner, method_name) in overridden_in_subclasses if overridden_in_subclasses is not None else _is_overridden_in_subclasses(class_index, winner, method_name, overridden_cache))):
                 continue
             winner_mro = frozenset(c3_mros.get(winner, (winner,)))
             winner_is_indirect = winner not in direct_base_set
@@ -332,20 +307,9 @@ def _find_shadowed_sites_from_compact(class_index: CompactClassFamilyIndex, stub
     return tuple(sites)
 
 
-def find_base_methods_shadowing_sibling_mixins(
-    modules: Sequence[ParsedModule],
-) -> tuple[ShadowedSiblingMixinSite, ...]:
+def find_base_methods_shadowing_sibling_mixins(modules: Sequence[ParsedModule]) -> tuple[ShadowedSiblingMixinSite, ...]:
     """Find MI classes where a base no-op hook appears before a sibling mixin's override in C3 MRO."""
-
-    class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
-    stub_modules = tuple(
-        ClassMethodStubModule(
-            module_name=mod.module_name,
-            sites=tuple(ClassMethodStubProjectionFamily.sites(mod)),
-        )
-        for mod in modules
-    )
-    return _find_shadowed_sites_from_compact(class_index, stub_modules)
+    return _find_shadowed_sites_from_compact(CompactClassFamilyIndex.from_modules(tuple(modules)), tuple((ClassMethodStubModule(module_name=mod.module_name, sites=tuple(ClassMethodStubProjectionFamily.sites(mod))) for mod in modules)))
 
 
 class BaseMethodShadowsSiblingMixinDetector(
@@ -397,9 +361,7 @@ class BaseMethodShadowsSiblingMixinDetector(
         return [self.build_finding(site.describe(), (SourceLocation(site.subclass_file_path, site.subclass_line, f'{site.subclass_qualname}.{site.method_name}'), SourceLocation(site.base_file_path, site.base_method_line, f'{site.base_qualname}.{site.method_name}'), SourceLocation(site.mixin_file_path, site.mixin_method_line, f'{site.mixin_qualname}.{site.method_name}'))) for site in sites]
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.require(context)
-        stub_modules = ClassMethodStubProjectionFamily.modules_in(projections_by_family)
-        return self._findings_from_sites(_find_shadowed_sites_from_compact(class_index, stub_modules))
+        return self._findings_from_sites(_find_shadowed_sites_from_compact(CompactClassFamilyIndex.require(context), ClassMethodStubProjectionFamily.modules_in(projections_by_family)))
 
 
 __all__ = (

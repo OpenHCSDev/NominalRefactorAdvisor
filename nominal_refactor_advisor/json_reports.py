@@ -3,36 +3,14 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import (
-    Callable,
-    Iterable,
-    Mapping,
-)
-from dataclasses import (
-    MISSING,
-    dataclass,
-    field,
-)
-from dataclasses import (
-    fields as dataclass_fields,
-)
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import MISSING, dataclass, field
+from dataclasses import fields as dataclass_fields
 from enum import StrEnum
-from functools import (
-    cached_property,
-    lru_cache,
-    singledispatchmethod,
-)
-from typing import (
-    Self,
-    TypeAlias,
-    TypeVar,
-    cast,
-)
+from functools import cached_property, lru_cache, singledispatchmethod
+from typing import Self, TypeAlias, TypeVar, cast
 
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 

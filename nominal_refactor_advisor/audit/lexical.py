@@ -204,10 +204,10 @@ class ModuleScope:
 
     def identity(self, scope: Scope, expression: ast.expr) -> NominalProof:
         """The expression with every name and attribute reference replaced by the module and
-        name that own it, as evaluated in ``scope``: an imported name is its source module's
-        export, a declared class its own module's, a builtin one the module never binds. A name
-        the scope itself binds, or any reference these declarations cannot resolve, proves
-        nothing."""
+            name that own it, as evaluated in ``scope``: an imported name is its source module's
+            export, a declared class its own module's, a builtin one the module never binds. A name
+            the scope itself binds, or any reference these declarations cannot resolve, proves
+            nothing."""
         package = self.module[:-1]
         bound = self.bindings(self.tree)
         enclosing = self.bindings(scope)
@@ -215,28 +215,27 @@ class ModuleScope:
 
         def owner(name: str) -> str:
             match self.declared.get(name) if name not in enclosing else ():
-                case ast.alias(name=imported, asname=alias), ast.Import():
-                    return imported if alias else imported.split(".")[0]
-                case ast.alias(name=imported), ast.ImportFrom(module=source, level=level):
-                    base = package[:len(package) - level + 1] if level else ()
-                    return ".".join((*base, *(source.split(".") if source else ()), imported))
-                case _, ast.ClassDef():
-                    return ".".join((*self.module, name))
-            if name not in bound and name not in enclosing and name in vars(builtins):
-                return f"builtins.{name}"
+                case [ast.alias(name=imported, asname=alias), ast.Import()]:
+                    return imported if alias else imported.split('.')[0]
+                case [ast.alias(name=imported), ast.ImportFrom(module=source, level=level)]:
+                    return '.'.join((*(package[:len(package) - level + 1] if level else ()), *(source.split('.') if source else ()), imported))
+                case [_, ast.ClassDef()]:
+                    return '.'.join((*self.module, name))
+            if name not in bound and name not in enclosing and (name in vars(builtins)):
+                return f'builtins.{name}'
             unresolved.append(name)
             return name
 
         class Owned(ast.NodeTransformer):
+
             def visit_Name(self, node: ast.Name) -> ast.Name:
                 return ast.Name(id=owner(node.id))
 
             def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-                match ast.unparse(node).split("."):
+                match ast.unparse(node).split('.'):
                     case [root, *attributes] if root.isidentifier() and all(map(str.isidentifier, attributes)):
-                        return ast.Name(id=".".join((owner(root), *attributes)))
+                        return ast.Name(id='.'.join((owner(root), *attributes)))
                 return self.generic_visit(node)
-
         owned = Owned().visit(copy.deepcopy(expression))
         return UnprovedIdentity() if unresolved else ProvedIdentity(ast.dump(owned))
 

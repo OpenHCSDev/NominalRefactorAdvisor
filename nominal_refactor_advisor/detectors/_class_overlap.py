@@ -9,42 +9,15 @@ from pathlib import Path
 import re
 from typing import ClassVar, TypeVar, cast
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    ScanCache,
-    suspend_cyclic_gc,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, ScanCache, suspend_cyclic_gc
 from nominal_refactor_advisor.class_body import ClassBodyIndex, ClassBodyOverlap
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassHeader,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-    ModuleClassOverlapProjection,
-    build_compact_class_family_index,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily, ModuleClassOverlapProjection, build_compact_class_family_index
 
-from nominal_refactor_advisor.class_overlap import (
-    PART_DECLARATIONS,
-    REPORTED,
-    ClassOverlapCandidate,
-    ClassOverlapMetrics,
-    ClassOverlapShape,
-    ClassOverlapVerdicts,
-)
+from nominal_refactor_advisor.class_overlap import PART_DECLARATIONS, REPORTED, ClassOverlapCandidate, ClassOverlapMetrics, ClassOverlapShape, ClassOverlapVerdicts
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    CompactProjectionContextCacheKey,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactProjectionContextCacheKey, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from collections.abc import Iterator
 from nominal_refactor_advisor.refactors.twin_classes import MergeTwinClassesOperation
@@ -111,58 +84,29 @@ def _header_only_projection(
 
 
 @ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
-def _focused_header_overlap_state(
-    modules: ParsedModuleSet,
-) -> tuple[
-    tuple[CompactModuleClassProjection, ...],
-    CompactClassFamilyIndex,
-    ClassBodyIndex,
-    dict[str, tuple[str, ...]],
-]:
+def _focused_header_overlap_state(modules: ParsedModuleSet) -> tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex, ClassBodyIndex, dict[str, tuple[str, ...]]]:
     """Cached header-only projections, class index, and body index shared across
     focused class-overlap detectors without building `_compact_class_references`."""
-
     with suspend_cyclic_gc():
         module_tuple = modules.modules
-        all_warm = all(
-            module.has_family_batch(CompactModuleClassProjectionFamily)
-            for module in module_tuple
-        )
-        if all_warm:
-            light_projections = CompactModuleClassProjectionFamily.collect_modules(
-                modules
-            )
+        if all((module.has_family_batch(CompactModuleClassProjectionFamily) for module in module_tuple)):
+            light_projections = CompactModuleClassProjectionFamily.collect_modules(modules)
             class_index = build_compact_class_family_index(light_projections)
-            alias_sources: Sequence[
-                CompactModuleClassProjection | CompactModuleClassHeader
-            ] = light_projections
+            alias_sources: Sequence[CompactModuleClassProjection | CompactModuleClassHeader] = light_projections
         else:
             headers = CompactModuleClassHeader.from_modules(module_tuple)
-            light_projections = tuple(
-                CompactModuleClassProjectionFamily._required_module_projection(module)
-                if module.has_family_batch(CompactModuleClassProjectionFamily)
-                else _header_only_projection(header)
-                for module, header in zip(module_tuple, headers)
-            )
+            light_projections = tuple((CompactModuleClassProjectionFamily._required_module_projection(module) if module.has_family_batch(CompactModuleClassProjectionFamily) else _header_only_projection(header) for module, header in zip(module_tuple, headers)))
             class_index = CompactClassFamilyIndex.from_modules(module_tuple)
             alias_sources = headers
         bodies = ClassBodyIndex.from_projections(light_projections)
         aliases_by_target: dict[str, set[str]] = {}
         for source in alias_sources:
-            for local_name, target in (
-                *source.import_aliases,
-                *source.type_checking_import_aliases,
-            ):
-                orig = target.rsplit(".", 1)[-1]
+            for local_name, target in (*source.import_aliases, *source.type_checking_import_aliases):
+                orig = target.rsplit('.', 1)[-1]
                 if local_name != orig:
                     aliases_by_target.setdefault(target, set()).add(local_name)
                     aliases_by_target.setdefault(orig, set()).add(local_name)
-        return (
-            light_projections,
-            class_index,
-            bodies,
-            {k: tuple(sorted(v)) for k, v in aliases_by_target.items()},
-        )
+        return (light_projections, class_index, bodies, {k: tuple(sorted(v)) for k, v in aliases_by_target.items()})
 
 
 @ScanCache.cached_for_families(ModuleClassOverlapProjectionFamily)
@@ -559,14 +503,14 @@ class ClassOverlapDetectorABC(
     @staticmethod
     def picked_operations(finding: RefactorFinding, metrics: ClassOverlapMetrics, snapshot: CodemodSourceSnapshot) -> tuple[RepositorySourceReprovedOperation, ...]:
         """The operations the picker's owner calls for; `NeedsInput` names what a
-            pick still needs when there are none.
+                pick still needs when there are none.
 
-            A new mixin is declared before a composing class in its module; an
-            existing class first gains the block declarations it lacks; a shared
-            base takes the block as a fold. Each restating class then composes the
-            owner through its own compose-existing verdict at the next stage. A
-            verdict covered by a pick on another finding adds nothing itself.
-            """
+                A new mixin is declared before a composing class in its module; an
+                existing class first gains the block declarations it lacks; a shared
+                base takes the block as a fold. Each restating class then composes the
+                owner through its own compose-existing verdict at the next stage. A
+                verdict covered by a pick on another finding adds nothing itself.
+                """
         pick = metrics.owner_pick
         if pick is None:
             auto_pick = _auto_pick_existing_owner(metrics.owner_candidates)
@@ -593,8 +537,7 @@ class ClassOverlapDetectorABC(
                 if pick.hoisted_name is None or pick.hoisted_judgement is None:
                     raise NeedsInput("a hoist needs the pick's hoisted_name and hoisted_judgement", NeededInput.OWNER_PICK)
                 hoist = CreateMixinOperation(target=source_rewrite_target(base), member_names=owner.hoisted, mixin_name=pick.hoisted_name, docstring=pick.hoisted_judgement[:1].upper() + pick.hoisted_judgement[1:].rstrip('.') + '.', composers=tuple((source_rewrite_target(composer) for symbol in owner.hoist_composers if (composer := verdicts.class_index.class_for(symbol)) is not None)), home_module=owner.hoist_module_name)
-                rest = ClassOverlapDetectorABC.new_mixin(owner, pick, composers, verdicts)
-                return (CreateMixinsInOrderOperation(target=hoist.target, steps=(hoist, *rest)),)
+                return (CreateMixinsInOrderOperation(target=hoist.target, steps=(hoist, *ClassOverlapDetectorABC.new_mixin(owner, pick, composers, verdicts))),)
             case NewMixinOwner():
                 creations = ClassOverlapDetectorABC.new_mixin(owner, pick, composers, verdicts)
                 cure = tuple(dict.fromkeys((symbol for creation in creations for symbol in creation.keyword_cure(snapshot))))

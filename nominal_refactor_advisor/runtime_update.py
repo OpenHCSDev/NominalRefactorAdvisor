@@ -8,9 +8,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 import shlex
 
-from nominal_refactor_advisor.runtime_install import (
-    RuntimeBuild, RuntimeBuildSettings, RuntimePublication, _layout_parser,
-)
+from nominal_refactor_advisor.runtime_install import RuntimeBuild, RuntimeBuildSettings, RuntimePublication, _layout_parser
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeWrite
 
 
@@ -120,6 +118,4 @@ def run_update_argv(argv: Sequence[str]) -> int:
     actions.add_argument('--disable', dest='operation', action='store_const', const=DisableAutomaticRuntimeUpdates)
     parser.set_defaults(operation=UpdateRuntime)
     args = parser.parse_args(argv)
-    layout = RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve())
-    settings = RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)
-    return args.operation(layout, settings).run()
+    return args.operation(RuntimeLayout(args.home.expanduser().resolve(), args.bin_dir.expanduser().resolve()), RuntimeBuildSettings(command_timeout=args.command_timeout, cache_home=args.cache_home)).run()

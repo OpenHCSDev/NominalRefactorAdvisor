@@ -4,17 +4,11 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 from dataclasses import dataclass
-from functools import (
-    cached_property,
-    lru_cache,
-)
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Self
 
-from nominal_refactor_advisor.source_identity import (
-    resolved_source_path_text,
-    source_path_text,
-)
+from nominal_refactor_advisor.source_identity import resolved_source_path_text, source_path_text
 from nominal_refactor_advisor.source_index import SourceIndex
 
 

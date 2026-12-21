@@ -25,63 +25,17 @@ from typing import ClassVar, cast
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.hidden_imports import top_level_imported_modules
-from nominal_refactor_advisor.annotation_semantics import (
-    NominalAnnotationSourceAuthority,
-    TypeWrapper,
-)
-from nominal_refactor_advisor.ast_field_decoders import (
-    TYPE_PARAMETERS,
-    declared_annotations,
-    optional_values,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.ast_projection import (
-    AstNameFamily,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleFact,
-    PresenceSiteModuleFamilyMixin,
-)
-from nominal_refactor_advisor.class_index import (
-    ABSTRACT_METHOD_DECORATOR,
-    CLASS_METHOD_DECORATOR,
-    OVERLOAD_DECORATOR,
-    PROPERTY_DECORATORS,
-    STATIC_METHOD_DECORATOR,
-    ModuleNominalBindingAuthority,
-    ModuleNominalBindingSnapshot,
-    module_import_aliases,
-)
+from nominal_refactor_advisor.annotation_semantics import NominalAnnotationSourceAuthority, TypeWrapper
+from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS, declared_annotations, optional_values, variadic_parameters
+from nominal_refactor_advisor.ast_projection import AstNameFamily, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, PresenceSiteModuleFamilyMixin
+from nominal_refactor_advisor.class_index import ABSTRACT_METHOD_DECORATOR, CLASS_METHOD_DECORATOR, OVERLOAD_DECORATOR, PROPERTY_DECORATORS, STATIC_METHOD_DECORATOR, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot, module_import_aliases
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
-from nominal_refactor_advisor.foreign_family import (
-    ConditionalBlock,
-    ConditionalExpression,
-    FunctionDefinition,
-    ImportFromStatement,
-    ImportStatement,
-    MatchCase,
-    NameExpression,
-)
-from nominal_refactor_advisor.observation_families import (
-    ShapeFamily,
-    TypeArgumentResolver,
-)
-from nominal_refactor_advisor.probe_owner import (
-    ProbeOwner,
-    ProbeOwnerResolver,
-    UnresolvedProbeOwner,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
-from nominal_refactor_advisor.observation_shapes import (
-    LinenoSymbolObservationMixin,
-    RestatingSite,
-)
+from nominal_refactor_advisor.foreign_family import ConditionalBlock, ConditionalExpression, FunctionDefinition, ImportFromStatement, ImportStatement, MatchCase, NameExpression
+from nominal_refactor_advisor.observation_families import ShapeFamily, TypeArgumentResolver
+from nominal_refactor_advisor.probe_owner import ProbeOwner, ProbeOwnerResolver, UnresolvedProbeOwner
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.observation_shapes import LinenoSymbolObservationMixin, RestatingSite
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
@@ -195,33 +149,31 @@ def effective_method_statements(
     ]
 
 
-class _EllipsisOrNotImplementedProbe(ShallowAstNodeProbe):
-    """Whether a single body statement is `...` or `raise NotImplementedError(...)`."""
+def _ellipsis_or_not_implemented_probe(_root):
+    is_stub = False
+    _in_raise = False
 
-    def __init__(self) -> None:
-        self.is_stub = False
-        self._in_raise = False
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self.visit(node.value)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if not self._in_raise and node.value is builtins.Ellipsis:
-            self.is_stub = True
-
-    def visit_Raise(self, node: ast.Raise) -> None:
-        if node.exc is not None:
-            self._in_raise = True
-            self.visit(node.exc)
-            self._in_raise = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if self._in_raise and node.id == "NotImplementedError":
-            self.is_stub = True
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if self._in_raise and _name_id_or_none(node.func) == "NotImplementedError":
-            self.is_stub = True
+    def _visit(_node):
+        nonlocal _in_raise, is_stub
+        match _node:
+            case ast.Expr() as node:
+                _visit(node.value)
+            case ast.Constant() as node:
+                if not _in_raise and node.value is builtins.Ellipsis:
+                    is_stub = True
+            case ast.Raise() as node:
+                if node.exc is not None:
+                    _in_raise = True
+                    _visit(node.exc)
+                    _in_raise = False
+            case ast.Name() as node:
+                if _in_raise and node.id == 'NotImplementedError':
+                    is_stub = True
+            case ast.Call() as node:
+                if _in_raise and _name_id_or_none(node.func) == 'NotImplementedError':
+                    is_stub = True
+    _visit(_root)
+    return is_stub
 
 
 def declares_abstract_stub(
@@ -235,9 +187,7 @@ def declares_abstract_stub(
     statements = statements_after_docstring(node.body)
     if len(statements) != 1:
         return False
-    probe = _EllipsisOrNotImplementedProbe()
-    probe.visit(statements[0])
-    return probe.is_stub
+    return _ellipsis_or_not_implemented_probe(statements[0])
 
 
 def takes_only_receiver(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -410,8 +360,7 @@ def _type_var_module_visitor(_roots: Iterable[ast.AST]):
 
 
 def _module_type_var_names(parsed_module: ParsedModule) -> frozenset[str]:
-    visitor = _type_var_module_visitor(parsed_module.module.body)
-    return frozenset(visitor)
+    return frozenset(_type_var_module_visitor(parsed_module.module.body))
 
 
 def _subscript_base_probe_fn(_target: ast.AST, node: ast.AST) -> ast.AST:
@@ -1251,56 +1200,50 @@ class _IdentityCompareOpProbe(ShallowAstNodeProbe):
         self.is_identity = True
 
 
-class _OptionalTrampolineBodyVisitor(ShallowAstNodeProbe):
-    """Collect `self.<attr> is [not] None` probes and parameter callback calls in one body."""
+def _optional_trampoline_body_visitor(_roots, receiver: str, class_name: str, parameters: frozenset[str]):
+    _receiver = receiver
+    _class_name = class_name
+    _parameters = parameters
+    (probed_attrs): set[str] = set()
+    (callback_calls): list[tuple[ast.Call, str]] = []
+    (wrapped_by_owner): set[int] = set()
+    has_other_calls = False
 
-    def __init__(
-        self, receiver: str, class_name: str, parameters: frozenset[str]
-    ) -> None:
-        self._receiver = receiver
-        self._class_name = class_name
-        self._parameters = parameters
-        self.probed_attrs: set[str] = set()
-        self.callback_calls: list[tuple[ast.Call, str]] = []
-        self.wrapped_by_owner: set[int] = set()
-        self.has_other_calls = False
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) == 1 and len(node.comparators) == 1:
-            op_probe = _IdentityCompareOpProbe()
-            op_probe.visit(node.ops[0])
-            if op_probe.is_identity:
-                if _is_none_constant(node.comparators[0]):
-                    attr = _receiver_attr_or_none(node.left, self._receiver)
-                    if attr is not None:
-                        self.probed_attrs.add(attr)
-                elif _is_none_constant(node.left):
-                    attr = _receiver_attr_or_none(node.comparators[0], self._receiver)
-                    if attr is not None:
-                        self.probed_attrs.add(attr)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee = _name_id_or_none(node.func)
-        if callee is not None and callee in self._parameters:
-            self.callback_calls.append((node, callee))
-            return
-        self.has_other_calls = True
-        if self._is_owner_constructor(node):
-            for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
-                if _call_or_none(argument) is not None:
-                    self.wrapped_by_owner.add(id(argument))
-
-    def _is_owner_constructor(self, call: ast.Call) -> bool:
-        if _name_id_or_none(call.func) == self._class_name:
+    def _is_owner_constructor(call: ast.Call) -> bool:
+        if _name_id_or_none(call.func) == _class_name:
             return True
         func_call = _call_or_none(call.func)
-        return (
-            func_call is not None
-            and _name_id_or_none(func_call.func) == "type"
-            and len(func_call.args) == 1
-            and not func_call.keywords
-            and _name_id_or_none(func_call.args[0]) == self._receiver
-        )
+        return func_call is not None and _name_id_or_none(func_call.func) == 'type' and (len(func_call.args) == 1) and (not func_call.keywords) and (_name_id_or_none(func_call.args[0]) == _receiver)
+
+    def _visit(_node):
+        nonlocal has_other_calls
+        match _node:
+            case ast.Compare() as node:
+                if len(node.ops) == 1 and len(node.comparators) == 1:
+                    op_probe = _IdentityCompareOpProbe()
+                    op_probe.visit(node.ops[0])
+                    if op_probe.is_identity:
+                        if _is_none_constant(node.comparators[0]):
+                            attr = _receiver_attr_or_none(node.left, _receiver)
+                            if attr is not None:
+                                probed_attrs.add(attr)
+                        elif _is_none_constant(node.left):
+                            attr = _receiver_attr_or_none(node.comparators[0], _receiver)
+                            if attr is not None:
+                                probed_attrs.add(attr)
+            case ast.Call() as node:
+                callee = _name_id_or_none(node.func)
+                if callee is not None and callee in _parameters:
+                    callback_calls.append((node, callee))
+                    return
+                has_other_calls = True
+                if _is_owner_constructor(node):
+                    for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
+                        if _call_or_none(argument) is not None:
+                            wrapped_by_owner.add(id(argument))
+    for _item in _roots:
+        _visit(_item)
+    return (probed_attrs, callback_calls, has_other_calls, wrapped_by_owner)
 
 
 def _simple_trampoline_statement_probe(node: ast.AST, parameters: frozenset[str]):
@@ -1371,17 +1314,13 @@ class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]
                 )
                 if not parameters:
                     continue
-                body_visitor = _OptionalTrampolineBodyVisitor(
-                    receiver, node.name, parameters
-                )
-                for child in function_nodes(statement):
-                    body_visitor.visit(child)
-                if not body_visitor.probed_attrs or not body_visitor.callback_calls:
+                _body_visitor_probed_attrs, _body_visitor_callback_calls, _body_visitor_has_other_calls, _body_visitor_wrapped_by_owner = _optional_trampoline_body_visitor(function_nodes(statement), receiver, node.name, parameters)
+                if not _body_visitor_probed_attrs or not _body_visitor_callback_calls:
                     continue
-                probed_attrs = frozenset(body_visitor.probed_attrs)
+                probed_attrs = frozenset(_body_visitor_probed_attrs)
                 effective = effective_method_statements(statement.body, parameters)
                 is_pure_trampoline = (
-                    not body_visitor.has_other_calls
+                    not _body_visitor_has_other_calls
                     and bool(effective)
                     and all(
                         _is_simple_trampoline_statement(child, parameters)
@@ -1389,9 +1328,9 @@ class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]
                     )
                 )
                 forwards_probed_attr = any(
-                    id(call) not in body_visitor.wrapped_by_owner
+                    id(call) not in _body_visitor_wrapped_by_owner
                     and _callback_passes_probed_attr(call, receiver, probed_attrs)
-                    for call, _callee in body_visitor.callback_calls
+                    for call, _callee in _body_visitor_callback_calls
                 )
                 if not (is_pure_trampoline or forwards_probed_attr):
                     continue
@@ -1404,7 +1343,7 @@ class OptionalFieldTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]
                         f"{parsed_module.module_name}.{qualname}",
                         ", ".join(sorted(probed_attrs)),
                         ", ".join(
-                            sorted({callee for _call, callee in body_visitor.callback_calls})
+                            sorted({callee for _call, callee in _body_visitor_callback_calls})
                         ),
                     ),
                 )
@@ -1614,19 +1553,17 @@ def _enclosing_function_callback_collector(
     return (called_directly, callee_chains)
 
 
-class _EnclosingFunctionProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    """Check whether an owner node is an enclosing function."""
+def _enclosing_function_probe(owner: ast.AST) -> bool:
+    is_function = False
 
-    def __init__(self) -> None:
-        self.is_function = False
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.is_function = True
-
-    def matches(self, owner: ast.AST) -> bool:
-        self.is_function = False
-        self.visit(owner)
-        return self.is_function
+    def _visit(_node):
+        nonlocal is_function
+        match _node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                is_function = True
+    is_function = False
+    _visit(owner)
+    return is_function
 
 
 def _is_external_callee(chain: tuple[str, ...] | None, import_aliases: Mapping[str, str], root_package: str) -> bool:
@@ -1637,7 +1574,7 @@ def _is_external_callee(chain: tuple[str, ...] | None, import_aliases: Mapping[s
 
 
 def _is_direct_external_callback_closure(definition: ScopedDefinition, import_aliases: Mapping[str, str], root_package: str) -> bool:
-    if not _EnclosingFunctionProbe().matches(definition.owner):
+    if not _enclosing_function_probe(definition.owner):
         return False
     _collector_called_directly, _collector_callee_chains = _enclosing_function_callback_collector(definition.owner, definition.node, definition.node.name)
     return False if _collector_called_directly or not _collector_callee_chains else all((_is_external_callee(chain, import_aliases, root_package) for chain in _collector_callee_chains))
@@ -1716,15 +1653,8 @@ def _collect_own_class_deciding_tests(
 
 def _classmethod_decodes_own_class(definition: ScopedDefinition) -> bool:
     """Whether `definition` is a `@classmethod` whose non-optional return is its own class."""
-
     owner_name = _owner_class_name_probe(definition.owner)
-    if not owner_name:
-        return False
-    is_classmethod = any(
-        ExpressionReference.decoded(dec).terminal_name == "classmethod"
-        for dec in definition.node.decorator_list
-    )
-    if not is_classmethod:
+    if not owner_name or not any((ExpressionReference.decoded(dec).terminal_name == 'classmethod' for dec in definition.node.decorator_list)):
         return False
     annotations = declared_annotations(definition.node)
     if not annotations:
@@ -1732,10 +1662,10 @@ def _classmethod_decodes_own_class(definition: ScopedDefinition) -> bool:
     ann = annotations[0]
     if optional_annotation(ann):
         return False
-    terminal = ExpressionReference.decoded(ann).terminal_name or ""
+    terminal = ExpressionReference.decoded(ann).terminal_name or ''
     if not terminal:
-        terminal = _annotation_text_fallback_probe(ann).rsplit(".", 1)[-1]
-    return terminal in {owner_name, "Self"}
+        terminal = _annotation_text_fallback_probe(ann).rsplit('.', 1)[-1]
+    return terminal in {owner_name, 'Self'}
 
 
 class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
@@ -1958,17 +1888,8 @@ class ThreadedAbsenceSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         return indexed
 
     @staticmethod
-    def calls_for(
-        calls_by_target: Mapping[
-            tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]
-        ],
-        callee: ScopedDefinition,
-    ) -> list[tuple[ScopedDefinition, ast.Call, bool]]:
-        key = (
-            None if isinstance(callee.owner, ast.Module) else id(callee.owner),
-            callee.node.name,
-        )
-        return calls_by_target.get(key, [])
+    def calls_for(calls_by_target: Mapping[tuple[int | None, str], list[tuple[ScopedDefinition, ast.Call, bool]]], callee: ScopedDefinition) -> list[tuple[ScopedDefinition, ast.Call, bool]]:
+        return calls_by_target.get((None if isinstance(callee.owner, ast.Module) else id(callee.owner), callee.node.name), [])
 
     @staticmethod
     def calls(

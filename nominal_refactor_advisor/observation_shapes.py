@@ -16,22 +16,10 @@ from enum import StrEnum
 from functools import cached_property
 from typing import Any, ClassVar, cast
 
-from nominal_refactor_advisor.constructor_algebra import (
-    ConstructorDerivedField,
-    ConstructorVariantCatalog,
-    ConstructorVariantSpec,
-)
+from nominal_refactor_advisor.constructor_algebra import ConstructorDerivedField, ConstructorVariantCatalog, ConstructorVariantSpec
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
-from nominal_refactor_advisor.export_tools import (
-    PublicExportPolicy,
-    derive_public_exports,
-)
-from nominal_refactor_advisor.observation_graph import (
-    ObservationKind,
-    StructuralExecutionLevel,
-    StructuralObservation,
-    StructuralObservationCarrier,
-)
+from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_public_exports
+from nominal_refactor_advisor.observation_graph import ObservationKind, StructuralExecutionLevel, StructuralObservation, StructuralObservationCarrier
 from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.module_path_record import ModulePathRecord
@@ -425,54 +413,7 @@ BinaryOperandSubject = declare_record('BinaryOperandSubject', _bases=(DecodedOwn
 OwnClassBoundaryCoercerSubject = declare_record('OwnClassBoundaryCoercerSubject', _bases=(DecodedOwnedClassSubject,))
 
 
-@dataclass(frozen=True)
-class TypeTestShape(RestatingSite):
-    """One `isinstance`/`issubclass` site or class pattern whose classes resolved.
-
-    `type_names` (the site's detail) are qualified class names, each reached
-    through an import, a module declaration or a builtin; `subject` (its group)
-    is the dump of the tested expression, so sites testing the same value can be
-    told from sites testing a part of it.
-    """
-
-    reading: SubjectReading = SubjectReading()
-    type_names = AliasProperty[tuple[str, ...]]("detail")
-    subject = AliasProperty[str]("group")
-
-    @property
-    def owners(self) -> frozenset[str]:
-        """The modules the tested classes are declared in."""
-
-        return frozenset(name.rpartition(".")[0] for name in self.type_names)
-
-    def declared_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
-        """The tested classes declared in the scan's modules: the syntax already
-        proves each is a class."""
-
-        return tuple(name for name in self.type_names if scope.declares_class(name))
-
-    def own_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
-        """The declared tested classes whose membership this test restates."""
-
-        return self.reading.restated(self.declared_type_names(scope), scope)
-
-    def spelled_type_names(self, scope: DeclaredClassScope) -> tuple[str, ...]:
-        """The tested classes this test reaches through their declared names: none,
-        unless the test compares a spelling (`DeclaredNameTestShape`)."""
-
-        return ()
-
-    def is_foreign_to(
-        self, scanned_module_names: Sequence[str] | DeclaredClassScope
-    ) -> bool:
-        """Whether no tested class is declared in the scan."""
-
-        scope = (
-            scanned_module_names
-            if isinstance(scanned_module_names, DeclaredClassScope)
-            else DeclaredClassScope(tuple(scanned_module_names))
-        )
-        return not self.declared_type_names(scope)
+TypeTestShape = declare_record('TypeTestShape', [('reading', 'SubjectReading', SubjectReading())], _bases=(RestatingSite,), namespace={'type_names': AliasProperty[tuple[str, ...]]('detail'), 'subject': AliasProperty[str]('group'), 'owners': property(lambda self: frozenset((name.rpartition('.')[0] for name in self.type_names))), 'declared_type_names': lambda self, scope: tuple((name for name in self.type_names if scope.declares_class(name))), 'own_type_names': lambda self, scope: self.reading.restated(self.declared_type_names(scope), scope), 'spelled_type_names': lambda self, scope: (), 'is_foreign_to': lambda self, scanned_module_names: not self.declared_type_names(scanned_module_names if isinstance(scanned_module_names, DeclaredClassScope) else DeclaredClassScope(tuple(scanned_module_names)))})
 
 
 ClassIdentityTestShape = declare_record('ClassIdentityTestShape', _bases=(TypeTestShape,), namespace={'declared_type_names': lambda self, scope: tuple((name for name in self.type_names if name in scope.family_class_symbols)), 'is_foreign_to': lambda self, scanned_module_names: False})

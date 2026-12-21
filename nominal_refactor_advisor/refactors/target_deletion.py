@@ -11,42 +11,20 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import LoadContextProbe
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
-from nominal_refactor_advisor.codemod_architecture_guards import (
-    ArchitectureGuardRule,
-    ForbiddenAttributeArchitectureGuardConstraint,
-    ForbiddenCallArchitectureGuardConstraint,
-)
+from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule, ForbiddenAttributeArchitectureGuardConstraint, ForbiddenCallArchitectureGuardConstraint
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_payload import (
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-    SourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_payload import StringArrayPayloadValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import (
-    SelectionCountExpectation,
-    SelectionCountPayloadValueCodec,
-    SourceRewriteTarget,
-)
+from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation, SelectionCountPayloadValueCodec, SourceRewriteTarget
 from nominal_refactor_advisor.codemod_semantics import CodemodSourceDependencyScope
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    PhysicalSourceEdit,
-    SourceSpanDeletion,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceSpanDeletion
 from nominal_refactor_advisor.codemod_statement_source import AssignmentDeletionSource
 from nominal_refactor_advisor.codemod_target_selectors import CodemodTargetSelector
-from nominal_refactor_advisor.refactors.import_pruning import (
-    prune_imports_for_removed_statements,
-)
-from nominal_refactor_advisor.registry_identity import (
-    INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES,
-)
+from nominal_refactor_advisor.refactors.import_pruning import prune_imports_for_removed_statements
+from nominal_refactor_advisor.registry_identity import INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
@@ -203,14 +181,8 @@ def deleted_targets_with_their_imports(
 class TargetDeletionOperationABC(RefactorRecipeOperation):
     """Shared target deletion with leaf-owned residual-use policy."""
 
-    def source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
-        target_identifier = self.target.required_target_id(context.source_index)
-        return deleted_targets_with_their_imports(
-            context, (target_identifier,), rationale=self.rationale
-        )
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
+        return deleted_targets_with_their_imports(context, (self.target.required_target_id(context.source_index),), rationale=self.rationale)
 
     def declared_architecture_guard_rules(
         self,
@@ -292,10 +264,7 @@ class _SameModuleSymbolRefVisitor(ast.NodeVisitor):
             self.lines.append(node.lineno)
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        is_dunder_all = any(
-            _expr_tail_name(target) == "__all__" for target in node.targets
-        )
-        if is_dunder_all:
+        if any((_expr_tail_name(target) == '__all__' for target in node.targets)):
             if _dunder_all_export_collector(node.value, self._symbol_name):
                 self.lines.append(node.lineno)
         self.generic_visit(node)
@@ -324,8 +293,7 @@ def _cross_module_symbol_ref_visitor(_root: ast.AST, target_module: str, symbol_
         match _node:
             case ast.ImportFrom():
                 mod = _node.module or ''
-                matches_module = mod == _target_module or mod.endswith(f'.{_target_tail}') or (_node.level > 0 and (not mod or mod == _target_tail))
-                if matches_module:
+                if mod == _target_module or mod.endswith(f'.{_target_tail}') or (_node.level > 0 and (not mod or mod == _target_tail)):
                     for alias in _node.names:
                         if alias.name == _symbol_name or alias.name == '*':
                             lines.append(_node.lineno)
@@ -369,39 +337,22 @@ class _DeclarationHeaderInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self._record_decorators(node.decorator_list)
 
 
-def _check_declaration_registration_effects(
-    target_node: ast.AST,
-    target_qualname: str,
-    target_symbol: str,
-    snapshot: CodemodSourceSnapshot,
-) -> None:
+def _check_declaration_registration_effects(target_node: ast.AST, target_qualname: str, target_symbol: str, snapshot: CodemodSourceSnapshot) -> None:
     """Refuse deletion when decorators, metaclasses, or `__init_subclass__` may register the symbol."""
-
     inspector = _DeclarationHeaderInspector()
     inspector.visit(target_node)
     unsafe_decorators = inspector.unsafe_decorators
     unsafe_metaclasses = inspector.unsafe_metaclasses
-
     if unsafe_decorators:
-        dec_list = ", ".join(f"@{name}" for name in dict.fromkeys(unsafe_decorators))
-        raise NeedsInput(
-            f"`{target_qualname}` has decorator(s) {dec_list} that may have registration or "
-            "runtime side effects; verify no registry depends on it or use `DeleteTargetOperation` explicitly",
-            NeededInput.PROOF,
-        )
+        dec_list = ', '.join((f'@{name}' for name in dict.fromkeys(unsafe_decorators)))
+        raise NeedsInput(f'`{target_qualname}` has decorator(s) {dec_list} that may have registration or runtime side effects; verify no registry depends on it or use `DeleteTargetOperation` explicitly', NeededInput.PROOF)
     if unsafe_metaclasses:
-        meta_list = ", ".join(dict.fromkeys(unsafe_metaclasses))
-        raise NeedsInput(
-            f"`{target_qualname}` declares custom metaclass `{meta_list}` which may have "
-            "registration side effects",
-            NeededInput.PROOF,
-        )
-
+        meta_list = ', '.join(dict.fromkeys(unsafe_metaclasses))
+        raise NeedsInput(f'`{target_qualname}` declares custom metaclass `{meta_list}` which may have registration side effects', NeededInput.PROOF)
     overlap_index = snapshot.overlap_class_index
     target_indexed = overlap_index.classes_by_symbol.get(target_symbol)
     if target_indexed is None:
         return
-
     visited: set[str] = set()
     frontier = list(target_indexed.resolved_base_symbols)
     while frontier:
@@ -409,28 +360,15 @@ def _check_declaration_registration_effects(
         if base_sym in visited:
             continue
         visited.add(base_sym)
-        base_tail = base_sym.rsplit(".", maxsplit=1)[-1]
-        if base_tail in _UNSAFE_REGISTRATION_METACLASSES:
-            raise NeedsInput(
-                f"`{target_qualname}` inherits registration base `{base_sym}` which may "
-                "register subclasses at class-creation time",
-                NeededInput.PROOF,
-            )
+        if base_sym.rsplit('.', maxsplit=1)[-1] in _UNSAFE_REGISTRATION_METACLASSES:
+            raise NeedsInput(f'`{target_qualname}` inherits registration base `{base_sym}` which may register subclasses at class-creation time', NeededInput.PROOF)
         base_cls = overlap_index.classes_by_symbol.get(base_sym)
         if base_cls is None:
             continue
         if base_cls.declares_autoregister_meta or base_cls.is_registration_authority:
-            raise NeedsInput(
-                f"`{target_qualname}` inherits registration authority `{base_sym}` "
-                "(potential class-creation registration side effect)",
-                NeededInput.PROOF,
-            )
-        if "__init_subclass__" in base_cls.method_names:
-            raise NeedsInput(
-                f"`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` "
-                "(potential class-creation registration side effect)",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{target_qualname}` inherits registration authority `{base_sym}` (potential class-creation registration side effect)', NeededInput.PROOF)
+        if '__init_subclass__' in base_cls.method_names:
+            raise NeedsInput(f'`{target_qualname}` inherits `{base_sym}` which defines `__init_subclass__` (potential class-creation registration side effect)', NeededInput.PROOF)
         frontier.extend(base_cls.resolved_base_symbols)
 
 
@@ -602,8 +540,7 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
             sample = ', '.join(references[:5])
             suffix = f' (+{len(references) - 5} more)' if len(references) > 5 else ''
             raise NeedsInput(f'`{qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}', NeededInput.PROOF)
-        deletion = SourceSpanDeletion.for_statement_node(file_path=target_parsed.file_path, source=context.sources_by_file_path[target_parsed.file_path], statement=stmt, rationale=self.rationale or f'Delete unused module-level declaration {qualname!r}.')
-        return (deletion, *prune_imports_for_removed_statements(snapshot, ((target_parsed.file_path, stmt),), rationale_for_name=lambda bound_name: f'Remove import {bound_name!r} whose only reader was deleted.'))
+        return (SourceSpanDeletion.for_statement_node(file_path=target_parsed.file_path, source=context.sources_by_file_path[target_parsed.file_path], statement=stmt, rationale=self.rationale or f'Delete unused module-level declaration {qualname!r}.'), *prune_imports_for_removed_statements(snapshot, ((target_parsed.file_path, stmt),), rationale_for_name=lambda bound_name: f'Remove import {bound_name!r} whose only reader was deleted.'))
 
     def source_edits(
         self,

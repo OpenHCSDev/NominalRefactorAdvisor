@@ -12,23 +12,12 @@ from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    exception_types,
-    import_modules,
-)
+from nominal_refactor_advisor.ast_field_decoders import exception_types, import_modules
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
-from nominal_refactor_advisor.class_index import (
-    CompactCallableMemberDeclaration,
-    CompactIndexedClass,
-    DefinedOrAbsent,
-)
+from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactIndexedClass, DefinedOrAbsent
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImport
@@ -198,10 +187,7 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
 
     handler_line: int
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _identifier, digest, function = self.target_node_from_context(snapshot)
         source_path = digest.file_path
         try_node, handler = self.guarded_handler(function)
@@ -210,49 +196,17 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         symbols = {resolver.symbol_for_reference(receiver) for receiver in _lookups_receivers}
         family_symbols = {symbol for symbol in symbols if symbol is not None}
         if not family_symbols or family_symbols != symbols:
-            raise NeedsInput(
-                f"a `{LOOKUP_NAME}` receiver in the `try` at line {try_node.lineno} "
-                "does not resolve to a scanned family class",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'a `{LOOKUP_NAME}` receiver in the `try` at line {try_node.lineno} does not resolve to a scanned family class', NeededInput.PROOF)
         raised = {RaisedLookupError.of_family(snapshot, symbol) for symbol in family_symbols}
         if len(raised) != 1:
-            raise NeedsInput(
-                f"the lookups in the `try` at line {try_node.lineno} raise different errors: "
-                f"{sorted(error.name for error in raised)}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        (error,) = raised
+            raise NeedsInput(f'the lookups in the `try` at line {try_node.lineno} raise different errors: {sorted((error.name for error in raised))}', NeededInput.SOURCE_CHANGE)
+        error, = raised
         dead, sole = self.dead_catch(handler)
-        replacement = (
-            f"({DEAD_CATCH_NAME}, {error.name})"
-            if _lookups_other_sources and sole
-            else f"{DEAD_CATCH_NAME}, {error.name}"
-            if _lookups_other_sources
-            else error.name
-        )
+        replacement = f'({DEAD_CATCH_NAME}, {error.name})' if _lookups_other_sources and sole else f'{DEAD_CATCH_NAME}, {error.name}' if _lookups_other_sources else error.name
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[source_path])
         start, end = geometry.required_node_offsets(dead)
-        header_edit = geometry.nominal_edit(
-            file_path=source_path,
-            replacements=(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start, end_offset=end, replacement_source=replacement
-                ),
-            ),
-            rationale=self.rationale_text(
-                f"Catch `{error.name}`, which `{LOOKUP_NAME}` raises, instead of "
-                f"`{DEAD_CATCH_NAME}`, which it never does."
-            ),
-        )
-        import_edits = self.declared_name_import_edits(
-            snapshot,
-            source_path,
-            error.name,
-            error.import_source(snapshot, source_path),
-            self.rationale_text(f"Import `{error.name}`."),
-        )
-        return (*import_edits, header_edit)
+        header_edit = geometry.nominal_edit(file_path=source_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement),), rationale=self.rationale_text(f'Catch `{error.name}`, which `{LOOKUP_NAME}` raises, instead of `{DEAD_CATCH_NAME}`, which it never does.'))
+        return (*self.declared_name_import_edits(snapshot, source_path, error.name, error.import_source(snapshot, source_path), self.rationale_text(f'Import `{error.name}`.')), header_edit)
 
     def guarded_handler(self, function: ast.AST) -> tuple[ast.Try, ast.ExceptHandler]:
         handlers = _handler_at_line(function, self.handler_line)

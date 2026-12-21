@@ -13,20 +13,13 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    optional_values,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, optional_values
 from nominal_refactor_advisor.ast_projection import LOOP_STATEMENT_NODES
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredUse
 
@@ -171,21 +164,10 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
     def _flatten_annotation(source: str) -> str:
         """``tuple[T, ...]`` → ``T | None``; other annotations stay unchanged."""
         try:
-            node = ast.parse(source, mode="eval").body
+            node = ast.parse(source, mode='eval').body
         except SyntaxError:
             return source
-        if (
-            isinstance(node, ast.Subscript)
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "tuple"
-            and isinstance(node.slice, ast.Tuple)
-            and len(node.slice.elts) == 2
-            and isinstance(node.slice.elts[1], ast.Constant)
-            and node.slice.elts[1].value is Ellipsis
-        ):
-            inner = ast.unparse(node.slice.elts[0])
-            return f"{inner} | None"
-        return source
+        return f'{ast.unparse(node.slice.elts[0])} | None' if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and (node.value.id == 'tuple') and isinstance(node.slice, ast.Tuple) and (len(node.slice.elts) == 2) and isinstance(node.slice.elts[1], ast.Constant) and (node.slice.elts[1].value is Ellipsis) else source
 
     def _rewrite_reader(
         self,

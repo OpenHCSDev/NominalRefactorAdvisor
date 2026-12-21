@@ -15,32 +15,15 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    FocusedCompactScopeContext,
-)
-from nominal_refactor_advisor.detectors._relocation_escapes import (
-    FileScopedEscapeDetector,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.detectors._base import DetectorConfig, FocusedCompactScopeContext
+from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    ScanModule,
-    ScanSiteFamily,
-)
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
@@ -91,19 +74,13 @@ class _TopLevelImportAndExportScanner(ShallowAstNodeProbe):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if not node.module or node.level != 0:
             return
-        top = node.module.split(".", 1)[0]
-        if top in sys.stdlib_module_names:
+        if node.module.split('.', 1)[0] in sys.stdlib_module_names:
             return
         self.from_imported_modules.add(node.module)
         for alias in node.names:
-            if alias.name == "*":
+            if alias.name == '*':
                 continue
-            self._record_binding(
-                alias.asname or alias.name,
-                node,
-                f"{node.module}.{alias.name}",
-                False,
-            )
+            self._record_binding(alias.asname or alias.name, node, f'{node.module}.{alias.name}', False)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:

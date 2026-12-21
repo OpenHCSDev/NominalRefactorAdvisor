@@ -6,20 +6,10 @@ from typing import cast
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-    FlattenedPayloadRecordValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, FlattenedPayloadRecordValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import (
-    SelectionCountExpectation,
-    SelectionCountPayloadValueCodec,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceSpanDeletion,
-)
+from nominal_refactor_advisor.codemod_selector_models import SelectionCountExpectation, SelectionCountPayloadValueCodec
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanDeletion
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 
 

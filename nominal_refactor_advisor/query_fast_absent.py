@@ -10,16 +10,8 @@ from pathlib import Path
 
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
-from nominal_refactor_advisor.query_records import (
-    _suggest_close_names,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
-from nominal_refactor_advisor.source_identity import (
-    PythonSourcePathDiscovery,
-    PythonSourcePathPolicy,
-    SourceRoot,
-)
+from nominal_refactor_advisor.query_records import _suggest_close_names, matches_subtrees, normalize_subtree_prefixes
+from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy, SourceRoot
 
 _MIN_FILES_FOR_FAST_ABSENT = 32
 _MAX_EXTERNAL_FILES = 250
@@ -171,8 +163,7 @@ class _NamedImportsFilter(_ImportFilter):
             if not tokens:
                 continue
             orig = tokens[0]
-            alias = tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else orig
-            if alias in self.names or orig in self.names:
+            if (tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else orig) in self.names or orig in self.names:
                 matched.add(orig)
         return (False, self) if not matched else (True, _NamedImportsFilter(frozenset(matched)))
 
@@ -201,34 +192,27 @@ _ALL_IMPORTS = _AllImportsFilter()
 _EMPTY_NAMED_IMPORTS = _NamedImportsFilter(frozenset())
 
 
-def _extract_relevant_imports(
-    raw: bytes,
-    active_filter: _ImportFilter,
-    context: _ImportResolutionContext,
-) -> list[tuple[str, _ImportFilter]]:
-    effective_filter = active_filter.with_base_identifiers(
-        _extract_class_base_identifiers(raw)
-    )
+def _extract_relevant_imports(raw: bytes, active_filter: _ImportFilter, context: _ImportResolutionContext) -> list[tuple[str, _ImportFilter]]:
+    effective_filter = active_filter.with_base_identifiers(_extract_class_base_identifiers(raw))
     results: list[tuple[str, _ImportFilter]] = []
     for match in _FROM_IMPORT_RE.finditer(raw):
-        raw_mod = match.group(1).decode("ascii", errors="ignore")
+        raw_mod = match.group(1).decode('ascii', errors='ignore')
         resolved = context.resolve(raw_mod)
         if not resolved:
             continue
-        names_blob = match.group(2).decode("ascii", errors="ignore")
+        names_blob = match.group(2).decode('ascii', errors='ignore')
         matched, next_filter = effective_filter.match_from_import(names_blob)
         if matched:
             results.append((resolved, next_filter))
     for match in _PLAIN_IMPORT_RE.finditer(raw):
-        clause = match.group(1).decode("ascii", errors="ignore")
-        for part in clause.split(","):
+        clause = match.group(1).decode('ascii', errors='ignore')
+        for part in clause.split(','):
             tokens = part.strip().split()
             if not tokens:
                 continue
             mod_name = tokens[0]
-            root_mod = mod_name.split(".", 1)[0]
-            alias = tokens[2] if len(tokens) >= 3 and tokens[1] == "as" else root_mod
-            if effective_filter.allows_plain_import(root_mod, alias):
+            root_mod = mod_name.split('.', 1)[0]
+            if effective_filter.allows_plain_import(root_mod, tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else root_mod):
                 results.append((mod_name, _ALL_IMPORTS))
     return results
 

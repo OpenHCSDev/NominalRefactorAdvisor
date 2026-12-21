@@ -30,11 +30,7 @@ from zmqruntime.messages import ProcessIdentity
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.heavy_run_progress import StructuralProgress
 from nominal_refactor_advisor.heavy_run_reservations import HeavyAuditLane, HostMemory
-from nominal_refactor_advisor.resident_store import (
-    ExecutionCancelToken,
-    ExecutionWorkingDirectory,
-    ResidentRepoStore,
-)
+from nominal_refactor_advisor.resident_store import ExecutionCancelToken, ExecutionWorkingDirectory, ResidentRepoStore
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
@@ -89,11 +85,9 @@ def _pid_private_kib(pid: int | str) -> int:
 def _child_private_kib(parent_rss_kib: int) -> int:
     """Measure this forked worker's incremental physical RAM in KiB, excluding
     read-only COW pages shared with the parent and unrelated subprocesses."""
-
-    private_kib = _pid_private_kib("self")
+    private_kib = _pid_private_kib('self')
     self_hwm_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    hwm_delta_kib = max(0, self_hwm_kib - parent_rss_kib)
-    return max(private_kib, hwm_delta_kib)
+    return max(private_kib, max(0, self_hwm_kib - parent_rss_kib))
 
 
 def _terminate_forked_children(
@@ -597,32 +591,27 @@ class NraHostProcesses:
     @classmethod
     def _runs_nra(cls, argv: list[bytes]) -> bool:
         """An `nra*` entry point (`bin/nra`, `nra-mcp`, run directly or by its
-        interpreter with flags like `-I`), `python -m nominal_refactor_advisor`,
-        or a resident/zygote worker launched via `python -I -c ... nominal_refactor_advisor...`;
-        never a shell whose script merely mentions one."""
-
-        words = [word.decode(errors="replace") for word in argv if word]
+            interpreter with flags like `-I`), `python -m nominal_refactor_advisor`,
+            or a resident/zygote worker launched via `python -I -c ... nominal_refactor_advisor...`;
+            never a shell whose script merely mentions one."""
+        words = [word.decode(errors='replace') for word in argv if word]
         if not words:
             return False
-        if words[0].rsplit("/", 1)[-1].startswith(cls._ENTRY_POINT_PREFIX):
+        if words[0].rsplit('/', 1)[-1].startswith(cls._ENTRY_POINT_PREFIX):
             return True
         if not cls._is_python_executable(words[0]):
             return False
         idx = 1
         while idx < len(words):
             word = words[idx]
-            if word == "-m":
-                return (
-                    idx + 1 < len(words)
-                    and words[idx + 1].split(".", 1)[0] == cls._PACKAGE
-                )
-            if word == "-c":
-                code = words[idx + 1] if idx + 1 < len(words) else ""
-                return cls._PACKAGE in code and not cls._is_server_coordinator(argv)
-            if word.startswith("-"):
+            if word == '-m':
+                return idx + 1 < len(words) and words[idx + 1].split('.', 1)[0] == cls._PACKAGE
+            if word == '-c':
+                return cls._PACKAGE in (words[idx + 1] if idx + 1 < len(words) else '') and (not cls._is_server_coordinator(argv))
+            if word.startswith('-'):
                 idx += 1
                 continue
-            return word.rsplit("/", 1)[-1].startswith(cls._ENTRY_POINT_PREFIX)
+            return word.rsplit('/', 1)[-1].startswith(cls._ENTRY_POINT_PREFIX)
         return False
 
     @staticmethod
@@ -659,16 +648,7 @@ class SharedHostMemoryBudget(AnalysisMemoryBudget):
         return host_available_kib * processes.own_resident_kib() // max(1, processes.resident_kib())
 
 
-@dataclass(frozen=True)
-class AdmittedJobMemoryBudget(AnalysisMemoryBudget):
-    peak_kib: int
-    owner_pid: int
-
-    def available_kib(self, host_available_kib: int) -> int:
-        if os.getpid() != self.owner_pid:
-            return 0
-        used = ProcessTreeMemory.read(self.owner_pid).proportional_kib
-        return min(host_available_kib, max(0, self.peak_kib - used))
+AdmittedJobMemoryBudget = declare_record('AdmittedJobMemoryBudget', [('peak_kib', 'int'), ('owner_pid', 'int')], _bases=(AnalysisMemoryBudget,), namespace={'available_kib': lambda self, host_available_kib: 0 if os.getpid() != self.owner_pid else min(host_available_kib, max(0, self.peak_kib - ProcessTreeMemory.read(self.owner_pid).proportional_kib))})
 
 
 class WorkerMemoryBudget:
@@ -844,14 +824,13 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
     def memory_worker_ceiling(self) -> int:
         """How many workers this scan's share of the host's free memory holds.
 
-        Every NRA scan on the host draws on one `MemAvailable`, and each one
-        deciding alone that it may fill all of it is how ten agents' scans put a
-        16 GB box 17 GB into swap (2026-12-09). The free memory is shared out in
-        proportion to what each live NRA process holds, and this scan's share is
-        divided by what one of its workers costs (`WorkerMemoryCost`). Read once,
-        so every answer this plan gives agrees. Without `/proc` there is no
-        ceiling."""
-
+            Every NRA scan on the host draws on one `MemAvailable`, and each one
+            deciding alone that it may fill all of it is how ten agents' scans put a
+            16 GB box 17 GB into swap (2026-12-09). The free memory is shared out in
+            proportion to what each live NRA process holds, and this scan's share is
+            divided by what one of its workers costs (`WorkerMemoryCost`). Read once,
+            so every answer this plan gives agrees. Without `/proc` there is no
+            ceiling."""
         try:
             memory = HostMemory.read()
         except OSError:
@@ -860,8 +839,7 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
         own_kib = NraHostProcesses._resident_kib(os.getpid())
         if own_kib is None:
             raise ProcessLookupError('The analysis process has no resident-memory record')
-        budget_kib = WorkerMemoryBudget.current.available_kib(spare_kib)
-        return budget_kib // max(1, self.memory_cost.kib(own_kib))
+        return WorkerMemoryBudget.current.available_kib(spare_kib) // max(1, self.memory_cost.kib(own_kib))
 
     @property
     def uses_process_pool(self) -> bool:

@@ -7,78 +7,32 @@ import ast
 import io
 import sys
 import tokenize
-from bisect import (
-    bisect_left,
-    bisect_right,
-)
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from bisect import bisect_left, bisect_right
+from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
-from collections.abc import (
-    Callable,
-    Hashable,
-    Iterable,
-    Iterator,
-    Mapping,
-    Sequence,
-)
-from dataclasses import (
-    dataclass,
-    field,
-    replace,
-)
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import groupby, pairwise
 from operator import attrgetter
 from pathlib import Path
-from typing import (
-    ClassVar,
-    Self,
-    TypeVar,
-    cast,
-)
+from typing import ClassVar, Self, TypeVar, cast
 
 from nominal_refactor_advisor.audit.repository import Repository
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    statement_start_line,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, statement_start_line
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.case_root import Case
-from nominal_refactor_advisor.codemod_paths import (
-    SourceCreationPathAuthority as SourceCreationPathAuthority,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-    DataclassPayloadProjection,
-    PayloadRecordArrayValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
-)
+from nominal_refactor_advisor.codemod_paths import SourceCreationPathAuthority as SourceCreationPathAuthority
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, DataclassPayloadProjection, PayloadRecordArrayValueCodec, codemod_payload_field
+from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem
 from nominal_refactor_advisor.codemod_semantics import RewriteOperation
 from nominal_refactor_advisor.codemod_spacing import SourceInsertionBoundary, SourceInsertionLayer
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_field,
-    json_report_property,
-)
-from nominal_refactor_advisor.source_geometry import (
-    SourceByteSpan,
-    SourceLineSegmentAuthority,
-    read_source_text,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_field, json_report_property
+from nominal_refactor_advisor.source_geometry import SourceByteSpan, SourceLineSegmentAuthority, read_source_text
 from nominal_refactor_advisor.source_identity import python_source_cache_signature
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    SourceIndex,
-    SourceTargetSpan,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex, SourceTargetSpan
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
@@ -237,42 +191,7 @@ class ReplacementSource:
     replacement_source: str
 
 
-@dataclass(frozen=True)
-class SourceEditOrigin(DataclassPayloadProjection):
-    """Operation identity retained until a semantic edit has physical geometry."""
-
-    recipe_id: str
-    plan_item_declaration: str
-    plan_item_index: int
-
-    @property
-    def identity(self) -> tuple[object, ...]:
-        return self.recipe_id, self.plan_item_declaration, self.plan_item_index
-
-    def contributor_for(
-        self,
-        source_edit: PhysicalSourceEdit,
-        sources_by_file_path: Mapping[str, str],
-    ) -> SourceRewriteContributor:
-        return SourceRewriteContributor.from_source_edit(
-            recipe_id=self.recipe_id,
-            plan_item_declaration=self.plan_item_declaration,
-            plan_item_index=self.plan_item_index,
-            source_edit=source_edit,
-            sources_by_file_path=sources_by_file_path,
-        )
-
-    @classmethod
-    def merge(
-        cls,
-        *origin_groups: Iterable[Self],
-    ) -> tuple[Self, ...]:
-        origins_by_identity = {
-            origin.identity: origin
-            for origin_group in origin_groups
-            for origin in origin_group
-        }
-        return tuple(origins_by_identity.values())
+SourceEditOrigin = declare_record('SourceEditOrigin', [('recipe_id', 'str'), ('plan_item_declaration', 'str'), ('plan_item_index', 'int')], _bases=(DataclassPayloadProjection,), namespace={'identity': property(lambda self: (self.recipe_id, self.plan_item_declaration, self.plan_item_index)), 'contributor_for': lambda self, source_edit, sources_by_file_path: SourceRewriteContributor.from_source_edit(recipe_id=self.recipe_id, plan_item_declaration=self.plan_item_declaration, plan_item_index=self.plan_item_index, source_edit=source_edit, sources_by_file_path=sources_by_file_path), 'merge': classmethod(lambda cls, *origin_groups: tuple({origin.identity: origin for origin_group in origin_groups for origin in origin_group}.values()))})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -873,21 +792,9 @@ class SourceSpanDeletion(SourceSpanEdit):
         )
 
     @classmethod
-    def for_target(
-        cls,
-        context: CodemodSelectorContext,
-        target_digest: AstTargetDigest,
-        *,
-        rationale: str = "",
-    ) -> Self:
+    def for_target(cls, context: CodemodSelectorContext, target_digest: AstTargetDigest, *, rationale: str='') -> Self:
         """Delete exactly one complete target while preserving its separator."""
-
-        target_span = cls.target_span(context, target_digest)
-        return cls(
-            file_path=target_digest.file_path,
-            span=target_span,
-            rationale=rationale or f"Delete target {target_digest.qualname!r}.",
-        )
+        return cls(file_path=target_digest.file_path, span=cls.target_span(context, target_digest), rationale=rationale or f'Delete target {target_digest.qualname!r}.')
 
     @classmethod
     def for_statement(
@@ -930,24 +837,9 @@ class SourceSpanDeletion(SourceSpanEdit):
         )
 
     @classmethod
-    def for_statement_span(
-        cls,
-        *,
-        file_path: str,
-        source: str,
-        statement_span: SourceLineSpan,
-        rationale: str = "",
-    ) -> Self:
+    def for_statement_span(cls, *, file_path: str, source: str, statement_span: SourceLineSpan, rationale: str='') -> Self:
         """Delete one statement span and its source-owned separator."""
-
-        deletion_span = SourceTextGeometry(source).statement_deletion_span(
-            statement_span
-        )
-        return cls(
-            file_path=file_path,
-            span=deletion_span,
-            rationale=rationale,
-        )
+        return cls(file_path=file_path, span=SourceTextGeometry(source).statement_deletion_span(statement_span), rationale=rationale)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -986,14 +878,8 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
         enclosing = SourceTextGeometry(source).enclosing_header_lines_for_insertion(self.insertion_line, self.inserted_lines, module_node=context.module_nodes_by_file_path.get(self.file_path))
         return self if not enclosing else replace(self, enclosing_header_lines=enclosing)
 
-    def resolved_peer_windows(
-        self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext
-    ) -> tuple[SourceEditWindowABC, ...]:
-        resolved = tuple(
-            cast(SourceInsertion, peer)._with_enclosing_headers(context)
-            for peer in peers
-        )
-        return self.coalesced_window_peers(resolved, context)
+    def resolved_peer_windows(self, peers: tuple[NominalSourceEdit, ...], context: CodemodSelectorContext) -> tuple[SourceEditWindowABC, ...]:
+        return self.coalesced_window_peers(tuple((cast(SourceInsertion, peer)._with_enclosing_headers(context) for peer in peers)), context)
 
     def conflicts_with(self, other: PhysicalSourceEdit) -> bool:
         return other.conflicts_with_insertion(
@@ -1719,76 +1605,26 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
             parsed, self.lines, insertion_line, min_indent
         )
 
-    def physical_edit_projections(
-        self,
-        *,
-        file_path: str,
-        replacements: Iterable[SourceTextSpanReplacement],
-        rationale: str = "",
-        module_node: ast.Module | None = None,
-    ) -> tuple[tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]], ...]:
+    def physical_edit_projections(self, *, file_path: str, replacements: Iterable[SourceTextSpanReplacement], rationale: str='', module_node: ast.Module | None=None) -> tuple[tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]], ...]:
         """Retain the exact inputs of each physical edit for provenance consumers."""
         ordered = self.replacements_in_span(0, self.end_offset, replacements)
         line_windows: list[tuple[int, int, list[SourceTextSpanReplacement]]] = []
-        insertions: list[
-            tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]]
-        ] = []
+        insertions: list[tuple[PhysicalSourceEdit, tuple[SourceTextSpanReplacement, ...]]] = []
         for replacement in ordered:
             insertion_line = self._line_start_insertion_line(replacement)
             if insertion_line is not None:
-                inserted_lines = tuple(
-                    replacement.replacement_source.splitlines(keepends=True)
-                )
-                enclosing_headers = self.enclosing_header_lines_for_insertion(
-                    insertion_line,
-                    inserted_lines,
-                    module_node=module_node,
-                )
-                insertions.append(
-                    (
-                        SourceInsertion(
-                            file_path=file_path,
-                            insertion_line=insertion_line,
-                            inserted_lines=inserted_lines,
-                            enclosing_header_lines=enclosing_headers,
-                            rationale=rationale,
-                        ),
-                        (replacement,),
-                    )
-                )
+                inserted_lines = tuple(replacement.replacement_source.splitlines(keepends=True))
+                enclosing_headers = self.enclosing_header_lines_for_insertion(insertion_line, inserted_lines, module_node=module_node)
+                insertions.append((SourceInsertion(file_path=file_path, insertion_line=insertion_line, inserted_lines=inserted_lines, enclosing_header_lines=enclosing_headers, rationale=rationale), (replacement,)))
                 continue
             start_line = self.line_number_for_offset(replacement.start_offset)
-            end_line = self.line_number_for_offset(
-                max(replacement.start_offset, replacement.end_offset - 1)
-            )
+            end_line = self.line_number_for_offset(max(replacement.start_offset, replacement.end_offset - 1))
             if line_windows and start_line <= line_windows[-1][1]:
                 previous_start, previous_end, previous_replacements = line_windows[-1]
-                line_windows[-1] = (
-                    previous_start,
-                    max(previous_end, end_line),
-                    [*previous_replacements, replacement],
-                )
+                line_windows[-1] = (previous_start, max(previous_end, end_line), [*previous_replacements, replacement])
                 continue
             line_windows.append((start_line, end_line, [replacement]))
-        span_replacements = tuple(
-            (
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=file_path,
-                    start_line=start_line,
-                    end_line=end_line,
-                    replacement_lines=tuple(
-                        self.source_with_replacements_in_span(
-                            *self.line_span_offsets(start_line, end_line),
-                            window_replacements,
-                        ).splitlines(keepends=True)
-                    ),
-                    rationale=rationale,
-                ),
-                tuple(window_replacements),
-            )
-            for start_line, end_line, window_replacements in line_windows
-        )
-        return (*span_replacements, *insertions)
+        return (*tuple(((SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=start_line, end_line=end_line, replacement_lines=tuple(self.source_with_replacements_in_span(*self.line_span_offsets(start_line, end_line), window_replacements).splitlines(keepends=True)), rationale=rationale), tuple(window_replacements)) for start_line, end_line, window_replacements in line_windows)), *insertions)
 
     def nominal_edit(
         self,
@@ -1819,9 +1655,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
     token_start_offsets = AliasProperty[tuple[int, ...]]('layout.token_start_offsets')
 
     def tokens_in_span(self, span: SourceTextSpan) -> tuple[tokenize.TokenInfo, ...]:
-        start = bisect_left(self.token_start_offsets, span.start_offset)
-        end = bisect_left(self.token_start_offsets, span.end_offset)
-        return self.tokens[start:end]
+        return self.tokens[bisect_left(self.token_start_offsets, span.start_offset):bisect_left(self.token_start_offsets, span.end_offset)]
 
     def span_contains_comment(self, span: SourceTextSpan) -> bool:
         return any(
@@ -1886,34 +1720,15 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         parentheses = self.function_parameter_parentheses(node)
         return SourceTextSpan(parentheses.start_offset + 1, parentheses.end_offset - 1)
 
-    def function_signature_suffix_span(
-        self,
-        node: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> SourceTextSpan:
+    def function_signature_suffix_span(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> SourceTextSpan:
         """Resolve parameters and return annotation through the suite colon."""
-
         parentheses = self.function_parameter_parentheses(node)
-        annotation_end = (
-            next(
-                (
-                    self.required_node_offsets(declared_annotation)[1]
-                    for declared_annotation in declared_annotations(node)
-                ),
-                parentheses.end_offset,
-            )
-        )
+        annotation_end = next((self.required_node_offsets(declared_annotation)[1] for declared_annotation in declared_annotations(node)), parentheses.end_offset)
         function_end = self.required_node_offsets(node)[1]
         for token in self.tokens:
-            start = self.token_position_offset(token.start)
-            if (
-                annotation_end <= start < function_end
-                and token.type == tokenize.OP
-                and token.string == ":"
-            ):
-                return SourceTextSpan(
-                    parentheses.start_offset, self.token_position_offset(token.end)
-                )
-        raise ValueError(f"Cannot resolve signature colon for {node.name!r}")
+            if annotation_end <= self.token_position_offset(token.start) < function_end and token.type == tokenize.OP and (token.string == ':'):
+                return SourceTextSpan(parentheses.start_offset, self.token_position_offset(token.end))
+        raise ValueError(f'Cannot resolve signature colon for {node.name!r}')
 
     def function_parameter_parentheses(
         self,
@@ -1979,20 +1794,15 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
 
     def statement_deletion_span(self, span: SourceLineSpan) -> SourceLineSpan:
         """Include the separator owned by one deleted statement."""
-
         if not 1 <= span.start_line <= span.end_line <= len(self.lines):
-            raise ValueError("Statement deletion span is outside source geometry")
-        has_following_statement = any(
-            line.strip() for line in self.lines[span.end_line :]
-        )
-        if has_following_statement:
+            raise ValueError('Statement deletion span is outside source geometry')
+        if any((line.strip() for line in self.lines[span.end_line:])):
             end_line = span.end_line
-            while end_line < len(self.lines) and not self.lines[end_line].strip():
+            while end_line < len(self.lines) and (not self.lines[end_line].strip()):
                 end_line += 1
             return SourceLineSpan(span.start_line, end_line)
-
         start_line = span.start_line
-        while start_line > 1 and not self.lines[start_line - 2].strip():
+        while start_line > 1 and (not self.lines[start_line - 2].strip()):
             start_line -= 1
         return SourceLineSpan(start_line, len(self.lines))
 
@@ -2007,13 +1817,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         return offsets
 
     def target_span_offsets(self, target: AstTargetDigest) -> tuple[int, int]:
-        start_offset = self.line_offsets[target.line - 1]
-        end_offset = (
-            self.line_offsets[target.end_line]
-            if target.end_line < len(self.line_offsets)
-            else self.end_offset
-        )
-        return start_offset, end_offset
+        return (self.line_offsets[target.line - 1], self.line_offsets[target.end_line] if target.end_line < len(self.line_offsets) else self.end_offset)
 
     def target_source_with_replacements(
         self,
@@ -2034,8 +1838,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
         return line[: len(line) - len(line.lstrip())]
 
     def line_prefix(self, offset: int) -> str:
-        line_start = self.source.rfind("\n", 0, offset) + 1
-        return self.source[line_start:offset]
+        return self.source[self.source.rfind('\n', 0, offset) + 1:offset]
 
     def source_with_replacements_in_span(
         self,
@@ -2188,24 +1991,12 @@ class SourceTargetEditor:
         end_index = self._line_index_for_offset(max(start_offset, end_offset - 1), target_line_offsets)
         span_lines = self.target_lines[start_index:end_index + 1]
         span_source = ''.join(span_lines)
-        replacement_source = f'{span_source[:start_offset - target_line_offsets[start_index]]}{replacement.new_source}{span_source[end_offset - target_line_offsets[start_index]:]}'
-        return SourceSpanEdit.from_replacement_lines(file_path=self.target.file_path, start_line=self.start_line + start_index, end_line=self.start_line + end_index, replacement_lines=SourceTargetEditor.source_lines(replacement_source), rationale=rationale or f'Replace source text inside {self.target.qualname!r}.')
+        return SourceSpanEdit.from_replacement_lines(file_path=self.target.file_path, start_line=self.start_line + start_index, end_line=self.start_line + end_index, replacement_lines=SourceTargetEditor.source_lines(f'{span_source[:start_offset - target_line_offsets[start_index]]}{replacement.new_source}{span_source[end_offset - target_line_offsets[start_index]:]}'), rationale=rationale or f'Replace source text inside {self.target.qualname!r}.')
 
-    def exact_text_patch(
-        self,
-        patch: SourceTextPatch,
-        *,
-        rationale: str = "",
-    ) -> PhysicalSourceEdit:
+    def exact_text_patch(self, patch: SourceTextPatch, *, rationale: str='') -> PhysicalSourceEdit:
         """Apply ordered exact transformations as one target-level rewrite."""
-
-        target_source = "".join(self.target_lines)
-        replacement_source = patch.apply(target_source, subject=self.target.qualname)
-        return self.minimal_replacement_edit(
-            replacement_source,
-            rationale=rationale
-            or f"Patch exact source text inside {self.target.qualname!r}.",
-        )
+        target_source = ''.join(self.target_lines)
+        return self.minimal_replacement_edit(patch.apply(target_source, subject=self.target.qualname), rationale=rationale or f'Patch exact source text inside {self.target.qualname!r}.')
 
     def minimal_replacement_edit(
         self,
@@ -2336,8 +2127,7 @@ class SourceLineSpan:
         return any(self.overlaps(span) for span in spans)
 
     def source_from(self, source: str) -> str:
-        source_lines = source.splitlines(keepends=True)
-        return "".join(source_lines[self.start_line - 1 : self.end_line])
+        return ''.join(source.splitlines(keepends=True)[self.start_line - 1:self.end_line])
 
     def line_replacement(self, *, file_path: str, replacement_lines: tuple[str, ...], rationale: str='') -> PhysicalSourceEdit:
         return SourceInsertion(file_path=file_path, insertion_line=self.start_line, inserted_lines=replacement_lines, rationale=rationale) if self.start_line > self.end_line else SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=self.start_line, end_line=self.end_line, replacement_lines=replacement_lines, rationale=rationale)
@@ -2356,8 +2146,7 @@ class SourceLineSpan:
 
 
 def _joined_rationales(rationales: Iterable[str]) -> str:
-    unique_rationales = tuple(dict.fromkeys(item for item in rationales if item))
-    return " ".join(unique_rationales)
+    return ' '.join(tuple(dict.fromkeys((item for item in rationales if item))))
 
 
 SourceRewriteDelta = declare_record('SourceRewriteDelta', [('operation', 'ClassVar[RewriteOperation]', RewriteOperation.REPLACE_TARGET), ('rationale', 'str', ''), ('contributors', 'tuple[SourceRewriteContributor, ...]', ())], _bases=(ReplacementSource,), kw_only=True)
@@ -2613,11 +2402,5 @@ def _gap_preserves_block(lines: Sequence[str], end_lineno: int, insertion_line: 
     return True
 
 
-def _enclosing_compound_header_lines(
-    tree: ast.Module,
-    lines: Sequence[str],
-    insertion_line: int,
-    min_indent: int,
-) -> tuple[int, ...]:
-    collector = _enclosing_block_collector(tree, lines, insertion_line, min_indent)
-    return tuple(sorted(collector))
+def _enclosing_compound_header_lines(tree: ast.Module, lines: Sequence[str], insertion_line: int, min_indent: int) -> tuple[int, ...]:
+    return tuple(sorted(_enclosing_block_collector(tree, lines, insertion_line, min_indent)))

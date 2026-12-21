@@ -16,13 +16,8 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
-from nominal_refactor_advisor.export_tools import (
-    PublicExportPolicy,
-    derive_public_exports,
-)
-from nominal_refactor_advisor.registry_identity import (
-    RegistryProtocolMixin,
-)
+from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_public_exports
+from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin
 from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.json_reports import SemanticRecord
@@ -113,8 +108,7 @@ class ObservationGraph:
         grouped: dict[_FiberGroupKey, list[StructuralObservation]] = {}
         for observation in self.observations:
             grouped.setdefault((observation.observation_kind, observation.execution_level, observation.fiber_key), []).append(observation)
-        fibers = [ObservationFiber(observation_kind=kind, execution_level=execution_level, fiber_key=fiber_key, observations=sorted_tuple(items, key=lambda item: (item.file_path, item.line))) for (kind, execution_level, fiber_key), items in grouped.items()]
-        return sorted_tuple(fibers, key=lambda item: (item.observation_kind, item.execution_level, item.fiber_key))
+        return sorted_tuple([ObservationFiber(observation_kind=kind, execution_level=execution_level, fiber_key=fiber_key, observations=sorted_tuple(items, key=lambda item: (item.file_path, item.line))) for (kind, execution_level, fiber_key), items in grouped.items()], key=lambda item: (item.observation_kind, item.execution_level, item.fiber_key))
 
     @cached_property
     def _fibers_by_axis(self) -> dict[_ObservationAxis, tuple[ObservationFiber, ...]]:

@@ -11,16 +11,9 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.foreign_family import ClassDefinition, Expression, ForeignFamily, FunctionDefinition, NameExpression, ReturnStatement
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportBoundNameProjection,
-    ImportSeparatingScopeBindingCollector,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, ImportSeparatingScopeBindingCollector
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredProperty
 from nominal_refactor_advisor.refactors.function_operations import require_none
@@ -66,33 +59,26 @@ class _ConstantMethod:
 
     @classmethod
     def of(cls, snapshot: CodemodSourceSnapshot, file_path: str, class_node: ast.ClassDef, method: ast.FunctionDef) -> _ConstantMethod:
-        where = f"{file_path}:{method.lineno}"
+        where = f'{file_path}:{method.lineno}'
         arguments = method.args
-        positional = (*arguments.posonlyargs, *arguments.args)
-        if len(positional) != 1 or any((arguments.vararg, arguments.kwarg, *arguments.kwonlyargs)):
-            raise NeedsInput(f"{where} `{method.name}` takes more than its receiver", NeededInput.SOURCE_CHANGE)
+        if len((*arguments.posonlyargs, *arguments.args)) != 1 or any((arguments.vararg, arguments.kwarg, *arguments.kwonlyargs)):
+            raise NeedsInput(f'{where} `{method.name}` takes more than its receiver', NeededInput.SOURCE_CHANGE)
         kinds: set[str] = set()
         for decorator in method.decorator_list:
             chain = ExpressionReference.decoded(decorator).attribute_chain or ()
-            kind = DECORATOR_KINDS.get(chain[-1] if chain else "")
+            kind = DECORATOR_KINDS.get(chain[-1] if chain else '')
             if kind is None:
-                raise NeedsInput(
-                    f"{where} `{method.name}` is decorated with `{ast.unparse(decorator)}`, which a class attribute drops",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'{where} `{method.name}` is decorated with `{ast.unparse(decorator)}`, which a class attribute drops', NeededInput.SOURCE_CHANGE)
             kinds.add(kind)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
-        returns = cast(
-            list[ast.expr],
-            list(Expression.within(statement.value for statement in ReturnStatement.within(body))),
-        )
+        returns = cast(list[ast.expr], list(Expression.within((statement.value for statement in ReturnStatement.within(body)))))
         if len(body) == 1 and len(returns) == 1:
             definition = cls(file_path, class_node, method, frozenset(kinds), returns[0])
             definition._require_constant(snapshot, returns[0])
             return definition
-        if "abstract" in kinds:
+        if 'abstract' in kinds:
             return cls(file_path, class_node, method, frozenset(kinds), None)
-        raise NeedsInput(f"{where} `{method.name}` does more than return one value", NeededInput.SOURCE_CHANGE)
+        raise NeedsInput(f'{where} `{method.name}` does more than return one value', NeededInput.SOURCE_CHANGE)
 
     def _require_constant(self, snapshot: CodemodSourceSnapshot, value: ast.expr) -> None:
         """The value is a literal, a tuple of them, or a scanned class the file imports or
@@ -157,10 +143,8 @@ class _ConstantMethod:
 
     def declaration(self, source: str, declared_type: str) -> str:
         """The base's class-body line: the attribute's type, and its value when it has one."""
-
         value = self._value_text(source)
-        assigned = f" = {value}" if value else ""
-        return f"{' ' * self.method.col_offset}{self.method.name}: ClassVar[{declared_type}]{assigned}\n"
+        return f"{' ' * self.method.col_offset}{self.method.name}: ClassVar[{declared_type}]{(f' = {value}' if value else '')}\n"
 
     def assignment(self, source: str) -> str:
         """A member's class-body line: its value, in the method's place."""

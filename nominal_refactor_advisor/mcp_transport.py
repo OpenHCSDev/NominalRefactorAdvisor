@@ -125,21 +125,13 @@ def _optional_str(params: Mapping[str, object], key: str, default: str = "") -> 
 
 
 def _decode_rpc_request(raw: object) -> _RpcRequest:
-    envelope = _JsonValueAdapter.decode(raw).as_mapping("JSON-RPC message")
-    has_id = "id" in envelope
-    req_id = _JsonValueAdapter.decode(envelope.get("id")).as_rpc_id()
-    method = _optional_str(envelope, "method")
+    envelope = _JsonValueAdapter.decode(raw).as_mapping('JSON-RPC message')
+    has_id = 'id' in envelope
+    req_id = _JsonValueAdapter.decode(envelope.get('id')).as_rpc_id()
+    method = _optional_str(envelope, 'method')
     if not method:
         raise ValueError("JSON-RPC request missing string 'method'")
-    params = _JsonValueAdapter.decode(envelope.get("params")).as_optional_mapping(
-        "JSON-RPC 'params'"
-    )
-    return _RpcRequest(
-        id=req_id,
-        has_id=has_id,
-        method=method,
-        params=params,
-    )
+    return _RpcRequest(id=req_id, has_id=has_id, method=method, params=_JsonValueAdapter.decode(envelope.get('params')).as_optional_mapping("JSON-RPC 'params'"))
 
 
 class _StdioJsonRpcTransport:

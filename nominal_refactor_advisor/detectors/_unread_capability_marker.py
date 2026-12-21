@@ -12,27 +12,15 @@ from pathlib import Path
 import re
 from typing import ClassVar, Generic, Protocol
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
 from nominal_refactor_advisor.detectors._base import DetectorConfig
-from nominal_refactor_advisor.detectors._relocation_escapes import (
-    ScanJoinedEscapeDetector,
-)
+from nominal_refactor_advisor.detectors._relocation_escapes import ScanJoinedEscapeDetector
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    ScanModule,
-    ScanSiteFamily,
-    base_names,
-    statements_after_docstring,
-)
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily, base_names, statements_after_docstring
 from nominal_refactor_advisor.semantic_algebra import ObjectFamilyShape
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -313,25 +301,13 @@ class UnreadCapabilityMarkerDetector(
     supports_focused_report_scope = True
     module_projection_family = MemberlessClassSiteFamily
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         target_modules = [module for module in modules if includes_path(module.path)]
         if not target_modules:
             return []
-        target_sites = tuple(
-            site
-            for module in target_modules
-            for site in MemberlessClassSiteFamily.sites(module)
-        )
+        target_sites = tuple((site for module in target_modules for site in MemberlessClassSiteFamily.sites(module)))
         if not target_sites:
             return []
-        # Fast header-only precheck across the repo before any expression walks:
-        # reuse cached CompactModuleClassHeader for top-level classes and only
-        # wake ASTs on the rare modules containing indented (nested) `class ` defs.
         compact_headers = CompactModuleClassHeader.from_modules(modules.modules)
         headers_list: list[ClassHeader] = []
         indented_candidates: list[tuple[ParsedModule, CompactModuleClassHeader]] = []
@@ -340,106 +316,47 @@ class UnreadCapabilityMarkerDetector(
                 indented_candidates.append((module, compact_header))
             else:
                 for cls in compact_header.classes:
-                    headers_list.append(
-                        ClassHeader(
-                            cls.simple_name,
-                            tuple(
-                                base.rsplit(".", 1)[-1]
-                                for base in cls.declared_base_names
-                            ),
-                        )
-                    )
+                    headers_list.append(ClassHeader(cls.simple_name, tuple((base.rsplit('.', 1)[-1] for base in cls.declared_base_names))))
         if indented_candidates:
-            # Only wake ASTs on modules with nested `class ` defs when they actually
-            # mention a target marker name or one of its declared ancestors.
             top_bases: dict[str, set[str]] = {}
             for header in headers_list:
                 top_bases.setdefault(header.name, set()).update(header.bases)
             for _mod, compact_header in indented_candidates:
                 for cls in compact_header.classes:
-                    top_bases.setdefault(cls.simple_name, set()).update(
-                        base.rsplit(".", 1)[-1] for base in cls.declared_base_names
-                    )
+                    top_bases.setdefault(cls.simple_name, set()).update((base.rsplit('.', 1)[-1] for base in cls.declared_base_names))
             interesting: set[str] = {site.group for site in target_sites}
             frontier = list(interesting)
             while frontier:
                 cur = frontier.pop()
                 for base_name in top_bases.get(cur, ()):
-                    if (
-                        base_name not in ClassNameUses.NEUTRAL_BASES
-                        and base_name not in interesting
-                    ):
+                    if base_name not in ClassNameUses.NEUTRAL_BASES and base_name not in interesting:
                         interesting.add(base_name)
                         frontier.append(base_name)
-            interesting_re = re.compile(
-                "|".join(re.escape(name) for name in sorted(interesting))
-            )
+            interesting_re = re.compile('|'.join((re.escape(name) for name in sorted(interesting))))
             for module, compact_header in indented_candidates:
                 if interesting_re.search(module.source) is not None:
                     headers_list.extend(collect_module_class_headers(module))
                 else:
                     for cls in compact_header.classes:
-                        headers_list.append(
-                            ClassHeader(
-                                cls.simple_name,
-                                tuple(
-                                    base.rsplit(".", 1)[-1]
-                                    for base in cls.declared_base_names
-                                ),
-                            )
-                        )
+                        headers_list.append(ClassHeader(cls.simple_name, tuple((base.rsplit('.', 1)[-1] for base in cls.declared_base_names))))
         headers = tuple(headers_list)
-        declarations = Counter(header.name for header in headers)
+        declarations = Counter((header.name for header in headers))
         bases_by_class = {header.name: frozenset(header.bases) for header in headers}
-        inheritors = Counter(base for header in headers for base in header.bases)
-        base_context = ClassNameUses(
-            declarations=declarations,
-            bases_by_class=bases_by_class,
-            inheritors=inheritors,
-            read=frozenset(),
-        )
-        surviving = [
-            site
-            for site in target_sites
-            if inheritors[site.group] > 0
-            and declarations[site.group] == 1
-            and all(
-                ancestor in ClassNameUses.NEUTRAL_BASES or declarations[ancestor] == 1
-                for ancestor in base_context.ancestors(site.group)
-            )
-        ]
+        inheritors = Counter((base for header in headers for base in header.bases))
+        base_context = ClassNameUses(declarations=declarations, bases_by_class=bases_by_class, inheritors=inheritors, read=frozenset())
+        surviving = [site for site in target_sites if inheritors[site.group] > 0 and declarations[site.group] == 1 and all((ancestor in ClassNameUses.NEUTRAL_BASES or declarations[ancestor] == 1 for ancestor in base_context.ancestors(site.group)))]
         if not surviving:
             return []
-        needed_names = frozenset(
-            {site.group for site in surviving}
-            | {
-                ancestor
-                for site in surviving
-                for ancestor in base_context.ancestors(site.group)
-                if ancestor not in ClassNameUses.NEUTRAL_BASES
-            }
-        )
-        name_pattern = re.compile(
-            "|".join(re.escape(name) for name in sorted(needed_names))
-        )
-        candidate_modules = tuple(
-            module for module in modules if name_pattern.search(module.source) is not None
-        )
-        CollectedFamilyCacheContext.preload_family_batches(
-            candidate_modules, MemberlessClassSiteFamily
-        )
+        needed_names = frozenset({site.group for site in surviving} | {ancestor for site in surviving for ancestor in base_context.ancestors(site.group) if ancestor not in ClassNameUses.NEUTRAL_BASES})
+        name_pattern = re.compile('|'.join((re.escape(name) for name in sorted(needed_names))))
+        candidate_modules = tuple((module for module in modules if name_pattern.search(module.source) is not None))
+        CollectedFamilyCacheContext.preload_family_batches(candidate_modules, MemberlessClassSiteFamily)
         read_names: set[str] = set()
         for module in candidate_modules:
             for projection in collect_family_items(module, MemberlessClassSiteFamily):
                 read_names.update(projection.facts.read)
-        context = ClassNameUses(
-            declarations=declarations,
-            bases_by_class=bases_by_class,
-            inheritors=inheritors,
-            read=frozenset(read_names),
-        )
-        findings = self.findings_from_sites(surviving, context)
-        return self._normalize_findings(findings, config)
+        context = ClassNameUses(declarations=declarations, bases_by_class=bases_by_class, inheritors=inheritors, read=frozenset(read_names))
+        return self._normalize_findings(self.findings_from_sites(surviving, context), config)
 
     def joined(self, modules: Sequence[ScanModule[RestatingSite, ModuleNameUses]]) -> ClassNameUses:
         headers = tuple(header for module in modules for header in module.facts.headers)

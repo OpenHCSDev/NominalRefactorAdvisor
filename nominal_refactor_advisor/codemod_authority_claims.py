@@ -6,29 +6,15 @@ from nominal_refactor_advisor.class_families.declarative import declare_member, 
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaim,
-    AuthorityClaimResolution,
-    AuthorityProofEdge,
-    AuthorityProofEdgeKind,
-    SemanticAuthorityKind,
-)
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    SourceIndex,
-)
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, AuthorityClaimResolution, AuthorityProofEdge, AuthorityProofEdgeKind, SemanticAuthorityKind
+from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex
 from nominal_refactor_advisor.source_location import SourceLocation
-from nominal_refactor_advisor.taxonomy import (
-    CertificationLevel,
-    ConfidenceLevel,
-)
+from nominal_refactor_advisor.taxonomy import CertificationLevel, ConfidenceLevel
 
 
 AuthorityClaimPayload = declare_member('AuthorityClaimPayload', field_name='authority_claims')
@@ -48,26 +34,9 @@ def authority_claim(recipe_id: str, claimed_symbol: str) -> SourceLocation:
 
 authority_claim_preflight_finding_detector_id: str = "unresolved_authority_claim"
 
-def unresolved_resolution(
-    recipe_id: str,
-    resolution: AuthorityClaimResolution,
-) -> RefactorFinding:
+def unresolved_resolution(recipe_id: str, resolution: AuthorityClaimResolution) -> RefactorFinding:
     discovery = resolution.discovery_required
-    reason = (
-        discovery.reason
-        if discovery is not None
-        else "authority claim is not resolved or declared"
-    )
-    return _finding(
-        recipe_id=recipe_id,
-        claimed_symbol=resolution.claim.claimed_symbol,
-        summary=(
-            f"Recipe `{recipe_id}` claims authority "
-            f"`{resolution.claim.claimed_symbol}` but preflight status is "
-            f"`{resolution.status.value}`: {reason}."
-        ),
-        evidence_symbol=resolution.claim.claimed_symbol,
-    )
+    return _finding(recipe_id=recipe_id, claimed_symbol=resolution.claim.claimed_symbol, summary=f"Recipe `{recipe_id}` claims authority `{resolution.claim.claimed_symbol}` but preflight status is `{resolution.status.value}`: {(discovery.reason if discovery is not None else 'authority claim is not resolved or declared')}.", evidence_symbol=resolution.claim.claimed_symbol)
 
 def _finding(
     *,

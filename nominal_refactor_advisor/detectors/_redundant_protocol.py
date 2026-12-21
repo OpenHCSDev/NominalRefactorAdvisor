@@ -16,54 +16,18 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.detectors._base import (
-    SingleProjectionSpecDetector,
-    path_outside_scope as _path_outside_scope,
-    CompactProjectionGroups,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, path_outside_scope as _path_outside_scope, CompactProjectionGroups, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.collapse_mixin import (
-    _CollapseAstProbe,
-    _SingleValueAstProbe,
-    _base_simple_name,
-    _declares_open_extension_attr,
-)
-from nominal_refactor_advisor.refactors.collapse_protocol import (
-    _AllExportFinder,
-    _AnyReferenceFinder,
-    _ContractBodyInspector,
-    _ThinModuleStatementProbe,
-    _StructuralSatisfierIndex,
-    _TopLevelClassCollector,
-    _is_protocol_class,
-    _minimal_inheritance_roots,
-    _mro_member_sets_for_class,
-    _structural_satisfiers,
-    evaluate_collapse_protocol_finding,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.collapse_mixin import _CollapseAstProbe, _SingleValueAstProbe, _base_simple_name, _declares_open_extension_attr
+from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AnyReferenceFinder, _ContractBodyInspector, _ThinModuleStatementProbe, _StructuralSatisfierIndex, _TopLevelClassCollector, _is_protocol_class, _minimal_inheritance_roots, _mro_member_sets_for_class, _structural_satisfiers, evaluate_collapse_protocol_finding
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -477,8 +441,7 @@ class RedundantProtocolDetector(
             owner_lineage = frozenset((owner_sym, *class_index.descendant_symbols(owner_sym)))
             req_all = proto.required_methods | proto.required_attrs
             if len(req_all) >= 2 and proto.required_methods:
-                other_sats = [s for s in _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()) if s not in owner_lineage]
-                if other_sats:
+                if [s for s in _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()) if s not in owner_lineage]:
                     return None
             return owner_sym
         req_all = proto.required_methods | proto.required_attrs

@@ -20,14 +20,7 @@ from typing import ClassVar, Self
 
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.lexical import ModuleScope
-from nominal_refactor_advisor.audit.measures import (
-    Measured,
-    MeasuredRevisions,
-    ParseOutcome,
-    Tally,
-    Unparsed,
-    scoped,
-)
+from nominal_refactor_advisor.audit.measures import Measured, MeasuredRevisions, ParseOutcome, Tally, Unparsed, scoped
 
 
 Commit = declare_record('Commit', [('sha', 'str'), ('time', 'int'), ('subject', 'str'), ('format', 'ClassVar[str]', '--format=%h%x00%ct%x00%s')], namespace={'listed': classmethod(lambda cls, log: tuple((cls(sha, int(time), subject) for line in log.decode().splitlines() for sha, time, subject in (line.split('\x00', 2),))))})
@@ -91,8 +84,7 @@ class Repository:
 
     def has(self, commit: str) -> bool:
         """Whether the clone holds the commit."""
-        listed = self._run("cat-file", "--batch-check=%(objecttype)", input=f"{commit}\n".encode())
-        return listed.split() == [b"commit"]
+        return self._run('cat-file', '--batch-check=%(objecttype)', input=f'{commit}\n'.encode()).split() == [b'commit']
 
     def contents(self, ref: str, path: str) -> bytes:
         """The file at the revision, empty where the revision lacks it."""
@@ -182,11 +174,9 @@ class Repository:
         return Commit.listed(self._run("log", "--first-parent", "--diff-filter=A", Commit.format,
                                        rev, "--", path))[-1]
 
-    def changes(self, base: str, head: str, root: str = ".") -> tuple[Change, ...]:
+    def changes(self, base: str, head: str, root: str='.') -> tuple[Change, ...]:
         """Each path the change touches under the root, with the moves Git detects."""
-        fields = iter(self._run("diff", "--find-renames", "--name-status", "-z", base, head,
-                                "--", root).split(b"\0")[:-1])
-        return tuple(Change.listed(fields))
+        return tuple(Change.listed(iter(self._run('diff', '--find-renames', '--name-status', '-z', base, head, '--', root).split(b'\x00')[:-1])))
 
     def python_changes(self, base: str, head: str, root: str) -> tuple[Change, ...]:
         return tuple(change for change in self.changes(base, head, root) if self.python(change.path))

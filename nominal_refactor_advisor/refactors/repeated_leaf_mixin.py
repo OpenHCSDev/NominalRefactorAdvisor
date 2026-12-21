@@ -14,31 +14,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamilyCacheContext,
-    ParsedModule,
-    PythonSourcePathPolicy,
-    collect_family_items,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, ParsedModule, PythonSourcePathPolicy, collect_family_items
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_mro import DeclarationMroType, NativeMroBase
 from nominal_refactor_advisor.class_symbols import referenced_bases
 from nominal_refactor_advisor.declared_c3 import DeclaredC3
-from nominal_refactor_advisor.codemod_declaration_source import (
-    ClassHeaderSpanSourceAuthority,
-)
+from nominal_refactor_advisor.codemod_declaration_source import ClassHeaderSpanSourceAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodSourceSnapshot,
-    RefactorRecipe,
-)
+from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
@@ -47,17 +32,8 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_attribute_reads import BasesReaders
 from nominal_refactor_advisor.refactors.class_base import ClassAuthorityReferenceProof
 from nominal_refactor_advisor.refactors.class_creation import ClassCreationProof
-from nominal_refactor_advisor.refactors.class_overlap import (
-    OverlapClass,
-    _has_super_call,
-    _line_difference_edits,
-    in_order_edits,
-    obsolete_import_edits,
-    require_static_c3,
-)
-from nominal_refactor_advisor.refactors.module_move import (
-    RelocateSymbolsToModuleOperation,
-)
+from nominal_refactor_advisor.refactors.class_overlap import OverlapClass, _has_super_call, _line_difference_edits, in_order_edits, obsolete_import_edits, require_static_c3
+from nominal_refactor_advisor.refactors.module_move import RelocateSymbolsToModuleOperation
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.source_location import SourceLocation
 
@@ -238,9 +214,7 @@ def _detector_hoist_mro_is_sound(class_index: CompactClassFamilyIndex, base_symb
             _resolve_after(sym)
     except TypeError:
         return False
-    before_mros = {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in orig_types[sym].__mro__)) for sym in affected}
-    after_mros = {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)) for sym in affected}
-    return _first_changed_lookup(class_index, affected, before_mros, after_mros, mixin_symbol=mixin_symbol, covered_symbols=covered_symbols) is None
+    return _first_changed_lookup(class_index, affected, {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in orig_types[sym].__mro__)) for sym in affected}, {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)) for sym in affected}, mixin_symbol=mixin_symbol, covered_symbols=covered_symbols) is None
 
 
 def _identity_discriminated_names(
@@ -440,27 +414,9 @@ class RepeatedLeafMixinCandidate:
         )
 
     def summary(self) -> str:
-        leaves = ", ".join(f"`{sub.qualname}`" for sub in self.covered_subclasses[:4])
-        extra = (
-            f" (+{len(self.covered_subclasses) - 4} more)"
-            if len(self.covered_subclasses) > 4
-            else ""
-        )
-        scope = (
-            f"all {len(self.covered_subclasses)}/{self.total_direct_subclasses}"
-            if self.all_subclasses_covered
-            else f"{len(self.covered_subclasses)}/{self.total_direct_subclasses}"
-        )
-        cross = (
-            f" (attached across {self.cross_family_count} base families)"
-            if self.cross_family_count >= 2
-            else ""
-        )
-        return (
-            f"{scope} subclass(es) of `{self.base.qualname}` ({leaves}{extra}) manually "
-            f"repeat mixin `{self.mixin.qualname}`{cross}; hoist `{self.mixin.qualname}` "
-            f"onto `{self.base.qualname}` and remove it from the covered leaves."
-        )
+        leaves = ', '.join((f'`{sub.qualname}`' for sub in self.covered_subclasses[:4]))
+        extra = f' (+{len(self.covered_subclasses) - 4} more)' if len(self.covered_subclasses) > 4 else ''
+        return f"{(f'all {len(self.covered_subclasses)}/{self.total_direct_subclasses}' if self.all_subclasses_covered else f'{len(self.covered_subclasses)}/{self.total_direct_subclasses}')} subclass(es) of `{self.base.qualname}` ({leaves}{extra}) manually repeat mixin `{self.mixin.qualname}`{(f' (attached across {self.cross_family_count} base families)' if self.cross_family_count >= 2 else '')}; hoist `{self.mixin.qualname}` onto `{self.base.qualname}` and remove it from the covered leaves."
 
     def metrics(self) -> MappingMetrics:
         return MappingMetrics.from_field_names(
@@ -877,8 +833,7 @@ def _hoist_mro_breakage(snapshot: CodemodSourceSnapshot, base: OverlapClass, mix
             _resolve_inert(sym)
     except NeedsInput:
         return broken[0] if broken else base.symbol
-    after_mros = {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)) for sym in affected}
-    return _first_changed_lookup(index, affected, before_mros, after_mros, mixin_symbol=mixin.symbol, covered_symbols=covered_symbols, snapshot=snapshot)
+    return _first_changed_lookup(index, affected, before_mros, {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)) for sym in affected}, mixin_symbol=mixin.symbol, covered_symbols=covered_symbols, snapshot=snapshot)
 
 
 @dataclass(frozen=True)
@@ -985,183 +940,69 @@ class RepeatedLeafMixinHoistProof:
             )
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        base_target: SourceRewriteTarget,
-        mixin_target: SourceRewriteTarget,
-        covered_targets: tuple[SourceRewriteTarget, ...],
-    ) -> RepeatedLeafMixinHoistProof:
+    def proved(cls, snapshot: CodemodSourceSnapshot, base_target: SourceRewriteTarget, mixin_target: SourceRewriteTarget, covered_targets: tuple[SourceRewriteTarget, ...]) -> RepeatedLeafMixinHoistProof:
         base = OverlapClass.require(snapshot, base_target)
         mixin = OverlapClass.require(snapshot, mixin_target)
         if base.symbol == mixin.symbol:
-            raise NeedsInput(
-                f"`{mixin.qualname}` cannot be hoisted onto itself",
-                NeededInput.SOURCE_CHANGE,
-            )
-        if PythonSourcePathPolicy.crosses_test_to_production_boundary(
-            mixin.file_path, base.file_path
-        ):
-            raise NeedsInput(
-                f"test-module mixin `{mixin.qualname}` cannot be hoisted onto production "
-                f"base `{base.qualname}`",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{mixin.qualname}` cannot be hoisted onto itself', NeededInput.SOURCE_CHANGE)
+        if PythonSourcePathPolicy.crosses_test_to_production_boundary(mixin.file_path, base.file_path):
+            raise NeedsInput(f'test-module mixin `{mixin.qualname}` cannot be hoisted onto production base `{base.qualname}`', NeededInput.SOURCE_CHANGE)
         index = snapshot.overlap_class_index
         if mixin.symbol in index.ancestor_symbols(base.symbol):
-            raise NeedsInput(
-                f"`{base.qualname}` already inherits `{mixin.qualname}`",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{base.qualname}` already inherits `{mixin.qualname}`', NeededInput.SOURCE_CHANGE)
         if base.symbol in index.ancestor_symbols(mixin.symbol):
-            raise NeedsInput(
-                f"`{mixin.qualname}` already inherits `{base.qualname}`",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{mixin.qualname}` already inherits `{base.qualname}`', NeededInput.SOURCE_CHANGE)
         if _shares_domain_ancestor(index, mixin.symbol, base.symbol):
-            raise NeedsInput(
-                f"`{mixin.qualname}` and `{base.qualname}` share a scanned domain ancestor "
-                "(Paper 1 Proposition 4.2)",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{mixin.qualname}` and `{base.qualname}` share a scanned domain ancestor (Paper 1 Proposition 4.2)', NeededInput.SOURCE_CHANGE)
         if not covered_targets:
-            raise NeedsInput(
-                f"hoisting `{mixin.qualname}` onto `{base.qualname}` requires covered subclasses",
-                NeededInput.SOURCE_CHANGE,
-            )
-        base_header = ClassHeaderSpanSourceAuthority(
-            base.node, snapshot.sources_by_file_path[base.file_path]
-        )
-        if not base_header.can_rewrite:
-            raise NeedsInput(
-                f"`{base.qualname}` has an unrewritable class header",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput(f'hoisting `{mixin.qualname}` onto `{base.qualname}` requires covered subclasses', NeededInput.SOURCE_CHANGE)
+        if not ClassHeaderSpanSourceAuthority(base.node, snapshot.sources_by_file_path[base.file_path]).can_rewrite:
+            raise NeedsInput(f'`{base.qualname}` has an unrewritable class header', NeededInput.OPERATION)
         if mixin.file_path == base.file_path and mixin.node.lineno >= base.node.lineno:
-            raise NeedsInput(
-                f"`{mixin.qualname}` is declared below `{base.qualname}` in `{base.file_path}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-        if mixin.file_path != base.file_path and snapshot.module_import_graph.import_would_create_cycle(
-            importing_file_path=base.file_path,
-            imported_file_path=mixin.file_path,
-        ):
-            raise NeedsInput(
-                f"hoisting `{mixin.qualname}` onto `{base.qualname}` closes an import cycle "
-                f"between `{base.facts.module_name}` and `{mixin.facts.module_name}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'`{mixin.qualname}` is declared below `{base.qualname}` in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
+        if mixin.file_path != base.file_path and snapshot.module_import_graph.import_would_create_cycle(importing_file_path=base.file_path, imported_file_path=mixin.file_path):
+            raise NeedsInput(f'hoisting `{mixin.qualname}` onto `{base.qualname}` closes an import cycle between `{base.facts.module_name}` and `{mixin.facts.module_name}`', NeededInput.SOURCE_CHANGE)
         covered_entries: list[tuple[OverlapClass, ast.expr]] = []
         covered_overlaps: list[OverlapClass] = []
         verdicts = snapshot.class_overlap_verdicts
         for target in covered_targets:
             leaf = OverlapClass.require(snapshot, target)
             if base.symbol not in index.ancestor_symbols(leaf.symbol):
-                raise NeedsInput(
-                    f"`{leaf.qualname}` does not inherit `{base.qualname}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'`{leaf.qualname}` does not inherit `{base.qualname}`', NeededInput.SOURCE_CHANGE)
             referenced = tuple(referenced_bases(leaf.node))
             if len(referenced) != len(leaf.node.bases):
-                raise NeedsInput(
-                    f"`{leaf.qualname}` has a computed base",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'`{leaf.qualname}` has a computed base', NeededInput.SOURCE_CHANGE)
             listed = verdicts.bases(leaf.symbol)
-            matching_indices = tuple(
-                idx
-                for idx, sym in enumerate(listed[: len(referenced)])
-                if sym == mixin.symbol and _is_plain_base_expression(referenced[idx][0])
-            )
+            matching_indices = tuple((idx for idx, sym in enumerate(listed[:len(referenced)]) if sym == mixin.symbol and _is_plain_base_expression(referenced[idx][0])))
             if len(matching_indices) != 1:
-                raise NeedsInput(
-                    f"`{leaf.qualname}` does not list `{mixin.qualname}` as one direct plain base",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            leaf_header = ClassHeaderSpanSourceAuthority(
-                leaf.node, snapshot.sources_by_file_path[leaf.file_path]
-            )
-            if not leaf_header.can_rewrite:
-                raise NeedsInput(
-                    f"`{leaf.qualname}` has an unrewritable class header",
-                    NeededInput.OPERATION,
-                )
+                raise NeedsInput(f'`{leaf.qualname}` does not list `{mixin.qualname}` as one direct plain base', NeededInput.SOURCE_CHANGE)
+            if not ClassHeaderSpanSourceAuthority(leaf.node, snapshot.sources_by_file_path[leaf.file_path]).can_rewrite:
+                raise NeedsInput(f'`{leaf.qualname}` has an unrewritable class header', NeededInput.OPERATION)
             ancestry = require_static_c3(snapshot, leaf.facts)
-            creation = ClassCreationProof.dropping(
-                snapshot, leaf.facts, ancestry, (mixin.symbol,)
-            )
+            creation = ClassCreationProof.dropping(snapshot, leaf.facts, ancestry, (mixin.symbol,))
             creation.require_unchanged()
-            BasesReaders(snapshot).require_unread(
-                leaf.facts, (mixin.symbol,), creation.installed_packages()
-            )
+            BasesReaders(snapshot).require_unread(leaf.facts, (mixin.symbol,), creation.installed_packages())
             covered_overlaps.append(leaf)
             covered_entries.append((leaf, referenced[matching_indices[0]][0]))
-
-        if all(
-            PythonSourcePathPolicy.crosses_test_to_production_boundary(
-                leaf.file_path, base.file_path
-            )
-            for leaf in covered_overlaps
-        ):
-            raise NeedsInput(
-                f"test-module subclasses cannot hoist `{mixin.qualname}` onto production base "
-                f"`{base.qualname}`",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+        if all((PythonSourcePathPolicy.crosses_test_to_production_boundary(leaf.file_path, base.file_path) for leaf in covered_overlaps)):
+            raise NeedsInput(f'test-module subclasses cannot hoist `{mixin.qualname}` onto production base `{base.qualname}`', NeededInput.SOURCE_CHANGE)
         covered_tuple = tuple(covered_overlaps)
-        cls.require_uncovered_members_kept(
-            index, base, mixin, frozenset(leaf.symbol for leaf in covered_tuple)
-        )
-        prepended_breakage = _hoist_mro_breakage(
-            snapshot, base, mixin, covered_tuple, prepend=True
-        )
+        cls.require_uncovered_members_kept(index, base, mixin, frozenset((leaf.symbol for leaf in covered_tuple)))
+        prepended_breakage = _hoist_mro_breakage(snapshot, base, mixin, covered_tuple, prepend=True)
         prepend_base = prepended_breakage is None
-        appended_breakage = (
-            None
-            if prepend_base
-            else _hoist_mro_breakage(snapshot, base, mixin, covered_tuple, prepend=False)
-        )
+        appended_breakage = None if prepend_base else _hoist_mro_breakage(snapshot, base, mixin, covered_tuple, prepend=False)
         if prepended_breakage is not None and appended_breakage is not None:
-            broken = " and ".join(
-                f"`{broken_class.qualname}` ({broken_class.file_path}:{broken_class.line}) "
-                f"with `{mixin.facts.simple_name}` {position}"
-                for position, broken_class in (
-                    ("first", index.classes_by_symbol[prepended_breakage]),
-                    ("last", index.classes_by_symbol[appended_breakage]),
-                )
-            )
-            raise NeedsInput(
-                f"hoisting `{mixin.qualname}` onto `{base.qualname}` breaks C3 MRO or "
-                f"changes an inherited member lookup of {broken}; a class whose lookup "
-                f"changes must not get `{mixin.facts.simple_name}` (Paper 1 Theorem 4.17)",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            broken = ' and '.join((f'`{broken_class.qualname}` ({broken_class.file_path}:{broken_class.line}) with `{mixin.facts.simple_name}` {position}' for position, broken_class in (('first', index.classes_by_symbol[prepended_breakage]), ('last', index.classes_by_symbol[appended_breakage]))))
+            raise NeedsInput(f'hoisting `{mixin.qualname}` onto `{base.qualname}` breaks C3 MRO or changes an inherited member lookup of {broken}; a class whose lookup changes must not get `{mixin.facts.simple_name}` (Paper 1 Theorem 4.17)', NeededInput.SOURCE_CHANGE)
         mixin_digest = snapshot.source_index.targets_matching_repository_symbol(mixin.symbol)
         if len(mixin_digest) != 1:
-            raise NeedsInput(
-                f"`{mixin.symbol}` does not resolve to one class target",
-                NeededInput.PROOF,
-            )
-        ref_proof = ClassAuthorityReferenceProof.from_context(
-            snapshot,
-            ResolvedClassTarget.from_digest(mixin_digest[0], mixin.node),
-            base.file_path,
-        )
+            raise NeedsInput(f'`{mixin.symbol}` does not resolve to one class target', NeededInput.PROOF)
+        ref_proof = ClassAuthorityReferenceProof.from_context(snapshot, ResolvedClassTarget.from_digest(mixin_digest[0], mixin.node), base.file_path)
         try:
             import_source = ref_proof.required_import_source(snapshot)
         except ValueError as error:
             raise NeedsInput(str(error), NeededInput.SOURCE_CHANGE) from error
-
-        return cls(
-            base=base,
-            mixin=mixin,
-            covered=tuple(covered_entries),
-            prepend_base=prepend_base,
-            import_source=import_source,
-        )
+        return cls(base=base, mixin=mixin, covered=tuple(covered_entries), prepend_base=prepend_base, import_source=import_source)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1179,9 +1020,7 @@ class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
         mixin = OverlapClass.require(snapshot, self.mixin_target)
         if mixin.file_path != base.file_path and snapshot.module_import_graph.import_would_create_cycle(importing_file_path=base.file_path, imported_file_path=mixin.file_path):
             rationale = self.rationale_text(f'Move `{mixin.qualname}` down to `{base.facts.module_name}`, hoist it onto `{base.qualname}`, and drop redundant leaf inheritance.')
-            move_op = RelocateSymbolsToModuleOperation(target=SourceRewriteTarget(file_path=mixin.file_path), symbol_qualnames=(mixin.qualname,), destination_path=base.file_path, rationale=rationale)
-            hoist_after_move = replace(self, mixin_target=SourceRewriteTarget(file_path=base.file_path, qualname=mixin.qualname), rationale=rationale)
-            return in_order_edits(snapshot, (move_op, hoist_after_move), 'hoist_repeated_leaf_mixin', rationale)
+            return in_order_edits(snapshot, (RelocateSymbolsToModuleOperation(target=SourceRewriteTarget(file_path=mixin.file_path), symbol_qualnames=(mixin.qualname,), destination_path=base.file_path, rationale=rationale), replace(self, mixin_target=SourceRewriteTarget(file_path=base.file_path, qualname=mixin.qualname), rationale=rationale)), 'hoist_repeated_leaf_mixin', rationale)
         if mixin.file_path == base.file_path and mixin.node.lineno >= base.node.lineno:
             rationale = self.rationale_text(f'Move `{mixin.qualname}` above `{base.qualname}`, hoist it onto `{base.qualname}`, and drop redundant leaf inheritance.')
             reordered_source = _reordered_source_moving_mixin_above_base(snapshot, base, mixin)

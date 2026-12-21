@@ -13,10 +13,7 @@ from pathlib import Path
 import tomllib
 
 from nominal_refactor_advisor.ast_tools import PythonModuleInputs
-from nominal_refactor_advisor.cache_checkout import (
-    checkout_relative_path,
-    lexical_absolute_path,
-)
+from nominal_refactor_advisor.cache_checkout import checkout_relative_path, lexical_absolute_path
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 
@@ -174,8 +171,7 @@ class AnalysisPathScope:
         if context_roots:
             inputs = PythonModuleInputs.current()
             context_selection = ReportRootSelection(tuple((ReportRoot.for_path(inputs.normalized_path(root)) for root in context_roots)))
-            uncovered = tuple((root for root in resolved_requested if not context_selection.includes(inputs.normalized_path(root))))
-            return cls(analysis_roots=(*uncovered, *context_roots), report_roots=requested_roots)
+            return cls(analysis_roots=(*tuple((root for root in resolved_requested if not context_selection.includes(inputs.normalized_path(root)))), *context_roots), report_roots=requested_roots)
         return cls(analysis_roots=resolved_requested, report_roots=requested_roots) if resolved_requested != requested_roots else cls(analysis_roots=requested_roots)
 
     @classmethod
@@ -292,12 +288,7 @@ class AnalysisPathScope:
 
     def focused_context_signature(self, context_signature: str) -> str:
         """Namespace contextual cache entries by their exact checkout-relative report boundary."""
-
-        relative_roots = tuple(
-            checkout_relative_path(root, self.analysis_roots)
-            for root in self.report_roots
-        )
-        return f"{context_signature}:report_roots={relative_roots!r}"
+        return f'{context_signature}:report_roots={tuple((checkout_relative_path(root, self.analysis_roots) for root in self.report_roots))!r}'
 
 @dataclass(frozen=True, kw_only=True)
 class SubmittedAnalysisPathScope(AnalysisPathScope, InvocationScope):

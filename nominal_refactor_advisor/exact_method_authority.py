@@ -12,32 +12,14 @@ from itertools import combinations
 from typing import Callable, ClassVar, Self, TypeAlias
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CLASS_METHOD_OWNERSHIP_HOOK_NAMES,
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjection,
-    CompactModuleClassProjectionFamily,
-    build_compact_class_family_index,
-)
+from nominal_refactor_advisor.class_index import CLASS_METHOD_OWNERSHIP_HOOK_NAMES, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily, build_compact_class_family_index
 from nominal_refactor_advisor.class_method_facets import CompactClassMethod
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
-from nominal_refactor_advisor.collection_algebra import (
-    IdentityHandleMultiplicityProjection,
-    UniqueIdentityIndexAuthority,
-    sorted_tuple,
-)
-from nominal_refactor_advisor.descriptor_algebra import (
-    AliasProperty,
-    CollectionAttributeProjection,
-)
+from nominal_refactor_advisor.collection_algebra import IdentityHandleMultiplicityProjection, UniqueIdentityIndexAuthority, sorted_tuple
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, CollectionAttributeProjection
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.semantic_algebra import UndirectedGraph, VertexIndexEdge
-from nominal_refactor_advisor.semantic_description_length import (
-    CompressionCertificate,
-    ExactMethodRoleCompressionProfile,
-    ExistingAuthorityMethodPromotionCompressionProfile,
-)
+from nominal_refactor_advisor.semantic_description_length import CompressionCertificate, ExactMethodRoleCompressionProfile, ExistingAuthorityMethodPromotionCompressionProfile
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
@@ -726,26 +708,17 @@ class ExactLeafMethodAncestorPromotionComponentBuilder:
         )
 
 
-def receiver_closed_exact_method_orbits(
-    orbits: tuple[CompactExactMethodOrbit, ...],
-) -> tuple[CompactExactMethodOrbit, ...]:
+def receiver_closed_exact_method_orbits(orbits: tuple[CompactExactMethodOrbit, ...]) -> tuple[CompactExactMethodOrbit, ...]:
     """Keep the greatest method set with no undeclared receiver requirements."""
-
     orbit_by_name = {orbit.method_name: orbit for orbit in orbits}
     reverse_dependencies: dict[str, set[str]] = defaultdict(set)
     invalid_names: set[str] = set()
     for orbit in orbits:
-        requirements = frozenset(
-            member_name
-            for method in orbit.methods
-            for member_name in method.receiver_member_names
-        )
-        undeclared_requirements = requirements - orbit_by_name.keys()
-        if undeclared_requirements:
+        requirements = frozenset((member_name for method in orbit.methods for member_name in method.receiver_member_names))
+        if requirements - orbit_by_name.keys():
             invalid_names.add(orbit.method_name)
         for requirement in requirements & orbit_by_name.keys():
             reverse_dependencies[requirement].add(orbit.method_name)
-
     pending = deque(invalid_names)
     while pending:
         invalid_name = pending.popleft()
@@ -754,7 +727,7 @@ def receiver_closed_exact_method_orbits(
                 continue
             invalid_names.add(dependent_name)
             pending.append(dependent_name)
-    return tuple(orbit for orbit in orbits if orbit.method_name not in invalid_names)
+    return tuple((orbit for orbit in orbits if orbit.method_name not in invalid_names))
 
 
 @dataclass(frozen=True)
@@ -818,14 +791,7 @@ class ExactMethodRoleComponentBuilder:
         indexed_classes = orbit.indexed_classes
         participant_symbols = frozenset(orbit.class_symbols)
         ancestor_sets = tuple((frozenset(self.class_index.ancestor_symbols(indexed_class.symbol)) for indexed_class in indexed_classes))
-        if any((participant_symbols & ancestors for ancestors in ancestor_sets)) or any((indexed_class.class_keyword_names or indexed_class.declares_autoregister_meta or (not indexed_class.base_resolution_is_complete) or (not indexed_class.class_decorators_are_promotion_safe) or (not indexed_class.class_header_is_reconstructible) for indexed_class in indexed_classes)):
-            return True
-        if any((ancestor.class_keyword_names or ancestor.declares_autoregister_meta for ancestors in ancestor_sets for ancestor_symbol in ancestors if (ancestor := self.class_index.class_for(ancestor_symbol)) is not None)):
-            return True
-        if ancestor_sets and set.intersection(*(set(item) for item in ancestor_sets)):
-            return True
-        shared_declared_nominal_bases = set.intersection(*({base_name for base_name in indexed_class.declared_base_names if ClassSymbolResolutionAuthority.establishes_nominal_family(base_name)} for indexed_class in indexed_classes))
-        return True if shared_declared_nominal_bases else any((orbit.method_name in ancestor.method_names for ancestor_symbols in ancestor_sets for ancestor_symbol in ancestor_symbols if (ancestor := self.class_index.class_for(ancestor_symbol)) is not None))
+        return True if any((participant_symbols & ancestors for ancestors in ancestor_sets)) or any((indexed_class.class_keyword_names or indexed_class.declares_autoregister_meta or (not indexed_class.base_resolution_is_complete) or (not indexed_class.class_decorators_are_promotion_safe) or (not indexed_class.class_header_is_reconstructible) for indexed_class in indexed_classes)) else True if any((ancestor.class_keyword_names or ancestor.declares_autoregister_meta for ancestors in ancestor_sets for ancestor_symbol in ancestors if (ancestor := self.class_index.class_for(ancestor_symbol)) is not None)) else True if ancestor_sets and set.intersection(*(set(item) for item in ancestor_sets)) else True if set.intersection(*({base_name for base_name in indexed_class.declared_base_names if ClassSymbolResolutionAuthority.establishes_nominal_family(base_name)} for indexed_class in indexed_classes)) else any((orbit.method_name in ancestor.method_names for ancestor_symbols in ancestor_sets for ancestor_symbol in ancestor_symbols if (ancestor := self.class_index.class_for(ancestor_symbol)) is not None))
 
 
 @dataclass(frozen=True)
@@ -979,19 +945,6 @@ class ParallelMirroredLeafFamilyComponentBuilder:
         method_orbits = tuple((orbit for method_name in contract_method_names if (orbit := self._method_orbit(classes, method_name)) is not None))
         return None if len(method_orbits) != len(contract_method_names) or receiver_closed_exact_method_orbits(method_orbits) != method_orbits else ExactMirroredLeafRoleComponent(role_name=role_name, classes=classes, method_orbits=method_orbits)
 
-    def _method_orbit(
-        self,
-        classes: tuple[CompactIndexedClass, ...],
-        method_name: str,
-    ) -> CompactExactMethodOrbit | None:
-        methods = tuple(
-            self.methods_by_identity.get((indexed_class.symbol, method_name))
-            for indexed_class in classes
-        )
-        if any(method is None for method in methods):
-            return None
-        exact_methods = tuple(method for method in methods if method is not None)
-        return CompactExactMethodOrbit.from_declarations(
-            classes,
-            exact_methods,
-        )
+    def _method_orbit(self, classes: tuple[CompactIndexedClass, ...], method_name: str) -> CompactExactMethodOrbit | None:
+        methods = tuple((self.methods_by_identity.get((indexed_class.symbol, method_name)) for indexed_class in classes))
+        return None if any((method is None for method in methods)) else CompactExactMethodOrbit.from_declarations(classes, tuple((method for method in methods if method is not None)))

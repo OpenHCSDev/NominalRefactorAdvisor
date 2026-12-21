@@ -4,24 +4,12 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import sys
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
-from collections.abc import (
-    Hashable,
-    Mapping,
-)
+from abc import ABC, abstractmethod
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
-from typing import (
-    Generic,
-    Self,
-    TypeAlias,
-    TypeVar,
-    cast,
-)
+from typing import Generic, Self, TypeAlias, TypeVar, cast
 
 from nominal_refactor_advisor.value_graph import FastSlottedState
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty

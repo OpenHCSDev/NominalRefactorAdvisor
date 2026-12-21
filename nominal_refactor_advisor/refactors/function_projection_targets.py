@@ -3,10 +3,7 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from dataclasses import dataclass
-from typing import (
-    TypeAlias,
-    TypeVar,
-)
+from typing import TypeAlias, TypeVar
 
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext

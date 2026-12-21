@@ -15,9 +15,7 @@ from types import CodeType
 from typing import Annotated, ClassVar, cast, get_args, get_origin, get_type_hints
 from weakref import WeakValueDictionary
 
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.generated_binding_probe import BindingProbe
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -46,13 +44,9 @@ class SourceOperandOrigin(CodemodPayloadRecord):
         self._require_source_digest(document.digest)
         argument = document.arguments.get((span.line, span.end_line, span.column, span.end_column))
         if argument is None:
-            raise NeedsInput("Source operand needs its original argument expression", NeededInput.PROOF)
-        literals = tuple(
-            node for node in ast.walk(argument)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and related(node.value)
-        )
-        if not literals:
-            raise NeedsInput("Source operand needs def-use provenance before rewriting related literals", NeededInput.PROOF)
+            raise NeedsInput('Source operand needs its original argument expression', NeededInput.PROOF)
+        if not tuple((node for node in ast.walk(argument) if isinstance(node, ast.Constant) and isinstance(node.value, str) and related(node.value))):
+            raise NeedsInput('Source operand needs def-use provenance before rewriting related literals', NeededInput.PROOF)
 
     def _require_source_digest(self, source_digest: str) -> None:
         if _OriginalSourceDocument.current(Path(self.factory_file)).digest != self.factory_sha256:

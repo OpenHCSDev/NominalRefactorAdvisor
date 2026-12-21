@@ -27,25 +27,11 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    AstFreeCollectedFamily,
-    ParsedModule,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-)
-from nominal_refactor_advisor.detectors._base import (
-    SingleProjectionSpecDetector,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._dispatch_tables import (
-    _CaughtExceptionNamesProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
+from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
+from nominal_refactor_advisor.detectors._dispatch_tables import _CaughtExceptionNamesProbe
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -211,21 +197,19 @@ class _OrOpProbe(ShallowAstNodeProbe):
         self.matched = True
 
 
-class _CompareOpKindProbe(ShallowAstNodeProbe):
-    is_eq: bool = False
-    is_in: bool = False
-
-    def visit_Eq(self, node: ast.Eq) -> None:
-        self.is_eq = True
-
-    def visit_NotEq(self, node: ast.NotEq) -> None:
-        self.is_eq = True
-
-    def visit_In(self, node: ast.In) -> None:
-        self.is_in = True
-
-    def visit_NotIn(self, node: ast.NotIn) -> None:
-        self.is_in = True
+def _compare_op_kind_probe(_root):
+    is_eq = False
+    is_in = False
+    match _root:
+        case ast.Eq():
+            is_eq = True
+        case ast.NotEq():
+            is_eq = True
+        case ast.In():
+            is_in = True
+        case ast.NotIn():
+            is_in = True
+    return (is_in, is_eq)
 
 
 class _StringCollectionProbe(ShallowAstNodeProbe):
@@ -348,24 +332,23 @@ def _subscript_key_probe(node: ast.AST):
     return (_r_var_name, _r_key)
 
 
-class _MatchCaseStringCollector(ShallowAstNodeProbe):
-    """Extract string literal patterns from `match_case.pattern`."""
+def _match_case_string_collector(_root):
+    (literals): list[str] = []
 
-    def __init__(self) -> None:
-        self.literals: list[str] = []
-
-    def visit_MatchValue(self, node: ast.MatchValue) -> None:
-        text = _extract_str_key(node.value)
-        if text:
-            self.literals.append(text)
-
-    def visit_MatchOr(self, node: ast.MatchOr) -> None:
-        for pat in node.patterns:
-            self.visit(pat)
-
-    def visit_MatchAs(self, node: ast.MatchAs) -> None:
-        if node.pattern:
-            self.visit(node.pattern)
+    def _visit(_node):
+        match _node:
+            case ast.MatchValue() as node:
+                text = _extract_str_key(node.value)
+                if text:
+                    literals.append(text)
+            case ast.MatchOr() as node:
+                for pat in node.patterns:
+                    _visit(pat)
+            case ast.MatchAs() as node:
+                if node.pattern:
+                    _visit(node.pattern)
+    _visit(_root)
+    return literals
 
 
 def _class_field_probe(node: ast.AST) -> str:
@@ -426,8 +409,7 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         return self._func_stack[-1].symbol if self._func_stack else f"{self._module.module_name}.{'.'.join(self._class_stack)}" if self._class_stack else self._module.module_name
 
     def _qualname(self, name: str) -> str:
-        prefix = ".".join((*self._class_stack, name)) if self._class_stack else name
-        return f"{self._module.module_name}.{prefix}"
+        return f"{self._module.module_name}.{('.'.join((*self._class_stack, name)) if self._class_stack else name)}"
 
     def _record_chained(
         self,
@@ -576,20 +558,19 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Compare(self, node: ast.Compare) -> None:
         if self._in_prod_function() and len(node.ops) == 1:
             scope = self._func_stack[-1]
-            op_probe = _CompareOpKindProbe()
-            op_probe.visit(node.ops[0])
+            _op_probe_is_in, _op_probe_is_eq = _compare_op_kind_probe(node.ops[0])
             left_lit = _extract_str_key(node.left)
             right_lit = _extract_str_key(node.comparators[0])
-            if op_probe.is_in and left_lit:
+            if _op_probe_is_in and left_lit:
                 var_name = _bare_identifier(node.comparators[0])
                 if var_name:
                     scope.record_dict_read(var_name, left_lit, node.lineno)
-            elif op_probe.is_eq:
+            elif _op_probe_is_eq:
                 if right_lit and not left_lit:
                     scope.record_variant(ast.unparse(node.left), right_lit, node.lineno)
                 elif left_lit and not right_lit:
                     scope.record_variant(ast.unparse(node.comparators[0]), left_lit, node.lineno)
-            elif op_probe.is_in and not left_lit:
+            elif _op_probe_is_in and not left_lit:
                 coll = _StringCollectionProbe()
                 coll.visit(node.comparators[0])
                 if coll.values:
@@ -605,10 +586,9 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
             scope = self._func_stack[-1]
             subj = ast.unparse(node.subject)
             for case in node.cases:
-                pat_probe = _MatchCaseStringCollector()
-                pat_probe.visit(case.pattern)
+                _pat_probe_literals = _match_case_string_collector(case.pattern)
                 case_line = case.body[0].lineno if case.body else node.lineno
-                for lit in pat_probe.literals:
+                for lit in _pat_probe_literals:
                     scope.record_variant(subj, lit, case_line)
         self.generic_visit(node)
 

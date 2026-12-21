@@ -8,10 +8,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    capture_names,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import capture_names, variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.module_node_index import ScopedImportBindings
@@ -270,59 +267,55 @@ def _factory_callee_name(func: ast.expr) -> str | None:
 def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
     """Index top-level `types.new_class`, `dataclasses.make_dataclass`, 3-arg `type()`,
     and `declare_*` dynamic class factories as synthetic `ast.ClassDef` nodes."""
-
     bound_name: str | None = None
     call: ast.Call | None = None
     match statement:
         case ast.Assign(targets=[ast.Name(id=lhs)], value=ast.Call() as c):
-            bound_name, call = lhs, c
+            bound_name, call = (lhs, c)
         case ast.AnnAssign(target=ast.Name(id=lhs), value=ast.Call() as c):
-            bound_name, call = lhs, c
+            bound_name, call = (lhs, c)
         case ast.Expr(value=ast.Call() as c):
             call = c
         case _:
             return None
-
     callee = _factory_callee_name(call.func)
     if callee is None:
         return None
     kw_by_name = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}
-
     cls_name: str | None = bound_name
     bases: list[ast.expr] = []
     body: list[ast.stmt] = []
     decorators: list[ast.expr] = []
-
-    if callee == "make_dataclass":
+    if callee == 'make_dataclass':
         if cls_name is None and call.args:
             match call.args[0]:
                 case ast.Constant(value=str() as s) if s.isidentifier():
                     cls_name = s
         if not cls_name:
             return None
-        if "bases" in kw_by_name:
-            bases = _expr_tuple(kw_by_name["bases"])
-        fields_expr = kw_by_name.get("fields") or (call.args[1] if len(call.args) >= 2 else None)
+        if 'bases' in kw_by_name:
+            bases = _expr_tuple(kw_by_name['bases'])
+        fields_expr = kw_by_name.get('fields') or (call.args[1] if len(call.args) >= 2 else None)
         if fields_expr is not None:
             body.extend(_make_dataclass_field_stmts(fields_expr, statement))
-        if "namespace" in kw_by_name:
-            body.extend(_dict_literal_assigns(kw_by_name["namespace"], statement))
-        decorators = [ast.copy_location(ast.Name(id="dataclass", ctx=ast.Load()), statement)]
-    elif callee == "new_class":
+        if 'namespace' in kw_by_name:
+            body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
+        decorators = [ast.copy_location(ast.Name(id='dataclass', ctx=ast.Load()), statement)]
+    elif callee == 'new_class':
         if cls_name is None and call.args:
             match call.args[0]:
                 case ast.Constant(value=str() as s) if s.isidentifier():
                     cls_name = s
         if not cls_name:
             return None
-        bases_expr = kw_by_name.get("bases") or (call.args[1] if len(call.args) >= 2 else None)
+        bases_expr = kw_by_name.get('bases') or (call.args[1] if len(call.args) >= 2 else None)
         if bases_expr is not None:
             bases = _expr_tuple(bases_expr)
-        exec_body = kw_by_name.get("exec_body") or (call.args[3] if len(call.args) >= 4 else None)
+        exec_body = kw_by_name.get('exec_body') or (call.args[3] if len(call.args) >= 4 else None)
         match exec_body:
-            case ast.Lambda(body=ast.Call(func=ast.Attribute(attr="update"), args=[dict_expr])):
+            case ast.Lambda(body=ast.Call(func=ast.Attribute(attr='update'), args=[dict_expr])):
                 body.extend(_dict_literal_assigns(dict_expr, statement))
-    elif callee == "type" and len(call.args) == 3 and not call.keywords:
+    elif callee == 'type' and len(call.args) == 3 and (not call.keywords):
         match call.args[0]:
             case ast.Constant(value=str() as s) if s.isidentifier():
                 cls_name = cls_name or s
@@ -332,16 +325,14 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
             return None
         bases = _expr_tuple(call.args[1])
         body.extend(_dict_literal_assigns(call.args[2], statement))
-    elif callee.startswith("declare_"):
-        # e.g. declare_member(Base, "Name", __name__, _bases=(Base, Mixin), attr=val, ...)
-        # or declare_record(Base, "Name", __name__, fields=[...], _bases=(...))
+    elif callee.startswith('declare_'):
         arg_name: str | None = None
         first_base: ast.expr | None = None
         if len(call.args) >= 2:
             match (call.args[0], call.args[1]):
-                case (ast.Name() | ast.Attribute() | ast.Subscript() as b0, ast.Constant(value=str() as s)) if s.isidentifier():
-                    first_base, arg_name = b0, s
-                case (ast.Constant(value=str() as s), _) if s.isidentifier():
+                case [ast.Name() | ast.Attribute() | ast.Subscript() as b0, ast.Constant(value=str() as s)] if s.isidentifier():
+                    first_base, arg_name = (b0, s)
+                case [ast.Constant(value=str() as s), _] if s.isidentifier():
                     arg_name = s
         elif len(call.args) == 1:
             match call.args[0]:
@@ -350,65 +341,38 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         cls_name = cls_name or arg_name
         if not cls_name:
             return None
-        if "_bases" in kw_by_name:
-            bases = _expr_tuple(kw_by_name["_bases"])
-        elif "bases" in kw_by_name:
-            bases = _expr_tuple(kw_by_name["bases"])
+        if '_bases' in kw_by_name:
+            bases = _expr_tuple(kw_by_name['_bases'])
+        elif 'bases' in kw_by_name:
+            bases = _expr_tuple(kw_by_name['bases'])
         elif first_base is not None:
             bases = [first_base]
-        elif (
-            "member" in callee
-            and len(call.args) >= 2
-            and isinstance(call.args[0], ast.Constant)
-            and isinstance(call.args[0].value, str)
-        ):
+        elif 'member' in callee and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
             bases = _expr_tuple(call.args[1])
-        elif "record" not in callee and "dataclass" not in callee:
+        elif 'record' not in callee and 'dataclass' not in callee:
             return None
-        fields_expr = kw_by_name.get("fields") or kw_by_name.get("_fields")
-        if (
-            fields_expr is None
-            and ("record" in callee or "dataclass" in callee)
-            and len(call.args) >= 2
-            and isinstance(call.args[0], ast.Constant)
-            and isinstance(call.args[0].value, str)
-        ):
+        fields_expr = kw_by_name.get('fields') or kw_by_name.get('_fields')
+        if fields_expr is None and ('record' in callee or 'dataclass' in callee) and (len(call.args) >= 2) and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
             fields_expr = call.args[1]
         if fields_expr is not None:
             body.extend(_make_dataclass_field_stmts(fields_expr, statement))
-        if "namespace" in kw_by_name:
-            body.extend(_dict_literal_assigns(kw_by_name["namespace"], statement))
-        skip_kw = frozenset({"_bases", "bases", "fields", "_fields", "namespace", "module", "_module", "_kwds", "frozen", "slots", "kw_only", "eq", "order"})
+        if 'namespace' in kw_by_name:
+            body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
+        skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', 'module', '_module', '_kwds', 'frozen', 'slots', 'kw_only', 'eq', 'order'})
         for kw in call.keywords:
             if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
                 mdef = _lambda_to_method_def(kw.arg, kw.value, statement)
                 if mdef is not None:
                     body.append(mdef)
                 else:
-                    body.append(
-                        ast.copy_location(
-                            ast.Assign(
-                                targets=[ast.Name(id=kw.arg, ctx=ast.Store())],
-                                value=kw.value,
-                            ),
-                            statement,
-                        )
-                    )
-        if "record" in callee or "dataclass" in callee:
-            decorators = [ast.copy_location(ast.Name(id="dataclass", ctx=ast.Load()), statement)]
+                    body.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=kw.arg, ctx=ast.Store())], value=kw.value), statement))
+        if 'record' in callee or 'dataclass' in callee:
+            decorators = [ast.copy_location(ast.Name(id='dataclass', ctx=ast.Load()), statement)]
     else:
         return None
-
     if not body:
         body = [ast.copy_location(ast.Pass(), statement)]
-    synth = ast.ClassDef(
-        name=cls_name,
-        bases=bases,
-        keywords=[],
-        body=body,
-        decorator_list=decorators,
-    )
-    return ast.copy_location(synth, statement)
+    return ast.copy_location(ast.ClassDef(name=cls_name, bases=bases, keywords=[], body=body, decorator_list=decorators), statement)
 
 
 def iter_class_definitions(
@@ -639,17 +603,10 @@ class ClassSymbolResolutionAuthority:
         return None if alias_target is None else self._imported_symbol(alias_target, tuple(rest))
 
     def _imported_symbol(self, imported_name: str, rest: tuple[str, ...]) -> str | None:
-        candidate = ".".join((imported_name, *rest)) if rest else imported_name
+        candidate = '.'.join((imported_name, *rest)) if rest else imported_name
         if self.import_aliases_by_module_name:
             candidate = followed_reexports(candidate, self.import_aliases_by_module_name)
-        if candidate in self.known_symbols:
-            return candidate
-        # A scan may start at a package subdirectory, making indexed symbols
-        # source-root-relative while imports retain their full package prefix.
-        # Resolve only a unique suffix match so unrelated same-named classes do
-        # not create a speculative inheritance edge.
-        unique_symbol_by_suffix = _unique_known_symbol_by_suffix(self.known_symbols)
-        return unique_symbol_by_suffix.root_relative_match(candidate)
+        return candidate if candidate in self.known_symbols else _unique_known_symbol_by_suffix(self.known_symbols).root_relative_match(candidate)
 
     def _module_local_symbol(self, parts: tuple[str, ...]) -> str | None:
         candidate = '.'.join((self.parsed_module.module_name, *parts))

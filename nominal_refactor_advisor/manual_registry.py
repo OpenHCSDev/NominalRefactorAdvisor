@@ -13,42 +13,18 @@ from typing import TypeAlias
 
 from nominal_refactor_advisor.ast_projection import StatementValue
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    EagerNameLoadCollector,
-    ParsedModule,
-    REGISTRATION_CALL_FAMILY,
-    REGISTRATION_DECORATOR_FAMILY,
-)
-from nominal_refactor_advisor.class_index import (
-    ModuleNominalBindingAuthority,
-    NominalReferences,
-)
+from nominal_refactor_advisor.ast_tools import EagerNameLoadCollector, ParsedModule, REGISTRATION_CALL_FAMILY, REGISTRATION_DECORATOR_FAMILY
+from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority, NominalReferences
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.descriptor_algebra import CollectionAttributeProjection
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.captured_reference import (
-    CapturedReferenceResolution,
-    NamespaceContentsABC,
-)
+from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, NamespaceContentsABC
 from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
-from nominal_refactor_advisor.registry_identity import (
-    DEFAULT_REGISTRY_KEY_ATTRIBUTE,
-    REGISTRY_ATTRIBUTE_NAME,
-    AutoRegisterClassAuthority,
-    KeyedMetaclassFamily,
-)
-from nominal_refactor_advisor.value_expression import (
-    CompactValueExpression,
-    LexicalValueReference,
-    LiteralExpressionEffects,
-    MappingKeyResolverABC,
-)
-from nominal_refactor_advisor.enum_semantics import (
-    PYTHON_ENUM_BASE_AUTHORITY,
-    PythonEnumDeclarationAuthority,
-)
+from nominal_refactor_advisor.registry_identity import DEFAULT_REGISTRY_KEY_ATTRIBUTE, REGISTRY_ATTRIBUTE_NAME, AutoRegisterClassAuthority, KeyedMetaclassFamily
+from nominal_refactor_advisor.value_expression import CompactValueExpression, LexicalValueReference, LiteralExpressionEffects, MappingKeyResolverABC
+from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY, PythonEnumDeclarationAuthority
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 RegistryAssignment: TypeAlias = ast.Assign | ast.AnnAssign
@@ -309,17 +285,14 @@ class RegistryEntries(ABC):
 
     def require_ordered_unique_entries(self) -> None:
         if len(frozenset(self.class_names)) != len(self.class_names):
-            raise ValueError("Each registered declaration must have exactly one key")
-        declaration_order = tuple(
-            node.name for node in sorted(self.class_nodes, key=lambda node: node.lineno)
-        )
-        if self.class_names != declaration_order:
-            raise ValueError("Registry order must match class declaration order")
+            raise ValueError('Each registered declaration must have exactly one key')
+        if self.class_names != tuple((node.name for node in sorted(self.class_nodes, key=lambda node: node.lineno))):
+            raise ValueError('Registry order must match class declaration order')
         for entry in self.entries:
             entry.require_relocatable_key(self.module)
         keys = self.mapping_key_values
         if len(frozenset(keys)) != len(keys):
-            raise ValueError("Registry keys must be unique")
+            raise ValueError('Registry keys must be unique')
 
 
 DirectManualRegistryEntry = declare_record('DirectManualRegistryEntry', [('registry_name', 'str'), ('removal_node', 'ast.stmt')], _bases=(SourceClassKeyEntry,))
@@ -582,59 +555,23 @@ class DirectManualRegistryComponent(RegistryEntries):
 
     def require_complete(self) -> None:
         if len(self.entries) < 2:
-            raise NeedsInput(
-                "Manual registry conversion requires at least two classes",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput('Manual registry conversion requires at least two classes', NeededInput.OPERATION)
         self.require_ordered_unique_entries()
         if not isinstance(self.registry_value, ast.Dict):
-            raise NeedsInput(
-                f"Registry {self.registry_name!r} is not initialized as a dict",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput(f'Registry {self.registry_name!r} is not initialized as a dict', NeededInput.OPERATION)
         if self.unsupported_registration_nodes:
-            raise NeedsInput(
-                f"Registry {self.registry_name!r} includes behavior-bearing "
-                "registration calls or decorators",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'Registry {self.registry_name!r} includes behavior-bearing registration calls or decorators', NeededInput.SOURCE_CHANGE)
         if self.eager_observation_before_registration:
-            raise NeedsInput(
-                f"Registry {self.registry_name!r} is observed while its manual "
-                "population is still in progress",
-                NeededInput.PROOF,
-            )
-        if not self.declares_registry_entries and not self.initializes_empty_registry:
-            raise NeedsInput(
-                f"Registry {self.registry_name!r} is neither empty nor a direct class map",
-                NeededInput.OPERATION,
-            )
-        if self.existing_authority_node is None and any(
-            class_node.keywords for class_node in self.class_nodes
-        ):
-            raise NeedsInput(
-                "Generated registry authority cannot cross class keyword boundaries",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput(f'Registry {self.registry_name!r} is observed while its manual population is still in progress', NeededInput.PROOF)
+        if not self.declares_registry_entries and (not self.initializes_empty_registry):
+            raise NeedsInput(f'Registry {self.registry_name!r} is neither empty nor a direct class map', NeededInput.OPERATION)
+        if self.existing_authority_node is None and any((class_node.keywords for class_node in self.class_nodes)):
+            raise NeedsInput('Generated registry authority cannot cross class keyword boundaries', NeededInput.OPERATION)
         if self.existing_authority_node is None:
-            unsupported_bases = tuple(
-                base
-                for class_node in self.class_nodes
-                for base in class_node.bases
-                if not (isinstance(base, ast.Name) and base.id in {"ABC", "object"})
-            )
-            if unsupported_bases:
-                raise NeedsInput(
-                    "Generated registry authority requires empty, object, or ABC "
-                    "leaf bases",
-                    NeededInput.OPERATION,
-                )
-            bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.module.body)
-            if self.generated_authority_name in bound_names:
-                raise NeedsInput(
-                    f"Generated authority name {self.generated_authority_name!r} is bound",
-                    NeededInput.OWNER_PICK,
-                )
+            if tuple((base for class_node in self.class_nodes for base in class_node.bases if not (isinstance(base, ast.Name) and base.id in {'ABC', 'object'}))):
+                raise NeedsInput('Generated registry authority requires empty, object, or ABC leaf bases', NeededInput.OPERATION)
+            if self.generated_authority_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.module.body):
+                raise NeedsInput(f'Generated authority name {self.generated_authority_name!r} is bound', NeededInput.OWNER_PICK)
 
     @cached_property
     def unsupported_registration_nodes(self) -> tuple[ast.AST, ...]:

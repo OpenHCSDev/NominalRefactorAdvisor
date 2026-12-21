@@ -10,21 +10,12 @@ from enum import StrEnum
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_symbols import (
-    _terminal_reference_name,
-    iter_class_definitions,
-)
-from nominal_refactor_advisor.class_syntax_facets import (
-    CompactSourceLocation,
-    _trim_leading_docstring,
-)
+from nominal_refactor_advisor.class_symbols import _terminal_reference_name, iter_class_definitions
+from nominal_refactor_advisor.class_syntax_facets import CompactSourceLocation, _trim_leading_docstring
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.registry_identity import (
-    REGISTRY_ATTRIBUTE_NAME,
-    REGISTRY_KEY_ATTRIBUTE_NAME,
-)
+from nominal_refactor_advisor.registry_identity import REGISTRY_ATTRIBUTE_NAME, REGISTRY_KEY_ATTRIBUTE_NAME
 from nominal_refactor_advisor.resident_store import SingletonValue
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 
@@ -70,37 +61,19 @@ class SelectionGuardKind(StrEnum):
 CompactManualSelectorAxis = declare_record('CompactManualSelectorAxis', [('family_name', 'str'), ('selector_method_name', 'str'), ('key_type_name', 'str'), ('case_names', 'tuple[str, ...]')], _bases=(CompactSourceLocation,))
 
 
-def _compact_predicate_selected_methods(
-    node: ast.ClassDef,
-) -> tuple[tuple[int, str, str, str], ...]:
+def _compact_predicate_selected_methods(node: ast.ClassDef) -> tuple[tuple[int, str, str, str], ...]:
     """Project exact registered-types selector shapes without retaining method ASTs."""
-
     methods: list[tuple[int, str, str, str]] = []
     for statement in FunctionDefinition.within(node.body):
-        if not any(
-            _terminal_reference_name(decorator) == "classmethod"
-            for decorator in statement.decorator_list
-        ):
+        if not any((_terminal_reference_name(decorator) == 'classmethod' for decorator in statement.decorator_list)):
             continue
         shape = _compact_registered_type_match_shape(statement)
         if shape is None:
             continue
         match_name, predicate_name, context_name = shape
-        guard_kinds = {
-            SelectionGuardKind.from_node(candidate.test, match_name)
-            for candidate in _trim_leading_docstring(list(statement.body))
-            if isinstance(candidate, ast.If)
-        }
-        if not SelectionGuardKind.proves_exact_selection(guard_kinds):
+        if not SelectionGuardKind.proves_exact_selection({SelectionGuardKind.from_node(candidate.test, match_name) for candidate in _trim_leading_docstring(list(statement.body)) if isinstance(candidate, ast.If)}):
             continue
-        if not any(
-            isinstance(candidate, ast.Subscript)
-            and isinstance(candidate.value, ast.Name)
-            and candidate.value.id == match_name
-            and isinstance(candidate.slice, ast.Constant)
-            and candidate.slice.value == 0
-            for candidate in ast.walk(statement)
-        ):
+        if not any((isinstance(candidate, ast.Subscript) and isinstance(candidate.value, ast.Name) and (candidate.value.id == match_name) and isinstance(candidate.slice, ast.Constant) and (candidate.slice.value == 0) for candidate in ast.walk(statement))):
             continue
         methods.append((statement.lineno, statement.name, predicate_name, context_name))
     return tuple(methods)
@@ -579,10 +552,7 @@ class PackageWalkRoot(FamilyWalkRoot):
         )
 
     def leaving_reason(self, source: str, destination: str) -> str | None:
-        if not self.walks(source) or self.walks(destination):
-            return None
-        reach = "tree" if self.recursive else "direct modules (the walk is flat)"
-        return f"it walks {self.package}'s {reach}, and {destination} is outside it"
+        return None if not self.walks(source) or self.walks(destination) else f"it walks {self.package}'s {('tree' if self.recursive else 'direct modules (the walk is flat)')}, and {destination} is outside it"
 
     def collect_walk_references(self, enumerated):
         enumerated.add(self)

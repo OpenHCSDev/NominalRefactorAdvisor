@@ -44,71 +44,25 @@ from typing import ClassVar
 
 from zmqruntime.execution import ExecutionServer
 from zmqruntime.execution.responses import ExecutionSubmissionResponse
-from zmqruntime.messages import (
-    EndpointLaunch,
-    ExecuteRequest,
-    ExecuteResponse,
-    ExecutionRecord,
-    ExecutionStatus,
-    ProcessIdentity,
-    ResponseType,
-    TaskProgress,
-)
+from zmqruntime.messages import EndpointLaunch, ExecuteRequest, ExecuteResponse, ExecutionRecord, ExecutionStatus, ProcessIdentity, ResponseType, TaskProgress
 from zmqruntime.runner import serve_forever
 
 from nominal_refactor_advisor.ast_tools import release_process_heap_pages
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.detectors._base import IssueDetector
 from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunConfig
-from nominal_refactor_advisor.heavy_run_envelope import (
-    detector_suite_semantic_identity,
-    type_checker_semantic_identity,
-    unification_semantic_identity,
-)
-from nominal_refactor_advisor.heavy_run_messages import (
-    HeavyAnswer,
-    HeavyRequest,
-    code_identity,
-)
+from nominal_refactor_advisor.heavy_run_envelope import detector_suite_semantic_identity, type_checker_semantic_identity, unification_semantic_identity
+from nominal_refactor_advisor.heavy_run_messages import HeavyAnswer, HeavyRequest, code_identity
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorDraining, CoordinatorLifetime
-from nominal_refactor_advisor.heavy_run_progress import (
-    HeavyRunProgress,
-    ResidentAdmissionUnavailableBlocker,
-    ResidentBudgetMemoryBlocker,
-    ResidentQueueBlocker,
-    ResidentQueuedProgress,
-    ResidentReserveMemoryBlocker,
-    ResidentSecondSlotMemoryBlocker,
-    ResidentSlotHolder,
-    ResidentSlotsBusyBlocker,
-)
+from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, ResidentAdmissionUnavailableBlocker, ResidentBudgetMemoryBlocker, ResidentQueueBlocker, ResidentQueuedProgress, ResidentReserveMemoryBlocker, ResidentSecondSlotMemoryBlocker, ResidentSlotHolder, ResidentSlotsBusyBlocker
 from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost
 from nominal_refactor_advisor.heavy_run_reservations import HostMemory, HostMemoryReservations, ResidentDiffLane
 from nominal_refactor_advisor.worker_plan import ProcessTreeMemory
-from nominal_refactor_advisor.heavy_run_zygote import (
-    InterruptJob,
-    RunJob,
-    StopZygote,
-    Zygote,
-    ZygoteCommand,
-    ZygoteReply,
-    ZygoteReplyTarget,
-    _FORK_RESIDENT_OP,
-    _REAP_RESIDENT_OP,
-    _STILL_RUNNING_CODE,
-    run_zygote,
-)
+from nominal_refactor_advisor.heavy_run_zygote import InterruptJob, RunJob, StopZygote, Zygote, ZygoteCommand, ZygoteReply, ZygoteReplyTarget, _FORK_RESIDENT_OP, _REAP_RESIDENT_OP, _STILL_RUNNING_CODE, run_zygote
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
-from nominal_refactor_advisor.resident_analyzer import (
-    ResidentAnalyzer,
-    run_resident_analyzer,
-)
-from nominal_refactor_advisor.resident_store import (
-    ExecutionArgv,
-    ExecutionCancelled,
-    ExecutionWorkingDirectory,
-)
+from nominal_refactor_advisor.resident_analyzer import ResidentAnalyzer, run_resident_analyzer
+from nominal_refactor_advisor.resident_store import ExecutionArgv, ExecutionCancelled, ExecutionWorkingDirectory
 from nominal_refactor_advisor.result_reuse import ResultReuse
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -1066,8 +1020,7 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
     def _dispatch_commands(self) -> None:
         """Serialize writes to backends off the ZMQ control and queue-worker locks."""
         while True:
-            action = self._commands.get()
-            if not action():
+            if not self._commands.get()():
                 return
 
     def _is_cancelled_or_done(self, job_id: str) -> bool:

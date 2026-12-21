@@ -32,21 +32,11 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.assignment_projection import AssignmentTargetNameProjection
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    CollectedFamilyCacheContext,
-    ParsedModule,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
-from nominal_refactor_advisor.product_flow import (
-    CompactFlowPosition,
-    CompactFunctionFlow,
-    CompactMutation,
-    CompactMutationKind,
-    CompactValueDestinationKind,
-)
+from nominal_refactor_advisor.product_flow import CompactFlowPosition, CompactFunctionFlow, CompactMutation, CompactMutationKind, CompactValueDestinationKind
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -421,17 +411,7 @@ ComparesReturnedKey = declare_record('ComparesReturnedKey', [('site', 'TextSite'
 StringIdentityModuleFacts = declare_record('StringIdentityModuleFacts', [('keyed', 'tuple[KeyedValueSite, ...]')])
 
 
-class StringIdentityModuleFamily(CollectedFamily[StringIdentityModuleFacts]):
-    """Disk-cached per-module string-identity facts (0 AST wakes on unchanged modules)."""
-
-    item_type = StringIdentityModuleFacts
-
-    @classmethod
-    def collect(cls, parsed_module: ParsedModule) -> list[StringIdentityModuleFacts]:
-        sites = StringIdentitySites.of(parsed_module.module_name, parsed_module)
-        return [
-            StringIdentityModuleFacts(keyed=tuple(sites.keyed))
-        ]
+StringIdentityModuleFamily = declare_member('StringIdentityModuleFamily', (CollectedFamily[StringIdentityModuleFacts],), item_type=StringIdentityModuleFacts, collect=classmethod(lambda cls, parsed_module: [StringIdentityModuleFacts(keyed=tuple(StringIdentitySites.of(parsed_module.module_name, parsed_module).keyed))]))
 
 
 def _cached_module_facts(

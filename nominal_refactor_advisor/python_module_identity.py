@@ -12,11 +12,7 @@ from os.path import abspath
 from pathlib import Path, PurePath
 
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.source_identity import (
-    PACKAGE_INIT_FILE_NAME,
-    SourceFileIdentity,
-    source_path_is_package_init,
-)
+from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME, SourceFileIdentity, source_path_is_package_init
 from nominal_refactor_advisor.value_graph import StoredDataclassState
 
 
@@ -72,23 +68,12 @@ class PythonModulePathIdentity(
         return stub_identity if path.suffix == '.pyi' and stub_identity.resolved_path.parts[-len(relative.parts):] == relative.parts else cls(path=path, import_name=import_name)
 
     @classmethod
-    def from_path(
-        cls,
-        path: Path,
-        analysis_root: Path,
-    ) -> PythonModulePathIdentity:
-        import_root = cls.import_root(path, analysis_root)
-        return cls.from_import_root(path, import_root)
+    def from_path(cls, path: Path, analysis_root: Path) -> PythonModulePathIdentity:
+        return cls.from_import_root(path, cls.import_root(path, analysis_root))
 
     @classmethod
-    def from_import_root(
-        cls,
-        path: Path,
-        import_root: Path,
-    ) -> PythonModulePathIdentity:
-        # Import names follow the declared directory entry, not a symlink's target.
-        relative = Path(abspath(path)).relative_to(Path(abspath(import_root)))
-        return cls(path=path, import_name=cls.import_name_of(relative))
+    def from_import_root(cls, path: Path, import_root: Path) -> PythonModulePathIdentity:
+        return cls(path=path, import_name=cls.import_name_of(Path(abspath(path)).relative_to(Path(abspath(import_root)))))
 
     @staticmethod
     def import_name_of(relative: PurePath) -> str:
@@ -103,9 +88,7 @@ class PythonModulePathIdentity(
     @classmethod
     def from_source_path(cls, path: Path) -> PythonModulePathIdentity:
         """Derive context-free identity when no parsed project declarations exist."""
-
-        import_root = Path(path.anchor) if path.anchor else Path.cwd()
-        return cls.from_import_root(path, import_root)
+        return cls.from_import_root(path, Path(path.anchor) if path.anchor else Path.cwd())
 
     @property
     def package_parts(self) -> tuple[str, ...]:
@@ -121,8 +104,7 @@ class PythonModulePathIdentity(
 
     @staticmethod
     def analysis_root_for_scan_root(root: Path) -> Path:
-        is_file_root = root.is_file() or (not root.exists() and root.suffix == ".py")
-        return root.parent if is_file_root else root
+        return root.parent if root.is_file() or (not root.exists() and root.suffix == '.py') else root
 
     @staticmethod
     def import_root(path: Path, analysis_root: Path) -> Path:
@@ -144,8 +126,7 @@ class PythonModulePathIdentity(
                 return Path(self.path.name)
             suffix = f'.{stem}'
             if self.import_name.endswith(suffix):
-                prefix = self.import_name[:-len(suffix)]
-                return Path(*prefix.split('.'), self.path.name)
+                return Path(*self.import_name[:-len(suffix)].split('.'), self.path.name)
         module_parts = tuple(self.import_name.split('.'))
         return Path(*module_parts[:-1], f'{module_parts[-1]}{self.path.suffix}')
 
@@ -263,8 +244,7 @@ def _namespace_package_import_root(analysis_root: Path) -> Path:
         if parent.name == 'src' and _is_project_root(parent.parent):
             return parent
         if _is_project_root(parent):
-            declared_roots = _declared_package_container_roots(parent)
-            return analysis_root if resolved in declared_roots else parent
+            return analysis_root if resolved in _declared_package_container_roots(parent) else parent
         cursor = parent
     return analysis_root
 

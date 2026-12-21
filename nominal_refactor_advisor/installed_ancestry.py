@@ -19,11 +19,7 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactIndexedClass,
-    CompactRepositoryPublicExposureIndex,
-    installed_class_declarations_declaration,
-)
+from nominal_refactor_advisor.class_index import CompactIndexedClass, CompactRepositoryPublicExposureIndex, installed_class_declarations_declaration
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
@@ -112,8 +108,7 @@ def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]
         return frozenset()
     finder = _ClassAtLine(declaration.simple_name, declaration.line)
     finder.visit(module)
-    writes = _self_attribute_writes(finder.found)
-    return frozenset(writes)
+    return frozenset(_self_attribute_writes(finder.found))
 
 
 InstalledAncestry = declare_record('InstalledAncestry', [('qualified_names', 'frozenset[str]'), ('member_names', 'frozenset[str]'), ('proves_member_absence', 'ClassVar[bool]', True)], namespace={'may_declare': lambda self, member: member in self.member_names, 'self_attribute_contract': lambda self, dynamic_members: None if self.member_names & dynamic_members else self.member_names, 'dispatches': lambda self, method_name: any((convention.dispatches(method_name) and (not convention.roots.isdisjoint(self.qualified_names)) for convention in NameDispatchConvention.conventions()))})

@@ -37,104 +37,36 @@ from enum import Enum, StrEnum
 from functools import cache, cached_property
 from pathlib import Path, PurePath
 from types import EllipsisType
-from typing import (
-    BinaryIO,
-    Callable,
-    ClassVar,
-    Generic,
-    Self,
-    TypeAlias,
-    TypeVar,
-    cast,
-)
+from typing import BinaryIO, Callable, ClassVar, Generic, Self, TypeAlias, TypeVar, cast
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    ParameterAnnotations,
-    declared_annotations,
-    declared_type_expressions,
-)
+from nominal_refactor_advisor.ast_field_decoders import ParameterAnnotations, declared_annotations, declared_type_expressions
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.interpreter import PythonVersion
 from nominal_refactor_advisor.ast_projection import CallKeywords, StatementValue
-from nominal_refactor_advisor.ast_projection import (
-    AstNameFamily,
-    ExpressionReference,
-)
+from nominal_refactor_advisor.ast_projection import AstNameFamily, ExpressionReference
 from nominal_refactor_advisor.cache_checkout import CheckoutRelocation
-from nominal_refactor_advisor.cache_paths import (
-    ParseCacheDirectory,
-    default_parse_cache_dir,
-)
+from nominal_refactor_advisor.cache_paths import ParseCacheDirectory, default_parse_cache_dir
 from nominal_refactor_advisor.cache_paths import open_wal_sqlite
-from nominal_refactor_advisor.resident_store import (
-    ExecutionCancelToken,
-    ResidentRepoStore,
-    ResidentWeightedValue,
-)
+from nominal_refactor_advisor.resident_store import ExecutionCancelToken, ResidentRepoStore, ResidentWeightedValue
 from nominal_refactor_advisor.case_root import Case
-from nominal_refactor_advisor.collection_algebra import (
-    UniqueIdentityIndexAuthority,
-    sorted_tuple,
-)
+from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority, sorted_tuple
 from nominal_refactor_advisor.deadline import scan_deadline_checkpoint
-from nominal_refactor_advisor.implementation_identity import (
-    ImplementationSource,
-    declaration_implementation_module_names,
-)
-from nominal_refactor_advisor.lexical_bindings import (
-    FunctionAnnotationVisitor,
-    ImportBoundNameProjection as ImportBoundNameProjection,
-    ImportedNameOrigin as ImportedNameOrigin,
-    LEXICAL_SCOPE_BINDING_AUTHORITY as LEXICAL_SCOPE_BINDING_AUTHORITY,
-    LexicalScopeBindingAuthority as LexicalScopeBindingAuthority,
-)
+from nominal_refactor_advisor.implementation_identity import ImplementationSource, declaration_implementation_module_names
+from nominal_refactor_advisor.lexical_bindings import FunctionAnnotationVisitor, ImportBoundNameProjection as ImportBoundNameProjection, ImportedNameOrigin as ImportedNameOrigin, LEXICAL_SCOPE_BINDING_AUTHORITY as LEXICAL_SCOPE_BINDING_AUTHORITY, LexicalScopeBindingAuthority as LexicalScopeBindingAuthority
 from nominal_refactor_advisor.module_path_record import ModulePathRecord
-from nominal_refactor_advisor.native_compilation import (
-    NativeCreationBackend,
-    NativePythonCompilation,
-)
+from nominal_refactor_advisor.native_compilation import NativeCreationBackend, NativePythonCompilation
 from nominal_refactor_advisor.native_declarations import NativeLanguageFeature
 from nominal_refactor_advisor.native_syntax import NativePythonSyntaxIndex
-from nominal_refactor_advisor.observation_graph import (
-    ObservationGraph,
-    StructuralExecutionLevel,
-    StructuralObservation,
-    StructuralObservationCarrier,
-    collect_structural_observations,
-)
-from nominal_refactor_advisor.observation_shapes import (
-    BuilderCallShape,
-    DynamicMethodInjectionObservation,
-    FieldObservation,
-    FieldOriginKind,
-    LiteralDispatchObservation,
-    LiteralKind,
-    SentinelTypeObservation,
-)
-from nominal_refactor_advisor.python_module_identity import (
-    PythonModulePathIdentity as PythonModulePathIdentity,
-    python_module_name_is_importable as python_module_name_is_importable,
-)
-from nominal_refactor_advisor.registry_identity import (
-    RegistryProtocolMixin,
-)
+from nominal_refactor_advisor.observation_graph import ObservationGraph, StructuralExecutionLevel, StructuralObservation, StructuralObservationCarrier, collect_structural_observations
+from nominal_refactor_advisor.observation_shapes import BuilderCallShape, DynamicMethodInjectionObservation, FieldObservation, FieldOriginKind, LiteralDispatchObservation, LiteralKind, SentinelTypeObservation
+from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity as PythonModulePathIdentity, python_module_name_is_importable as python_module_name_is_importable
+from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
-from nominal_refactor_advisor.source_identity import (
-    DomainSourcePathPolicy as DomainSourcePathPolicy,
-    GitSourceListing as GitSourceListing,
-    PACKAGE_INIT_FILE_NAME,
-    PythonSourcePathDiscovery as PythonSourcePathDiscovery,
-    PythonSourcePathPolicy as PythonSourcePathPolicy,
-    SourceListing as SourceListing,
-    WalkedSourceListing as WalkedSourceListing,
-    _IGNORED_PYTHON_TREE_DIRS as _IGNORED_PYTHON_TREE_DIRS,
-    python_source_cache_signature as python_source_cache_signature,
-    resolved_source_path_text,
-)
+from nominal_refactor_advisor.source_identity import DomainSourcePathPolicy as DomainSourcePathPolicy, GitSourceListing as GitSourceListing, PACKAGE_INIT_FILE_NAME, PythonSourcePathDiscovery as PythonSourcePathDiscovery, PythonSourcePathPolicy as PythonSourcePathPolicy, SourceListing as SourceListing, WalkedSourceListing as WalkedSourceListing, _IGNORED_PYTHON_TREE_DIRS as _IGNORED_PYTHON_TREE_DIRS, python_source_cache_signature as python_source_cache_signature, resolved_source_path_text
 from nominal_refactor_advisor.semantic_match import GuardedEffectStep, Maybe, as_ast, named_value_binding, single_item
 from nominal_refactor_advisor.value_graph import DeclaredPickleState, StoredDataclassState
 from typing import Any
@@ -226,40 +158,7 @@ class CollectedFamilySchemaIdentity(StoredDataclassState):
     @staticmethod
     def schema_signature_of(item_type: type[object]) -> str:
         """Persisted-item compatibility, derived from the item's own declaration."""
-
-        declared_fields = (
-            tuple(
-                (
-                    item.name,
-                    repr(item.type),
-                    item.init,
-                    item.kw_only,
-                )
-                for item in fields(item_type)
-            )
-            if is_dataclass(item_type)
-            else tuple(
-                (
-                    name,
-                    repr(annotation),
-                )
-                for owner in reversed(item_type.__mro__)
-                for name, annotation in owner.__dict__.get(
-                    "__annotations__", {}
-                ).items()
-            )
-        )
-        return hashlib.blake2s(
-            repr(
-                (
-                    "collected-family-item-schema-v1",
-                    item_type.__module__,
-                    item_type.__qualname__,
-                    declared_fields,
-                )
-            ).encode("utf-8"),
-            digest_size=16,
-        ).hexdigest()
+        return hashlib.blake2s(repr(('collected-family-item-schema-v1', item_type.__module__, item_type.__qualname__, tuple(((item.name, repr(item.type), item.init, item.kw_only) for item in fields(item_type))) if is_dataclass(item_type) else tuple(((name, repr(annotation)) for owner in reversed(item_type.__mro__) for name, annotation in owner.__dict__.get('__annotations__', {}).items())))).encode('utf-8'), digest_size=16).hexdigest()
 
     _worker_schemas: ClassVar[
         ContextVar[
@@ -823,11 +722,10 @@ class ParsedModule(ModulePathRecord):
         col_offset = node.col_offset
         lines = self._source_lines_no_ff_utf8
         if end_idx == lineno:
-            return lines[lineno][col_offset:end_col_offset].decode("utf-8")
-        first = lines[lineno][col_offset:].decode("utf-8")
-        last = lines[end_idx][:end_col_offset].decode("utf-8")
-        middle = [line.decode("utf-8") for line in lines[lineno + 1 : end_idx]]
-        return "".join((first, *middle, last))
+            return lines[lineno][col_offset:end_col_offset].decode('utf-8')
+        first = lines[lineno][col_offset:].decode('utf-8')
+        last = lines[end_idx][:end_col_offset].decode('utf-8')
+        return ''.join((first, *[line.decode('utf-8') for line in lines[lineno + 1:end_idx]], last))
 
     @cached_property
     def syntax_index(self) -> ModuleSyntaxIndex:
@@ -924,17 +822,9 @@ class ParsedModule(ModulePathRecord):
     ) -> dict[tuple[type[CollectedFamily], str], CollectedFamilyBatch]:
         return {}
 
-    def has_family_batch(
-        self,
-        family: type[CollectedFamily],
-        demand: object | None = None,
-    ) -> bool:
+    def has_family_batch(self, family: type[CollectedFamily], demand: object | None=None) -> bool:
         """Whether this parse already retains the family's collected batch in memory."""
-
-        signature = (
-            "" if demand is None else collected_family_demand_cache_signature(demand)
-        )
-        return (family, signature) in self._family_batches
+        return (family, '' if demand is None else collected_family_demand_cache_signature(demand)) in self._family_batches
 
     def install_family_batch(
         self,
@@ -2473,11 +2363,7 @@ class _FamilySqliteStore[ValueT]:
         if conn is None:
             return False
         try:
-            row = conn.execute(
-                f"SELECT 1 FROM {cls.TABLE_NAME} WHERE cache_token = ?",
-                (token,),
-            ).fetchone()
-            return row is not None
+            return conn.execute(f'SELECT 1 FROM {cls.TABLE_NAME} WHERE cache_token = ?', (token,)).fetchone() is not None
         except sqlite3.Error as exc:
             if cls._is_corruption_error(exc):
                 cls._quarantine_corrupted_db(cache_dir)
@@ -2734,8 +2620,7 @@ class StableCacheDigest:
             if not portable:
                 data = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
             if not pickler.has_unordered:
-                signature = hashlib.blake2s(b'pickle-v1:' + data, digest_size=16).hexdigest()
-                return PreSerializedCacheDigest(signature=signature, retains_syntax=False, pickled_items=data, portable=portable)
+                return PreSerializedCacheDigest(signature=hashlib.blake2s(b'pickle-v1:' + data, digest_size=16).hexdigest(), retains_syntax=False, pickled_items=data, portable=portable)
             hasher = _StableCacheHasher(relocation if portable else None)
             hasher.feed(value)
             if hasher.bound_to_checkout:
@@ -3073,15 +2958,12 @@ class StableCacheValue:
     signature: str
 
     @classmethod
-    def of(
-        cls, value: object, relocation: CheckoutRelocation | None = None
-    ) -> StableCacheValue:
+    def of(cls, value: object, relocation: CheckoutRelocation | None=None) -> StableCacheValue:
         walk = _StableCacheWalk(relocation)
         form = walk.normal_form(value)
         if walk.bound_to_checkout:
             form = _StableCacheWalk(None).normal_form(value)
-        digest = StableCacheDigest.of(value, relocation)
-        return cls(form, walk.retains_syntax, digest.signature)
+        return cls(form, walk.retains_syntax, StableCacheDigest.of(value, relocation).signature)
 
 
 class _StableCacheWalk:
@@ -3112,15 +2994,7 @@ class _StableCacheWalk:
             self.retains_syntax = True
             return ('repr', value_type.__module__, value_type.__qualname__, repr(value))
         names = None if isinstance(value, type) else dataclass_field_names(value_type)
-        if names is not None:
-            return ('dataclass', value_type.__module__, value_type.__qualname__, tuple(((name, self.normal_form(getattr(value, name))) for name in names)))
-        if isinstance(value, dict):
-            pairs = tuple(((self.normal_form(key), self.normal_form(item)) for key, item in value.items()))
-            return ('dict', tuple(sorted(pairs, key=repr)))
-        if isinstance(value, (set, frozenset)):
-            items = tuple((self.normal_form(item) for item in value))
-            return (value_type.__name__, tuple(sorted(items, key=repr)))
-        return ('tuple', tuple((self.normal_form(item) for item in value))) if isinstance(value, tuple) else ('list', tuple((self.normal_form(item) for item in value))) if isinstance(value, list) else ('path', self.text(str(value))) if isinstance(value, Path) else ('enum', value_type.__module__, value_type.__qualname__, value.value) if isinstance(value, Enum) else ('str', value_type.__module__, value_type.__qualname__, self.text(value)) if isinstance(value, str) else value if isinstance(value, (bytes, int, float, bool)) else ('repr', value_type.__module__, value_type.__qualname__, repr(value))
+        return ('dataclass', value_type.__module__, value_type.__qualname__, tuple(((name, self.normal_form(getattr(value, name))) for name in names))) if names is not None else ('dict', tuple(sorted(tuple(((self.normal_form(key), self.normal_form(item)) for key, item in value.items())), key=repr))) if isinstance(value, dict) else (value_type.__name__, tuple(sorted(tuple((self.normal_form(item) for item in value)), key=repr))) if isinstance(value, (set, frozenset)) else ('tuple', tuple((self.normal_form(item) for item in value))) if isinstance(value, tuple) else ('list', tuple((self.normal_form(item) for item in value))) if isinstance(value, list) else ('path', self.text(str(value))) if isinstance(value, Path) else ('enum', value_type.__module__, value_type.__qualname__, value.value) if isinstance(value, Enum) else ('str', value_type.__module__, value_type.__qualname__, self.text(value)) if isinstance(value, str) else value if isinstance(value, (bytes, int, float, bool)) else ('repr', value_type.__module__, value_type.__qualname__, repr(value))
 
 
 def _replace_atomically(path: Path, data: bytes) -> None:
@@ -4936,25 +4810,11 @@ class PythonModuleRootParser(PythonModuleParseContext):
         )
 
     @classmethod
-    def parse(
-        cls,
-        root: Path,
-        *,
-        cache_dir: Path | None = None,
-        use_parse_cache: bool = True,
-        source_policy: PythonSourcePathPolicy | None = None,
-    ) -> list[ParsedModule]:
-        parser = cls.for_root(
-            root,
-            cache_dir=cache_dir,
-            use_parse_cache=use_parse_cache,
-            source_policy=source_policy,
-        )
-        return parser.parsed_modules()
+    def parse(cls, root: Path, *, cache_dir: Path | None=None, use_parse_cache: bool=True, source_policy: PythonSourcePathPolicy | None=None) -> list[ParsedModule]:
+        return cls.for_root(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache, source_policy=source_policy).parsed_modules()
 
     def parsed_modules(self) -> list[ParsedModule]:
-        paths = self.inputs.paths(self.root, self.source_policy)
-        return self.parsed_source_paths(paths)
+        return self.parsed_source_paths(self.inputs.paths(self.root, self.source_policy))
 
     def parsed_source_path(
         self,
@@ -4971,8 +4831,7 @@ class PythonModuleRootParser(PythonModuleParseContext):
         )
 
     def source_path_identities(self) -> tuple[PythonModulePathIdentity, ...]:
-        paths = self.inputs.paths(self.root, self.source_policy)
-        return self.source_path_identities_for_paths(paths)
+        return self.source_path_identities_for_paths(self.inputs.paths(self.root, self.source_policy))
 
     def _admitted_source_paths(self, paths: tuple[Path, ...]) -> tuple[Path, ...]:
         admitted: list[Path] = []
@@ -5085,15 +4944,7 @@ def _normalized_constant(value: AstConstantValue) -> AstFingerprintAtom:
 
 
 def _builder_value_key(node: AstFingerprintInput, *, preserve_constants: bool=False) -> str:
-    if isinstance(node, ast.Name):
-        return f"Name(id='ROOT', ctx={node.ctx.__class__.__name__}())"
-    if isinstance(node, ast.Constant):
-        constant_value = node.value if preserve_constants else _normalized_constant(node.value)
-        return f'Constant(value={constant_value!r})'
-    if isinstance(node, ast.AST):
-        fields_text = ', '.join((f'{field_name}={_builder_value_key(value, preserve_constants=preserve_constants)}' for field_name, value in ast.iter_fields(node)))
-        return f'{node.__class__.__name__}({fields_text})'
-    return '[' + ', '.join((_builder_value_key(item, preserve_constants=preserve_constants) for item in node)) + ']' if isinstance(node, list) else '(' + ', '.join((_builder_value_key(item, preserve_constants=preserve_constants) for item in node)) + ')' if isinstance(node, tuple) else repr(node)
+    return f"Name(id='ROOT', ctx={node.ctx.__class__.__name__}())" if isinstance(node, ast.Name) else f'Constant(value={(node.value if preserve_constants else _normalized_constant(node.value))!r})' if isinstance(node, ast.Constant) else f"{node.__class__.__name__}({', '.join((f'{field_name}={_builder_value_key(value, preserve_constants=preserve_constants)}' for field_name, value in ast.iter_fields(node)))})" if isinstance(node, ast.AST) else '[' + ', '.join((_builder_value_key(item, preserve_constants=preserve_constants) for item in node)) + ']' if isinstance(node, list) else '(' + ', '.join((_builder_value_key(item, preserve_constants=preserve_constants) for item in node)) + ')' if isinstance(node, tuple) else repr(node)
 
 
 _CLASSVAR_REFERENCE_FAMILY = AstNameFamily(frozenset({"ClassVar"}))
@@ -5513,16 +5364,9 @@ def walk_function_body_nodes(body: list[ast.stmt]) -> tuple[ast.AST, ...]:
     return tuple(nodes)
 
 
-def active_path_descends_through(
-    parents: Sequence[ast.AST],
-    parent_index: int,
-    child_root: ast.AST,
-    target: ast.AST,
-) -> bool:
+def active_path_descends_through(parents: Sequence[ast.AST], parent_index: int, child_root: ast.AST, target: ast.AST) -> bool:
     """Check an ancestor field from a visitor's already-known active path."""
-
-    next_node = parents[parent_index + 1] if parent_index + 1 < len(parents) else target
-    return next_node is child_root
+    return (parents[parent_index + 1] if parent_index + 1 < len(parents) else target) is child_root
 
 
 def _iter_attribute_family_calls(
@@ -5686,16 +5530,8 @@ def _annotation_fingerprint(node: ast.AST) -> str:
     return ast.dump(copy.deepcopy(node), include_attributes=False)
 
 
-def _parameter_annotation_map(
-    function: ast.FunctionDef,
-) -> dict[str, tuple[str, str]]:
-    annotations: dict[str, tuple[str, str]] = {}
-    for arg in ParameterAnnotations.of(function.args.args).annotated:
-        annotations[arg.arg] = (
-            ast.unparse(arg.annotation),
-            _annotation_fingerprint(arg.annotation),
-        )
-    return annotations
+def _parameter_annotation_map(function: ast.FunctionDef) -> dict[str, tuple[str, str]]:
+    return {arg.arg: (ast.unparse(arg.annotation), _annotation_fingerprint(arg.annotation)) for arg in ParameterAnnotations.of(function.args.args).annotated}
 
 
 def _init_field_observations(
@@ -6083,8 +5919,7 @@ def _builder_call_shape(parsed_module: ParsedModule, node: ast.AST, class_name: 
     if call_node is not None and owned_builder_authority_call(call_node):
         return None
     if call_node is not None:
-        is_constructor_candidate = isinstance(call_node.func, ast.Name) and (call_node.func.id in module_class_names or call_node.func.id.lstrip('_')[:1].isupper())
-        if not is_constructor_candidate:
+        if not (isinstance(call_node.func, ast.Name) and (call_node.func.id in module_class_names or call_node.func.id.lstrip('_')[:1].isupper())):
             return None
     context = Maybe.of(as_ast(node, ast.Call)).filter(lambda _call: function_name is not None).combine(lambda call: ExpressionReference.decoded(call.func).terminal_name, lambda call, callee_name: _BuilderCallContext(call=call, callee_name=callee_name, field_pairs=positional_field_pairs(call, callee_name) + tuple(((keyword.name, keyword.value) for keyword in CallKeywords.of(call.keywords).named)))).filter(lambda builder_context: bool(builder_context.field_pairs)).unwrap_or_none()
     if context is None:

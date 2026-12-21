@@ -18,12 +18,7 @@ from typing import TypeAlias
 from nominal_refactor_advisor.analysis_scope import AnalysisPathScope, SubmittedAnalysisPathScope
 from nominal_refactor_advisor.cache_paths import default_parse_cache_dir
 from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunClient
-from nominal_refactor_advisor.heavy_run_messages import (
-    DiffAnalysisRequest,
-    ExecutionOptions,
-    ParsedAnalysisInvocation,
-    ThinCliExecutionOptions,
-)
+from nominal_refactor_advisor.heavy_run_messages import DiffAnalysisRequest, ExecutionOptions, ParsedAnalysisInvocation, ThinCliExecutionOptions
 from nominal_refactor_advisor.json_reports import JsonValue
 from nominal_refactor_advisor.resident_store import ExecutionWorkingDirectory
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy

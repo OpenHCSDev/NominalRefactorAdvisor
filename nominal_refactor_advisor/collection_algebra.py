@@ -3,26 +3,12 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 
-from collections.abc import (
-    Callable,
-    Iterable,
-    Iterator,
-    Sequence,
-)
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import (
-    Any,
-    Generic,
-    TypeVar,
-    cast,
-    overload,
-)
+from typing import Any, Generic, TypeVar, cast, overload
 
 ItemT = TypeVar("ItemT")
 ViewT = TypeVar("ViewT")
@@ -230,11 +216,5 @@ class UniqueIdentityIndexAuthority(
         )
 
 
-def sorted_tuple(
-    items: Iterable[ItemT],
-    *,
-    key: Callable[[ItemT], Any] | None = None,
-    reverse: bool = False,
-) -> tuple[ItemT, ...]:
-    ordered = sorted(items, key=key, reverse=reverse)
-    return tuple(ordered)
+def sorted_tuple(items: Iterable[ItemT], *, key: Callable[[ItemT], Any] | None=None, reverse: bool=False) -> tuple[ItemT, ...]:
+    return tuple(sorted(items, key=key, reverse=reverse))

@@ -11,11 +11,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import (
-    QueryClassRecord,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_records import QueryClassRecord, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import _OptionalTargetQueryVerb
 
@@ -107,11 +103,8 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
 
     @staticmethod
     def _preview_allows_python_subcommand(preview: str) -> bool:
-        head = preview.split(None, 1)[0] if preview else ""
-        if not head or head.startswith("{"):
-            return True
-        head_base = head.rsplit("/", 1)[-1]
-        return head_base in ("python", "python3", "uv", "cd", "sh", "bash", "env")
+        head = preview.split(None, 1)[0] if preview else ''
+        return True if not head or head.startswith('{') else head.rsplit('/', 1)[-1] in ('python', 'python3', 'uv', 'cd', 'sh', 'bash', 'env')
 
     @classmethod
     def _match_family_site(cls, *, mod_rel: str, flags: tuple[str, ...], refs: tuple[str, ...], preview: str, owner_rel: str, owner_name: str, owner_module: str, member_names: dict[str, str], member_fqn_to_wire: dict[str, str], member_short_to_wire: dict[str, str], family_flags: set[str]) -> tuple[str, ...]:
@@ -232,5 +225,4 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
                 locs = ', '.join((r.location for r in rows[:4]))
                 extra_locs = f', +{len(rows) - 4}' if len(rows) > 4 else ''
                 lines.append(f'    {ckey} ({len(rows)} sites): {locs}{extra_locs}')
-        payload: dict[str, object] = {'target': family_cls.fqn if family_cls is not None else target, 'in_subtrees': list(subtrees), 'required_flags': list(req_flags), 'min_flags': min_flags, 'count': len(hits), 'sites': [hit.to_payload() for hit in hits], 'repeated_clusters': [{'key': ckey, 'count': len(rows), 'sites': [r.location for r in rows]} for ckey, rows in repeated_clusters]}
-        return QueryResult.from_lines(lines, payload)
+        return QueryResult.from_lines(lines, {'target': family_cls.fqn if family_cls is not None else target, 'in_subtrees': list(subtrees), 'required_flags': list(req_flags), 'min_flags': min_flags, 'count': len(hits), 'sites': [hit.to_payload() for hit in hits], 'repeated_clusters': [{'key': ckey, 'count': len(rows), 'sites': [r.location for r in rows]} for ckey, rows in repeated_clusters]})

@@ -22,25 +22,13 @@ from typing import ClassVar, TypeAlias
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactClassReferenceResolver,
-    CompactModuleClassHeader,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 
 ScalarLiteralValue: TypeAlias = int | float | str | bool
@@ -345,45 +333,28 @@ def _locate_call_with_keyword(
     return matched[0]
 
 
-def _remove_keyword_arg_source(
-    source_text: str,
-    geometry: SourceTextGeometry,
-    call_node: ast.Call,
-    target_kw: ast.keyword,
-) -> tuple[int, int, str]:
+def _remove_keyword_arg_source(source_text: str, geometry: SourceTextGeometry, call_node: ast.Call, target_kw: ast.keyword) -> tuple[int, int, str]:
     """Compute `(start, end, replacement)` deleting `target_kw` from `call_node` cleanly."""
-
     call_start, call_end = geometry.required_node_offsets(call_node)
     kw_start, kw_end = geometry.required_node_offsets(target_kw)
     call_src = source_text[call_start:call_end]
     rel_start = kw_start - call_start
     rel_end = kw_end - call_start
-
-    # Check if there is a trailing comma right after target_kw inside the call.
     after = call_src[rel_end:]
-    after_stripped = after.lstrip(" \t")
-    if after_stripped.startswith(","):
+    after_stripped = after.lstrip(' \t')
+    if after_stripped.startswith(','):
         comma_offset = rel_end + (len(after) - len(after_stripped)) + 1
-        # Consume spaces/tabs (or single newline+indent when multiline) after the comma.
         rest = call_src[comma_offset:]
-        if rest.startswith(" "):
+        if rest.startswith(' '):
             comma_offset += 1
-        elif rest.startswith("\n"):
-            # Keep line structure clean on multiline calls.
-            line_start = call_src.rfind("\n", 0, rel_start)
-            if line_start != -1 and call_src[line_start + 1 : rel_start].strip() == "":
-                return call_start + line_start, call_start + comma_offset, ""
-        return call_start + rel_start, call_start + comma_offset, ""
-
-    # Otherwise remove a preceding comma before target_kw (last argument in call).
+        elif rest.startswith('\n'):
+            line_start = call_src.rfind('\n', 0, rel_start)
+            if line_start != -1 and call_src[line_start + 1:rel_start].strip() == '':
+                return (call_start + line_start, call_start + comma_offset, '')
+        return (call_start + rel_start, call_start + comma_offset, '')
     before = call_src[:rel_start]
-    before_rstripped = before.rstrip(" \t\r\n")
-    if before_rstripped.endswith(","):
-        cut_start = len(before_rstripped) - 1
-        return call_start + cut_start, call_start + rel_end, ""
-
-    # Sole argument in call.
-    return kw_start, kw_end, ""
+    before_rstripped = before.rstrip(' \t\r\n')
+    return (call_start + (len(before_rstripped) - 1), call_start + rel_end, '') if before_rstripped.endswith(',') else (kw_start, kw_end, '')
 
 
 OwnerDefaultCallSiteSpec = declare_record('OwnerDefaultCallSiteSpec', [('file_path', 'str'), ('line', 'int'), ('param_name', 'str'), ('constant_name', 'str')], _bases=(CodemodPayloadRecord,))

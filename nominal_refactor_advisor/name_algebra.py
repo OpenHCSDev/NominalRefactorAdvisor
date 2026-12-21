@@ -131,10 +131,7 @@ class ClassNameAlgebra:
         return prefix
 
     def longest_common_character_suffix(self, values: tuple[str, ...]) -> str:
-        if not values:
-            return ""
-        reversed_values = tuple(value[::-1] for value in values)
-        return self.longest_common_character_prefix(reversed_values)[::-1]
+        return '' if not values else self.longest_common_character_prefix(tuple((value[::-1] for value in values)))[::-1]
 
 
 CLASS_NAME_ALGEBRA = ClassNameAlgebra()

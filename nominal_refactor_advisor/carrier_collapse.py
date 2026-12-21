@@ -4,31 +4,14 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import ABC, abstractmethod
-from collections.abc import (
-    Mapping,
-    Sequence,
-)
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Generic, Self, TypeVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.class_index import (
-    CompactModuleClassProjection,
-    CompactProductAuthority,
-)
-from nominal_refactor_advisor.product_flow import (
-    CompactFunctionDeclaration,
-    CompactFlowContext,
-    CompactProductFlowModuleProjection,
-)
-from nominal_refactor_advisor.product_flow_authority import (
-    CompactCallableComponentAuthorityProof,
-    CompactFunctionCallIdentity,
-    CompactProductFlowRepository,
-    CompactResolvedFunctionCall,
-    ProductFlowRepository,
-    SourceProductFlowRepository,
-)
+from nominal_refactor_advisor.class_index import CompactModuleClassProjection, CompactProductAuthority
+from nominal_refactor_advisor.product_flow import CompactFunctionDeclaration, CompactFlowContext, CompactProductFlowModuleProjection
+from nominal_refactor_advisor.product_flow_authority import CompactCallableComponentAuthorityProof, CompactFunctionCallIdentity, CompactProductFlowRepository, CompactResolvedFunctionCall, ProductFlowRepository, SourceProductFlowRepository
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 

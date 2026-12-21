@@ -14,16 +14,9 @@ from pathlib import Path
 from typing import ClassVar
 from weakref import WeakValueDictionary
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    PositionedAstNode,
-    statement_start_line,
-    end_column_offsets,
-    end_line_numbers,
-)
+from nominal_refactor_advisor.ast_field_decoders import PositionedAstNode, statement_start_line, end_column_offsets, end_line_numbers
 from nominal_refactor_advisor.value_graph import FastSlottedState
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -47,11 +40,7 @@ class ClassHeaderSourceSpan:
     @cached_property
     def candidate_source(self) -> str:
         """Bound header inspection to the first body statement's starting line."""
-
-        first_statement_line = min(
-            statement_start_line(statement) for statement in self.node.body
-        )
-        return "".join(self.source_lines[self.start_line - 1 : first_statement_line])
+        return ''.join(self.source_lines[self.start_line - 1:min((statement_start_line(statement) for statement in self.node.body))])
 
     @cached_property
     def outer_tokens(self) -> tuple[tokenize.TokenInfo, ...]:

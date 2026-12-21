@@ -12,52 +12,23 @@ from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
 from typing import Protocol
 
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    fast_ast_nodes,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items, fast_ast_nodes
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassIndexMultiProjectionDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.detectors._non_nominal_and_codec_guards import (
-    FreeFunctionReceiverClusterDetector,
-)
-from nominal_refactor_advisor.detectors._slop_factories import (
-    SlopFactoryModuleFamily,
-    SlopFactoryModuleProjection,
-)
+from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, finding_spec_template
+from nominal_refactor_advisor.detectors._non_nominal_and_codec_guards import FreeFunctionReceiverClusterDetector
+from nominal_refactor_advisor.detectors._slop_factories import SlopFactoryModuleFamily, SlopFactoryModuleProjection
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
-    evaluate_inline_delegating_wrapper_finding,
-    evaluate_move_free_functions_finding,
-)
+from nominal_refactor_advisor.refactors.anti_cheat_codemods import evaluate_inline_delegating_wrapper_finding, evaluate_move_free_functions_finding
 from nominal_refactor_advisor.detectors._slop_factories import CeremonyBoundWrapperDetector
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
-    evaluate_inline_delegating_wrapper_finding,
-    evaluate_move_free_functions_finding,
-)
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    FindingRecipeSynthesizer,
-    PrimaryEvidenceActionKeysMixin,
-)
+from nominal_refactor_advisor.refactors.anti_cheat_codemods import evaluate_inline_delegating_wrapper_finding, evaluate_move_free_functions_finding
+from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -277,22 +248,16 @@ def _non_bool_constant_repr(node: ast.expr | None) -> str | None:
 def _is_frozen_slotted_dataclass(stmt: ast.ClassDef) -> bool:
     for dec in stmt.decorator_list:
         if isinstance(dec, ast.Call):
-            name = _annotation_simple_name(dec.func)
-            if name == "dataclass":
-                kw = {
-                    k.arg: isinstance(k.value, ast.Constant) and k.value.value is True
-                    for k in dec.keywords
-                    if k.arg is not None
-                }
-                if kw.get("frozen") and kw.get("slots"):
+            if _annotation_simple_name(dec.func) == 'dataclass':
+                kw = {k.arg: isinstance(k.value, ast.Constant) and k.value.value is True for k in dec.keywords if k.arg is not None}
+                if kw.get('frozen') and kw.get('slots'):
                     return True
     return False
 
 
 def _class_has_excluded_base(stmt: ast.ClassDef) -> bool:
     for base in stmt.bases:
-        bname = _annotation_simple_name(base)
-        if bname in _EXCLUDED_BASE_MARKERS:
+        if _annotation_simple_name(base) in _EXCLUDED_BASE_MARKERS:
             return True
     return False
 
@@ -360,9 +325,7 @@ def _extract_facade_candidate(stmt: ast.ClassDef, *, class_symbol: str, file_pat
             if not (item.name.startswith('__') and item.name.endswith('__')):
                 non_dunder_methods.append(item)
     if init_fn is not None:
-        param_types: dict[str, str | None] = {}
-        for arg in init_fn.args.args[1:] + init_fn.args.kwonlyargs:
-            param_types[arg.arg] = _annotation_simple_name(arg.annotation)
+        param_types: dict[str, str | None] = {arg.arg: _annotation_simple_name(arg.annotation) for arg in init_fn.args.args[1:] + init_fn.args.kwonlyargs}
         for node in ast.walk(init_fn):
             if isinstance(node, ast.Assign):
                 val_type = param_types.get(node.value.id) if isinstance(node.value, ast.Name) else None
@@ -818,9 +781,7 @@ class AntiCheatSealsModuleFamily(CollectedFamily[AntiCheatSealsModuleProjection]
         ]
 
 
-def _is_repo_nominal_class(
-    simple_name: str, class_index: CompactClassFamilyIndex
-) -> CompactIndexedClass | None:
+def _is_repo_nominal_class(simple_name: str, class_index: CompactClassFamilyIndex) -> CompactIndexedClass | None:
     symbols = class_index.symbols_by_simple_name.get(simple_name, ())
     if not symbols:
         return None
@@ -828,24 +789,20 @@ def _is_repo_nominal_class(
         cls = class_index.classes_by_symbol.get(sym)
         if cls is None:
             continue
-        bases = {b.rsplit(".", 1)[-1] for b in cls.declared_base_names}
-        if Protocol.__name__ in bases:
+        if Protocol.__name__ in {b.rsplit('.', 1)[-1] for b in cls.declared_base_names}:
             continue
         return cls
     return None
 
 
-def _is_excluded_hierarchy_class(
-    cls: CompactIndexedClass, class_index: CompactClassFamilyIndex
-) -> bool:
-    own_bases = {b.rsplit(".", 1)[-1] for b in cls.declared_base_names}
-    if own_bases & _EXCLUDED_BASE_MARKERS:
+def _is_excluded_hierarchy_class(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
+    if {b.rsplit('.', 1)[-1] for b in cls.declared_base_names} & _EXCLUDED_BASE_MARKERS:
         return True
     for anc_sym in class_index.ancestor_symbols(cls.symbol):
         anc = class_index.classes_by_symbol.get(anc_sym)
         if anc is None:
             continue
-        if {b.rsplit(".", 1)[-1] for b in anc.declared_base_names} & _EXCLUDED_BASE_MARKERS:
+        if {b.rsplit('.', 1)[-1] for b in anc.declared_base_names} & _EXCLUDED_BASE_MARKERS:
             return True
     return False
 
@@ -853,17 +810,14 @@ def _is_excluded_hierarchy_class(
 _AST_VISITOR_BASE_MARKERS = frozenset({"NodeVisitor", "NodeTransformer"})
 
 
-def _is_ast_visitor_class(
-    cls: CompactIndexedClass, class_index: CompactClassFamilyIndex
-) -> bool:
-    own_bases = {b.rsplit(".", 1)[-1] for b in cls.declared_base_names}
-    if own_bases & _AST_VISITOR_BASE_MARKERS:
+def _is_ast_visitor_class(cls: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
+    if {b.rsplit('.', 1)[-1] for b in cls.declared_base_names} & _AST_VISITOR_BASE_MARKERS:
         return True
     for anc_sym in class_index.ancestor_symbols(cls.symbol):
         anc = class_index.classes_by_symbol.get(anc_sym)
         if anc is None:
             continue
-        if {b.rsplit(".", 1)[-1] for b in anc.declared_base_names} & _AST_VISITOR_BASE_MARKERS:
+        if {b.rsplit('.', 1)[-1] for b in anc.declared_base_names} & _AST_VISITOR_BASE_MARKERS:
             return True
     return False
 
@@ -906,10 +860,7 @@ class _AntiCheatSealDetector(CompactClassIndexMultiProjectionDetector):
         ]
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        class_index = CompactClassFamilyIndex.require(context)
-        seal_mods = AntiCheatSealsModuleFamily.modules_in(projections_by_family)
-        slop_mods = SlopFactoryModuleFamily.modules_in(projections_by_family)
-        return self._build_all(class_index, seal_mods, slop_mods, frozenset())
+        return self._build_all(CompactClassFamilyIndex.require(context), AntiCheatSealsModuleFamily.modules_in(projections_by_family), SlopFactoryModuleFamily.modules_in(projections_by_family), frozenset())
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         in_scope_paths = frozenset((module.file_path for module in modules if includes_path(module.path)))
@@ -918,9 +869,7 @@ class _AntiCheatSealDetector(CompactClassIndexMultiProjectionDetector):
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         CollectedFamilyCacheContext.preload_family_batches(modules.modules, AntiCheatSealsModuleFamily)
         CollectedFamilyCacheContext.preload_family_batches(modules.modules, SlopFactoryModuleFamily)
-        seal_mods = tuple((projection for module in modules.modules for projection in collect_family_items(module, AntiCheatSealsModuleFamily)))
-        slop_mods = tuple((projection for module in modules.modules for projection in collect_family_items(module, SlopFactoryModuleFamily)))
-        return self._build_all(class_index, seal_mods, slop_mods, in_scope_paths)
+        return self._build_all(class_index, tuple((projection for module in modules.modules for projection in collect_family_items(module, AntiCheatSealsModuleFamily))), tuple((projection for module in modules.modules for projection in collect_family_items(module, SlopFactoryModuleFamily))), in_scope_paths)
 
 
 class SingleOwnerPassthroughFacadeDetector(
@@ -1004,8 +953,7 @@ class SingleOwnerPassthroughFacadeDetector(
             call_sites = inst_by_name.get(cand.simple_name, [])
             if not (is_multi_hop or is_high_forwarder_host) and len(call_sites) > _MAX_FACADE_CALL_SITES:
                 continue
-            involved = (cand.location.file_path, *(loc.file_path for loc in call_sites))
-            if _path_outside_scope(involved, in_scope_paths):
+            if _path_outside_scope((cand.location.file_path, *(loc.file_path for loc in call_sites)), in_scope_paths):
                 continue
             if extra_state_fields:
                 extra_list = ', '.join((f'`{name}`' for name in extra_state_fields))
@@ -1047,8 +995,7 @@ class PrivateAttrFreeFunctionDumpDetector(_AntiCheatSealDetector):
                 continue
             by_owner: dict[str, list[PrivateAttrFreeFuncRecord]] = defaultdict(list)
             for rec in mod.private_attr_free_funcs:
-                owner_cls = _is_repo_nominal_class(rec.first_param_type, class_index)
-                if owner_cls is None:
+                if _is_repo_nominal_class(rec.first_param_type, class_index) is None:
                     continue
                 by_owner[rec.first_param_type].append(rec)
             for owner_type, recs in sorted(by_owner.items()):
@@ -1086,8 +1033,7 @@ class NominalReflectionEscapeDetector(_AntiCheatSealDetector):
             if in_scope_paths and mod.file_path not in in_scope_paths:
                 continue
             for site in mod.reflection_sites:
-                owner_cls = _is_repo_nominal_class(site.target_type_name, class_index)
-                if owner_cls is None:
+                if _is_repo_nominal_class(site.target_type_name, class_index) is None:
                     continue
                 matches.append((f'`{site.builtin_name}(..., {site.attr_literal!r})` on repo nominal type `{site.target_type_name}` bypasses static typing: replace with direct typed attribute access, a `Protocol`, or explicit subtype dispatch.', (site.location,)))
         return matches

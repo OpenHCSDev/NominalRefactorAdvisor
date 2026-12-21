@@ -7,18 +7,10 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
-from nominal_refactor_advisor.detectors._base import (
-    CandidateFindingRenderer,
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.forgotten_capability import (
-    ForgottenCapabilityCandidate,
-)
+from nominal_refactor_advisor.refactors.forgotten_capability import ForgottenCapabilityCandidate
 from nominal_refactor_advisor.refactors.repeated_leaf_mixin import RepeatedLeafMixinCandidate, _identity_discriminated_names, identity_discriminated_predicate, repeated_leaf_mixin_candidates
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext

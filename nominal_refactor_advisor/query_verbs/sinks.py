@@ -14,11 +14,7 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import (
-    CallableDecl,
-    CallSiteTuple,
-    UseAccess,
-)
+from nominal_refactor_advisor.query_records import CallableDecl, CallSiteTuple, UseAccess
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
 from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 

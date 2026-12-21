@@ -18,34 +18,11 @@ from nominal_refactor_advisor import generated_binding_probe
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.audit.repository import Repository
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-    PayloadValueCodec,
-    ObjectPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.generated_binding_probe import (
-    BindingProbeInputs,
-    BindingProbeRequest,
-    ClassFrameProjection,
-    FrameProjection,
-    LoadedSourceFrameProjection,
-    FactoryReturnProbeRequest,
-    LoadedSourceProbeRequest,
-    GeneratedBindingObservation,
-    GeneratedBindingProbeRequest,
-    ImportedModuleSource,
-)
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord, PayloadValueCodec, ObjectPayloadValueCodec, RequiredStringPayloadValueCodec, codemod_payload_field
+from nominal_refactor_advisor.generated_binding_probe import BindingProbeInputs, BindingProbeRequest, ClassFrameProjection, FrameProjection, LoadedSourceFrameProjection, FactoryReturnProbeRequest, LoadedSourceProbeRequest, GeneratedBindingObservation, GeneratedBindingProbeRequest, ImportedModuleSource
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.json_reports import JsonObject, JsonValue
-from nominal_refactor_advisor.refactors.module_history import (
-    GitDeclarationSource,
-    GitModuleBindingSource,
-    GitModuleSource,
-    RecordedBindingImportsOperation,
-    RecordedGitBindingCutover,
-)
+from nominal_refactor_advisor.refactors.module_history import GitDeclarationSource, GitModuleBindingSource, GitModuleSource, RecordedBindingImportsOperation, RecordedGitBindingCutover
 from nominal_refactor_advisor.runtime_install import RuntimeBuildSettings
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -58,14 +35,9 @@ class GitGeneratorFunction(CodemodPayloadRecord):
     qualname: str
 
     def __post_init__(self) -> None:
-        functions = tuple(
-            ".".join(scope.names)
-            for scope in self.module.parsed_module().syntax_index.scopes
-            if scope.owner_node_index in scope.function_node_indices
-        )
-        if functions.count(self.qualname) != 1:
-            raise ValueError(f"Recorded generator scope {self.qualname!r} is not uniquely declared")
-        GitDeclarationSource(self.module, self.qualname.partition(".")[0])
+        if tuple(('.'.join(scope.names) for scope in self.module.parsed_module().syntax_index.scopes if scope.owner_node_index in scope.function_node_indices)).count(self.qualname) != 1:
+            raise ValueError(f'Recorded generator scope {self.qualname!r} is not uniquely declared')
+        GitDeclarationSource(self.module, self.qualname.partition('.')[0])
 
 
 @dataclass(frozen=True)
@@ -114,13 +86,10 @@ class FrameProjectionCodec[ProjectionT: FrameProjection](PayloadValueCodec[Proje
 
     def read(self, payload: Mapping[str, JsonValue], field_name: str) -> ProjectionT:
         value = ObjectPayloadValueCodec().read(payload, field_name)
-        names = tuple(item.name for item in fields(self.record_type))
+        names = tuple((item.name for item in fields(self.record_type)))
         if set(value) != set(names):
-            raise ValueError("Frame projection fields differ from their declaration")
-        constructor = cast(Callable[..., ProjectionT], self.record_type)
-        return constructor(**{
-            name: RequiredStringPayloadValueCodec().read(value, name) for name in names
-        })
+            raise ValueError('Frame projection fields differ from their declaration')
+        return cast(Callable[..., ProjectionT], self.record_type)(**{name: RequiredStringPayloadValueCodec().read(value, name) for name in names})
 
     def serialize(self, value: object) -> JsonValue:
         if not isinstance(value, self.record_type):
@@ -304,15 +273,8 @@ class GitObservedBindingSource(CodemodPayloadRecord):
     def producer_module(self) -> GitModuleSource: ...
 
     def require_binding(self, runtime: GitGeneratedBindingRuntime) -> None:
-        matches = tuple(
-            observation for observation in runtime.observe(self.module, self.family, self.producer_module)
-            if observation.name == self.name and observation.producer_name == self.producer_name
-        )
-        if len(matches) != 1:
-            raise NeedsInput(
-                f"Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}",
-                NeededInput.PROOF,
-            )
+        if len(tuple((observation for observation in runtime.observe(self.module, self.family, self.producer_module) if observation.name == self.name and observation.producer_name == self.producer_name))) != 1:
+            raise NeedsInput(f'Recorded generator does not prove export {self.name!r} from producer {self.producer_name!r}', NeededInput.PROOF)
 
 
 GitGeneratedClassBindingSource = declare_record('GitGeneratedClassBindingSource', [('published_namespace', 'GitModuleSource'), ('producer', 'GitModuleBindingSource'), ('family', 'GitGeneratedBindingFamily'), ('name', 'str')], _bases=(GitObservedBindingSource,), kw_only=True, namespace={'module': AliasProperty[GitModuleSource]('published_namespace'), 'producer_module': AliasProperty[GitModuleSource]('producer.module'), 'producer_name': AliasProperty[str]('producer.name')})

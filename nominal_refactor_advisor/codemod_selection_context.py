@@ -4,62 +4,26 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from abc import (
-    ABC,
-    abstractmethod,
-)
-from collections.abc import (
-    Callable,
-    Hashable,
-    Iterable,
-    Iterator,
-    Mapping,
-)
-from dataclasses import (
-    dataclass,
-    field,
-)
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Self
 
-from nominal_refactor_advisor.assignment_projection import (
-    AssignmentStatementNameProjection,
-    NamedAssignmentSelection,
-)
+from nominal_refactor_advisor.assignment_projection import AssignmentStatementNameProjection, NamedAssignmentSelection
 from nominal_refactor_advisor.ast_projection import CallKeyword
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    SourceModule,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, SourceModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
-from nominal_refactor_advisor.class_families.parsed_index import (
-    ClassFamilyIndex,
-    ModuleClassReferenceResolver,
-)
-from nominal_refactor_advisor.class_identity_observations import (
-    DeclaredIdentities,
-    DeclaredIdentityFamily,
-)
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, ModuleClassReferenceResolver
+from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.codemod_paths import (
-    SourcePathCandidateSet,
-    SourcePathResolutionAuthority,
-)
+from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.declaration_dependencies import (
-    ModuleLexicalDependencyProjection,
-)
+from nominal_refactor_advisor.declaration_dependencies import ModuleLexicalDependencyProjection
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.source_geometry import SourceLineSegmentAuthority
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNode,
-    AstTargetNodeIndex,
-    AstTargetNodeKind,
-    IndexedSourceAuthority,
-    SourceFileDigest,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode, AstTargetNodeIndex, AstTargetNodeKind, IndexedSourceAuthority, SourceFileDigest
 from nominal_refactor_advisor.source_location import SourceLocation
 
 if TYPE_CHECKING:

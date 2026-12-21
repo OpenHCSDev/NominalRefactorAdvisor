@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.builtin_calls import BuiltinCallName
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
@@ -8,69 +9,27 @@ import builtins
 import operator
 import textwrap
 import tokenize
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import (
-    Callable,
-    Iterable,
-    Iterator,
-)
-from dataclasses import (
-    dataclass,
-    field,
-)
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    match_patterns,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, match_patterns, variadic_parameters
 from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue
-from nominal_refactor_advisor.ast_tools import (
-    AstParentIndex,
-    ParsedModule,
-    PythonSourcePathPolicy,
-)
-from nominal_refactor_advisor.class_index import (
-    CLASS_METHOD_DECORATOR,
-    ModuleNominalBindingAuthority,
-    ModuleNominalBindingSnapshot,
-    PROPERTY_DECORATOR,
-    STATIC_METHOD_DECORATOR,
-)
+from nominal_refactor_advisor.ast_tools import AstParentIndex, ParsedModule, PythonSourcePathPolicy
+from nominal_refactor_advisor.class_index import CLASS_METHOD_DECORATOR, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot, PROPERTY_DECORATOR, STATIC_METHOD_DECORATOR
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.descent import (
-    Answers,
-    Cases,
-    EnumDeclaration,
-    Member,
-    MethodName,
-    ModuleNames,
-    PreparedEnumRewrite,
-    ModuleNames,
-    Question,
-    Rewrite,
-    TailName,
-)
+from nominal_refactor_advisor.descent import Answers, Cases, EnumDeclaration, Member, MethodName, ModuleNames, PreparedEnumRewrite, ModuleNames, Question, Rewrite, TailName
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.semantic_descent import (
-    AuthorityClaim,
-    SemanticAuthorityKind,
-)
+from nominal_refactor_advisor.semantic_descent import AuthorityClaim, SemanticAuthorityKind
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
@@ -432,31 +391,15 @@ class Folding:
 
     def compare(self, node: ast.Compare) -> ast.expr:
         operands = [self.value(node.left), *map(self.value, node.comparators)]
-        if all(isinstance(operand, ast.Constant) for operand in operands):
-            known = self.evaluated_chain(
-                [
-                    operand.value
-                    for operand in operands
-                    if isinstance(operand, ast.Constant)
-                ],
-                node.ops,
-            )
+        if all((isinstance(operand, ast.Constant) for operand in operands)):
+            known = self.evaluated_chain([operand.value for operand in operands if isinstance(operand, ast.Constant)], node.ops)
             if known is not UNKNOWN:
                 return ast.Constant(bool(known))
-        if len(node.ops) == 1 and isinstance(
-            node.ops[0], ast.Is | ast.IsNot | ast.Eq | ast.NotEq
-        ):
+        if len(node.ops) == 1 and isinstance(node.ops[0], ast.Is | ast.IsNot | ast.Eq | ast.NotEq):
             left, right = operands
             for constant, other in ((left, right), (right, left)):
-                if (
-                    isinstance(constant, ast.Constant)
-                    and isinstance(constant.value, bool)
-                    and is_boolean(other, self.boolean_names)
-                ):
-                    positive = (
-                        isinstance(node.ops[0], ast.Is | ast.Eq) == constant.value
-                    )
-                    return other if positive else negated(other)
+                if isinstance(constant, ast.Constant) and isinstance(constant.value, bool) and is_boolean(other, self.boolean_names):
+                    return other if isinstance(node.ops[0], ast.Is | ast.Eq) == constant.value else negated(other)
         return ast.Compare(operands[0], list(node.ops), operands[1:])
 
     @staticmethod
@@ -481,29 +424,7 @@ class Folding:
         return lines, False
 
     def statement(self, statement: ast.stmt) -> tuple[list[str], bool]:
-        if isinstance(statement, ast.If) and self.decides(statement):
-            return self.chain(statement, "if")
-        if (
-            isinstance(statement, ast.Expr)
-            and id(statement.value) in self.renames
-            and literal_value(
-                ast.parse(self.renames[id(statement.value)], mode="eval").body
-            )
-            is not UNKNOWN
-        ):
-            # An applied lambda that reduced to a constant does nothing here.
-            return [], False
-        source = self.rewrite.statements_source(
-            self.module,
-            [statement],
-            [
-                (node, self.renames[id(node)])
-                for node in outermost(statement, self.renames)
-            ],
-        )
-        return source.rstrip("\n").split("\n"), isinstance(
-            statement, ast.Return | ast.Raise
-        )
+        return self.chain(statement, 'if') if isinstance(statement, ast.If) and self.decides(statement) else ([], False) if isinstance(statement, ast.Expr) and id(statement.value) in self.renames and (literal_value(ast.parse(self.renames[id(statement.value)], mode='eval').body) is not UNKNOWN) else (self.rewrite.statements_source(self.module, [statement], [(node, self.renames[id(node)]) for node in outermost(statement, self.renames)]).rstrip('\n').split('\n'), isinstance(statement, ast.Return | ast.Raise))
 
     def chain(self, statement: ast.If, keyword: str) -> tuple[list[str], bool]:
         test = self.truth(statement.test)
@@ -751,13 +672,7 @@ class MethodBodies:
         return None if root is self.generic or body == root else body
 
     def source(self, body: list[str], with_docstring: bool) -> list[str]:
-        lines = [
-            *self.header,
-            *indented(
-                [*(self.docstring if with_docstring else []), *(body or ["pass"])]
-            ),
-        ]
-        return indented(lines)
+        return indented([*self.header, *indented([*(self.docstring if with_docstring else []), *(body or ['pass'])])])
 
 
 @dataclass
@@ -1203,23 +1118,11 @@ class CasesFamily(Cases):
             return UNKNOWN if any((value is UNKNOWN for value in values)) else Folding.evaluated_chain(values, node.ops)
         return UNKNOWN
 
-    def member_literal(
-        self, model: CaseModel, member: Member, receiver: str, node: ast.AST
-    ) -> object:
+    def member_literal(self, model: CaseModel, member: Member, receiver: str, node: ast.AST) -> object:
         """What ``member`` answers for a read of itself through ``receiver``."""
-
-        if (
-            isinstance(node, ast.Attribute)
-            and is_name(node.value, [receiver])
-            and isinstance(node.ctx, ast.Load)
-        ):
-            name = model.attribute_name(node.attr)
-            return model.literals[member.name].get(name, UNKNOWN)
-        if (
-            isinstance(node, ast.Compare)
-            and len(node.ops) == 1
-            and is_name(node.left, [receiver])
-        ):
+        if isinstance(node, ast.Attribute) and is_name(node.value, [receiver]) and isinstance(node.ctx, ast.Load):
+            return model.literals[member.name].get(model.attribute_name(node.attr), UNKNOWN)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and is_name(node.left, [receiver]):
             members = self.member_refs(model, node.comparators[0], receiver)
             if members is None:
                 return UNKNOWN
@@ -1244,9 +1147,7 @@ class CasesFamily(Cases):
     ) -> frozenset[str] | None:
         """Members ``node`` names under any of ``prefixes``, alone or in a literal."""
 
-        collector = _MemberRefCollector(model.class_names, frozenset(prefixes))
-        collector.visit(node)
-        return collector.result
+        return _member_ref_collector(node, model.class_names, frozenset(prefixes))
 
     @staticmethod
     def require_free_class_names(model: CaseModel) -> None:
@@ -1261,140 +1162,35 @@ class CasesFamily(Cases):
 
     # -- the enum's own methods ----------------------------------------------------
 
-    def method(
-        self,
-        model: CaseModel,
-        rewrite: Rewrite,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> MethodBodies | None:
+    def method(self, model: CaseModel, rewrite: Rewrite, function: ast.FunctionDef | ast.AsyncFunctionDef) -> MethodBodies | None:
         """One enum method on the family; ``None`` for a property that became data."""
-
         module = model.enum.module
         if not isinstance(function, ast.FunctionDef):
-            raise handback(module, function, "async enum method")
+            raise handback(module, function, 'async enum method')
         references = class_bindings(module, model.enum.node).decorator_references(function)
-        decorators = tuple(
-            identity
-            for reference in references
-            for identity in ENUM_METHOD_DECORATORS
-            if reference.has_bound_name(identity)
-        )
+        decorators = tuple((identity for reference in references for identity in ENUM_METHOD_DECORATORS if reference.has_bound_name(identity)))
         if function.name in model.folded or function.name in model.forwarded.values():
             return None
         if len(references) > 1 or len(decorators) != len(references):
-            spelled = tuple(reference.qualified_name for reference in references)
-            raise handback(module, function, f"enum method decorated {spelled}")
+            spelled = tuple((reference.qualified_name for reference in references))
+            raise handback(module, function, f'enum method decorated {spelled}')
         static = decorators == (STATIC_METHOD_DECORATOR,)
         receiver = None if static else function.args.args[0].arg
-        first = None if static else "cls"
-        header_decorator = ["@staticmethod"] if static else ["@classmethod"]
-        parameters = parameter_sources(
-            function.args,
-            first,
-            lambda node: member_type(model.enum.name, segment(module, node)),
-            lambda node: segment(module, node),
-        )
-        returns = (
-            next(
-                (
-                    member_type(model.enum.name, segment(module, declared_annotation))
-                    for declared_annotation in declared_annotations(function)
-                ),
-                None,
-            )
-        )
-        authored = authored_header(
-            module,
-            function,
-            first,
-            lambda node: member_type(model.enum.name, segment(module, node)),
-        )
-        header = [
-            *header_decorator,
-            *(
-                authored
-                if all(
-                    len(f"    {line}") <= model.declared.line_length
-                    for line in authored
-                )
-                else signature(
-                    function.name,
-                    parameters,
-                    returns,
-                    "    ",
-                    model.declared.line_length,
-                )
-            ),
-        ]
+        first = None if static else 'cls'
+        header_decorator = ['@staticmethod'] if static else ['@classmethod']
+        parameters = parameter_sources(function.args, first, lambda node: member_type(model.enum.name, segment(module, node)), lambda node: segment(module, node))
+        returns = next((member_type(model.enum.name, segment(module, declared_annotation)) for declared_annotation in declared_annotations(function)), None)
+        authored = authored_header(module, function, first, lambda node: member_type(model.enum.name, segment(module, node)))
+        header = [*header_decorator, *(authored if all((len(f'    {line}') <= model.declared.line_length for line in authored)) else signature(function.name, parameters, returns, '    ', model.declared.line_length))]
         statements = body_without_docstring(function.body)
         documentation = docstring(function.body)
-        renames = self.method_renames(
-            model, function, receiver, decorators == (CLASS_METHOD_DECORATOR,)
-        )
-        applications = [
-            node
-            for node in ast.walk(function)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and receiver is not None
-            and is_name(node.func.value, [receiver])
-            and model.attribute_name(node.func.attr) in model.inlined
-        ]
+        renames = self.method_renames(model, function, receiver, decorators == (CLASS_METHOD_DECORATOR,))
+        applications = [node for node in ast.walk(function) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (receiver is not None) and is_name(node.func.value, [receiver]) and (model.attribute_name(node.func.attr) in model.inlined)]
         bodies: dict[str, list[str]] = {}
         for member in model.enum.members:
-            folding = Folding(
-                module,
-                rewrite,
-                (
-                    (
-                        lambda node, member=member: self.member_literal(
-                            model, member, receiver, node
-                        )
-                    )
-                    if receiver is not None and decorators != (CLASS_METHOD_DECORATOR,)
-                    else (lambda node: UNKNOWN)
-                ),
-                renames
-                | {
-                    id(call): applied(
-                        model.inlined[model.attribute_name(call.func.attr)][
-                            member.name
-                        ],
-                        [
-                            ast.unparse(rebuilt(argument, renames))
-                            for argument in call.args
-                        ],
-                    )
-                    for call in applications
-                    if isinstance(call.func, ast.Attribute)
-                },
-                self.boolean_names(function),
-            )
+            folding = Folding(module, rewrite, (lambda node, member=member: self.member_literal(model, member, receiver, node)) if receiver is not None and decorators != (CLASS_METHOD_DECORATOR,) else lambda node: UNKNOWN, renames | {id(call): applied(model.inlined[model.attribute_name(call.func.attr)][member.name], [ast.unparse(rebuilt(argument, renames)) for argument in call.args]) for call in applications if isinstance(call.func, ast.Attribute)}, self.boolean_names(function))
             bodies[member.name], _ends = folding.block(statements)
-        generic = (
-            None
-            if applications
-            else Folding(
-                module,
-                rewrite,
-                lambda node: UNKNOWN,
-                renames,
-                self.boolean_names(function),
-            ).block(statements)[0]
-        )
-        return MethodBodies(
-            function.name,
-            header,
-            bodies,
-            generic,
-            (
-                []
-                if documentation is None
-                else rewrite.statements_source(module, [documentation])
-                .rstrip("\n")
-                .split("\n")
-            ),
-        )
+        return MethodBodies(function.name, header, bodies, None if applications else Folding(module, rewrite, lambda node: UNKNOWN, renames, self.boolean_names(function)).block(statements)[0], [] if documentation is None else rewrite.statements_source(module, [documentation]).rstrip('\n').split('\n'))
 
     def method_renames(
         self,
@@ -1832,45 +1628,19 @@ def provably_text(argument: ast.expr, call: ast.Call, parents: dict[ast.AST, ast
     return isinstance(argument.value, str) if isinstance(argument, ast.Constant) else isinstance(argument, ast.Name) and is_name(declared_type(argument.id, call, parents), ['str'])
 
 
-def declared_type(
-    name: str, node: ast.AST, parents: dict[ast.AST, ast.AST]
-) -> ast.expr | None:
+def declared_type(name: str, node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.expr | None:
     """The type ``name`` is declared with where ``node`` reads it: a parameter's
     annotation, or the value type of the mapping a ``match`` captured it from."""
-
     parent = parents.get(node)
     if parent is None:
         return None
     if isinstance(parent, ast.match_case):
         subject = parents.get(parent)
-        captured = isinstance(subject, ast.Match) and any(
-            isinstance(pattern, ast.MatchMapping)
-            and any(
-                isinstance(value, ast.MatchAs)
-                and not match_patterns(value)
-                and value.name == name
-                for value in pattern.patterns
-            )
-            for pattern in ast.walk(parent.pattern)
-        )
-        if captured and isinstance(subject.subject, ast.Name):
-            return mapping_value_type(
-                declared_type(subject.subject.id, subject, parents)
-            )
+        if (isinstance(subject, ast.Match) and any((isinstance(pattern, ast.MatchMapping) and any((isinstance(value, ast.MatchAs) and (not match_patterns(value)) and (value.name == name) for value in pattern.patterns)) for pattern in ast.walk(parent.pattern)))) and isinstance(subject.subject, ast.Name):
+            return mapping_value_type(declared_type(subject.subject.id, subject, parents))
     if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
         arguments = parent.args
-        return next(
-            (
-                parameter.annotation
-                for parameter in (
-                    *arguments.posonlyargs,
-                    *arguments.args,
-                    *arguments.kwonlyargs,
-                )
-                if parameter.arg == name
-            ),
-            None,
-        )
+        return next((parameter.annotation for parameter in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs) if parameter.arg == name), None)
     return declared_type(name, parent, parents)
 
 
@@ -2486,51 +2256,40 @@ class SourceLines:
         self.source = source
 
     def offsets(self, node: ast.AST) -> tuple[int, int]:
-        start = self.starts[node.lineno - 1] + len(
-            self.source[self.starts[node.lineno - 1] :]
-            .encode()[: node.col_offset]
-            .decode()
-        )
-        end = self.starts[node.end_lineno - 1] + len(
-            self.source[self.starts[node.end_lineno - 1] :]
-            .encode()[: node.end_col_offset]
-            .decode()
-        )
-        return start, end
+        return (self.starts[node.lineno - 1] + len(self.source[self.starts[node.lineno - 1]:].encode()[:node.col_offset].decode()), self.starts[node.end_lineno - 1] + len(self.source[self.starts[node.end_lineno - 1]:].encode()[:node.end_col_offset].decode()))
 
 
-class _MemberRefCollector(ast.NodeVisitor):
-    """Collect enum member names referenced directly or inside a literal collection."""
+def _member_ref_collector(_root, class_names: dict[str, str], prefixes: frozenset[str]):
+    _class_names = class_names
+    _prefixes = prefixes
+    (result): frozenset[str] | None = None
 
-    def __init__(self, class_names: dict[str, str], prefixes: frozenset[str]) -> None:
-        self._class_names = class_names
-        self._prefixes = prefixes
-        self.result: frozenset[str] | None = None
-
-    def _collect_elements(self, elements: list[ast.expr]) -> None:
+    def _collect_elements(elements: list[ast.expr]) -> None:
+        nonlocal result
         if not elements:
             return
         names: list[str] = []
         for element in elements:
-            member_name = _member_attr_name_visitor_fn(
-                element, self._class_names, self._prefixes
-            )
+            member_name = _member_attr_name_visitor_fn(element, _class_names, _prefixes)
             if not member_name:
                 return
             names.append(member_name)
-        self.result = frozenset(names)
+        result = frozenset(names)
 
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._collect_elements(node.elts)
-
-    def visit_List(self, node: ast.List) -> None:
-        self._collect_elements(node.elts)
-
-    def visit_Set(self, node: ast.Set) -> None:
-        self._collect_elements(node.elts)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._collect_elements([node])
+    def _visit(_node):
+        match _node:
+            case ast.Tuple() as node:
+                _collect_elements(node.elts)
+            case ast.List() as node:
+                _collect_elements(node.elts)
+            case ast.Set() as node:
+                _collect_elements(node.elts)
+            case ast.Attribute() as node:
+                _collect_elements([node])
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return result
 
 
 def _member_attr_name_visitor_fn(node: ast.AST, class_names: dict[str, str], prefixes: frozenset[str]) -> str:
@@ -2551,36 +2310,35 @@ def _held_field_name_visitor_fn(node: ast.AST, receiver: str, held: frozenset[st
     return _field_name
 
 
-class _CompareOpKindVisitor(ast.NodeVisitor):
-    """Classify a single comparison operator as positive/negated equality or membership."""
+def _compare_op_kind_visitor(_root):
+    (matched): bool = False
+    (negated): bool = False
+    (membership): bool = False
 
-    def __init__(self) -> None:
-        self.matched: bool = False
-        self.negated: bool = False
-        self.membership: bool = False
-
-    def visit_Is(self, node: ast.Is) -> None:
-        self.matched = True
-
-    def visit_Eq(self, node: ast.Eq) -> None:
-        self.matched = True
-
-    def visit_In(self, node: ast.In) -> None:
-        self.matched = True
-        self.membership = True
-
-    def visit_IsNot(self, node: ast.IsNot) -> None:
-        self.matched = True
-        self.negated = True
-
-    def visit_NotEq(self, node: ast.NotEq) -> None:
-        self.matched = True
-        self.negated = True
-
-    def visit_NotIn(self, node: ast.NotIn) -> None:
-        self.matched = True
-        self.negated = True
-        self.membership = True
+    def _visit(_node):
+        nonlocal matched, membership, negated
+        match _node:
+            case ast.Is():
+                matched = True
+            case ast.Eq():
+                matched = True
+            case ast.In():
+                matched = True
+                membership = True
+            case ast.IsNot():
+                matched = True
+                negated = True
+            case ast.NotEq():
+                matched = True
+                negated = True
+            case ast.NotIn():
+                matched = True
+                negated = True
+                membership = True
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return (matched, negated, membership)
 
 
 def _held_member_compare_visitor_fn(_target: ast.AST, receiver: str, held: frozenset[str], model: CaseModel, enum_names: frozenset[str]) -> tuple[str, frozenset[str], bool] | None:
@@ -2589,23 +2347,22 @@ def _held_member_compare_visitor_fn(_target: ast.AST, receiver: str, held: froze
         case ast.Compare() as node:
             if len(node.ops) != 1 or len(node.comparators) != 1:
                 return match
-            op_visitor = _CompareOpKindVisitor()
-            op_visitor.visit(node.ops[0])
-            if not op_visitor.matched:
+            _op_visitor_matched, _op_visitor_negated, _op_visitor_membership = _compare_op_kind_visitor(node.ops[0])
+            if not _op_visitor_matched:
                 return match
             left_field = _held_field_name_visitor_fn(node.left, receiver, held)
             if left_field:
                 members = CasesFamily.member_refs_with(model, node.comparators[0], enum_names)
                 if members is not None:
-                    match = (left_field, members, op_visitor.negated)
+                    match = (left_field, members, _op_visitor_negated)
                 return match
-            if op_visitor.membership:
+            if _op_visitor_membership:
                 return match
             right_field = _held_field_name_visitor_fn(node.comparators[0], receiver, held)
             if right_field:
                 members = CasesFamily.member_refs_with(model, node.left, enum_names)
                 if members is not None:
-                    match = (right_field, members, op_visitor.negated)
+                    match = (right_field, members, _op_visitor_negated)
     return match
 
 

@@ -47,8 +47,7 @@ class ScanDeadline:
 
     @property
     def elapsed_seconds(self) -> float:
-        now = self.paused_at if self.paused_at is not None else monotonic()
-        return max(0.0, (now - self.started_at) - self.queued_seconds)
+        return max(0.0, (self.paused_at if self.paused_at is not None else monotonic()) - self.started_at - self.queued_seconds)
 
     @property
     def remaining_seconds(self) -> float:

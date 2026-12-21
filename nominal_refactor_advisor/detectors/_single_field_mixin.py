@@ -16,21 +16,12 @@ from collections.abc import Iterator, Sequence
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    base_names,
-    qualified,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.relocation_escape_observations import base_names, qualified
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -53,8 +44,7 @@ def _mixin_body_summary_probe(_roots: Iterable[ast.AST]):
                 name = ExpressionReference.decoded(_node.target).identifier
                 if not name:
                     continue
-                ann_head = ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1]
-                if ann_head != 'ClassVar':
+                if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar':
                     instance_fields.append(name)
     return (has_assign, instance_fields)
 
@@ -69,14 +59,11 @@ class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule])
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
         for cls_index, node in index.indexed_nodes_of_type(ast.ClassDef):
-            if not node.name.endswith("Mixin"):
+            if not node.name.endswith('Mixin'):
                 continue
             if node.keywords:
                 continue
-            non_neutral_bases = [
-                base for base in base_names(node) if base not in _NEUTRAL_BASES
-            ]
-            if non_neutral_bases:
+            if [base for base in base_names(node) if base not in _NEUTRAL_BASES]:
                 continue
             if any(FunctionDefinition.within(node.body)):
                 continue
@@ -84,13 +71,7 @@ class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule])
             if _body_probe_has_assign or len(_body_probe_instance_fields) != 1:
                 continue
             cls_symbol = qualified(index.lexical_symbol(cls_index), node.name)
-            yield cls.site(
-                parsed_module,
-                node,
-                cls_symbol,
-                cls_symbol,
-                (_body_probe_instance_fields[0],),
-            )
+            yield cls.site(parsed_module, node, cls_symbol, cls_symbol, (_body_probe_instance_fields[0],))
 
 
 class SingleFieldMarkerMixinDetector(

@@ -8,29 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactMultiProjectionCandidateDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.detectors._base import CompactMultiProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.roster_to_capability_mixin import (
-    extract_dotted_class_rosters,
-    minimal_sound_ancestor_cover,
-    module_compares_roster_against_dotted_names,
-    most_specific_common_ancestor,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.refactors.roster_to_capability_mixin import extract_dotted_class_rosters, minimal_sound_ancestor_cover, module_compares_roster_against_dotted_names, most_specific_common_ancestor
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
@@ -107,9 +91,7 @@ class DottedClassRosterDetector(
         return [self._finding_for_candidate(candidate) for candidate in self._candidates_from_rosters(roster_modules, index)]
 
     def _candidates_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> Sequence[DottedClassRosterCandidate]:
-        roster_modules = DottedClassRosterProjectionFamily.modules_in(projections_by_family)
-        index = CompactClassFamilyIndex.require(context)
-        return self._candidates_from_rosters(roster_modules, index)
+        return self._candidates_from_rosters(DottedClassRosterProjectionFamily.modules_in(projections_by_family), CompactClassFamilyIndex.require(context))
 
     @staticmethod
     def _candidates_from_rosters(

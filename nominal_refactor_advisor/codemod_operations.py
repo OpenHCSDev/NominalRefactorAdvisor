@@ -5,37 +5,21 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 
 from abc import abstractmethod
 from dataclasses import dataclass
-from typing import (
-    ClassVar,
-    TYPE_CHECKING,
-)
+from typing import ClassVar, TYPE_CHECKING
 
 from metaclass_registry import AutoRegisterMeta, LazyDiscoveryDict, RegistryConfig
 
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    DiscriminatedPayloadRecord,
-)
+from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewritePlanItem
 from nominal_refactor_advisor.codemod_semantics import CodemodSourceDependencyScope
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceEditOrigin,
-    SourceFileCreation,
-    SourceFileDeletion,
-    TextFileChange,
-)
-from nominal_refactor_advisor.registry_identity import (
-    suffix_trimmed_class_name_registry_key,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceEditOrigin, SourceFileCreation, SourceFileDeletion, TextFileChange
+from nominal_refactor_advisor.registry_identity import suffix_trimmed_class_name_registry_key
 from nominal_refactor_advisor.semantic_descent import AuthorityClaim
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    AstTargetNode,
-)
+from nominal_refactor_advisor.source_index import AstTargetDigest, AstTargetNode
 
 
 if TYPE_CHECKING:

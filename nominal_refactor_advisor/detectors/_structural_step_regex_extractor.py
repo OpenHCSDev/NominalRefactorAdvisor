@@ -12,21 +12,9 @@ from typing import ClassVar, TypeVar
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_tools import ParsedModule, _walk_nodes
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.semantic_match import (
-    Maybe,
-    as_ast,
-    ast_sequence,
-    attribute_call_match,
-    constant_value,
-    name_id,
-    named_call_assignment,
-    single_assign_target,
-    single_item,
-)
+from nominal_refactor_advisor.semantic_match import Maybe, as_ast, ast_sequence, attribute_call_match, constant_value, name_id, named_call_assignment, single_assign_target, single_item
 from nominal_refactor_advisor.detectors._base import ClassMethodFamilyCandidate
-from nominal_refactor_advisor.detectors._substrate_support import (
-    statements_without_docstring,
-)
+from nominal_refactor_advisor.detectors._substrate_support import statements_without_docstring
 
 
 AccumulatorFoldFamilyCandidate = declare_record('AccumulatorFoldFamilyCandidate', [('accumulator_type_name', 'str'), ('result_method_name', 'str'), ('source_parameter_names', 'tuple[str, ...]'), ('step_method_names', 'tuple[str, ...]')], _bases=(ClassMethodFamilyCandidate,))

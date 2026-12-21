@@ -1,10 +1,7 @@
 """Closed semantic axes for codemod execution and proof."""
 
 from nominal_refactor_advisor.class_families.declarative import declare_member
-from collections.abc import (
-    Callable,
-    Iterable,
-)
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 from typing import ClassVar
 

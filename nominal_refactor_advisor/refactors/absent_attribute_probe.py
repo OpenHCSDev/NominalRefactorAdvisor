@@ -24,26 +24,11 @@ from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.refactors.direct_attribute_access import (
-    _NONE_WORD_RE,
-    _AttributeProbeOperation,
-    _AttributeProbeProof,
-    _ResolvedAttributeCall,
-    _class_def_for_symbol,
-    _class_provably_lacks_attribute,
-    _collect_attribute_calls,
-    name_is_shadowed_in_scope,
-)
-from nominal_refactor_advisor.refactors.latent_roster import (
-    is_effectively_abstract_class,
-)
+from nominal_refactor_advisor.refactors.direct_attribute_access import _NONE_WORD_RE, _AttributeProbeOperation, _AttributeProbeProof, _ResolvedAttributeCall, _class_def_for_symbol, _class_provably_lacks_attribute, _collect_attribute_calls, name_is_shadowed_in_scope
+from nominal_refactor_advisor.refactors.latent_roster import is_effectively_abstract_class
 from nominal_refactor_advisor.type_checker_session import InferredReceiverType
 
 _ABSENT_SUMMARY_GROUP_RE = re.compile(r"^`([^`]+)` in ")
@@ -186,13 +171,11 @@ def _fold_dead_if_statement(geometry: SourceTextGeometry, if_node: ast.If, paren
         if len(parent_stmts) == 1:
             return (start, end, 'pass')
         line_end = geometry.source.find('\n', end)
-        delete_end = line_end + 1 if line_end != -1 else end
-        return (line_start, delete_end, '')
+        return (line_start, line_end + 1 if line_end != -1 else end, '')
     if len(if_node.orelse) == 1 and isinstance(if_node.orelse[0], ast.If):
         else_offsets = geometry.node_offsets(if_node.orelse[0])
         if else_offsets is not None:
-            else_line = geometry.source[geometry.source.rfind('\n', 0, else_offsets[0]) + 1:else_offsets[0] + 4]
-            if else_line.lstrip().startswith('elif'):
+            if geometry.source[geometry.source.rfind('\n', 0, else_offsets[0]) + 1:else_offsets[0] + 4].lstrip().startswith('elif'):
                 return None
     first_offsets = geometry.node_offsets(if_node.orelse[0])
     last_offsets = geometry.node_offsets(if_node.orelse[-1])
@@ -201,8 +184,7 @@ def _fold_dead_if_statement(geometry: SourceTextGeometry, if_node: ast.If, paren
     else_block_start = geometry.source.rfind('\n', 0, first_offsets[0]) + 1
     raw_else = geometry.source[else_block_start:last_offsets[1]]
     dedented = textwrap.dedent(raw_else)
-    reindented = textwrap.indent(dedented, indent)
-    return (line_start, end, reindented)
+    return (line_start, end, textwrap.indent(dedented, indent))
 
 
 def _format_default_replacement(
@@ -226,107 +208,41 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
     """Source-reproved fold of provably-absent literal attribute probes."""
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        receiver_source: str,
-        site_lines: tuple[int, ...],
-    ) -> FoldAbsentAttributeProbeProof:
+    def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, receiver_source: str, site_lines: tuple[int, ...]) -> FoldAbsentAttributeProbeProof:
         if not site_lines:
-            raise NeedsInput(
-                "absent attribute probe folding requires at least one site line",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput('absent attribute probe folding requires at least one site line', NeededInput.PROOF)
         _target_id, digest, target_node = snapshot.target_node_for_rewrite_target(target)
         file_path = digest.file_path
         module_node = snapshot.module_nodes_by_file_path.get(file_path)
         source_text = snapshot.sources_by_file_path.get(file_path)
         if module_node is None or source_text is None:
-            raise NeedsInput(
-                f"source for {file_path} is unavailable",
-                NeededInput.PROOF,
-            )
-        enclosing_func = (
-            target_node
-            if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            else None
-        )
-        scope_nodes: tuple[ast.AST, ...] = (
-            (enclosing_func, *walk_function_body_nodes(enclosing_func.body))
-            if enclosing_func is not None
-            else tuple(ast.walk(module_node))
-        )
-        calls = _collect_attribute_calls(
-            scope_nodes,
-            receiver_source,
-            frozenset(site_lines),
-        )
+            raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
+        enclosing_func = target_node if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+        scope_nodes: tuple[ast.AST, ...] = (enclosing_func, *walk_function_body_nodes(enclosing_func.body)) if enclosing_func is not None else tuple(ast.walk(module_node))
+        calls = _collect_attribute_calls(scope_nodes, receiver_source, frozenset(site_lines))
         if not calls:
-            raise NeedsInput(
-                f"no literal attribute probe on `{receiver_source}` matched at line(s) {site_lines}",
-                NeededInput.PROOF,
-            )
-        for shadowed in sorted(
-            {
-                builtin
-                for call in calls
-                if (builtin := call.shadow_checked_builtin) is not None
-            }
-        ):
+            raise NeedsInput(f'no literal attribute probe on `{receiver_source}` matched at line(s) {site_lines}', NeededInput.PROOF)
+        for shadowed in sorted({builtin for call in calls if (builtin := call.shadow_checked_builtin) is not None}):
             if name_is_shadowed_in_scope(module_node, enclosing_func, shadowed):
-                raise NeedsInput(
-                    f"`{shadowed}` is shadowed in scope",
-                    NeededInput.SOURCE_CHANGE,
-                )
-
-        spans = tuple(ReceiverSpan.of(file_path, call.receiver_node) for call in calls)
+                raise NeedsInput(f'`{shadowed}` is shadowed in scope', NeededInput.SOURCE_CHANGE)
+        spans = tuple((ReceiverSpan.of(file_path, call.receiver_node) for call in calls))
         inferred_map = snapshot.type_checker.receiver_types(spans)
         class_index = snapshot.overlap_class_index
         geometry = SourceTextGeometry(source_text)
         offset_replacements: list[tuple[int, int, str]] = []
         attributes: list[str] = []
-
         for call, span in zip(calls, spans, strict=True):
             if not _is_pure_receiver(call.receiver_node):
-                raise NeedsInput(
-                    f"receiver `{receiver_source}` at line {call.call_node.lineno} may have side effects; "
-                    "cannot fold probe automatically",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            _verify_provably_absent_attribute(
-                snapshot,
-                class_index,
-                receiver_source,
-                call.attr_name,
-                call.call_node.lineno,
-                inferred_map.get(span),
-            )
+                raise NeedsInput(f'receiver `{receiver_source}` at line {call.call_node.lineno} may have side effects; cannot fold probe automatically', NeededInput.SOURCE_CHANGE)
+            _verify_provably_absent_attribute(snapshot, class_index, receiver_source, call.attr_name, call.call_node.lineno, inferred_map.get(span))
             replacement = cls._replacement_for_call(geometry, scope_nodes, call, receiver_source)
             offset_replacements.append(replacement)
             attributes.append(call.attr_name)
-
         offset_replacements.sort(key=lambda item: (item[0], item[1]))
         for prev, nxt in itertools.pairwise(offset_replacements):
             if prev[1] > nxt[0]:
-                raise NeedsInput(
-                    f"nested absent attribute probes on `{receiver_source}` overlap in source span",
-                    NeededInput.SOURCE_CHANGE,
-                )
-        replacements = tuple(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end,
-                replacement_source=text,
-            )
-            for start, end, text in offset_replacements
-        )
-        return cls(
-            file_path=file_path,
-            receiver_source=receiver_source,
-            replacements=replacements,
-            attributes=tuple(dict.fromkeys(attributes)),
-        )
+                raise NeedsInput(f'nested absent attribute probes on `{receiver_source}` overlap in source span', NeededInput.SOURCE_CHANGE)
+        return cls(file_path=file_path, receiver_source=receiver_source, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for start, end, text in offset_replacements)), attributes=tuple(dict.fromkeys(attributes)))
 
     @classmethod
     def _replacement_for_call(
@@ -368,11 +284,7 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
         )
 
     def rationale(self) -> str:
-        attrs = ", ".join(repr(name) for name in self.attributes)
-        return (
-            f"Fold provably-absent attribute probe(s) ({attrs}) on `{self.receiver_source}` "
-            "whose closed receiver family never binds or stores the attribute."
-        )
+        return f"Fold provably-absent attribute probe(s) ({', '.join((repr(name) for name in self.attributes))}) on `{self.receiver_source}` whose closed receiver family never binds or stores the attribute."
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -16,29 +16,14 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
-    walk_function_body_nodes,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, collect_family_items, walk_function_body_nodes
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    FunctionNode,
-    is_load_context,
-    qualified,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.relocation_escape_observations import FunctionNode, is_load_context, qualified
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _DECODER_FUNCTION_NAMES = frozenset(

@@ -57,14 +57,13 @@ class ClassReferenceRole(StrEnum):
     def of_reference(cls, node: ast.expr, parent: ast.AST | None, grandparent: ast.AST | None, import_aliases: Mapping[str, str], as_type: bool) -> ClassReferenceRole:
         """The role one read of a name plays, from the syntax around it.
 
-            `as_type` says the read sits in a type form (`reads_as_type`). There a
-            subscript `G[C]` names `C` as a type parameter, as a bare `x: C` does: it
-            looks nothing up by `C`, so it is no type key.
-            """
+                `as_type` says the read sits in a type form (`reads_as_type`). There a
+                subscript `G[C]` names `C` as a type parameter, as a bare `x: C` does: it
+                looks nothing up by `C`, so it is no type key.
+                """
         if isinstance(parent, ast.Call) and parent.func is node:
             return cls.CONSTRUCTION
-        type_test_operand = parent.args[1] if isinstance(parent, ast.Call) and (_is_builtin_call(parent, 'isinstance') or _is_builtin_call(parent, 'issubclass')) and (len(parent.args) == 2) else None
-        if type_test_operand is node or (isinstance(parent, ast.Tuple) and isinstance(grandparent, ast.Call) and (_is_builtin_call(grandparent, 'isinstance') or _is_builtin_call(grandparent, 'issubclass')) and (len(grandparent.args) == 2) and (grandparent.args[1] is parent)):
+        if (parent.args[1] if isinstance(parent, ast.Call) and (_is_builtin_call(parent, 'isinstance') or _is_builtin_call(parent, 'issubclass')) and (len(parent.args) == 2) else None) is node or (isinstance(parent, ast.Tuple) and isinstance(grandparent, ast.Call) and (_is_builtin_call(grandparent, 'isinstance') or _is_builtin_call(grandparent, 'issubclass')) and (len(grandparent.args) == 2) and (grandparent.args[1] is parent)):
             return cls.TYPE_TEST
         if isinstance(parent, ast.Compare) and any((isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)) for op in parent.ops)) and any((_is_builtin_call(operand, 'type') for operand in (parent.left, *parent.comparators))):
             return cls.TYPE_TEST

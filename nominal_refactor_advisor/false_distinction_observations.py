@@ -29,43 +29,18 @@ from pathlib import Path
 from types import EllipsisType
 from typing import Any, ClassVar, cast
 
-from nominal_refactor_advisor.builtin_calls import (
-    BuiltinCall,
-    BuiltinCallName,
-)
+from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.runtime_subclasses import runtime_subclasses
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    ParsedModuleSetFact,
-    PresenceSiteModuleFamilyMixin,
-    PythonModuleRootParser,
-    PythonSourcePathDiscovery,
-    PythonSourcePathPolicy,
-    walk_function_body_nodes,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, ParsedModuleSetFact, PresenceSiteModuleFamilyMixin, PythonModuleRootParser, PythonSourcePathDiscovery, PythonSourcePathPolicy, walk_function_body_nodes
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.cache_checkout import lexical_absolute_path
-from nominal_refactor_advisor.class_index import (
-    BoundNominalReference,
-    CompactClassFamilyIndex,
-    CompactNominalBinding,
-    CompactNominalBindingKind,
-)
+from nominal_refactor_advisor.class_index import BoundNominalReference, CompactClassFamilyIndex, CompactNominalBinding, CompactNominalBindingKind
 from nominal_refactor_advisor.codemod_foreign_family_source import RewrittenLineFit
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.observation_families import ShapeFamily
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -280,36 +255,23 @@ class StatementArms(IdenticalArms, ABC):
         raise NotImplementedError
 
     def collapsed(self, geometry: SourceTextGeometry) -> SourceTextSpanReplacement:
-        node, kept = self.node, self.kept
+        node, kept = (self.node, self.kept)
         start, end = geometry.line_span_offsets(node.lineno, node.end_lineno or node.lineno)
-        indentation = geometry.lines[node.lineno - 1][: node.col_offset]
+        indentation = geometry.lines[node.lineno - 1][:node.col_offset]
         if indentation.strip():
-            raise ValueError(f"Branch at line {node.lineno} does not begin its own line")
+            raise ValueError(f'Branch at line {node.lineno} does not begin its own line')
         kept_start = geometry.required_node_offsets(kept[0])[0]
         kept_end = geometry.required_node_offsets(kept[-1])[1]
-        if geometry.span_contains_comment(
-            SourceTextSpan(start, kept_start)
-        ) or geometry.span_contains_comment(SourceTextSpan(kept_end, end)):
-            raise ValueError(f"Collapsing the branch at line {node.lineno} would drop a comment")
+        if geometry.span_contains_comment(SourceTextSpan(start, kept_start)) or geometry.span_contains_comment(SourceTextSpan(kept_end, end)):
+            raise ValueError(f'Collapsing the branch at line {node.lineno} would drop a comment')
         literal_lines = geometry.literal_continuation_lines(node)
-        if any(
-            line in literal_lines
-            for line in range(kept[0].lineno + 1, (kept[-1].end_lineno or 0) + 1)
-        ):
-            raise ValueError(
-                f"The arm at line {kept[0].lineno} holds a multi-line literal whose text dedenting would change"
-            )
+        if any((line in literal_lines for line in range(kept[0].lineno + 1, (kept[-1].end_lineno or 0) + 1))):
+            raise ValueError(f'The arm at line {kept[0].lineno} holds a multi-line literal whose text dedenting would change')
         step = kept[0].col_offset - node.col_offset
-        first, *rest = geometry.source[kept_start:kept_end].split("\n")
-        if any(line[:step].strip() for line in rest):
-            raise ValueError(f"The arm at line {kept[0].lineno} is not indented as a block")
-        text = "\n".join(
-            (indentation + first, *(line[step:] if line.strip() else "" for line in rest))
-        )
-        trailer = "\n" if geometry.source[start:end].endswith("\n") else ""
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=start, end_offset=end, replacement_source=text + trailer
-        )
+        first, *rest = geometry.source[kept_start:kept_end].split('\n')
+        if any((line[:step].strip() for line in rest)):
+            raise ValueError(f'The arm at line {kept[0].lineno} is not indented as a block')
+        return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='\n'.join((indentation + first, *(line[step:] if line.strip() else '' for line in rest))) + ('\n' if geometry.source[start:end].endswith('\n') else ''))
 
 
 @dataclass(frozen=True)
@@ -619,23 +581,11 @@ class AdjacentTypeArms(UndistinguishedTypeArms):
     def merged(self) -> tuple[TypeTestRung, ...]:
         return self.rungs[self.first : self.last + 1]
 
-    def collapsed(
-        self, geometry: SourceTextGeometry, fit: RewrittenLineFit
-    ) -> tuple[SourceTextSpanReplacement, ...]:
+    def collapsed(self, geometry: SourceTextGeometry, fit: RewrittenLineFit) -> tuple[SourceTextSpanReplacement, ...]:
         start, end = geometry.required_node_offsets(self.merged[0].branch.test)
         subject = node_source(geometry, self.subject)
-        classes = ", ".join(
-            node_source(geometry, tested)
-            for rung in self.merged
-            for tested in rung.classes
-        )
-        test = fit.fitted(f"isinstance({subject}, ({classes}))", start, end)
-        return (
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start, end_offset=end, replacement_source=test
-            ),
-            *(self.deleted(geometry, rung) for rung in self.merged[1:]),
-        )
+        classes = ', '.join((node_source(geometry, tested) for rung in self.merged for tested in rung.classes))
+        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=fit.fitted(f'isinstance({subject}, ({classes}))', start, end)), *(self.deleted(geometry, rung) for rung in self.merged[1:]))
 
 
 
@@ -1023,25 +973,10 @@ class SiblingTestModules(ParsedModuleSetFact):
         )
 
     @classmethod
-    def beside(
-        cls,
-        modules: ParsedModuleSet,
-        *,
-        test_filter: SiblingTestFilter = ALL_SIBLING_TESTS,
-    ) -> SiblingTestModules:
+    def beside(cls, modules: ParsedModuleSet, *, test_filter: SiblingTestFilter=ALL_SIBLING_TESTS) -> SiblingTestModules:
         """The tests beside one module set: the set's own test parses, then the
-        tests it does not hold selected by `test_filter`."""
-
-        held_tests = tuple(module for module in modules if cls.holds(module))
-        unheld = cls.under(
-            (
-                (str(module.module_path_identity.declared_import_root), module.file_path)
-                for module in modules
-            ),
-            frozenset(Path(module.resolved_file_path) for module in modules),
-            test_filter=test_filter,
-        )
-        return cls((*held_tests, *unheld.modules))
+            tests it does not hold selected by `test_filter`."""
+        return cls((*tuple((module for module in modules if cls.holds(module))), *cls.under(((str(module.module_path_identity.declared_import_root), module.file_path) for module in modules), frozenset((Path(module.resolved_file_path) for module in modules)), test_filter=test_filter).modules))
 
     @classmethod
     def derive(cls, modules: ParsedModuleSet) -> SiblingTestModules:
@@ -1389,31 +1324,18 @@ class EmptySubclassIndex:
                 yield base
 
     @staticmethod
-    def is_unconstructed_polymorphic_base(
-        class_index: CompactClassFamilyIndex,
-        base: str,
-        symbol: str,
-        kinds_by_name: Mapping[str, frozenset[NameUseKind]],
-    ) -> bool:
+    def is_unconstructed_polymorphic_base(class_index: CompactClassFamilyIndex, base: str, symbol: str, kinds_by_name: Mapping[str, frozenset[NameUseKind]]) -> bool:
         """Whether `base` is an unconstructed family base with at least one
-        non-empty sibling/descendant outside `symbol`'s own subtree (making `symbol`
-        the explicit default/terminal state member rather than a false distinction)."""
-
-        if base not in class_index.classes_by_symbol:
-            return False
-        base_name = base.rpartition(".")[2]
-        if kinds_by_name.get(base_name, frozenset()) & NameUseKind.only_builds():
+                non-empty sibling/descendant outside `symbol`'s own subtree (making `symbol`
+                the explicit default/terminal state member rather than a false distinction)."""
+        if base not in class_index.classes_by_symbol or kinds_by_name.get(base.rpartition('.')[2], frozenset()) & NameUseKind.only_builds():
             return False
         excluded = frozenset((symbol, *class_index.descendant_symbols(symbol)))
         for descendant in class_index.descendant_symbols(base):
             if descendant in excluded:
                 continue
             other = class_index.classes_by_symbol.get(descendant)
-            if other is not None and (
-                bool(other.body_declarations)
-                or other.direct_base_count > 1
-                or bool(other.class_keyword_names)
-            ):
+            if other is not None and (bool(other.body_declarations) or other.direct_base_count > 1 or bool(other.class_keyword_names)):
                 return True
         return False
 
@@ -1444,19 +1366,7 @@ class EmptySubclassIndex:
 
     def closed_and_unregistered(self, symbol: str) -> bool:
         indexed = self.class_index.classes_by_symbol.get(symbol)
-        if indexed is None:
-            return False
-        builtins_bases = sum(
-            1 for reference in indexed.base_references if self.builtin(reference)
-        )
-        return (
-            builtins_bases + len(indexed.resolved_base_symbols) == len(indexed.base_references)
-            and not indexed.declares_autoregister_meta
-            and not indexed.is_registration_authority
-            and not indexed.registry_facts.stores_subclass
-            and not indexed.metaclass_names
-            and not indexed.class_keyword_names
-        )
+        return False if indexed is None else sum((1 for reference in indexed.base_references if self.builtin(reference))) + len(indexed.resolved_base_symbols) == len(indexed.base_references) and (not indexed.declares_autoregister_meta) and (not indexed.is_registration_authority) and (not indexed.registry_facts.stores_subclass) and (not indexed.metaclass_names) and (not indexed.class_keyword_names)
 
     @staticmethod
     def builtin(reference: object) -> bool:
@@ -1889,17 +1799,8 @@ class EnumMemberIndex:
     folds: Mapping[str, tuple[tuple[str, ...], ...]]
 
     @classmethod
-    def from_projection_groups(
-        cls,
-        projections_by_family: dict[type[CollectedFamily[Any]], Sequence[object]],
-        *,
-        class_index: CompactClassFamilyIndex | None = None,
-    ) -> EnumMemberIndex:
-        class_index = (
-            CompactClassFamilyIndex.from_projection_groups(projections_by_family)
-            if class_index is None
-            else class_index
-        )
+    def from_projection_groups(cls, projections_by_family: dict[type[CollectedFamily[Any]], Sequence[object]], *, class_index: CompactClassFamilyIndex | None=None) -> EnumMemberIndex:
+        class_index = CompactClassFamilyIndex.from_projection_groups(projections_by_family) if class_index is None else class_index
         modules = EnumUseSiteFamily.modules_in(projections_by_family)
         member_uses: dict[str, list[EnumMemberUse]] = defaultdict(list)
         class_kinds: dict[str, set[EnumUseKind]] = defaultdict(set)
@@ -1908,35 +1809,18 @@ class EnumMemberIndex:
                 member_uses[use.owner].append(use)
             for class_use in module.class_uses:
                 class_kinds[class_use.owner].add(class_use.kind)
-        candidates = [
-            site
-            for module in modules
-            for site in module.sites
-            if cls.plain_enum(class_index, site.detail[0], site.group)
-            and class_kinds.get(site.group, set()) <= {EnumUseKind.MEMBER, EnumUseKind.TYPE}
-        ]
+        candidates = [site for module in modules for site in module.sites if cls.plain_enum(class_index, site.detail[0], site.group) and class_kinds.get(site.group, set()) <= {EnumUseKind.MEMBER, EnumUseKind.TYPE}]
         if not candidates:
             return cls(class_index, {})
-        watched = frozenset(site.group for site in candidates)
-        tests = SiblingTestModules.under(
-            ((module.import_root, module.file_path) for module in modules),
-            frozenset(Path(module.file_path).resolve() for module in modules),
-            test_filter=MentioningSiblingTests.for_names(watched),
-        )
+        watched = frozenset((site.group for site in candidates))
+        tests = SiblingTestModules.under(((module.import_root, module.file_path) for module in modules), frozenset((Path(module.file_path).resolve() for module in modules)), test_filter=MentioningSiblingTests.for_names(watched))
         for test in tests.modules:
             test_member_uses, test_class_uses, _groups = enum_uses(test, watched.__contains__)
             for use in test_member_uses:
                 member_uses[use.owner].append(use)
             for class_use in test_class_uses:
                 class_kinds[class_use.owner].add(class_use.kind)
-        folds = {
-            site.detail[0]: found
-            for site in candidates
-            if class_kinds.get(site.group, set()) <= {EnumUseKind.MEMBER, EnumUseKind.TYPE}
-            for found in [cls.undistinguished(member_uses.get(site.group, []))]
-            if found
-        }
-        return cls(class_index, folds)
+        return cls(class_index, {site.detail[0]: found for site in candidates if class_kinds.get(site.group, set()) <= {EnumUseKind.MEMBER, EnumUseKind.TYPE} for found in [cls.undistinguished(member_uses.get(site.group, []))] if found})
 
     @staticmethod
     def plain_enum(class_index: CompactClassFamilyIndex, symbol: str, name: str) -> bool:

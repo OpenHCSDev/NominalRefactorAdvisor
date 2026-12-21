@@ -18,15 +18,8 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.json_reports import SemanticRecord
-from nominal_refactor_advisor.registry_identity import (
-    RegistryProtocolMixin,
-)
-from nominal_refactor_advisor.semantic_algebra import (
-    GroupedProjectionPartition,
-    ObjectFamilyShape,
-    ceil_log2_cardinality,
-    structural_key,
-)
+from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin
+from nominal_refactor_advisor.semantic_algebra import GroupedProjectionPartition, ObjectFamilyShape, ceil_log2_cardinality, structural_key
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 ObjectT = TypeVar("ObjectT")
@@ -214,13 +207,7 @@ class CompressionCertificate(SemanticDescription):
 
     @property
     def rent_proof_summary(self) -> str:
-        status = "pays_rent" if self.pays_rent else "does_not_pay_rent"
-        return (
-            f"{status}: before={self.before_description_length}, "
-            f"after={self.after_description_length}, "
-            f"margin={self.margin_description_length}, "
-            f"certified_savings={self.certified_description_length_savings}"
-        )
+        return f"{('pays_rent' if self.pays_rent else 'does_not_pay_rent')}: before={self.before_description_length}, after={self.after_description_length}, margin={self.margin_description_length}, certified_savings={self.certified_description_length_savings}"
 
 
 ClassFamilyCompressionProfile = declare_record('ClassFamilyCompressionProfile', [('class_count', 'int'), ('shared_method_count', 'int'), ('shared_statement_count', 'int'), ('hook_count', 'int', 0), ('classvar_count', 'int', 0), ('provenance_object_count', 'int', 1)], _bases=(SemanticDescription,), namespace={'from_repeated_method_family': classmethod(lambda cls, *, class_count, shared_statement_count, hook_count=0, classvar_count=0: cls(class_count=class_count, shared_method_count=1, shared_statement_count=shared_statement_count, hook_count=hook_count, classvar_count=classvar_count)), 'manual_object_count': property(lambda self: self.class_count * self.shared_method_count * self.shared_statement_count), 'residual_object_count': property(lambda self: self.class_count * (self.hook_count + self.classvar_count)), 'semantic_axes': property(lambda self: tuple((f'hook:{index}' for index in range(self.hook_count))) + tuple((f'classvar:{index}' for index in range(self.classvar_count)))), 'compression_certificate': property(lambda self: CompressionCertificate.from_object_family(manual_object_count=self.manual_object_count, replacement_shape=ObjectFamilyShape(shared_objects=('abc_base', 'template_method'), per_axis_objects=('leaf_declaration',)), semantic_axes=self.semantic_axes, residual_object_count=self.residual_object_count, provenance_object_count=self.provenance_object_count)), 'description_cost': AliasProperty[SemanticCostVector]('compression_certificate.description_cost')})

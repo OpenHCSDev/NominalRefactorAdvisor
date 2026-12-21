@@ -7,24 +7,10 @@ import ast
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_tools import (
-    CompactModuleIdentity,
-    CollectedFamily,
-    ParsedModule,
-    statements_without_docstring,
-)
+from nominal_refactor_advisor.ast_tools import CompactModuleIdentity, CollectedFamily, ParsedModule, statements_without_docstring
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
-from nominal_refactor_advisor.class_families.parsed_index import (
-    ClassFamilyIndex,
-    IndexedClass,
-    ModuleClassReferenceResolver,
-    build_class_family_index,
-)
-from nominal_refactor_advisor.class_index import (
-    ModuleNominalBindingWitness,
-    ModuleNominalBindingView,
-    NamedImportModuleBindingProjection,
-)
+from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass, ModuleClassReferenceResolver, build_class_family_index
+from nominal_refactor_advisor.class_index import ModuleNominalBindingWitness, ModuleNominalBindingView, NamedImportModuleBindingProjection
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
@@ -95,10 +81,7 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
             return False
         index = module.syntax_index
         possible_map_method_names = frozenset((node.name for _i, node in index.indexed_nodes_of_type(ast.FunctionDef) if isinstance(node.returns, ast.Subscript) and isinstance(node.returns.value, ast.Name) and (node.returns.value.id == 'dict')))
-        if not possible_map_method_names:
-            return False
-        has_reverse_query = any((node.attr == 'items' and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute) and (node.value.func.attr in possible_map_method_names) for _i, node in index.indexed_nodes_of_type(ast.Attribute)))
-        return False if not has_reverse_query else any((isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute) and (node.value.func.attr in possible_map_method_names) for _i, node in index.indexed_nodes_of_type(ast.Subscript)))
+        return False if not possible_map_method_names else False if not any((node.attr == 'items' and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute) and (node.value.func.attr in possible_map_method_names) for _i, node in index.indexed_nodes_of_type(ast.Attribute))) else any((isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute) and (node.value.func.attr in possible_map_method_names) for _i, node in index.indexed_nodes_of_type(ast.Subscript)))
 
     def _proven_components(
         self,

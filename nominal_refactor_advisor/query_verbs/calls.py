@@ -8,13 +8,7 @@ from pathlib import Path
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_root import has_root, reject_directory_as_target
-from nominal_refactor_advisor.query_records import (
-    ReadAccess,
-    ResolvedFieldAccessTuple,
-    UseAccess,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_records import ReadAccess, ResolvedFieldAccessTuple, UseAccess, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 
 

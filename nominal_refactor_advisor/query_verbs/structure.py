@@ -12,35 +12,17 @@ from functools import cached_property
 from pathlib import Path
 
 from nominal_refactor_advisor.product_flow import CompactDescriptorAccess
-from nominal_refactor_advisor.query_stale_references import (
-    SourceMemberReadCoverage,
-    StaleReferences,
-)
+from nominal_refactor_advisor.query_stale_references import SourceMemberReadCoverage, StaleReferences
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot
 
 
-from nominal_refactor_advisor.codemod_arguments import (
-    RenameMemberArguments,
-    RenameParamArguments,
-)
+from nominal_refactor_advisor.codemod_arguments import RenameMemberArguments, RenameParamArguments
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_fast_absent import ABSENT_SYMBOL_PRECHECK
-from nominal_refactor_advisor.query_index import (
-    QueryResult,
-    RepositoryQueryIndex,
-    _ReceiverClassification,
-    _TypedMatchReceiver,
-)
-from nominal_refactor_advisor.query_records import (
-    UseAccess,
-    ClassMemberTuple,
-    DataclassFieldTuple,
-    QueryClassRecord,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex, _ReceiverClassification, _TypedMatchReceiver
+from nominal_refactor_advisor.query_records import UseAccess, ClassMemberTuple, DataclassFieldTuple, QueryClassRecord, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
@@ -365,78 +347,61 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         return QueryResult.from_lines(lines, payload)
 
     @staticmethod
-    def _callee_self_mutations(
-        index: RepositoryQueryIndex,
-        owner_cls_fqn: str,
-        method_name: str,
-    ) -> tuple[str, ...]:
+    def _callee_self_mutations(index: RepositoryQueryIndex, owner_cls_fqn: str, method_name: str) -> tuple[str, ...]:
         found = index.method_owner(owner_cls_fqn, method_name)
         if found is None:
             return ()
         owner_cls, _member = found
         owner_mod = None
         prefix = owner_cls.fqn
-        while "." in prefix:
-            prefix = prefix.rsplit(".", 1)[0]
+        while '.' in prefix:
+            prefix = prefix.rsplit('.', 1)[0]
             owner_mod = index.modules_by_name.get(prefix)
             if owner_mod is not None:
                 break
         if owner_mod is None:
             return ()
-        target_scope = f"{owner_cls.fqn}.{method_name}"
-        mutated: set[str] = set()
-        for name, _line, scope, mode, hint, _loop, _recv, _chain in index.field_accesses_by_path.get(
-            owner_mod.source_path, ()
-        ):
-            if mode != "write" or hint != "self":
-                continue
-            if scope == target_scope:
-                mutated.add(name)
+        target_scope = f'{owner_cls.fqn}.{method_name}'
+        mutated: set[str] = {name for name, _line, scope, mode, hint, _loop, _recv, _chain in index.field_accesses_by_path.get(owner_mod.source_path, ()) if not (mode != 'write' or hint != 'self') if scope == target_scope}
         return tuple(sorted(mutated))
 
     @classmethod
-    def _source_callee_effects(
-        cls,
-        index: RepositoryQueryIndex,
-        path: str,
-        first_line: int,
-        last_line: int,
-    ) -> tuple[list[str], list[dict[str, object]]]:
+    def _source_callee_effects(cls, index: RepositoryQueryIndex, path: str, first_line: int, last_line: int) -> tuple[list[str], list[dict[str, object]]]:
         rel = index.relpath(path)
         accesses_by_line_name: dict[tuple[int, str], str] = {}
         for site in index.field_accesses_by_path.get(path, ()):
-            name, line = site[0], site[1]
+            name, line = (site[0], site[1])
             if first_line <= line <= last_line:
                 recv = index.resolve_access_receiver(site)
                 if recv in index.classes_by_fqn:
-                    accesses_by_line_name[(line, name)] = recv
+                    accesses_by_line_name[line, name] = recv
         seen: set[tuple[int, str]] = set()
         entries: list[dict[str, object]] = []
         effect_lines: list[str] = []
         for callee_leaf, dotted, line, _scope, _depth, expr in index.call_sites_by_path.get(path, ()):
-            if not (first_line <= line <= last_line):
+            if not first_line <= line <= last_line:
                 continue
             key = (line, expr)
             if key in seen:
                 continue
-            produces = ""
+            produces = ''
             mutates: tuple[str, ...] = ()
             direct_classes = index.classes_by_short_name.get(callee_leaf, ())
-            if len(direct_classes) == 1 and "." not in dotted:
+            if len(direct_classes) == 1 and '.' not in dotted:
                 produces = direct_classes[0].fqn
             else:
-                receiver = accesses_by_line_name.get((line, callee_leaf), "")
-                if not receiver and "." in dotted:
-                    owner_tail = dotted.rsplit(".", 1)[0].rsplit(".", 1)[-1]
+                receiver = accesses_by_line_name.get((line, callee_leaf), '')
+                if not receiver and '.' in dotted:
+                    owner_tail = dotted.rsplit('.', 1)[0].rsplit('.', 1)[-1]
                     owner_matches = index.classes_by_short_name.get(owner_tail, ())
                     if len(owner_matches) == 1:
                         receiver = owner_matches[0].fqn
                 if receiver in index.classes_by_fqn:
-                    ret_type = index.class_member_types(receiver).get(callee_leaf, ("", ""))[0]
+                    ret_type = index.class_member_types(receiver).get(callee_leaf, ('', ''))[0]
                     if ret_type in index.classes_by_fqn:
                         produces = ret_type
                     mutates = cls._callee_self_mutations(index, receiver, callee_leaf)
-            if not produces and not mutates:
+            if not produces and (not mutates):
                 continue
             seen.add(key)
             parts: list[str] = []
@@ -445,21 +410,10 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
             if mutates:
                 parts.append(f"mutates self.{', self.'.join(mutates[:4])}")
             effect_lines.append(f"    {rel}:{line} {expr} -> {'; '.join(parts)}")
-            entries.append(
-                {
-                    "location": f"{rel}:{line}",
-                    "expr": expr,
-                    "callee": dotted or callee_leaf,
-                    "produces": produces,
-                    "mutates_self": list(mutates),
-                }
-            )
+            entries.append({'location': f'{rel}:{line}', 'expr': expr, 'callee': dotted or callee_leaf, 'produces': produces, 'mutates_self': list(mutates)})
             if len(entries) >= 20:
                 break
-        if not effect_lines:
-            return [], []
-        header = [f"  callee effects ({len(entries)} repo call(s)):"]
-        return header + effect_lines, entries
+        return ([], []) if not effect_lines else ([f'  callee effects ({len(entries)} repo call(s)):'] + effect_lines, entries)
 
     @classmethod
     def _source_result(
@@ -486,8 +440,7 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         if include_source:
             start_line, end_line = index.member_source_span(source, m_line)
             numbered = source.source_text.numbered_lines(start_line, end_line)
-            source_snippet = '\n'.join(numbered)
-            return (f'{cls_file}:{start_line}-{end_line} ({end_line - start_line + 1} lines)', start_line, end_line, source_snippet)
+            return (f'{cls_file}:{start_line}-{end_line} ({end_line - start_line + 1} lines)', start_line, end_line, '\n'.join(numbered))
         return (f'{cls_file}:{m_line}', m_line, m_line, '')
 
     @staticmethod

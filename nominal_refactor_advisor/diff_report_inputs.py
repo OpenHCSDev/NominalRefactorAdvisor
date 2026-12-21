@@ -12,11 +12,7 @@ from nominal_refactor_advisor.child_search_path import ChildSearchPath
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.heavy_run_messages import code_identity
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
-from nominal_refactor_advisor.submission_inputs import (
-    _DiscoveredDiffScope,
-    SubmittedDiffSelectionFields,
-    SubmittedGitRef,
-)
+from nominal_refactor_advisor.submission_inputs import _DiscoveredDiffScope, SubmittedDiffSelectionFields, SubmittedGitRef
 
 
 DistributionReceipt = declare_record('DistributionReceipt', [('name', 'str'), ('version', 'str'), ('location', 'str')], _bases=(DataclassJsonReport,))

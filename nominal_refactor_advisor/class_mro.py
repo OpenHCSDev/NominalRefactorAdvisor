@@ -10,12 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import cache
-from typing import (
-    Generic,
-    TYPE_CHECKING,
-    TypeVar,
-    cast,
-)
+from typing import Generic, TYPE_CHECKING, TypeVar, cast
 
 from nominal_refactor_advisor.native_declarations import QualifiedDeclaration
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
@@ -46,20 +41,7 @@ def _pure_builtin_types() -> tuple[type, ...]:
     """Every pure-C `builtins` class (excluding `object`) whose entire MRO stays
     in `builtins` with metaclass `type`: Python exposes each class's exact C3
     bases and own `vars()` without running repository code."""
-
-    seen: dict[type, None] = {}
-    for value in vars(builtins).values():
-        if (
-            isinstance(value, type)
-            and value is not object
-            and value.__module__ == "builtins"
-            and type(value) is type
-            and all(
-                ancestor.__module__ == "builtins" and type(ancestor) is type
-                for ancestor in value.__mro__
-            )
-        ):
-            seen[value] = None
+    seen: dict[type, None] = {value: None for value in vars(builtins).values() if isinstance(value, type) and value is not object and (value.__module__ == 'builtins') and (type(value) is type) and all((ancestor.__module__ == 'builtins' and type(ancestor) is type for ancestor in value.__mro__))}
     return tuple(seen)
 
 

@@ -52,8 +52,7 @@ class GhostTelemetryStore:
 
     @classmethod
     def default(cls) -> GhostTelemetryStore:
-        layout = RuntimeLayout.default()
-        return cls(layout.ghost_telemetry / cls.db_filename)
+        return cls(RuntimeLayout.default().ghost_telemetry / cls.db_filename)
 
     def _connect(self, *, create: bool) -> sqlite3.Connection | None:
         if not create and not self.db_path.is_file():

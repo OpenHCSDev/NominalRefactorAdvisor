@@ -10,18 +10,9 @@ from functools import cached_property
 from itertools import groupby
 from typing import cast
 
-from nominal_refactor_advisor.assignment_projection import (
-    NamedAssignmentSelection,
-    AssignmentStatementNameProjection,
-)
+from nominal_refactor_advisor.assignment_projection import NamedAssignmentSelection, AssignmentStatementNameProjection
 from nominal_refactor_advisor.ast_tools import is_docstring_statement
-from nominal_refactor_advisor.codemod_source_edits import (
-    SourceNodeSpan,
-    Include,
-    SourceTextGeometry,
-    SourceTextSpan,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import SourceNodeSpan, Include, SourceTextGeometry, SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
 
 
@@ -222,20 +213,13 @@ class AssignmentSource(SourceTextGeometry):
 class AssignmentReplacementSource(StatementScopeSource):
     """Replace one complete assignment without owning its neighbours or suffix."""
 
-    def replacement(
-        self, name: str, replacement: AssignmentSource
-    ) -> SourceTextSpanReplacement:
-        (statement,) = NamedAssignmentSelection((name,)).statements(self.node.body)
+    def replacement(self, name: str, replacement: AssignmentSource) -> SourceTextSpanReplacement:
+        statement, = NamedAssignmentSelection((name,)).statements(self.node.body)
         span = SourceTextSpan(*self.required_node_offsets(statement))
         if self.span_contains_comment(span):
-            raise ValueError("Assignment replacement would discard comments")
+            raise ValueError('Assignment replacement would discard comments')
         line = self.lines[statement.lineno - 1]
-        indentation = line[: len(line) - len(line.lstrip())]
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=span.start_offset,
-            end_offset=span.end_offset,
-            replacement_source=replacement.replacement_source(indentation),
-        )
+        return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=replacement.replacement_source(line[:len(line) - len(line.lstrip())]))
 
 
 @dataclass(frozen=True)

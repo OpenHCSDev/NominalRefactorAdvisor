@@ -18,47 +18,14 @@ from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    SourceModule,
-    is_sqlite_corruption_error,
-    unlink_sqlite_db_files,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, SourceModule, is_sqlite_corruption_error, unlink_sqlite_db_files
 from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.query_ast import (
-    _summarize_module,
-    compile_summary_request,
-)
-from nominal_refactor_advisor.query_compilation import (
-    ForeignSyntaxSkip,
-    ModuleCompilationOutcome,
-    ModuleSummary,
-    ModuleSummaryInput,
-    ModuleSummaryPreparation,
-    ModuleSummaryRequest,
-    PendingModuleSummary,
-    SourceModuleSummaryRequest,
-    SourceSummaryInput,
-    SummaryInput,
-    query_runtime_identity,
-)
-from nominal_refactor_advisor.query_external import (
-    ExternalModuleClasses,
-    ExternalModuleSource,
-)
-from nominal_refactor_advisor.query_records import (
-    QueryModuleRecord,
-    query_cache_revision,
-)
-from nominal_refactor_advisor.query_syntax import (
-    QuerySourceSnapshot,
-    QuerySourceText,
-    QuerySyntaxInput,
-    _RootSyntaxStamps,
-    _SourceSyntaxStamp,
-    decode_pickle_record,
-)
+from nominal_refactor_advisor.query_ast import _summarize_module, compile_summary_request
+from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleCompilationOutcome, ModuleSummary, ModuleSummaryInput, ModuleSummaryPreparation, ModuleSummaryRequest, PendingModuleSummary, SourceModuleSummaryRequest, SourceSummaryInput, SummaryInput, query_runtime_identity
+from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
+from nominal_refactor_advisor.query_records import QueryModuleRecord, query_cache_revision
+from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput, _RootSyntaxStamps, _SourceSyntaxStamp, decode_pickle_record
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
 from nominal_refactor_advisor.worker_plan import ReceivingAnalysisWorkerPlan
 from nominal_refactor_advisor.cache_paths import open_wal_sqlite
@@ -119,8 +86,7 @@ _initialized_dbs: set[tuple[int, int, Path]] = set()
 _pruned_dirs: set[tuple[int, Path]] = set()
 
 def _db_filename() -> str:
-    revision = query_cache_revision(_summarize_module.__module__)[:16]
-    return f"summaries-{revision}.sqlite3"
+    return f'summaries-{query_cache_revision(_summarize_module.__module__)[:16]}.sqlite3'
 
 def _encode_blob(raw: bytes) -> bytes:
     return _COMPRESSED_MAGIC + zlib.compress(raw, level=1)
@@ -711,8 +677,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
             self._pending_store_rows = []
 
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
-        batch = self.external_classes_batch((source,))
-        return batch.get(source.inputs.identity.import_name)
+        return self.external_classes_batch((source,)).get(source.inputs.identity.import_name)
 
     def external_classes_batch(
         self, sources: Sequence[ExternalModuleSource]
@@ -769,12 +734,8 @@ class _CachedModuleSummaries(_ModuleSummaries):
         return results
 
     def _root_path(self, root: Path, include_tests: bool) -> Path:
-        identity = (
-            str(root), include_tests,
-            query_cache_revision(_SourceSyntaxStamp.__module__), query_runtime_identity(),
-        )
-        key = hashlib.sha256(pickle.dumps(identity, protocol=pickle.HIGHEST_PROTOCOL)).hexdigest()
-        return _sharded_cache_path(self.directory, "roots-v2", key)
+        identity = (str(root), include_tests, query_cache_revision(_SourceSyntaxStamp.__module__), query_runtime_identity())
+        return _sharded_cache_path(self.directory, 'roots-v2', hashlib.sha256(pickle.dumps(identity, protocol=pickle.HIGHEST_PROTOCOL)).hexdigest())
 
     def root_stamps(self, root: Path, include_tests: bool) -> _RootSyntaxStamps:
         path = self._root_path(root, include_tests)

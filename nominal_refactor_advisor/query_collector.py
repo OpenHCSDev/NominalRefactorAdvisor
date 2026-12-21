@@ -14,87 +14,12 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    import_modules,
-    optional_values,
-)
-from nominal_refactor_advisor.ast_projection import (
-    AstNodeVisitor,
-    ComprehensionVisitor,
-    ExpressionReference,
-    ForLoopVisitor,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, import_modules, optional_values
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ComprehensionVisitor, ExpressionReference, ForLoopVisitor, ShallowAstNodeProbe
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_scopes import ScopeBindingProjection
-from nominal_refactor_advisor.query_ast_probes import (
-    _ARGPARSE_DECL_CALL_NAMES,
-    argparse_dest,
-    _PASSTHROUGH_ITER_FUNCS,
-    _AttrAccessProbe,
-    _bare_name_id,
-    _BitOrOpProbe,
-    _CallFuncUnwrapProbe,
-    _collect_bound_targets,
-    _compact_expr_label,
-    _constant_str_values,
-    _CtxModeProbe,
-    _DocstringConstantIdProbe,
-    _dotted_name,
-    _DottedOwnerProbe,
-    _is_enumerate_call,
-    _is_items_call,
-    _leading_positional_args,
-    _is_property_decorator,
-    _LambdaNodeProbe,
-    _ConstructionAssignProbe,
-    _answered_from,
-    _FirstUseIndex,
-    _name_or_attr_tail,
-    _statement_blocks,
-    _SequenceEltsProbe,
-    _TupleDescentProbe,
-)
-from nominal_refactor_advisor.query_records import (
-    DeclareAccess,
-    ReadAccess,
-    WriteAccess,
-    _CLI_RUNNER_TOKENS,
-    _CONTAINER_ELEMENT_WRAPPERS,
-    _FAMILY_ITER_METHOD_NAMES,
-    _MAPPING_VALUE_MARK,
-    _MAPPING_VALUE_VIEWS,
-    _MAPPING_VALUE_WRAPPERS,
-    _MAX_ROSTER_LITERAL_ITEMS,
-    _MEMBER_ROSTER_ATTR_NAMES,
-    _NON_CLASS_TYPE_NAMES,
-    _SIGNATURE_KEEPING_DECORATORS,
-    SELF_TYPE_SENTINEL,
-    _TYPE_WRAPPER_NAMES,
-    ArgvBuilderTuple,
-    CallArgTuple,
-    CallShapeTuple,
-    ClassCallTuple,
-    ConstructionTuple,
-    CallSiteTuple,
-    ReceiverConstructionTuple,
-    SuperCallTuple,
-    FamilyRosterTuple,
-    FieldAccessTuple,
-    SignatureTuple,
-    MemberBindingTuple,
-    MemberTypeTuple,
-    ParamSignatureTuple,
-    ReferenceSiteTuple,
-    _is_receiver_param_name,
-    _looks_like_class_identifier,
-    extract_cli_flags,
-    iterated_type,
-    mapping_value_type,
-    extract_cli_scripts,
-    has_cli_runner_token,
-)
+from nominal_refactor_advisor.query_ast_probes import _ARGPARSE_DECL_CALL_NAMES, argparse_dest, _PASSTHROUGH_ITER_FUNCS, _AttrAccessProbe, _bare_name_id, _BitOrOpProbe, _CallFuncUnwrapProbe, _collect_bound_targets, _compact_expr_label, _constant_str_values, _CtxModeProbe, _DocstringConstantIdProbe, _dotted_name, _DottedOwnerProbe, _is_enumerate_call, _is_items_call, _leading_positional_args, _is_property_decorator, _LambdaNodeProbe, _ConstructionAssignProbe, _answered_from, _FirstUseIndex, _name_or_attr_tail, _statement_blocks, _SequenceEltsProbe, _TupleDescentProbe
+from nominal_refactor_advisor.query_records import DeclareAccess, ReadAccess, WriteAccess, _CLI_RUNNER_TOKENS, _CONTAINER_ELEMENT_WRAPPERS, _FAMILY_ITER_METHOD_NAMES, _MAPPING_VALUE_MARK, _MAPPING_VALUE_VIEWS, _MAPPING_VALUE_WRAPPERS, _MAX_ROSTER_LITERAL_ITEMS, _MEMBER_ROSTER_ATTR_NAMES, _NON_CLASS_TYPE_NAMES, _SIGNATURE_KEEPING_DECORATORS, SELF_TYPE_SENTINEL, _TYPE_WRAPPER_NAMES, ArgvBuilderTuple, CallArgTuple, CallShapeTuple, ClassCallTuple, ConstructionTuple, CallSiteTuple, ReceiverConstructionTuple, SuperCallTuple, FamilyRosterTuple, FieldAccessTuple, SignatureTuple, MemberBindingTuple, MemberTypeTuple, ParamSignatureTuple, ReferenceSiteTuple, _is_receiver_param_name, _looks_like_class_identifier, extract_cli_flags, iterated_type, mapping_value_type, extract_cli_scripts, has_cli_runner_token
 from nominal_refactor_advisor.semantic_match import is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
@@ -192,10 +117,7 @@ def _annotation_elem_type_probe(node: ast.AST, collector: _ReferenceAndFieldColl
             if base_tail in _CONTAINER_ELEMENT_WRAPPERS:
                 seq = _SequenceEltsProbe()
                 seq.visit(node.slice)
-                if _positional_tuple(seq.elts):
-                    return _result
-                inner = seq.elts[0] if seq.elts else node.slice
-                return collector._type_from_annotation(inner)
+                return _result if _positional_tuple(seq.elts) else collector._type_from_annotation(seq.elts[0] if seq.elts else node.slice)
             if base_tail in _MAPPING_VALUE_WRAPPERS:
                 seq = _SequenceEltsProbe()
                 seq.visit(node.slice)
@@ -256,8 +178,7 @@ def _expr_type_probe(node: ast.AST, collector: _ReferenceAndFieldCollector):
             if is_ast(node.slice, ast.Slice):
                 return _result
             ident = _bare_name_id(node.value)
-            container_elem = collector._lookup_var_elem_type(ident) if ident else collector._raw_elem_type(node.value)
-            return mapping_value_type(container_elem)
+            return mapping_value_type(collector._lookup_var_elem_type(ident) if ident else collector._raw_elem_type(node.value))
         case ast.IfExp():
             _result = ''
             body_t = collector._infer_expr_type(node.body)
@@ -590,49 +511,36 @@ class _ClassBodyPrecollectProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
         self._record_method(node)
 
 
-class _ClassBodyVisitProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
-    def __init__(
-        self,
-        collector: _ReferenceAndFieldCollector,
-        class_name: str,
-        class_fqn: str,
-    ) -> None:
-        self._collector = collector
-        self._class_name = class_name
-        self._class_fqn = class_fqn
+def _class_body_visit_probe(_roots, collector: _ReferenceAndFieldCollector, class_name: str, class_fqn: str):
+    _collector = collector
+    _class_name = class_name
+    _class_fqn = class_fqn
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        field_name = _bare_name_id(node.target)
-        if field_name:
-            self._collector._add_field(
-                field_name,
-                line=node.lineno,
-                mode=DeclareAccess.label,
-                owner_hint=self._class_name,
-                receiver_type=self._class_fqn,
-            )
-            self._collector.visit(node.annotation)
-            for val in optional_values(node):
-                self._collector.visit(val)
-        else:
-            self._collector.visit(node)
+    def _visit_maybe_property(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if any((_is_property_decorator(d) for d in node.decorator_list)):
+            _collector._add_field(node.name, line=node.lineno, mode=DeclareAccess.label, owner_hint=_class_name, receiver_type=_class_fqn)
+        _collector.visit(node)
 
-    def _visit_maybe_property(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        if any(_is_property_decorator(d) for d in node.decorator_list):
-            self._collector._add_field(
-                node.name,
-                line=node.lineno,
-                mode=DeclareAccess.label,
-                owner_hint=self._class_name,
-                receiver_type=self._class_fqn,
-            )
-        self._collector.visit(node)
+    def _generic_visit(node: ast.AST) -> None:
+        _collector.visit(node)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_maybe_property(node)
-
-    def generic_visit(self, node: ast.AST) -> None:
-        self._collector.visit(node)
+    def _visit(_node):
+        match _node:
+            case ast.AnnAssign() as node:
+                field_name = _bare_name_id(node.target)
+                if field_name:
+                    _collector._add_field(field_name, line=node.lineno, mode=DeclareAccess.label, owner_hint=_class_name, receiver_type=_class_fqn)
+                    _collector.visit(node.annotation)
+                    for val in optional_values(node):
+                        _collector.visit(val)
+                else:
+                    _collector.visit(node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
+                _visit_maybe_property(node)
+            case _:
+                _generic_visit(_node)
+    for _item in _roots:
+        _visit(_item)
 
 
 class _SpecialBuiltinCallHandler(ABC, metaclass=AutoRegisterMeta):
@@ -1100,21 +1008,17 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         """The value read from a field, descriptor, property or decorated callable."""
         value = self._local_method_value_types(cls_fqn, attr)[0] if attr in self._class_method_declarations.get(cls_fqn, {}) else self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[0]
         value = self._bind_self_type(value, cls_fqn)
-        bound = self._lookup_local_class_member_call_val(value, '__get__')
-        return bound or value
+        return self._lookup_local_class_member_call_val(value, '__get__') or value
 
     def _lookup_local_class_member_elem(self, cls_fqn: str, attr: str) -> str:
-        value = self._local_method_value_types(cls_fqn, attr)[1] if attr in self._class_method_declarations.get(cls_fqn, {}) else self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[1]
-        return self._bind_self_type(value, cls_fqn)
+        return self._bind_self_type(self._local_method_value_types(cls_fqn, attr)[1] if attr in self._class_method_declarations.get(cls_fqn, {}) else self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[1], cls_fqn)
 
     def _lookup_local_class_member_call_val(self, cls_fqn: str, attr: str) -> str:
         """Only an invocation consumes the method's return annotation."""
-        value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
-        return self._bind_self_type(value, cls_fqn)
+        return self._bind_self_type(self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[0], cls_fqn)
 
     def _lookup_local_class_member_call_elem(self, cls_fqn: str, attr: str) -> str:
-        value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[1]
-        return self._bind_self_type(value, cls_fqn)
+        return self._bind_self_type(self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[1], cls_fqn)
 
     def _resolve_head(self, name: str) -> str:
         if name in self._local_imports:
@@ -1588,12 +1492,7 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
     def _should_skip_str_cmd(self, node: ast.Constant) -> bool:
         return True if self._argparse_decl_depth > 0 or self._joined_str_depth > 0 else id(node) in self._docstring_const_ids
 
-    def _record_argv_sequence(
-        self,
-        node: ast.Tuple | ast.List,
-        *,
-        kind: str,
-    ) -> None:
+    def _record_argv_sequence(self, node: ast.Tuple | ast.List, *, kind: str) -> None:
         if self._argparse_decl_depth > 0 or id(node) in self._covered_argv_ids:
             return
         if len(node.elts) < 2 or len(node.elts) > 64:
@@ -1611,41 +1510,26 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
                 flags.extend(extract_cli_flags(raw))
                 refs.extend(extract_cli_scripts(raw))
                 if prev_was_dash_m and self._is_cli_module_token(raw):
-                    refs.append(f"-m {raw}")
-                prev_was_dash_m = raw == "-m"
+                    refs.append(f'-m {raw}')
+                prev_was_dash_m = raw == '-m'
                 if idx == 0:
-                    base = raw.rsplit("/", 1)[-1]
-                    if base in _CLI_RUNNER_TOKENS or has_cli_runner_token(raw):
+                    if raw.rsplit('/', 1)[-1] in _CLI_RUNNER_TOKENS or has_cli_runner_token(raw):
                         has_runner = True
                 continue
             prev_was_dash_m = False
             label = _compact_expr_label(elt, max_len=32)
-            preview_tokens.append("{" + label + "}")
-            if idx == 0 and label in ("sys.executable", "executable"):
+            preview_tokens.append('{' + label + '}')
+            if idx == 0 and label in ('sys.executable', 'executable'):
                 has_runner = True
             for key in self._extract_roster_key(elt):
-                if key.startswith("@member:"):
+                if key.startswith('@member:'):
                     refs.append(key)
         unique_flags = tuple(sorted(set(flags)))
         unique_refs = tuple(dict.fromkeys(refs))
-        if not self._argv_sequence_qualifies(
-            elt_count=len(node.elts),
-            flag_count=len(unique_flags),
-            has_refs=bool(unique_refs),
-            has_runner=has_runner,
-        ):
+        if not self._argv_sequence_qualifies(elt_count=len(node.elts), flag_count=len(unique_flags), has_refs=bool(unique_refs), has_runner=has_runner):
             return
         self._covered_argv_ids.add(id(node))
-        self.argv_builders.append(
-            (
-                node.lineno,
-                self._scope(),
-                kind,
-                unique_flags,
-                unique_refs,
-                self._compact_argv_preview(" ".join(preview_tokens)),
-            )
-        )
+        self.argv_builders.append((node.lineno, self._scope(), kind, unique_flags, unique_refs, self._compact_argv_preview(' '.join(preview_tokens))))
 
     def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
         if self._argparse_decl_depth == 0 and self._joined_str_depth == 0:
@@ -1760,9 +1644,7 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         for stmt in node.body:
             precollect.visit(stmt)
         self._mark_leading_docstring(node.body)
-        body_probe = _ClassBodyVisitProbe(self, node.name, cur_cls_fqn)
-        for stmt in node.body:
-            body_probe.visit(stmt)
+        _class_body_visit_probe(node.body, self, node.name, cur_cls_fqn)
         del self._class_scope_bindings[self._scope()]
         self._class_receiver_stack.pop()
         self._receiver_stack.pop()

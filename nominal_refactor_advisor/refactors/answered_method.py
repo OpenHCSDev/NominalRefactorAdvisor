@@ -16,59 +16,23 @@ from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from abc import ABC, abstractmethod
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    declared_annotations,
-    variadic_parameters,
-)
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_field_decoders import declared_annotations, variadic_parameters
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
 from nominal_refactor_advisor.binding_proofs import RepositoryModuleBindingProof
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.product_flow import CompactCallArguments
-from nominal_refactor_advisor.foreign_family import (
-    AnnotatedAssignment,
-    AssignmentStatement,
-    AttributeAccess,
-    CallExpression,
-    ClassDefinition,
-    ElementComprehension,
-    ForeignFamily,
-    FunctionDefinition,
-    LoopIteration,
-    NameExpression,
-    NestedScope,
-    ReturnStatement,
-    StarredArgument,
-    StatementBlock,
-)
+from nominal_refactor_advisor.foreign_family import AnnotatedAssignment, AssignmentStatement, AttributeAccess, CallExpression, ClassDefinition, ElementComprehension, ForeignFamily, FunctionDefinition, LoopIteration, NameExpression, NestedScope, ReturnStatement, StarredArgument, StatementBlock
 from nominal_refactor_advisor.refactors.field_defaults import ClassFieldDefaults
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
-from nominal_refactor_advisor.class_index import (
-    CompactIndexedClass,
-    DataclassInitBinding,
-)
+from nominal_refactor_advisor.class_index import CompactIndexedClass, DataclassInitBinding
 from nominal_refactor_advisor.declared_receivers import DeclaredInstance
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.lexical_bindings import (
-    ImportBoundNameProjection,
-    LEXICAL_SCOPE_BINDING_AUTHORITY,
-    ScopeBindingCollector,
-)
-from nominal_refactor_advisor.module_node_index import (
-    ModuleImportFromTargets,
-    ModuleImportStatements,
-    ModuleNodeIndex,
-)
+from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection, LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector
+from nominal_refactor_advisor.module_node_index import ModuleImportFromTargets, ModuleImportStatements, ModuleNodeIndex
 from nominal_refactor_advisor.value_expression import CompactValueExpression
-from nominal_refactor_advisor.probe_owner import (
-    InferredReceiverType,
-    ProbeOwnerResolver,
-)
+from nominal_refactor_advisor.probe_owner import InferredReceiverType, ProbeOwnerResolver
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _PROTOCOL_BASES: frozenset[str] = frozenset(
@@ -1534,18 +1498,16 @@ class AnsweredMethod:
 
     def string_spelling(self, name: str) -> tuple[str, ...]:
         """Every string literal (not a docstring) that spells `name` as a whole word or a
-        dotted-path part."""
-
-        word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+            dotted-path part."""
+        word = re.compile(f'(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])')
         found: list[str] = []
         for parsed in self.snapshot.parsed_modules:
             if name not in parsed.source:
                 continue
             index = parsed.fact(ModuleNodeIndex)
             for constant in index.string_constants:
-                text = CompactValueExpression.project(constant).constant_string or ""
-                if word.search(text) and not _is_docstring(constant, index.parents):
-                    found.append(f"{parsed.file_path}:{constant.lineno}")
+                if word.search(CompactValueExpression.project(constant).constant_string or '') and (not _is_docstring(constant, index.parents)):
+                    found.append(f'{parsed.file_path}:{constant.lineno}')
         return tuple(found)
 
     def lookups_reaching_family(self) -> tuple[str, ...]:
@@ -1840,8 +1802,7 @@ class _ClassQualnameWalk(_LookupNames):
         if loop is None:
             return False
         loop_src = ast.unparse(loop)
-        loop_header = loop_src.splitlines()[0].strip()
-        if not re.fullmatch(f"""for\\s+{part_name}\\s+in\\s+.+\\.split\\(\\s*['\\"]\\.['\\"]\\s*\\):""", loop_header) or len(re.findall(f'\\b{var_name}\\b', loop_src)) != 2:
+        if not re.fullmatch(f"""for\\s+{part_name}\\s+in\\s+.+\\.split\\(\\s*['\\"]\\.['\\"]\\s*\\):""", loop_src.splitlines()[0].strip()) or len(re.findall(f'\\b{var_name}\\b', loop_src)) != 2:
             return False
         parent = parents.get(loop)
         if parent is None:
@@ -1923,51 +1884,28 @@ class _AttributeDeclarations:
         syntax_index = parsed.syntax_index
         for _idx, class_node in syntax_index.indexed_nodes_of_type(ast.ClassDef):
             for definition in ClassDefinition.within((class_node,)):
-                if any(
-                    self._class_binding_spells(parsed, definition, statement)
-                    for statement in definition.body
-                ):
+                if any((self._class_binding_spells(parsed, definition, statement) for statement in definition.body)):
                     return True
         index = parsed.fact(ModuleNodeIndex)
-        functions = (
-            *(fn for _idx, fn in syntax_index.indexed_nodes_of_type(ast.FunctionDef)),
-            *(fn for _idx, fn in syntax_index.indexed_nodes_of_type(ast.AsyncFunctionDef)),
-        )
+        functions = (*(fn for _idx, fn in syntax_index.indexed_nodes_of_type(ast.FunctionDef)), *(fn for _idx, fn in syntax_index.indexed_nodes_of_type(ast.AsyncFunctionDef)))
         for function in FunctionDefinition.within(functions):
             if function.name != self.attribute:
                 continue
-            owner = next(ClassDefinition.within((index.parents.get(cast(ast.AST, function)),)), None)
-            if owner is not None and any(
-                self._value_spells(cast(ast.expr, value))
-                for returned in _function_returns(function)
-                for value in ast.iter_child_nodes(returned)
-            ):
+            if next(ClassDefinition.within((index.parents.get(cast(ast.AST, function)),)), None) is not None and any((self._value_spells(cast(ast.expr, value)) for returned in _function_returns(function) for value in ast.iter_child_nodes(returned))):
                 return True
-        assignments = (
-            *(node for _idx, node in syntax_index.indexed_nodes_of_type(ast.Assign)),
-            *(node for _idx, node in syntax_index.indexed_nodes_of_type(ast.AnnAssign)),
-            *(node for _idx, node in syntax_index.indexed_nodes_of_type(ast.AugAssign)),
-        )
+        assignments = (*(node for _idx, node in syntax_index.indexed_nodes_of_type(ast.Assign)), *(node for _idx, node in syntax_index.indexed_nodes_of_type(ast.AnnAssign)), *(node for _idx, node in syntax_index.indexed_nodes_of_type(ast.AugAssign)))
         for assign_node in assignments:
             assignment = AssignmentStatement.decoded(assign_node)
             if assignment is None:
                 continue
-            stored = [
-                access.attr
-                for target in assignment.targets
-                for access in AttributeAccess.within((target,))
-            ]
-            if self.attribute in stored and any(
-                self._value_spells(value) for value in assignment.values
-            ):
+            if self.attribute in [access.attr for target in assignment.targets for access in AttributeAccess.within((target,))] and any((self._value_spells(value) for value in assignment.values)):
                 return True
-        if "setattr" in parsed.source:
+        if 'setattr' in parsed.source:
             for _idx, call_node in syntax_index.indexed_nodes_of_type(ast.Call):
                 call = ExpressionReference.decoded(call_node)
-                if call.callee.attribute_chain == ("setattr",) and len(call.arguments) == 3:
+                if call.callee.attribute_chain == ('setattr',) and len(call.arguments) == 3:
                     names = CompactValueExpression.project(call.arguments[1]).constant_strings
-                    reaches = self.attribute in names if names else self._dynamic_name_reaches
-                    if reaches and self._value_spells(call.arguments[2]):
+                    if (self.attribute in names if names else self._dynamic_name_reaches) and self._value_spells(call.arguments[2]):
                         return True
         return False
 
@@ -1993,14 +1931,7 @@ class _AttributeDeclarations:
         if literals:
             return self.method.name in literals
         formatted = next(_FormattedString.within((value,)), None)
-        if formatted is None:
-            return True
-        pattern = "".join(
-            ".*" if any(_FormattedValue.within((part,)))
-            else "".join(map(re.escape, CompactValueExpression.project(part).constant_strings))
-            for part in formatted.values
-        )
-        return re.fullmatch(pattern, self.method.name, re.DOTALL) is not None
+        return True if formatted is None else re.fullmatch(''.join(('.*' if any(_FormattedValue.within((part,))) else ''.join(map(re.escape, CompactValueExpression.project(part).constant_strings)) for part in formatted.values)), self.method.name, re.DOTALL) is not None
 
 
 def _function_returns(function: FunctionDefinition) -> list[ast.Return]:
@@ -2028,10 +1959,8 @@ class _ParameterSlot:
 
     def passed_at(self, call: ast.Call, bound: int) -> tuple[ast.expr, ...]:
         """What `call` passes for the parameter, none when it passes nothing; `bound`
-        counts the leading parameters the call's receiver fills."""
-
-        named = tuple(value for keyword, value in CallKeywords.of(call.keywords).by_name.items() if keyword == self.name)
-        return named or self.positional(call, bound)
+            counts the leading parameters the call's receiver fills."""
+        return tuple((value for keyword, value in CallKeywords.of(call.keywords).by_name.items() if keyword == self.name)) or self.positional(call, bound)
 
     def positional(self, call: ast.Call, bound: int) -> tuple[ast.expr, ...]:
         return ()
@@ -2358,11 +2287,7 @@ class _NamespaceSite:
         if found is None:
             return None
         owner, key = found
-        where = f"{module.file_path}:{cast(ast.expr, node).lineno}"
-        return _DynamicLookupSite(
-            TypedReceiver(module, owner, node, where, None),
-            _LookupNames.of(module, (key,), node_index),
-        )
+        return _DynamicLookupSite(TypedReceiver(module, owner, node, f'{module.file_path}:{cast(ast.expr, node).lineno}', None), _LookupNames.of(module, (key,), node_index))
 
 
 @dataclass(frozen=True)
@@ -2472,33 +2397,23 @@ class _DynamicAttributeLookupFact(ParsedModuleFact):
 
 
 
-def bound_constant_string(
-    snapshot: CodemodSourceSnapshot, file_path: str, expression: ast.expr
-) -> str | None:
+def bound_constant_string(snapshot: CodemodSourceSnapshot, file_path: str, expression: ast.expr) -> str | None:
     """The string literal a module constant or a class attribute is bound to once:
     `NAME` or `Owner.attr` as read in `file_path`; None when it is anything else."""
-
     parsed = snapshot.parsed_module_for_source_path(file_path)
     chain = ExpressionReference.decoded(expression).attribute_chain
     if chain is None:
         return None
     head = ast.copy_location(ast.Name(id=chain[0], ctx=ast.Load()), expression)
-    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
-        parsed, head, line=expression.lineno
-    )
+    witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(parsed, head, line=expression.lineno)
     if witness is None:
         return _bound_string(parsed.module.body, chain[0]) if len(chain) == 1 else None
     if len(chain) == 1:
-        module_name, _, constant = witness.qualified_name.rpartition(".")
+        module_name, _, constant = witness.qualified_name.rpartition('.')
         owner = next((module for module in snapshot.parsed_modules if module.module_name == module_name), None)
         return None if owner is None else _bound_string(owner.module.body, constant)
     declaration = snapshot.compact_class_index.classes_by_symbol.get(witness.qualified_name)
-    if declaration is None:
-        return None
-    owner_class = ResolvedClassTarget.from_rewrite_target(
-        snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname)
-    )
-    return _bound_string(owner_class.node.body, chain[1])
+    return None if declaration is None else _bound_string(ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname)).node.body, chain[1])
 
 
 def _bound_string(body: Sequence[ast.stmt], name: str) -> str | None:
@@ -2630,27 +2545,18 @@ class _FieldLiteralNames:
                         names.add(chain[0])
         return frozenset(names)
 
-    def _given_by(
-        self,
-        proof: RepositoryModuleBindingProof,
-        parsed: ParsedModule,
-        call: ast.Call,
-        family: frozenset[str],
-        position: int,
-    ) -> tuple[str, ...] | None:
+    def _given_by(self, proof: RepositoryModuleBindingProof, parsed: ParsedModule, call: ast.Call, family: frozenset[str], position: int) -> tuple[str, ...] | None:
         """The literals one call gives the field: none when it constructs another
-        class; None when what it gives is not a literal."""
-
+            class; None when what it gives is not a literal."""
         keywords = CallKeywords.of(call.keywords)
         named = keywords.by_name.get(self.source.field)
         constructor = ExpressionReference.decoded(call.func).referenced
         witness = proof.reference_or_builtin_witness_at(parsed, constructor, line=call.lineno)
         if witness is None or witness.qualified_name not in family:
             return None if named is not None and self._rewrites(parsed, call, family) else ()
-        positional = call.args[position : position + 1]
+        positional = call.args[position:position + 1]
         values = (named,) if named is not None else tuple(positional)
-        splatted = any(StarredArgument.within(call.args[: position + 1]))
-        if splatted or (not values and keywords.splats):
+        if any(StarredArgument.within(call.args[:position + 1])) or (not values and keywords.splats):
             return None
         collected: list[str] = []
         for value in values:
@@ -3473,10 +3379,7 @@ def _constructor_field_slot(snapshot: CodemodSourceSnapshot, class_symbol: str, 
         return None
     field_pos = positions[field_name]
     _name, binding = ordered[field_pos]
-    if binding is DataclassInitBinding.POSITIONAL:
-        pos_idx = sum((1 for _fname, fb in ordered[:field_pos] if fb is DataclassInitBinding.POSITIONAL))
-        return (pos_idx, field_name)
-    return (None, field_name)
+    return (sum((1 for _fname, fb in ordered[:field_pos] if fb is DataclassInitBinding.POSITIONAL)), field_name) if binding is DataclassInitBinding.POSITIONAL else (None, field_name)
 
 
 def _enclosing_class(snapshot: CodemodSourceSnapshot, file_path: str, node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> str | None:
@@ -3887,8 +3790,7 @@ def closed_parameter_call_argument_spans(snapshot: CodemodSourceSnapshot, parsed
                 if not isinstance(call.func, ast.Attribute):
                     continue
                 recv = call.func.value
-                is_dispatch_recv = isinstance(recv, ast.Call) and isinstance(recv.func, ast.Name) and (recv.func.id in allowed_receivers) or (isinstance(recv, ast.Name) and recv.id in allowed_receivers)
-                if not is_dispatch_recv:
+                if not (isinstance(recv, ast.Call) and isinstance(recv.func, ast.Name) and (recv.func.id in allowed_receivers) or (isinstance(recv, ast.Name) and recv.id in allowed_receivers)):
                     continue
                 arg_expr = _call_argument_for_parameter(call, call_arg_idx, name_node.id, default_expr)
                 if arg_expr is None:
@@ -4190,8 +4092,7 @@ def _same_module_call_forwarding_param(read: ast.AST, parents: Mapping[ast.AST, 
         case _:
             return None
     if kw_name is not None:
-        valid_kw = {arg.arg for arg in (*target_fn.args.args, *target_fn.args.kwonlyargs)}
-        return (target_fn, kw_name) if kw_name in valid_kw else None
+        return (target_fn, kw_name) if kw_name in {arg.arg for arg in (*target_fn.args.args, *target_fn.args.kwonlyargs)} else None
     if any(StarredArgument.within(call.args)):
         return None
     pos_idx = next((idx for idx, arg in enumerate(call.args) if arg is read), None)

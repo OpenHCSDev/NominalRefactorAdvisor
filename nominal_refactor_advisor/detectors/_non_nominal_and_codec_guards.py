@@ -20,26 +20,11 @@ from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_projection import (
-    AstNodeVisitor,
-    ExpressionReference,
-    LoadContextProbe,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.detectors._base import (
-    SingleProjectionSpecDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -300,20 +285,15 @@ def _top_level_index_probe(_roots: Iterable[ast.AST]):
     return (func_return_types, same_module_nominal_classes)
 
 
-class _TopLevelDeclInspector(ShallowAstNodeProbe):
-    """Inspect top-level class and function declarations in one pass."""
+def _top_level_decl_inspector(_roots, collector: _ModuleNonNominalCodecCollector):
+    _collector = collector
 
-    def __init__(self, collector: _ModuleNonNominalCodecCollector) -> None:
-        self._collector = collector
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._collector.inspect_top_level_class(node)
-
-    def _inspect_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._collector.inspect_top_level_function(node)
-
-    visit_FunctionDef = _inspect_function
-    visit_AsyncFunctionDef = _inspect_function
+    def _inspect_function(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        _collector.inspect_top_level_function(node)
+    for _node in _roots:
+        match _node:
+            case ast.ClassDef() as node:
+                _collector.inspect_top_level_class(node)
 
 
 def _leaf_name(expr: ast.expr) -> str:
@@ -376,9 +356,7 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         self._func_return_types = _index_probe_func_return_types
 
     def collect(self, module: ast.Module) -> None:
-        decl_inspector = _TopLevelDeclInspector(self)
-        for stmt in module.body:
-            decl_inspector.visit(stmt)
+        _top_level_decl_inspector(module.body, self)
         self.visit(module)
 
     def inspect_top_level_class(self, node: ast.ClassDef) -> None:
@@ -462,10 +440,9 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            root = alias.name.split(".", 1)[0]
-            if root in _NUMBA_IMPORT_ROOTS:
+            if alias.name.split('.', 1)[0] in _NUMBA_IMPORT_ROOTS:
                 self.uses_numba = True
-            if any(part in _CODEC_IMPORT_MARKERS for part in alias.name.split(".")):
+            if any((part in _CODEC_IMPORT_MARKERS for part in alias.name.split('.'))):
                 self.uses_field_codec = True
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:

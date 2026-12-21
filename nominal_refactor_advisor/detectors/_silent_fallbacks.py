@@ -36,33 +36,14 @@ from ..restated_fact_observations import PathJoinMethod
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-)
-from nominal_refactor_advisor.detectors._base import (
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    DetectorConfig,
-    PerModuleIssueDetector,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.models import (
-    RefactorFinding,
-    SilentExceptionFallbackMetrics,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, PerModuleIssueDetector, finding_spec_template
+from nominal_refactor_advisor.models import RefactorFinding, SilentExceptionFallbackMetrics
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.finding_recipes import (
-    SourceDesignLeadRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.finding_recipes import SourceDesignLeadRecipeSynthesizer
 from nominal_refactor_advisor.refactors.manual_wire_codec import _PureFromPayloadRepair, _PureFromWireRepair, _PureToWireRepair, _RedundantCoerceWireFieldRepair
-from nominal_refactor_advisor.refactors.silent_exception_fallback import (
-    SilentExceptionFallbackFindingRecipeSynthesizer,
-    caught_exception_names,
-)
-from nominal_refactor_advisor.refactors.subclass_lookup_family import (
-    SubclassLookupFamilyFindingRecipeSynthesizer,
-)
+from nominal_refactor_advisor.refactors.silent_exception_fallback import SilentExceptionFallbackFindingRecipeSynthesizer, caught_exception_names
+from nominal_refactor_advisor.refactors.subclass_lookup_family import SubclassLookupFamilyFindingRecipeSynthesizer
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -377,64 +358,54 @@ _LOGGING_RECEIVER_NAMES = frozenset(
 )
 
 
-class _ExceptionBoundaryVisitor(ShallowAstNodeProbe):
-    """Collect carried exception bindings and statement-level calls for a handler prefix."""
+def _exception_boundary_visitor(_roots, caught_name: str):
+    (carried): set[str] = {caught_name}
+    (calls): list[ast.Call] = []
 
-    def __init__(self, caught_name: str) -> None:
-        self.carried: set[str] = {caught_name}
-        self.calls: list[ast.Call] = []
-
-    def _visit_block(self, statements: Sequence[ast.stmt]) -> None:
+    def _visit_block(statements: Sequence[ast.stmt]) -> None:
         for stmt in statements:
-            self.visit(stmt)
+            _visit(stmt)
 
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        target_name = _NAME_ID_VISITOR.visit(node.targets[0])
-        if target_name is not None and _expr_references_any_name(
-            node.value, frozenset(self.carried)
-        ):
-            self.carried.add(target_name)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        target_name = _NAME_ID_VISITOR.visit(node.target)
-        if target_name is None:
-            return
-        for assigned_value in optional_values(node):
-            if _expr_references_any_name(assigned_value, frozenset(self.carried)):
-                self.carried.add(target_name)
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self.visit(node.value)
-
-    def visit_Await(self, node: ast.Await) -> None:
-        self.visit(node.value)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.calls.append(node)
-
-    def visit_If(self, node: ast.If) -> None:
-        self._visit_block(node.body)
-        self._visit_block(node.orelse)
-
-    def visit_For(self, node: ast.For) -> None:
-        self._visit_block(node.body)
-        self._visit_block(node.orelse)
-
-    def visit_While(self, node: ast.While) -> None:
-        self._visit_block(node.body)
-        self._visit_block(node.orelse)
-
-    def visit_Try(self, node: ast.Try) -> None:
-        self._visit_block(node.body)
-        self._visit_block(node.orelse)
-
-    def visit_With(self, node: ast.With) -> None:
-        self._visit_block(node.body)
-
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
-        self._visit_block(node.body)
+    def _visit(_node):
+        match _node:
+            case ast.Assign() as node:
+                if len(node.targets) != 1:
+                    return
+                target_name = _NAME_ID_VISITOR.visit(node.targets[0])
+                if target_name is not None and _expr_references_any_name(node.value, frozenset(carried)):
+                    carried.add(target_name)
+            case ast.AnnAssign() as node:
+                target_name = _NAME_ID_VISITOR.visit(node.target)
+                if target_name is None:
+                    return
+                for assigned_value in optional_values(node):
+                    if _expr_references_any_name(assigned_value, frozenset(carried)):
+                        carried.add(target_name)
+            case ast.Expr() as node:
+                _visit(node.value)
+            case ast.Await() as node:
+                _visit(node.value)
+            case ast.Call() as node:
+                calls.append(node)
+            case ast.If() as node:
+                _visit_block(node.body)
+                _visit_block(node.orelse)
+            case ast.For() as node:
+                _visit_block(node.body)
+                _visit_block(node.orelse)
+            case ast.While() as node:
+                _visit_block(node.body)
+                _visit_block(node.orelse)
+            case ast.Try() as node:
+                _visit_block(node.body)
+                _visit_block(node.orelse)
+            case ast.With() as node:
+                _visit_block(node.body)
+            case ast.AsyncWith() as node:
+                _visit_block(node.body)
+    for _item in _roots:
+        _visit(_item)
+    return (carried, calls)
 
 
 class _CallFuncKindVisitor(ast.NodeVisitor):
@@ -447,20 +418,18 @@ class _CallFuncKindVisitor(ast.NodeVisitor):
         return node.id == "print", False
 
     def visit_Attribute(self, node: ast.Attribute) -> tuple[bool, bool]:
-        is_exception_log = node.attr == "exception"
+        is_exception_log = node.attr == 'exception'
         if node.attr not in _LOGGING_CALL_METHODS:
-            return False, is_exception_log
+            return (False, is_exception_log)
         direct_recv = _NAME_ID_VISITOR.visit(node.value)
         if direct_recv is not None and direct_recv in _LOGGING_RECEIVER_NAMES:
-            return True, is_exception_log
-        if ast.unparse(node.value).startswith("logging.getLogger("):
-            return True, is_exception_log
-        attr_recv = _ATTR_RECEIVER_VISITOR.visit(node.value)
-        if attr_recv is not None:
-            inner_attr = ast.unparse(node.value).rsplit(".", 1)[-1]
-            if inner_attr in _LOGGING_RECEIVER_NAMES:
-                return True, is_exception_log
-        return False, is_exception_log
+            return (True, is_exception_log)
+        if ast.unparse(node.value).startswith('logging.getLogger('):
+            return (True, is_exception_log)
+        if _ATTR_RECEIVER_VISITOR.visit(node.value) is not None:
+            if ast.unparse(node.value).rsplit('.', 1)[-1] in _LOGGING_RECEIVER_NAMES:
+                return (True, is_exception_log)
+        return (False, is_exception_log)
 
 
 _ReturnExprVisitor = declare_member('_ReturnExprVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: (False, None), visit_Return=lambda self, node: (True, node.value))
@@ -497,11 +466,9 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
         return False
     is_return, returned = _RETURN_EXPR_VISITOR.visit(handler.body[-1])
     prefix = handler.body[:-1]
-    collector = _ExceptionBoundaryVisitor(caught_name)
-    for stmt in prefix:
-        collector.visit(stmt)
-    carried = frozenset(collector.carried)
-    return True if any((not _CALL_FUNC_KIND_VISITOR.visit(call.func)[0] and _call_passes_any_name(call, carried) for call in collector.calls)) else False if not is_return or returned is None else bool(prefix) and any((_call_passes_any_name(call, carried) or _CALL_FUNC_KIND_VISITOR.visit(call.func)[1] for call in collector.calls)) if _is_nonzero_int_exit_code(returned) else False if _is_empty_or_sentinel_fallback(returned) else _expr_references_any_name(returned, carried)
+    _collector_carried, _collector_calls = _exception_boundary_visitor(prefix, caught_name)
+    carried = frozenset(_collector_carried)
+    return True if any((not _CALL_FUNC_KIND_VISITOR.visit(call.func)[0] and _call_passes_any_name(call, carried) for call in _collector_calls)) else False if not is_return or returned is None else bool(prefix) and any((_call_passes_any_name(call, carried) or _CALL_FUNC_KIND_VISITOR.visit(call.func)[1] for call in _collector_calls)) if _is_nonzero_int_exit_code(returned) else False if _is_empty_or_sentinel_fallback(returned) else _expr_references_any_name(returned, carried)
 
 
 def _is_broad_swallow_body(handler: ast.ExceptHandler) -> bool:
@@ -773,32 +740,16 @@ def _has_classmethod_decorator(func: ast.FunctionDef) -> bool:
 
 def _method_scans_subclasses_by_key(func: ast.FunctionDef) -> str | None:
     """Return the matched key attribute when a `@classmethod` scans `cls.__subclasses__()` by key."""
-
     if not _has_classmethod_decorator(func) or len(func.args.args) < 2:
         return None
     param_names = {arg.arg for arg in (*func.args.args[1:], *func.args.kwonlyargs)}
-    has_subclasses_call = any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "__subclasses__"
-        and not node.args
-        for node in ast.walk(func)
-    )
-    if not has_subclasses_call:
+    if not any((isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (node.func.attr == '__subclasses__') and (not node.args) for node in ast.walk(func))):
         return None
     for node in ast.walk(func):
         match node:
-            case ast.Compare(
-                left=ast.Attribute(value=ast.Name(id=member_var), attr=attr_name),
-                ops=[ast.Eq() | ast.Is()],
-                comparators=[ast.Name(id=rhs)],
-            ) if rhs in param_names and member_var not in param_names and not attr_name.startswith("__"):
+            case ast.Compare(left=ast.Attribute(value=ast.Name(id=member_var), attr=attr_name), ops=[ast.Eq() | ast.Is()], comparators=[ast.Name(id=rhs)]) if rhs in param_names and member_var not in param_names and (not attr_name.startswith('__')):
                 return attr_name
-            case ast.Compare(
-                left=ast.Name(id=lhs),
-                ops=[ast.Eq() | ast.Is()],
-                comparators=[ast.Attribute(value=ast.Name(id=member_var), attr=attr_name)],
-            ) if lhs in param_names and member_var not in param_names and not attr_name.startswith("__"):
+            case ast.Compare(left=ast.Name(id=lhs), ops=[ast.Eq() | ast.Is()], comparators=[ast.Attribute(value=ast.Name(id=member_var), attr=attr_name)]) if lhs in param_names and member_var not in param_names and (not attr_name.startswith('__')):
                 return attr_name
     return None
 
@@ -828,8 +779,7 @@ class SubclassLookupFamilyDetector(
         for _node_index, class_node in index.indexed_nodes_of_type(ast.ClassDef):
             if class_node.name == _DECLARED_FAMILY_CLASS_NAME:
                 continue
-            base_names = {ast.unparse(base).rsplit('.', 1)[-1] for base in class_node.bases}
-            if _DECLARED_FAMILY_CLASS_NAME in base_names:
+            if _DECLARED_FAMILY_CLASS_NAME in {ast.unparse(base).rsplit('.', 1)[-1] for base in class_node.bases}:
                 continue
             for item in class_node.body:
                 if not isinstance(item, ast.FunctionDef):

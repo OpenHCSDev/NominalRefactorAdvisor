@@ -21,9 +21,7 @@ from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
-from nominal_refactor_advisor.semantic_description_length import (
-    CompressionCertificate,
-)
+from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
@@ -316,21 +314,7 @@ def touched_file_collapse_commands(head_findings: Sequence[RefactorFinding], cha
 _LocatedGateRecord = declare_record('_LocatedGateRecord', [('rel_path', 'str'), ('line', 'int'), ('symbol', 'str')], _bases=(DataclassJsonReport,), slots=True)
 
 
-@dataclass(frozen=True, slots=True)
-class UncompressedHierarchySplitRecord(_LocatedGateRecord):
-    """Evidence for a negative-MDL additive class split that inflated LOC/AST."""
-
-    added_class_names: tuple[str, ...]
-    cleared_detectors: tuple[str, ...]
-    size_delta: ChangedCodeSizeDelta
-    suggested_collapse_commands: tuple[str, ...] = ()
-
-    def format_collapse_hint(self) -> str:
-        """Render touched-file net-negative collapse command(s) for inline finding output."""
-        if not self.suggested_collapse_commands:
-            return ""
-        joined = "; ".join(self.suggested_collapse_commands)
-        return f" Touched-file collapse move(s): {joined}."
+UncompressedHierarchySplitRecord = declare_record('UncompressedHierarchySplitRecord', [('added_class_names', 'tuple[str, ...]'), ('cleared_detectors', 'tuple[str, ...]'), ('size_delta', 'ChangedCodeSizeDelta'), ('suggested_collapse_commands', 'tuple[str, ...]', ())], _bases=(_LocatedGateRecord,), slots=True, namespace={'format_collapse_hint': lambda self: '' if not self.suggested_collapse_commands else f" Touched-file collapse move(s): {'; '.join(self.suggested_collapse_commands)}."})
 
 
 def _symbol_class_tokens(symbol: str) -> tuple[str, ...]:
@@ -394,57 +378,18 @@ def _filter_related_cleared_findings(
 
 
 
-def detect_uncompressed_hierarchy_split(
-    size_delta: ChangedCodeSizeDelta,
-    gone_findings: Sequence[RefactorFinding],
-    *,
-    head_findings: Sequence[RefactorFinding] = (),
-    changed_files: Sequence[str] = (),
-    provenance: tuple[CompactClassFamilyIndex, Path] | None = None,
-) -> UncompressedHierarchySplitRecord | None:
+def detect_uncompressed_hierarchy_split(size_delta: ChangedCodeSizeDelta, gone_findings: Sequence[RefactorFinding], *, head_findings: Sequence[RefactorFinding]=(), changed_files: Sequence[str]=(), provenance: tuple[CompactClassFamilyIndex, Path] | None=None) -> UncompressedHierarchySplitRecord | None:
     """Detect when a diff clears a minor/no-op finding by adding a class that inflates LOC & AST."""
-
-    if not gone_findings:
+    if not gone_findings or not (size_delta.class_delta > 0 and size_delta.loc_delta > 0 and (size_delta.ast_node_delta > 0) and bool(size_delta.added_classes)):
         return None
-    inflated = (
-        size_delta.class_delta > 0
-        and size_delta.loc_delta > 0
-        and size_delta.ast_node_delta > 0
-        and bool(size_delta.added_classes)
-    )
-    if not inflated:
-        return None
-
-    low_mdl_cleared = [
-        finding
-        for finding in gone_findings
-        if finding.pattern_id in _ADDITIVE_SPLIT_GAMING_PATTERNS
-        or finding.metrics.estimated_removable_loc() <= 4
-    ]
+    low_mdl_cleared = [finding for finding in gone_findings if finding.pattern_id in _ADDITIVE_SPLIT_GAMING_PATTERNS or finding.metrics.estimated_removable_loc() <= 4]
     if not low_mdl_cleared:
         return None
-
-    related_cleared = (
-        _filter_related_cleared_findings(size_delta.added_classes, low_mdl_cleared, provenance[0], provenance[1])
-        if provenance is not None
-        else low_mdl_cleared
-    )
+    related_cleared = _filter_related_cleared_findings(size_delta.added_classes, low_mdl_cleared, provenance[0], provenance[1]) if provenance is not None else low_mdl_cleared
     if not related_cleared:
         return None
-
     rel_path, first_cls, first_line = size_delta.added_classes[0]
-    added_names = tuple(dict.fromkeys(cls_name for _rel, cls_name, _ln in size_delta.added_classes))
-    cleared_ids = tuple(dict.fromkeys(finding.detector_id for finding in related_cleared))
-    collapse_cmds = touched_file_collapse_commands(head_findings, changed_files)
-    return UncompressedHierarchySplitRecord(
-        rel_path=rel_path,
-        line=first_line,
-        symbol=first_cls,
-        added_class_names=added_names,
-        cleared_detectors=cleared_ids,
-        size_delta=size_delta,
-        suggested_collapse_commands=collapse_cmds,
-    )
+    return UncompressedHierarchySplitRecord(rel_path=rel_path, line=first_line, symbol=first_cls, added_class_names=tuple(dict.fromkeys((cls_name for _rel, cls_name, _ln in size_delta.added_classes))), cleared_detectors=tuple(dict.fromkeys((finding.detector_id for finding in related_cleared))), size_delta=size_delta, suggested_collapse_commands=touched_file_collapse_commands(head_findings, changed_files))
 
 
 
@@ -540,26 +485,19 @@ def _git_repo_prod_loc_delta(root: Path) -> RepoProdLocDelta:
     return RepoProdLocDelta(repo_name=root.name, added_lines=added, deleted_lines=deleted)
 
 
-def compute_cross_repo_prod_net_loc(
-    primary_loc_delta: int,
-    context_roots: Sequence[Path],
-    *,
-    primary_repo_root: Path | None = None,
-) -> CrossRepoProdNetLoc | None:
+def compute_cross_repo_prod_net_loc(primary_loc_delta: int, context_roots: Sequence[Path], *, primary_repo_root: Path | None=None) -> CrossRepoProdNetLoc | None:
     """Compute combined production Python net LOC across primary repo and distinct `--with` sibling repos.
 
     Deduplicates candidate roots by canonical git toplevel so subdirectories inside the
     primary checkout (e.g. sibling package roots in a monorepo) or repeated subpaths inside
     the same external checkout are never double-counted.
     """
-
     if not context_roots:
         return None
     seen_roots: set[Path] = set()
     if primary_repo_root is not None:
         primary_top = _git_toplevel(primary_repo_root)
         seen_roots.add(primary_top if primary_top is not None else primary_repo_root.resolve())
-
     distinct_siblings: list[Path] = []
     for root in context_roots:
         top = _git_toplevel(root)
@@ -568,14 +506,7 @@ def compute_cross_repo_prod_net_loc(
             continue
         seen_roots.add(canonical)
         distinct_siblings.append(canonical)
-
-    if not distinct_siblings:
-        return None
-    sibling_deltas = tuple(_git_repo_prod_loc_delta(root) for root in distinct_siblings)
-    return CrossRepoProdNetLoc(
-        primary_loc_delta=primary_loc_delta,
-        sibling_deltas=sibling_deltas,
-    )
+    return None if not distinct_siblings else CrossRepoProdNetLoc(primary_loc_delta=primary_loc_delta, sibling_deltas=tuple((_git_repo_prod_loc_delta(root) for root in distinct_siblings)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -649,10 +580,7 @@ def certify_nominal_composition_compression(*, base_modules: Sequence[ParsedModu
         following = current[symbol]
         if previous.resolved_base_symbols == following.resolved_base_symbols:
             continue
-        if not previous.base_references_are_complete or not following.base_references_are_complete:
-            return None
-        expanded = tuple((parent for reference in following.resolved_base_symbols for parent in expansions.get(reference, (reference,))))
-        if expanded != previous.resolved_base_symbols:
+        if not previous.base_references_are_complete or not following.base_references_are_complete or tuple((parent for reference in following.resolved_base_symbols for parent in expansions.get(reference, (reference,)))) != previous.resolved_base_symbols:
             return None
         consumers.update((reference for reference in following.resolved_base_symbols if reference in added))
         changed.append(symbol)
@@ -732,20 +660,8 @@ def load_repo_compression_defaults(start_path: Path) -> RepoCompressionDefaults:
     return RepoCompressionDefaults()
 
 
-def resolve_diff_base_policy(
-    *,
-    start_path: Path,
-    require_compression: bool,
-    min_net_reduction: int = 0,
-    allow_zero_compression: bool = False,
-    min_gone: int = 0,
-    drain_plan: bool = False,
-    fail_on_new: bool = False,
-    fail_on_partial_sweep: bool = False,
-    allow_partial_sweep: bool = False,
-) -> RepoCompressionDefaults:
+def resolve_diff_base_policy(*, start_path: Path, require_compression: bool, min_net_reduction: int=0, allow_zero_compression: bool=False, min_gone: int=0, drain_plan: bool=False, fail_on_new: bool=False, fail_on_partial_sweep: bool=False, allow_partial_sweep: bool=False) -> RepoCompressionDefaults:
     """Combine CLI flags with pyproject.toml [tool.nominal-refactor-advisor] defaults."""
-
     defaults = load_repo_compression_defaults(start_path)
     if allow_zero_compression:
         effective_require = False
@@ -753,22 +669,7 @@ def resolve_diff_base_policy(
     else:
         effective_require = require_compression or defaults.require_compression
         effective_min_net = max(min_net_reduction, 0) or defaults.min_net_reduction
-    effective_min_gone = max(min_gone, 0) or defaults.min_gone
-    effective_partial_sweep = (
-        False
-        if allow_partial_sweep
-        else (fail_on_partial_sweep or defaults.fail_on_partial_sweep)
-    )
-    return replace(
-        defaults,
-        require_compression=effective_require,
-        min_net_reduction=effective_min_net,
-        min_gone=effective_min_gone,
-        drain_plan=drain_plan or defaults.drain_plan,
-        fail_on_new=fail_on_new or defaults.fail_on_new,
-        fail_on_partial_sweep=effective_partial_sweep,
-        allow_partial_sweep=allow_partial_sweep,
-    )
+    return replace(defaults, require_compression=effective_require, min_net_reduction=effective_min_net, min_gone=max(min_gone, 0) or defaults.min_gone, drain_plan=drain_plan or defaults.drain_plan, fail_on_new=fail_on_new or defaults.fail_on_new, fail_on_partial_sweep=False if allow_partial_sweep else fail_on_partial_sweep or defaults.fail_on_partial_sweep, allow_partial_sweep=allow_partial_sweep)
 
 
 def resolve_compression_gate_args(
@@ -802,12 +703,7 @@ class AutoFixPlanCoverage(DataclassJsonReport):
         return 100.0 if self.total_autofix_count <= 0 else round(100.0 * self.gone_autofix_count / self.total_autofix_count, 1)
 
     def bulk_plan_command(self) -> str:
-        targets = (
-            " ".join(self.remaining_autofix_files)
-            if 0 < len(self.remaining_autofix_files) <= 4
-            else "."
-        )
-        return f"nra fix {targets} --apply --drop-failing"
+        return f"nra fix {(' '.join(self.remaining_autofix_files) if 0 < len(self.remaining_autofix_files) <= 4 else '.')} --apply --drop-failing"
 
     def coverage_line(self) -> str:
         return (
@@ -820,11 +716,7 @@ class AutoFixPlanCoverage(DataclassJsonReport):
         if self.remaining_autofix_count <= 0:
             return None
         file_count = len(self.remaining_autofix_files)
-        scope = f" across {file_count} file(s)" if file_count > 0 else ""
-        return (
-            f"BULK PLAN (1 command -> -{self.remaining_autofix_count} findings{scope}): "
-            f"`{self.bulk_plan_command()}`"
-        )
+        return f"BULK PLAN (1 command -> -{self.remaining_autofix_count} findings{(f' across {file_count} file(s)' if file_count > 0 else '')}): `{self.bulk_plan_command()}`"
 
 
 @dataclass(frozen=True)
@@ -913,13 +805,12 @@ def _expr_tail_name(node: ast.expr) -> str:
 
 
 def _classify_added_abstraction(cls_node: ast.ClassDef) -> str:
-    base_names = {_expr_tail_name(base) for base in cls_node.bases}
-    if base_names & _ABSTRACTION_BASE_NAMES:
-        return "protocol_or_generic_base"
+    if {_expr_tail_name(base) for base in cls_node.bases} & _ABSTRACTION_BASE_NAMES:
+        return 'protocol_or_generic_base'
     for suffix in _ADAPTER_NAME_SUFFIXES:
         if cls_node.name.endswith(suffix):
-            return "adapter_wrapper"
-    return ""
+            return 'adapter_wrapper'
+    return ''
 
 
 def _added_abstraction_collector(root: ast.AST, target_names: frozenset[str]) -> list[tuple[str, int, str, int]]:

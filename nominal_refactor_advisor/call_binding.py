@@ -2,33 +2,14 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
-from abc import (
-    ABC,
-    abstractmethod,
-)
-from dataclasses import (
-    dataclass,
-)
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from functools import cached_property
 from enum import StrEnum
-from typing import (
-    Generic,
-    Self,
-    TypeVar,
-)
+from typing import Generic, Self, TypeVar
 
-from nominal_refactor_advisor.lexical_bindings import (
-    CompactParameterKind as CompactParameterKind,
-    DefaultedParameterSource,
-    FunctionParameterSource,
-    ParameterDefaultQuestion,
-    UndefaultedParameterSource,
-)
-from nominal_refactor_advisor.value_expression import (
-    CompactValueExpression as CompactValueExpression,
-    LexicalValueReference as LexicalValueReference,
-    OpaqueValueExpression as OpaqueValueExpression,
-)
+from nominal_refactor_advisor.lexical_bindings import CompactParameterKind as CompactParameterKind, DefaultedParameterSource, FunctionParameterSource, ParameterDefaultQuestion, UndefaultedParameterSource
+from nominal_refactor_advisor.value_expression import CompactValueExpression as CompactValueExpression, LexicalValueReference as LexicalValueReference, OpaqueValueExpression as OpaqueValueExpression
 from nominal_refactor_advisor.value_graph import DataclassGraphValue
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 

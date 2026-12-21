@@ -22,50 +22,22 @@ from itertools import chain
 from pathlib import Path
 from typing import Self
 
-from nominal_refactor_advisor.amortization import (
-    InheritanceAmortization,
-    InheritanceAmortizationCache,
-    IntrospectionAmortization,
-    IntrospectionSource,
-    MethodCall,
-    NoTrace,
-    _inheritance_amortization_incremental,
-    inheritance_amortization_for_calls,
-)
+from nominal_refactor_advisor.amortization import InheritanceAmortization, InheritanceAmortizationCache, IntrospectionAmortization, IntrospectionSource, MethodCall, NoTrace, _inheritance_amortization_incremental, inheritance_amortization_for_calls
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    ParsedModuleFact,
-    parse_python_modules,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact, parse_python_modules
 from nominal_refactor_advisor.cache_paths import ParseCacheDirectory
-from nominal_refactor_advisor.class_index import (
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-)
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._base import CompactClassRepositoryContext
-from nominal_refactor_advisor.detectors._systemic import (
-    declared_cases,
-    recovered_enum_sites,
-    unique_direct_enum_classes,
-)
+from nominal_refactor_advisor.detectors._systemic import declared_cases, recovered_enum_sites, unique_direct_enum_classes
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import ForeignFamily
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
-from nominal_refactor_advisor.observation_families import (
-    TypeArgumentResolver,
-    TypeTestShape,
-    type_test_shapes,
-)
+from nominal_refactor_advisor.observation_families import TypeArgumentResolver, TypeTestShape, type_test_shapes
 from nominal_refactor_advisor.observation_shapes import DeclaredClassScope
 from nominal_refactor_advisor.scan_cache import ScanCache
-from nominal_refactor_advisor.type_checker_session import (
-    SourceTexts,
-    TypeCheckerSession,
-)
+from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -955,33 +927,8 @@ class MemberAwarenessCensusBuilder:
 
 
 @ScanCache.scope()
-def build_member_awareness_census(
-    root: Path,
-    *,
-    config: DetectorConfig | None = None,
-    cache_dir: Path | None = None,
-    use_parse_cache: bool = True,
-    introspection: IntrospectionSource = NoTrace(),
-) -> MemberAwarenessCensus:
+def build_member_awareness_census(root: Path, *, config: DetectorConfig | None=None, cache_dir: Path | None=None, use_parse_cache: bool=True, introspection: IntrospectionSource=NoTrace()) -> MemberAwarenessCensus:
     """Count the consumers that name each family's members under ``root``."""
-
-    cache_paths = ParseCacheDirectory(
-        parse_cache_dir=cache_dir,
-        use_parse_cache=use_parse_cache,
-    )
-    with InstalledModule.cached_if_unset(
-        cache_paths.collected_family_cache_dir,
-        scanned=root,
-    ):
-        corpus = CensusCorpus(
-            tuple(
-                parse_python_modules(
-                    root,
-                    cache_dir=cache_dir,
-                    use_parse_cache=use_parse_cache,
-                )
-            ),
-            config or DetectorConfig(),
-            amortization_cache_dir=cache_paths.inheritance_amortization_cache_dir,
-        )
-        return MemberAwarenessCensusBuilder.from_sources(corpus).report(introspection)
+    cache_paths = ParseCacheDirectory(parse_cache_dir=cache_dir, use_parse_cache=use_parse_cache)
+    with InstalledModule.cached_if_unset(cache_paths.collected_family_cache_dir, scanned=root):
+        return MemberAwarenessCensusBuilder.from_sources(CensusCorpus(tuple(parse_python_modules(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)), config or DetectorConfig(), amortization_cache_dir=cache_paths.inheritance_amortization_cache_dir)).report(introspection)

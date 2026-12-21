@@ -13,10 +13,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import ClassVar, Self
 
-from nominal_refactor_advisor.heavy_run_progress import (
-    HeavyRunProgress,
-    StructuralProgress,
-)
+from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, StructuralProgress
 
 
 @dataclass(frozen=True)

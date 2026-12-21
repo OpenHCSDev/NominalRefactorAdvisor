@@ -5,14 +5,8 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from typing import ClassVar
 
-from nominal_refactor_advisor.codemod_declaration_source import (
-    DeclarationDecoratorsSourceAuthority,
-    DeclarationRegionSourceAuthority,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    codemod_payload_field,
-)
+from nominal_refactor_advisor.codemod_declaration_source import DeclarationDecoratorsSourceAuthority, DeclarationRegionSourceAuthority
+from nominal_refactor_advisor.codemod_payload import EmptyDefaultStringPayloadValueCodec, codemod_payload_field
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit

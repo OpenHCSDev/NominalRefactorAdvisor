@@ -5,19 +5,11 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from abc import abstractmethod
-from collections.abc import (
-    Iterable,
-    Mapping,
-)
-from dataclasses import (
-    dataclass,
-    replace,
-)
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
-from typing import (
-    ClassVar,
-)
+from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
@@ -25,27 +17,11 @@ from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.codemod_paths import (
-    SourcePathCandidateSet,
-    SourcePathResolutionAuthority,
-)
-from nominal_refactor_advisor.codemod_payload import (
-    DiscriminatedPayloadRecord,
-    PayloadValueCodec,
-    ResolvableCodemodPayloadRecord,
-)
+from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
+from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord, PayloadValueCodec, ResolvableCodemodPayloadRecord
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.json_reports import (
-    JSON_REPORT_VALUE_PROJECTION,
-    DataclassJsonReport,
-    JsonValue,
-    json_report_field,
-    json_report_property,
-)
-from nominal_refactor_advisor.source_index import (
-    AstTargetDigest,
-    SourceIndex,
-)
+from nominal_refactor_advisor.json_reports import JSON_REPORT_VALUE_PROJECTION, DataclassJsonReport, JsonValue, json_report_field, json_report_property
+from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 
@@ -268,8 +244,7 @@ class ForbiddenDispatchArchitectureGuardConstraint(ArchitectureGuardConstraint):
         )
 
     def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
-        collector = _forbidden_dispatch_collector(module, self)
-        return tuple(collector)
+        return tuple(_forbidden_dispatch_collector(module, self))
 
 
 @dataclass(frozen=True)
@@ -281,31 +256,12 @@ class ArchitectureGuardTargetScope(
     file_path: str
     target_qualname: str | None = None
 
-    def resolve(
-        self,
-        source_index: SourceIndex,
-    ) -> ResolvedArchitectureGuardTargetScope:
-        file_path = SourcePathResolutionAuthority(
-            requested_path=self.file_path,
-            candidate_set=SourcePathCandidateSet.from_paths(
-                source_index.target_file_paths
-            ),
-        ).required_path()
+    def resolve(self, source_index: SourceIndex) -> ResolvedArchitectureGuardTargetScope:
+        file_path = SourcePathResolutionAuthority(requested_path=self.file_path, candidate_set=SourcePathCandidateSet.from_paths(source_index.target_file_paths)).required_path()
         if self.target_qualname is not None:
-            matching_targets = tuple(
-                target
-                for target in source_index.targets_by_file[file_path]
-                if target.qualname == self.target_qualname
-            )
-            if len(matching_targets) != 1:
-                raise ValueError(
-                    f"Architecture guard target qualname {self.target_qualname!r} "
-                    f"did not resolve exactly once in {file_path!r}"
-                )
-        return ResolvedArchitectureGuardTargetScope(
-            file_path=file_path,
-            target_qualname=self.target_qualname,
-        )
+            if len(tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.target_qualname))) != 1:
+                raise ValueError(f'Architecture guard target qualname {self.target_qualname!r} did not resolve exactly once in {file_path!r}')
+        return ResolvedArchitectureGuardTargetScope(file_path=file_path, target_qualname=self.target_qualname)
 
 
 ResolvedArchitectureGuardTargetScope = declare_record('ResolvedArchitectureGuardTargetScope', [('file_path', 'str'), ('target_qualname', 'str | None')], namespace={'includes_target': lambda self, file_path, target_qualname: self.file_path == file_path and (self.target_qualname is None or self.target_qualname == target_qualname)})

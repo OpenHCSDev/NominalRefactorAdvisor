@@ -16,6 +16,7 @@
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
@@ -23,67 +24,21 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
-from nominal_refactor_advisor.ast_field_decoders import (
-    PositionedAstNode,
-    declared_annotations,
-    end_column_offsets,
-    end_line_numbers,
-    optional_values,
-    variadic_parameters,
-)
+from nominal_refactor_advisor.ast_field_decoders import PositionedAstNode, declared_annotations, end_column_offsets, end_line_numbers, optional_values, variadic_parameters
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceSpanEdit,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
 from nominal_refactor_advisor.declared_family import DeclaredFamily
-from nominal_refactor_advisor.declared_receivers import (
-    DeclaredInstance,
-    DeclaredReceiverTyping,
-)
+from nominal_refactor_advisor.declared_receivers import DeclaredInstance, DeclaredReceiverTyping
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import QueryClassRecord
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
-from nominal_refactor_advisor.refactors.collapse_mixin import (
-    _append_import_lines_edit,
-    _bindings_for_parsed_module,
-    _class_line_bounds,
-    _CollapseAstProbe,
-    _non_direct_import_refusal_reason,
-    _open_extension_ancestor_refusal_reason,
-    _registered_family_refusal_reason,
-    _string_import_refusal_reason,
-)
-from nominal_refactor_advisor.refactors.hollow_enum_collapse import (
-    _class_keyword_refusal_reason,
-    _ClassBodyAttrExtractor,
-    _derive_member_names,
-    _extract_affix_keyword,
-)
-from nominal_refactor_advisor.refactors.horizontal_collapse import (
-    _active_targets_in_module,
-    _all_mro_non_init_method_names,
-    _annotation_is_classvar_or_initvar,
-    _coalesce_line_span_edits,
-    _CollapsedClassTarget,
-    _dataclass_field_is_kw_only,
-    _dataclass_params_for_class,
-    _dataclass_rhs_flags,
-    _extra_imports_for_expr_sources,
-    _find_declared_family_usage_hit,
-    _has_dataclass_decorator,
-    _node_accesses_subclasses_dunder,
-    _normalize_type_expr,
-    _ParamSpec,
-    _prune_all_exports_edits,
-    _prune_dropped_imports_and_add_canonical,
-    _source_segment_single_line,
-    _TextSpanEdit,
-)
+from nominal_refactor_advisor.refactors.collapse_mixin import _append_import_lines_edit, _bindings_for_parsed_module, _class_line_bounds, _CollapseAstProbe, _non_direct_import_refusal_reason, _open_extension_ancestor_refusal_reason, _registered_family_refusal_reason, _string_import_refusal_reason
+from nominal_refactor_advisor.refactors.hollow_enum_collapse import _class_keyword_refusal_reason, _ClassBodyAttrExtractor, _derive_member_names, _extract_affix_keyword
+from nominal_refactor_advisor.refactors.horizontal_collapse import _active_targets_in_module, _all_mro_non_init_method_names, _annotation_is_classvar_or_initvar, _coalesce_line_span_edits, _CollapsedClassTarget, _dataclass_field_is_kw_only, _dataclass_params_for_class, _dataclass_rhs_flags, _extra_imports_for_expr_sources, _find_declared_family_usage_hit, _has_dataclass_decorator, _node_accesses_subclasses_dunder, _normalize_type_expr, _ParamSpec, _prune_all_exports_edits, _prune_dropped_imports_and_add_canonical, _source_segment_single_line, _TextSpanEdit
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
@@ -247,8 +202,7 @@ def _union_expr_visitor_fn(_target: ast.AST) -> tuple[bool, list[ast.expr]] | No
                     arms.append(side)
             result = (True, arms)
         case ast.Subscript() as node:
-            _name_probe_is_union = _union_name_probe_fn(node.value)
-            if not _name_probe_is_union:
+            if not _union_name_probe_fn(node.value):
                 return result
             _tuple_probe_is_tuple, _tuple_probe_elts = _tuple_elts_visitor_fn(node.slice)
             result = (False, _tuple_probe_elts) if _tuple_probe_is_tuple else (False, [node.slice])
@@ -494,8 +448,7 @@ def _extract_trivial_tag_method_decl(node: ast.FunctionDef, source: str) -> _Tri
         if len(node.decorator_list) != 1:
             return None
         probe = _CollapseAstProbe()
-        decorator_leaf = (probe.name_id(node.decorator_list[0]) or '').rsplit('.', 1)[-1]
-        if decorator_leaf != 'property':
+        if (probe.name_id(node.decorator_list[0]) or '').rsplit('.', 1)[-1] != 'property':
             return None
         is_property = True
     body = list(node.body)
@@ -782,8 +735,7 @@ def _validate_stateful_leaf_family(snapshot: CodemodSourceSnapshot, base: Overla
         if not first_type.declared_items():
             raise NeedsInput(f'Field `{first_spec.simple_name}.{fname}` needs its declared type identity before sharing an annotation.', NeededInput.PROOF)
         for other_spec, other_decl in entries[1:]:
-            other_type = receiver_types.member_read(other_spec.cls_obj.symbol, fname, DeclaredInstance((other_spec.cls_obj.symbol,)))
-            if first_type != other_type:
+            if first_type != receiver_types.member_read(other_spec.cls_obj.symbol, fname, DeclaredInstance((other_spec.cls_obj.symbol,))):
                 raise NeedsInput(f'Field `{fname}` has different or unprojected declared type identities on `{first_spec.simple_name}` and `{other_spec.simple_name}`; equal annotation spelling does not prove one field contract.', NeededInput.PROOF)
             if other_decl.constructor_contract() != first_decl.constructor_contract():
                 raise NeedsInput(f'Field `{fname}` has different default or keyword-only contracts on `{first_spec.simple_name}` and `{other_spec.simple_name}`; one owner cannot replace those constructor obligations.', NeededInput.SOURCE_CHANGE)
@@ -1080,104 +1032,53 @@ def _render_kind_enum_and_variant_lines(
     return tuple(f"{line}\n" for line in out)
 
 
-class _StatefulLeafRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Rewrite annotations, constructors, `isinstance`, and `match` sites for collapsed leaves."""
+def _stateful_leaf_ref_rewriter(_root, *, specs_by_leaf: Mapping[str, _StatefulLeafSpec], all_collapsed_leaves: frozenset[str], excluded_class_ids: frozenset[int], source: str, base_name: str, kind_enum_name: str, kind_field_name: str):
+    _specs_by_leaf = specs_by_leaf
+    _all_collapsed_leaves = all_collapsed_leaves
+    _excluded_class_ids = excluded_class_ids
+    _source = source
+    _source_lines = source.splitlines()
+    _base_name = base_name
+    _kind_enum_name = kind_enum_name
+    _kind_field_name = kind_field_name
+    _annotation_depth = 0
+    (span_edits): list[_TextSpanEdit] = []
+    needs_base_import = False
+    needs_kind_import = False
+    (rewritten_leaves): set[str] = set()
+    unsafe_reason = ''
 
-    def __init__(
-        self,
-        *,
-        specs_by_leaf: Mapping[str, _StatefulLeafSpec],
-        all_collapsed_leaves: frozenset[str],
-        excluded_class_ids: frozenset[int],
-        source: str,
-        base_name: str,
-        kind_enum_name: str,
-        kind_field_name: str,
-    ) -> None:
-        self._specs_by_leaf = specs_by_leaf
-        self._all_collapsed_leaves = all_collapsed_leaves
-        self._excluded_class_ids = excluded_class_ids
-        self._source = source
-        self._source_lines = source.splitlines()
-        self._base_name = base_name
-        self._kind_enum_name = kind_enum_name
-        self._kind_field_name = kind_field_name
-        self._annotation_depth = 0
-        self.span_edits: list[_TextSpanEdit] = []
-        self.needs_base_import = False
-        self.needs_kind_import = False
-        self.rewritten_leaves: set[str] = set()
-        self.unsafe_reason = ""
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if id(node) in self._excluded_class_ids:
-            return
-        for dec in node.decorator_list:
-            self.visit(dec)
-        for base_expr in node.bases:
-            self.visit(base_expr)
-        for kw in node.keywords:
-            self.visit(kw.value)
-        for stmt in node.body:
-            self.visit(stmt)
-
-    def _rewrite_type_expr(self, expr: ast.expr) -> None:
-        self._annotation_depth += 1
+    def _rewrite_type_expr(expr: ast.expr) -> None:
+        nonlocal _annotation_depth
+        _annotation_depth += 1
         try:
-            self.visit(expr)
+            _visit(expr)
         finally:
-            self._annotation_depth -= 1
+            _annotation_depth -= 1
 
-    def _visit_fn_signature_and_body(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def _visit_fn_signature_and_body(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
-            self.visit(dec)
-        all_args = (
-            *node.args.posonlyargs,
-            *node.args.args,
-            *node.args.kwonlyargs,
-            *variadic_parameters(node.args),
-        )
+            _visit(dec)
+        all_args = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *variadic_parameters(node.args))
         for arg in all_args:
             for ann in declared_annotations(arg):
-                self._rewrite_type_expr(ann)
+                _rewrite_type_expr(ann)
         for ret_ann in declared_annotations(node):
-            self._rewrite_type_expr(ret_ann)
+            _rewrite_type_expr(ret_ann)
         for default in (*node.args.defaults, *(d for d in node.args.kw_defaults if d is not None)):
-            self.visit(default)
+            _visit(default)
         for stmt in node.body:
-            self.visit(stmt)
+            _visit(stmt)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_fn_signature_and_body(node)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.visit(node.target)
-        self._rewrite_type_expr(node.annotation)
-        for val in optional_values(node):
-            if _expr_is_pure_type_union_with_leaf(val, frozenset(self._specs_by_leaf)):
-                self._rewrite_type_expr(val)
-            else:
-                self.visit(val)
-
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        self._rewrite_type_expr(node.value)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        for tgt in node.targets:
-            self.visit(tgt)
-        if _expr_is_pure_type_union_with_leaf(node.value, frozenset(self._specs_by_leaf)):
-            self._rewrite_type_expr(node.value)
-        else:
-            self.visit(node.value)
-
-    def _try_rewrite_union_annotation(self, node: ast.expr) -> bool:
-        if self._annotation_depth <= 0:
+    def _try_rewrite_union_annotation(node: ast.expr) -> bool:
+        nonlocal needs_base_import, unsafe_reason
+        if _annotation_depth <= 0:
             return False
         flattened = _flatten_union_expr_nodes(node)
         if flattened is None:
             return False
         is_pipe_union, arms = flattened
-        leaf_keys = frozenset(self._specs_by_leaf)
+        leaf_keys = frozenset(_specs_by_leaf)
         has_leaf = False
         rewritten_arms: list[str] = []
         seen_base = False
@@ -1185,16 +1086,16 @@ class _StatefulLeafRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
             arm_name = _CollapseAstProbe().name_id(arm)
             if arm_name is not None and arm_name in leaf_keys:
                 has_leaf = True
-                self.rewritten_leaves.add(arm_name)
+                rewritten_leaves.add(arm_name)
                 if not seen_base:
-                    rewritten_arms.append(self._base_name)
+                    rewritten_arms.append(_base_name)
                     seen_base = True
             else:
-                arm_src = _source_segment_single_line(self._source, arm)
+                arm_src = _source_segment_single_line(_source, arm)
                 if not arm_src:
-                    self.unsafe_reason = f'multiline union annotation at line {node.lineno} cannot be safely rewritten.'
+                    unsafe_reason = f'multiline union annotation at line {node.lineno} cannot be safely rewritten.'
                     return True
-                if arm_src == self._base_name:
+                if arm_src == _base_name:
                     if not seen_base:
                         rewritten_arms.append(arm_src)
                         seen_base = True
@@ -1203,28 +1104,19 @@ class _StatefulLeafRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         if not has_leaf:
             return False
         if _single_line_end_col(node) is None:
-            self.unsafe_reason = f'multiline union annotation at line {node.lineno} cannot be safely rewritten.'
+            unsafe_reason = f'multiline union annotation at line {node.lineno} cannot be safely rewritten.'
             return True
         replacement = rewritten_arms[0] if len(rewritten_arms) == 1 else ' | '.join(rewritten_arms) if is_pipe_union else f"Union[{', '.join(rewritten_arms)}]"
-        self.span_edits.append(_TextSpanEdit.for_node(node, replacement))
-        self.needs_base_import = True
+        span_edits.append(_TextSpanEdit.for_node(node, replacement))
+        needs_base_import = True
         return True
 
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        if self._try_rewrite_union_annotation(node):
-            return
-        self.generic_visit(node)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if self._try_rewrite_union_annotation(node):
-            return
-        self.generic_visit(node)
-
-    def _rewrite_isinstance_call(self, node: ast.Call) -> bool:
+    def _rewrite_isinstance_call(node: ast.Call) -> bool:
+        nonlocal needs_base_import, needs_kind_import, unsafe_reason
         if len(node.args) != 2 or node.keywords:
             return False
         subject_expr, classinfo = node.args
-        _unpacker_target_names, _unpacker_other_exprs, _unpacker_matched = _class_info_unpacker_fn(classinfo, frozenset(self._specs_by_leaf))
+        _unpacker_target_names, _unpacker_other_exprs, _unpacker_matched = _class_info_unpacker_fn(classinfo, frozenset(_specs_by_leaf))
         if not _unpacker_matched:
             return False
         target_names = _unpacker_target_names
@@ -1232,192 +1124,170 @@ class _StatefulLeafRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         if not target_names:
             return False
         if _single_line_end_col(node) is None:
-            self.unsafe_reason = f'multiline `isinstance(...)` at line {node.lineno} cannot be safely rewritten.'
+            unsafe_reason = f'multiline `isinstance(...)` at line {node.lineno} cannot be safely rewritten.'
             return True
         if not _simple_subject_expr(subject_expr):
-            self.unsafe_reason = f'`isinstance(...)` at line {node.lineno} tests a non-trivial expression; bind it to a local variable first.'
+            unsafe_reason = f'`isinstance(...)` at line {node.lineno} tests a non-trivial expression; bind it to a local variable first.'
             return True
-        subj_src = _source_segment_single_line(self._source, subject_expr)
-        self.visit(subject_expr)
+        subj_src = _source_segment_single_line(_source, subject_expr)
+        _visit(subject_expr)
         for other in other_exprs:
-            self.visit(other)
-        if self.unsafe_reason:
+            _visit(other)
+        if unsafe_reason:
             return True
         for name in target_names:
-            self.rewritten_leaves.add(name)
-        self.needs_base_import = True
-        covers_all = frozenset(target_names) >= self._all_collapsed_leaves
-        if covers_all and (not other_exprs):
-            replacement = f'isinstance({subj_src}, {self._base_name})'
+            rewritten_leaves.add(name)
+        needs_base_import = True
+        if frozenset(target_names) >= _all_collapsed_leaves and (not other_exprs):
+            replacement = f'isinstance({subj_src}, {_base_name})'
         else:
-            self.needs_kind_import = True
+            needs_kind_import = True
             if len(target_names) == 1:
-                kind_check = f'(isinstance({subj_src}, {self._base_name}) and {subj_src}.{self._kind_field_name} is {self._kind_enum_name}.{self._specs_by_leaf[target_names[0]].enum_member})'
+                kind_check = f'(isinstance({subj_src}, {_base_name}) and {subj_src}.{_kind_field_name} is {_kind_enum_name}.{_specs_by_leaf[target_names[0]].enum_member})'
             else:
-                members_csv = ', '.join((f'{self._kind_enum_name}.{self._specs_by_leaf[n].enum_member}' for n in target_names))
-                kind_check = f'(isinstance({subj_src}, {self._base_name}) and {subj_src}.{self._kind_field_name} in ({members_csv}))'
+                members_csv = ', '.join((f'{_kind_enum_name}.{_specs_by_leaf[n].enum_member}' for n in target_names))
+                kind_check = f'(isinstance({subj_src}, {_base_name}) and {subj_src}.{_kind_field_name} in ({members_csv}))'
             if other_exprs:
-                other_segs = [_source_segment_single_line(self._source, e) for e in other_exprs]
+                other_segs = [_source_segment_single_line(_source, e) for e in other_exprs]
                 other_check = f'isinstance({subj_src}, {other_segs[0]})' if len(other_segs) == 1 else f"isinstance({subj_src}, ({', '.join(other_segs)}))"
                 replacement = f'({kind_check} or {other_check})'
             else:
                 replacement = kind_check
-        self.span_edits.append(_TextSpanEdit.for_node(node, replacement))
+        span_edits.append(_TextSpanEdit.for_node(node, replacement))
         return True
 
-    def visit_Call(self, node: ast.Call) -> None:
-        func_name = _CollapseAstProbe().name_id(node.func)
-        if func_name == "isinstance":
-            if self._rewrite_isinstance_call(node):
-                return
-        elif func_name is not None and func_name in self._specs_by_leaf:
-            ident = func_name
-            spec = self._specs_by_leaf[ident]
-            for arg in node.args:
-                _starred_probe_is_starred = _starred_arg_probe_fn(arg)
-                if _starred_probe_is_starred:
-                    self.unsafe_reason = (
-                        f"starred positional call `{ident}(*...)` at line {node.lineno} "
-                        "cannot be rewritten safely."
-                    )
+    def _visit(_node):
+        nonlocal needs_base_import, needs_kind_import, unsafe_reason
+        match _node:
+            case ast.ClassDef() as node:
+                if id(node) in _excluded_class_ids:
                     return
-            pos_params = tuple(p.name for p in spec.constructor_params if not p.kw_only)
-            if len(node.args) > len(pos_params):
-                self.unsafe_reason = (
-                    f"positional call `{ident}(...)` at line {node.lineno} passes "
-                    f"{len(node.args)} arg(s) but only {len(pos_params)} positional param(s) known."
-                )
-                return
-            # Visit argument subtrees first so nested leaf calls are also rewritten cleanly.
-            for arg in node.args:
-                self.visit(arg)
-            for kw in node.keywords:
-                self.visit(kw.value)
-            if self.unsafe_reason:
-                return
-            self.rewritten_leaves.add(ident)
-            self.needs_base_import = True
-            self.needs_kind_import = True
-            kind_arg = f"{self._kind_field_name}={self._kind_enum_name}.{spec.enum_member}"
-            if not node.args and not node.keywords:
-                if _single_line_end_col(node) is None:
-                    self.unsafe_reason = (
-                        f"multiline 0-arg call `{ident}()` at line {node.lineno} cannot be rewritten."
-                    )
+                for dec in node.decorator_list:
+                    _visit(dec)
+                for base_expr in node.bases:
+                    _visit(base_expr)
+                for kw in node.keywords:
+                    _visit(kw.value)
+                for stmt in node.body:
+                    _visit(stmt)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
+                _visit_fn_signature_and_body(node)
+            case ast.AnnAssign() as node:
+                _visit(node.target)
+                _rewrite_type_expr(node.annotation)
+                for val in optional_values(node):
+                    if _expr_is_pure_type_union_with_leaf(val, frozenset(_specs_by_leaf)):
+                        _rewrite_type_expr(val)
+                    else:
+                        _visit(val)
+            case ast.TypeAlias() as node:
+                _rewrite_type_expr(node.value)
+            case ast.Assign() as node:
+                for tgt in node.targets:
+                    _visit(tgt)
+                if _expr_is_pure_type_union_with_leaf(node.value, frozenset(_specs_by_leaf)):
+                    _rewrite_type_expr(node.value)
+                else:
+                    _visit(node.value)
+            case ast.BinOp() as node:
+                if _try_rewrite_union_annotation(node):
                     return
-                self.span_edits.append(
-                    _TextSpanEdit.for_node(node, f"{self._base_name}({kind_arg})")
-                )
-                return
-            open_end = _find_open_paren_after_name(
-                self._source_lines,
-                node.func.lineno,
-                node.func.col_offset + len(ident),
-            )
-            if open_end is None:
-                self.unsafe_reason = f"call `{ident}(...)` at line {node.lineno} has unexpected call syntax."
-                return
-            self.span_edits.append(
-                _TextSpanEdit(
-                    node.func.lineno,
-                    node.func.col_offset,
-                    open_end,
-                    f"{self._base_name}({kind_arg}, ",
-                )
-            )
-            for pname, arg in zip(pos_params, node.args, strict=False):
-                self.span_edits.append(
-                    _TextSpanEdit(arg.lineno, arg.col_offset, arg.col_offset, f"{pname}=")
-                )
-            return
-        self.generic_visit(node)
-
-    def visit_MatchClass(self, node: ast.MatchClass) -> None:
-        cls_name = _CollapseAstProbe().name_id(node.cls)
-        if cls_name is not None and cls_name in self._specs_by_leaf:
-            spec = self._specs_by_leaf[cls_name]
-            pos_params = tuple(p.name for p in spec.constructor_params if not p.kw_only)
-            if len(node.patterns) > len(pos_params):
-                self.unsafe_reason = (
-                    f"positional match pattern `{cls_name}(...)` at line {node.lineno} "
-                    f"has {len(node.patterns)} pattern(s) but only {len(pos_params)} positional field(s)."
-                )
-                return
-            for pat in node.patterns:
-                self.visit(pat)
-            for kwd_pat in node.kwd_patterns:
-                self.visit(kwd_pat)
-            if self.unsafe_reason:
-                return
-            self.rewritten_leaves.add(cls_name)
-            self.needs_base_import = True
-            self.needs_kind_import = True
-            kind_pat = f"{self._kind_field_name}={self._kind_enum_name}.{spec.enum_member}"
-            if not node.patterns and not node.kwd_patterns:
-                end_col = _single_line_end_col(node)
-                if end_col is None:
-                    self.unsafe_reason = (
-                        f"multiline empty match pattern `{cls_name}()` at line {node.lineno}."
-                    )
+                visit_children(node, _visit)
+            case ast.Subscript() as node:
+                if _try_rewrite_union_annotation(node):
                     return
-                self.span_edits.append(
-                    _TextSpanEdit(
-                        node.lineno,
-                        node.col_offset,
-                        end_col,
-                        f"{self._base_name}({kind_pat})",
-                    )
-                )
-                return
-            open_end = _find_open_paren_after_name(
-                self._source_lines,
-                node.cls.lineno,
-                node.cls.col_offset + len(cls_name),
-            )
-            if open_end is None:
-                self.unsafe_reason = (
-                    f"match pattern `{cls_name}(...)` at line {node.lineno} has unexpected syntax."
-                )
-                return
-            self.span_edits.append(
-                _TextSpanEdit(
-                    node.cls.lineno,
-                    node.cls.col_offset,
-                    open_end,
-                    f"{self._base_name}({kind_pat}, ",
-                )
-            )
-            for pname, pat in zip(pos_params, node.patterns, strict=False):
-                self.span_edits.append(
-                    _TextSpanEdit(pat.lineno, pat.col_offset, pat.col_offset, f"{pname}=")
-                )
-            return
-        self.generic_visit(node)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id not in self._specs_by_leaf:
-            return
-        if not _CollapseAstProbe().is_load_ctx(node.ctx):
-            self.unsafe_reason = (
-                f"`{node.id}` is rebound at line {node.lineno} and cannot be safely collapsed."
-            )
-            return
-        if self._annotation_depth > 0:
-            self.rewritten_leaves.add(node.id)
-            self.needs_base_import = True
-            self.span_edits.append(
-                _TextSpanEdit(
-                    node.lineno,
-                    node.col_offset,
-                    node.col_offset + len(node.id),
-                    self._base_name,
-                )
-            )
-            return
-        self.unsafe_reason = (
-            f"bare runtime class reference `{node.id}` at line {node.lineno} "
-            "(outside annotation, constructor, `isinstance`, or `match`)."
-        )
+                visit_children(node, _visit)
+            case ast.Call() as node:
+                func_name = _CollapseAstProbe().name_id(node.func)
+                if func_name == 'isinstance':
+                    if _rewrite_isinstance_call(node):
+                        return
+                elif func_name is not None and func_name in _specs_by_leaf:
+                    ident = func_name
+                    spec = _specs_by_leaf[ident]
+                    for arg in node.args:
+                        if _starred_arg_probe_fn(arg):
+                            unsafe_reason = f'starred positional call `{ident}(*...)` at line {node.lineno} cannot be rewritten safely.'
+                            return
+                    pos_params = tuple((p.name for p in spec.constructor_params if not p.kw_only))
+                    if len(node.args) > len(pos_params):
+                        unsafe_reason = f'positional call `{ident}(...)` at line {node.lineno} passes {len(node.args)} arg(s) but only {len(pos_params)} positional param(s) known.'
+                        return
+                    for arg in node.args:
+                        _visit(arg)
+                    for kw in node.keywords:
+                        _visit(kw.value)
+                    if unsafe_reason:
+                        return
+                    rewritten_leaves.add(ident)
+                    needs_base_import = True
+                    needs_kind_import = True
+                    kind_arg = f'{_kind_field_name}={_kind_enum_name}.{spec.enum_member}'
+                    if not node.args and (not node.keywords):
+                        if _single_line_end_col(node) is None:
+                            unsafe_reason = f'multiline 0-arg call `{ident}()` at line {node.lineno} cannot be rewritten.'
+                            return
+                        span_edits.append(_TextSpanEdit.for_node(node, f'{_base_name}({kind_arg})'))
+                        return
+                    open_end = _find_open_paren_after_name(_source_lines, node.func.lineno, node.func.col_offset + len(ident))
+                    if open_end is None:
+                        unsafe_reason = f'call `{ident}(...)` at line {node.lineno} has unexpected call syntax.'
+                        return
+                    span_edits.append(_TextSpanEdit(node.func.lineno, node.func.col_offset, open_end, f'{_base_name}({kind_arg}, '))
+                    for pname, arg in zip(pos_params, node.args, strict=False):
+                        span_edits.append(_TextSpanEdit(arg.lineno, arg.col_offset, arg.col_offset, f'{pname}='))
+                    return
+                visit_children(node, _visit)
+            case ast.MatchClass() as node:
+                cls_name = _CollapseAstProbe().name_id(node.cls)
+                if cls_name is not None and cls_name in _specs_by_leaf:
+                    spec = _specs_by_leaf[cls_name]
+                    pos_params = tuple((p.name for p in spec.constructor_params if not p.kw_only))
+                    if len(node.patterns) > len(pos_params):
+                        unsafe_reason = f'positional match pattern `{cls_name}(...)` at line {node.lineno} has {len(node.patterns)} pattern(s) but only {len(pos_params)} positional field(s).'
+                        return
+                    for pat in node.patterns:
+                        _visit(pat)
+                    for kwd_pat in node.kwd_patterns:
+                        _visit(kwd_pat)
+                    if unsafe_reason:
+                        return
+                    rewritten_leaves.add(cls_name)
+                    needs_base_import = True
+                    needs_kind_import = True
+                    kind_pat = f'{_kind_field_name}={_kind_enum_name}.{spec.enum_member}'
+                    if not node.patterns and (not node.kwd_patterns):
+                        end_col = _single_line_end_col(node)
+                        if end_col is None:
+                            unsafe_reason = f'multiline empty match pattern `{cls_name}()` at line {node.lineno}.'
+                            return
+                        span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, end_col, f'{_base_name}({kind_pat})'))
+                        return
+                    open_end = _find_open_paren_after_name(_source_lines, node.cls.lineno, node.cls.col_offset + len(cls_name))
+                    if open_end is None:
+                        unsafe_reason = f'match pattern `{cls_name}(...)` at line {node.lineno} has unexpected syntax.'
+                        return
+                    span_edits.append(_TextSpanEdit(node.cls.lineno, node.cls.col_offset, open_end, f'{_base_name}({kind_pat}, '))
+                    for pname, pat in zip(pos_params, node.patterns, strict=False):
+                        span_edits.append(_TextSpanEdit(pat.lineno, pat.col_offset, pat.col_offset, f'{pname}='))
+                    return
+                visit_children(node, _visit)
+            case ast.Name() as node:
+                if node.id not in _specs_by_leaf:
+                    return
+                if not _CollapseAstProbe().is_load_ctx(node.ctx):
+                    unsafe_reason = f'`{node.id}` is rebound at line {node.lineno} and cannot be safely collapsed.'
+                    return
+                if _annotation_depth > 0:
+                    rewritten_leaves.add(node.id)
+                    needs_base_import = True
+                    span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(node.id), _base_name))
+                    return
+                unsafe_reason = f'bare runtime class reference `{node.id}` at line {node.lineno} (outside annotation, constructor, `isinstance`, or `match`).'
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return (unsafe_reason, span_edits, needs_kind_import, needs_base_import)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1622,19 +1492,10 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             excluded_ids = frozenset(
                 id(syntax_index.classes_by_line[line]) for line, _column in excluded_positions
             )
-            rewriter = _StatefulLeafRefRewriter(
-                specs_by_leaf=active_specs,
-                all_collapsed_leaves=all_leaf_names,
-                excluded_class_ids=excluded_ids,
-                source=parsed.source,
-                base_name=owner_name,
-                kind_enum_name=kind_enum_name,
-                kind_field_name=kind_field_name,
-            )
-            rewriter.visit(tree_mod)
-            if rewriter.unsafe_reason:
+            _rewriter_unsafe_reason, _rewriter_span_edits, _rewriter_needs_kind_import, _rewriter_needs_base_import = _stateful_leaf_ref_rewriter(tree_mod, specs_by_leaf=active_specs, all_collapsed_leaves=all_leaf_names, excluded_class_ids=excluded_ids, source=parsed.source, base_name=owner_name, kind_enum_name=kind_enum_name, kind_field_name=kind_field_name)
+            if _rewriter_unsafe_reason:
                 raise NeedsInput(
-                    f"`{parsed.file_path}`: {rewriter.unsafe_reason}",
+                    f"`{parsed.file_path}`: {_rewriter_unsafe_reason}",
                     NeededInput.SOURCE_CHANGE,
                 )
 
@@ -1643,7 +1504,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                 _coalesce_line_span_edits(
                     parsed.file_path,
                     parsed.source,
-                    rewriter.span_edits,
+                    _rewriter_span_edits,
                     skip_lines,
                     rationale,
                 )
@@ -1653,7 +1514,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
             if parsed.file_path == base.file_path:
                 extra_imps.extend(base_extra_imports)
                 handled_base_imports = True
-            elif rewriter.needs_kind_import and kind_enum_name not in bindings.all_bound:
+            elif _rewriter_needs_kind_import and kind_enum_name not in bindings.all_bound:
                 extra_imps.append(f"from {base_parsed.module_name} import {kind_enum_name}")
 
             edits.extend(
@@ -1666,7 +1527,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
                     canonical_file_path=base.file_path,
                     canonical_module=base_parsed.module_name,
                     canonical_name=owner_name,
-                    needs_canonical_import=rewriter.needs_base_import,
+                    needs_canonical_import=_rewriter_needs_base_import,
                     extra_import_lines=tuple(extra_imps),
                     rationale=rationale,
                 )
@@ -1698,11 +1559,7 @@ class CollapseStatefulLeavesToEnumOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-def partition_stateful_thin_leaf_candidates_ast(
-    base_node: ast.ClassDef,
-    base_source: str,
-    leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]],
-) -> tuple[tuple[int, ...], bool]:
+def partition_stateful_thin_leaf_candidates_ast(base_node: ast.ClassDef, base_source: str, leaf_nodes_and_sources: Sequence[tuple[ast.ClassDef, str]]) -> tuple[tuple[int, ...], bool]:
     """Partition `leaf_nodes_and_sources` into collapsible thin stateful leaves.
 
     Returns `(qualifying_indices, has_trivial_tag_methods)` so families mixing thin
@@ -1710,22 +1567,12 @@ def partition_stateful_thin_leaf_candidates_ast(
     rather than rejecting the entire family.
     """
     if len(leaf_nodes_and_sources) < 2:
-        return (), False
-    uses_df = any(
-        (_CollapseAstProbe().name_id(b) or "").rsplit(".", 1)[-1] == DeclaredFamily.__name__
-        for b in base_node.bases
-    )
-    if _class_keyword_refusal_reason(
-        base_node,
-        allow_standard_metaclass=True,
-        allow_declared_name=uses_df,
-    ):
-        return (), False
-    base_fields, _base_methods, _base_trivial, _base_unsupported = _extract_dataclass_body_parts(
-        base_node, base_source
-    )
+        return ((), False)
+    uses_df = any(((_CollapseAstProbe().name_id(b) or '').rsplit('.', 1)[-1] == DeclaredFamily.__name__ for b in base_node.bases))
+    if _class_keyword_refusal_reason(base_node, allow_standard_metaclass=True, allow_declared_name=uses_df):
+        return ((), False)
+    base_fields, _base_methods, _base_trivial, _base_unsupported = _extract_dataclass_body_parts(base_node, base_source)
     base_field_names = {f.name for f in base_fields}
-
     field_types: dict[str, str] = {}
     qualifying: list[int] = []
     any_dataclass_or_stateful = _has_dataclass_decorator(base_node)
@@ -1733,25 +1580,15 @@ def partition_stateful_thin_leaf_candidates_ast(
     for idx, (leaf_node, leaf_source) in enumerate(leaf_nodes_and_sources):
         if len(leaf_node.bases) != 1:
             continue
-        if _class_keyword_refusal_reason(
-            leaf_node,
-            allow_standard_metaclass=False,
-            allow_declared_name=uses_df,
-        ):
+        if _class_keyword_refusal_reason(leaf_node, allow_standard_metaclass=False, allow_declared_name=uses_df):
             continue
-        fields, methods, trivial_methods, unsupported = _extract_dataclass_body_parts(
-            leaf_node, leaf_source
-        )
+        fields, methods, trivial_methods, unsupported = _extract_dataclass_body_parts(leaf_node, leaf_source)
         if unsupported or methods:
             continue
         extra = [f for f in fields if f.name not in base_field_names]
         if len(extra) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS:
             continue
-        type_conflict = any(
-            field_types.get(fdecl.name) not in (None, fdecl.normalized_type)
-            for fdecl in extra
-        )
-        if type_conflict:
+        if any((field_types.get(fdecl.name) not in (None, fdecl.normalized_type) for fdecl in extra)):
             continue
         if len(field_types | {fdecl.name: fdecl.normalized_type for fdecl in extra}) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS:
             continue
@@ -1763,23 +1600,12 @@ def partition_stateful_thin_leaf_candidates_ast(
             field_types[fdecl.name] = fdecl.normalized_type
         qualifying.append(idx)
     if len(qualifying) < 2 or not any_dataclass_or_stateful:
-        return (), False
-    # Paper1 Thm 4.8: unrelated leaves carrying disjoint extra fields under an empty-field
-    # serialization/marker base (e.g. DataclassJsonReport / SemanticRecord) are distinct
-    # domain schemas, not thin variants of one enum-tagged record.
+        return ((), False)
     if not base_field_names and field_types:
-        leaf_field_sets = [
-            frozenset(
-                f.name
-                for f in _extract_dataclass_body_parts(
-                    leaf_nodes_and_sources[i][0], leaf_nodes_and_sources[i][1]
-                )[0]
-            )
-            for i in qualifying
-        ]
-        if all(leaf_field_sets) and not frozenset.intersection(*leaf_field_sets):
-            return (), False
-    return tuple(qualifying), has_trivial_tag_methods
+        leaf_field_sets = [frozenset((f.name for f in _extract_dataclass_body_parts(leaf_nodes_and_sources[i][0], leaf_nodes_and_sources[i][1])[0])) for i in qualifying]
+        if all(leaf_field_sets) and (not frozenset.intersection(*leaf_field_sets)):
+            return ((), False)
+    return (tuple(qualifying), has_trivial_tag_methods)
 
 
 def is_stateful_thin_leaf_enum_candidate_ast(
@@ -1821,19 +1647,7 @@ def is_schema_superset_dto_merge_compatible(*, keep_fields: Mapping[str, tuple[b
     return dup_methods.issubset(keep_members)
 
 
-def select_schema_superset_dto_pairs(
-    *,
-    index: RepositoryQueryIndex,
-    recs: Sequence[QueryClassRecord],
-    jaccard: float,
-    claimed_drops: set[str],
-    sibling_used_fqns: frozenset[str],
-    sibling_used_names: frozenset[str],
-    field_map_fn: Mapping[str, Mapping[str, tuple[bool, str]]],
-    member_names_fn: Mapping[str, frozenset[str]],
-    method_names_fn: Mapping[str, frozenset[str]],
-    non_collapsible_fqns: frozenset[str],
-) -> tuple[SchemaSupersetDtoPair, ...]:
+def select_schema_superset_dto_pairs(*, index: RepositoryQueryIndex, recs: Sequence[QueryClassRecord], jaccard: float, claimed_drops: set[str], sibling_used_fqns: frozenset[str], sibling_used_names: frozenset[str], field_map_fn: Mapping[str, Mapping[str, tuple[bool, str]]], member_names_fn: Mapping[str, frozenset[str]], method_names_fn: Mapping[str, frozenset[str]], non_collapsible_fqns: frozenset[str]) -> tuple[SchemaSupersetDtoPair, ...]:
     """Select all valid `(keep, drops)` merge groups within one `dto_overlap` cluster.
 
     Unlike the strict `jaccard >= 0.75` + `recs[0]`-only check, this checks every
@@ -1849,38 +1663,12 @@ def select_schema_superset_dto_pairs(
         if not keep_fields:
             continue
         keep_members = member_names_fn.get(keep_rec.fqn, frozenset())
-        drops: list[QueryClassRecord] = []
-        for idx_dup, dup_rec in enumerate(recs):
-            if idx_dup == idx_keep:
-                continue
-            if dup_rec.fqn in claimed_drops or dup_rec.fqn in used_as_keep:
-                continue
-            if dup_rec.fqn in sibling_used_fqns or dup_rec.short_name in sibling_used_names:
-                continue
-            if dup_rec.fqn in non_collapsible_fqns or index.all_subclasses(dup_rec.fqn):
-                continue
-            if keep_rec.is_dataclass_class != dup_rec.is_dataclass_class:
-                continue
-            dup_fields = field_map_fn.get(dup_rec.fqn, {})
-            dup_methods = method_names_fn.get(dup_rec.fqn, frozenset())
-            if is_schema_superset_dto_merge_compatible(
-                keep_fields=keep_fields,
-                dup_fields=dup_fields,
-                keep_members=keep_members,
-                dup_methods=dup_methods,
-            ):
-                drops.append(dup_rec)
+        drops: list[QueryClassRecord] = [dup_rec for idx_dup, dup_rec in enumerate(recs) if idx_dup != idx_keep if not (dup_rec.fqn in claimed_drops or dup_rec.fqn in used_as_keep) if not (dup_rec.fqn in sibling_used_fqns or dup_rec.short_name in sibling_used_names) if not (dup_rec.fqn in non_collapsible_fqns or index.all_subclasses(dup_rec.fqn)) if keep_rec.is_dataclass_class == dup_rec.is_dataclass_class if is_schema_superset_dto_merge_compatible(keep_fields=keep_fields, dup_fields=field_map_fn.get(dup_rec.fqn, {}), keep_members=keep_members, dup_methods=method_names_fn.get(dup_rec.fqn, frozenset()))]
         if drops:
             used_as_keep.add(keep_rec.fqn)
             for d in drops:
                 claimed_drops.add(d.fqn)
-            pairs.append(
-                SchemaSupersetDtoPair(
-                    keep_rec=keep_rec,
-                    drop_recs=tuple(drops),
-                    jaccard=jaccard,
-                )
-            )
+            pairs.append(SchemaSupersetDtoPair(keep_rec=keep_rec, drop_recs=tuple(drops), jaccard=jaccard))
     return tuple(pairs)
 
 

@@ -6,38 +6,18 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import (
-    ClassVar,
-    TypeVar,
-)
+from typing import ClassVar, TypeVar
 
-from nominal_refactor_advisor.captured_reference import (
-    CapturedReferenceRejection,
-    CapturedReferenceViolation,
-)
+from nominal_refactor_advisor.captured_reference import CapturedReferenceRejection, CapturedReferenceViolation
 
 from nominal_refactor_advisor.codemod_architecture_guards import ArchitectureGuardRule
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
-)
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodOperationPreflightReport,
-)
-from nominal_refactor_advisor.codemod_runtime import (
-    CodemodPlanDocumentSimulation,
-    CodemodSourceSnapshot,
-)
+from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError, CodemodOperationPreflightReport
+from nominal_refactor_advisor.codemod_runtime import CodemodPlanDocumentSimulation, CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import (
-    SourceRewriteTarget,
-    SourceRewriteTargetPreflightDetail,
-)
-from nominal_refactor_advisor.codemod_semantics import (
-    CodemodPreflightStatus,
-    CodemodSourceDependencyScope,
-)
+from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget, SourceRewriteTargetPreflightDetail
+from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus, CodemodSourceDependencyScope
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit
 from nominal_refactor_advisor.json_reports import json_report_object
 from nominal_refactor_advisor.needed_input import NeedsInput

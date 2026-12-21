@@ -9,60 +9,26 @@ from functools import cache, cached_property
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.refactors.cases_family import (
-    CasesFamily as CasesFamily,
-)
+from nominal_refactor_advisor.refactors.cases_family import CasesFamily as CasesFamily
 from nominal_refactor_advisor.refactors.class_member_authority import FactorParallelMirroredLeafFamilyOperation
-from nominal_refactor_advisor.refactors.semantic_mirror import (
-    SemanticMirrorFindingRecipeStrategy,
-)
+from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorFindingRecipeStrategy
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
-from nominal_refactor_advisor.codemod_authority_claims import (
-    ast_target_authority_claim_from_target,
-)
+from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightError
-from nominal_refactor_advisor.codemod_runtime import (
-    DelegatedRecipeDeclaration,
-    CodemodPlanDocument,
-    CodemodSourceSnapshot,
-    ExecutableRecipeEvaluation,
-    FindingRecipeEvaluation,
-    FindingRecipeEvaluator,
-    FindingRecipePlan,
-    FindingRecipeSynthesisRecord,
-    RefactorRecipe,
-    codemod_plan_from_findings,
-)
+from nominal_refactor_advisor.codemod_runtime import DelegatedRecipeDeclaration, CodemodPlanDocument, CodemodSourceSnapshot, ExecutableRecipeEvaluation, FindingRecipeEvaluation, FindingRecipeEvaluator, FindingRecipePlan, FindingRecipeSynthesisRecord, RefactorRecipe, codemod_plan_from_findings
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
-from nominal_refactor_advisor.descent import (
-    CasesFold as CasesFold,
-    Descent,
-    KeyedMirror,
-)
+from nominal_refactor_advisor.descent import CasesFold as CasesFold, Descent, KeyedMirror
 from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetector
 from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
-from nominal_refactor_advisor.json_reports import (
-    DataclassJsonReport,
-    json_report_cached_property,
-    json_report_field,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_cached_property, json_report_field, json_report_property
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
-from nominal_refactor_advisor.planner import (
-    RefactorExecutionClass,
-    RefactorExecutionPlanReport,
-    build_refactor_execution_plan,
-    build_refactor_execution_plan_from_groups,
-)
+from nominal_refactor_advisor.planner import RefactorExecutionClass, RefactorExecutionPlanReport, build_refactor_execution_plan, build_refactor_execution_plan_from_groups
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept, RefactorConcept
-from nominal_refactor_advisor.semantic_descent import (
-    FindingDescentCertificateAuthority,
-    build_finding_backed_semantic_descent_graph,
-)
+from nominal_refactor_advisor.semantic_descent import FindingDescentCertificateAuthority, build_finding_backed_semantic_descent_graph
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -103,13 +69,8 @@ class FindingRecipeClassPlan(DataclassJsonReport):
         )
 
     @staticmethod
-    def document_from_records(
-        records: Iterable[FindingRecipeSynthesisRecord],
-    ) -> CodemodPlanDocument:
-        recipes = tuple(
-            recipe for record in records for recipe in record.candidate_recipes
-        )
-        return CodemodPlanDocument(recipes=recipes)
+    def document_from_records(records: Iterable[FindingRecipeSynthesisRecord]) -> CodemodPlanDocument:
+        return CodemodPlanDocument(recipes=tuple((recipe for record in records for recipe in record.candidate_recipes)))
 
 
 @dataclass(frozen=True)
@@ -129,47 +90,17 @@ class FindingRecipeClassPlanReport(DataclassJsonReport):
         )
 
     @classmethod
-    def from_findings(
-        cls,
-        findings: Iterable[RefactorFinding],
-        *,
-        root: Path,
-        context: CodemodSourceSnapshot,
-        detector_ids: Iterable[str] = (),
-    ) -> FindingRecipeClassPlanReport:
+    def from_findings(cls, findings: Iterable[RefactorFinding], *, root: Path, context: CodemodSourceSnapshot, detector_ids: Iterable[str]=()) -> FindingRecipeClassPlanReport:
         finding_tuple = tuple(findings)
         detector_id_set = frozenset(detector_ids)
-        planning_findings = tuple(
-            finding
-            for finding in finding_tuple
-            if not detector_id_set or finding.detector_id in detector_id_set
-        )
-        finding_plan = codemod_plan_from_findings(
-            planning_findings,
-            selector_context=context,
-        )
-        return cls.from_finding_plan(
-            planning_findings,
-            root=root,
-            finding_plan=finding_plan,
-        )
+        planning_findings = tuple((finding for finding in finding_tuple if not detector_id_set or finding.detector_id in detector_id_set))
+        return cls.from_finding_plan(planning_findings, root=root, finding_plan=codemod_plan_from_findings(planning_findings, selector_context=context))
 
     @classmethod
-    def from_finding_plan(
-        cls,
-        findings: Iterable[RefactorFinding],
-        *,
-        root: Path,
-        finding_plan: FindingRecipePlan,
-    ) -> FindingRecipeClassPlanReport:
+    def from_finding_plan(cls, findings: Iterable[RefactorFinding], *, root: Path, finding_plan: FindingRecipePlan) -> FindingRecipeClassPlanReport:
         """Group a precomputed finding-backed recipe plan by execution class."""
-
         planning_findings = tuple(findings)
-        execution_plan = cls.execution_plan_for_findings(planning_findings, root)
-        return cls(
-            execution_plan=execution_plan,
-            finding_plan=finding_plan,
-        )
+        return cls(execution_plan=cls.execution_plan_for_findings(planning_findings, root), finding_plan=finding_plan)
 
     @classmethod
     def execution_plan_for_findings(cls, findings: tuple[RefactorFinding, ...], root: Path) -> RefactorExecutionPlanReport:
@@ -190,8 +121,7 @@ class FindingRecipeClassPlanReport(DataclassJsonReport):
             resolved = certificate_authority.resolved_certificate_for_finding(finding)
             grouped[resolved.authority.name, resolved.certificate.missing_derivation_path].append(finding)
         ordinary_groups = FindingRecipeClassPlanReport.ordinary_finding_groups(ordinary_findings, root)
-        semantic_groups = tuple((tuple(group_findings) for _group_key, group_findings in sorted(grouped.items())))
-        return (*semantic_groups, *ordinary_groups)
+        return (*tuple((tuple(group_findings) for _group_key, group_findings in sorted(grouped.items()))), *ordinary_groups)
 
     @staticmethod
     def ordinary_finding_groups(

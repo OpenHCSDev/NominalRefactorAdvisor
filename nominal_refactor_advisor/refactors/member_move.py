@@ -34,22 +34,7 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names, kwarg_parameters, vararg_parameters
 from nominal_refactor_advisor.ast_projection import ATOM_EXPRESSION_NODES, CallKeywords
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredMethod as AnsweredMethod,
-    ClassBinding as ClassBinding,
-    DeclaredClass as DeclaredClass,
-    ForeignClass as ForeignClass,
-    ImportedModule as ImportedModule,
-    ImportedName as ImportedName,
-    MethodCall as MethodCall,
-    MethodReference as MethodReference,
-    NameBinding as NameBinding,
-    NamedClass as NamedClass,
-    OtherClass as OtherClass,
-    OtherModule as OtherModule,
-    OutsideScan as OutsideScan,
-    ReceiverBinding as ReceiverBinding,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod as AnsweredMethod, ClassBinding as ClassBinding, DeclaredClass as DeclaredClass, ForeignClass as ForeignClass, ImportedModule as ImportedModule, ImportedName as ImportedName, MethodCall as MethodCall, MethodReference as MethodReference, NameBinding as NameBinding, NamedClass as NamedClass, OtherClass as OtherClass, OtherModule as OtherModule, OutsideScan as OutsideScan, ReceiverBinding as ReceiverBinding
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
@@ -57,19 +42,12 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.lexical_bindings import ImportBoundNameProjection
 from nominal_refactor_advisor.probe_owner import ProbeOwnerResolver
-from nominal_refactor_advisor.refactors.function_operations import (
-    imports_only_read_by,
-    method_deletion_offsets,
-)
+from nominal_refactor_advisor.refactors.function_operations import imports_only_read_by, method_deletion_offsets
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
@@ -345,34 +323,15 @@ class SourceShape(metaclass=AutoRegisterMeta):
                 "moving it ahead would reorder their effects"
             )
 
-    def destination_argument_replacement(
-        self,
-        geometry: SourceTextGeometry,
-        call: MethodCall,
-        argument: PassedArgument,
-        passed: Sequence[ast.AST],
-        index: int,
-    ) -> SourceTextSpanReplacement:
+    def destination_argument_replacement(self, geometry: SourceTextGeometry, call: MethodCall, argument: PassedArgument, passed: Sequence[ast.AST], index: int) -> SourceTextSpanReplacement:
         argument_start, argument_end = geometry.required_node_offsets(argument.node)
         if index + 1 < len(passed):
-            return SourceTextSpanReplacement.from_offsets(
-                start_offset=argument_start,
-                end_offset=geometry.required_node_offsets(passed[index + 1])[0],
-                replacement_source="",
-            )
+            return SourceTextSpanReplacement.from_offsets(start_offset=argument_start, end_offset=geometry.required_node_offsets(passed[index + 1])[0], replacement_source='')
         if index:
-            return SourceTextSpanReplacement.from_offsets(
-                start_offset=geometry.required_node_offsets(passed[index - 1])[1],
-                end_offset=argument_end,
-                replacement_source="",
-            )
-        # The only argument: the parentheses close on it, with no line left for it.
+            return SourceTextSpanReplacement.from_offsets(start_offset=geometry.required_node_offsets(passed[index - 1])[1], end_offset=argument_end, replacement_source='')
         call_end = geometry.required_node_offsets(call.call)[1]
         attribute_end = geometry.required_node_offsets(call.attribute)[1]
-        opening = attribute_end + geometry.source[attribute_end:call_end].index("(") + 1
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=opening, end_offset=call_end - 1, replacement_source="",
-        )
+        return SourceTextSpanReplacement.from_offsets(start_offset=attribute_end + geometry.source[attribute_end:call_end].index('(') + 1, end_offset=call_end - 1, replacement_source='')
 
     def append_classmethod_receiver_replacement(
         self,
@@ -645,10 +604,7 @@ class DestinationInstanceMethod(DestinationMember):
         index = snapshot.compact_class_index
         dest_symbol = self.moved.destination.required_symbol(snapshot)
         dest_family = frozenset((dest_symbol, *index.descendant_symbols(dest_symbol)))
-        typing = DeclaredReceiverTyping.from_projections(
-            snapshot.compact_class_projections, index
-        )
-        return typing, dest_family
+        return (DeclaredReceiverTyping.from_projections(snapshot.compact_class_projections, index), dest_family)
 
     def _require_argument_within_destination(self, call: MethodCall, value: ast.expr) -> None:
         """Refuse moving a method onto a destination class when a caller passes a
@@ -975,8 +931,7 @@ def _binding(snapshot: CodemodSourceSnapshot, file_path: str, name: str) -> Modu
     def imported(statement: ast.ImportFrom) -> tuple[str, str] | None:
         for alias in statement.names:
             if ImportBoundNameProjection(statement).alias_bound_name(alias) == name:
-                module_name = identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)
-                return (str(module_name), alias.name)
+                return (str(identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)), alias.name)
         return None
 
     def module_imported(statement: ast.Import) -> tuple[str, str] | None:

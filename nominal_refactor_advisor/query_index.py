@@ -24,64 +24,22 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 
-from nominal_refactor_advisor.ast_tools import (
-    ParsedModule,
-    PythonModuleInputs,
-    SourceModule,
-    collect_family_items,
-    suspend_cyclic_gc,
-)
+from nominal_refactor_advisor.ast_tools import ParsedModule, PythonModuleInputs, SourceModule, collect_family_items, suspend_cyclic_gc
 from nominal_refactor_advisor.cache_paths import default_query_index_cache_dir
 from nominal_refactor_advisor.cli_progress import CliProgress
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.installed_source import InstalledModule
-from nominal_refactor_advisor.product_flow import (
-    CompactFlowContext,
-    CompactProductFlowModuleProjectionFamily,
-)
+from nominal_refactor_advisor.product_flow import CompactFlowContext, CompactProductFlowModuleProjectionFamily
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
 from nominal_refactor_advisor.query_ast import member_source_spans
 from nominal_refactor_advisor.query_external import ExternalModuleClasses, ExternalModuleSource
 from nominal_refactor_advisor.query_compilation import ForeignSyntaxSkip, ModuleSummary
 from nominal_refactor_advisor.resident_store import ResidentRepoStore
-from nominal_refactor_advisor.query_records import (
-    AccessMode,
-    WriteAccess,
-    CallSiteTuple,
-    ClassMemberTuple,
-    FieldAccessTuple,
-    QueryClassRecord,
-    QueryModuleRecord,
-    QuerySymbolRecord,
-    ReferenceSiteTuple,
-    ResolvedFieldAccessTuple,
-    SELF_TYPE_SENTINEL,
-    _CALLABLE_MEMBER_KINDS,
-    iterated_type,
-    mapping_value_type,
-    _CLASS_FACTORY_METHOD_PREFIXES,
-    _EXTERNAL_BASE_SKIP_NAMES,
-    _FAMILY_ITER_METHOD_NAMES,
-    _declared_words,
-    _suggest_close_names,
-)
-from nominal_refactor_advisor.query_summary_cache import (
-    CapturedSourceQuerySource,
-    _CachedModuleSummaries,
-    _CapturedQuerySource,
-    _CapturedSourceTextBase,
-    _DiskQuerySource,
-    _ModuleSummaries,
-    _QuerySource,
-    _RecordedQuerySource,
-)
+from nominal_refactor_advisor.query_records import AccessMode, WriteAccess, CallSiteTuple, ClassMemberTuple, FieldAccessTuple, QueryClassRecord, QueryModuleRecord, QuerySymbolRecord, ReferenceSiteTuple, ResolvedFieldAccessTuple, SELF_TYPE_SENTINEL, _CALLABLE_MEMBER_KINDS, iterated_type, mapping_value_type, _CLASS_FACTORY_METHOD_PREFIXES, _EXTERNAL_BASE_SKIP_NAMES, _FAMILY_ITER_METHOD_NAMES, _declared_words, _suggest_close_names
+from nominal_refactor_advisor.query_summary_cache import CapturedSourceQuerySource, _CachedModuleSummaries, _CapturedQuerySource, _CapturedSourceTextBase, _DiskQuerySource, _ModuleSummaries, _QuerySource, _RecordedQuerySource
 from nominal_refactor_advisor.query_syntax import QuerySourceText, QuerySourceSnapshot
-from nominal_refactor_advisor.source_identity import (
-    PythonSourcePathDiscovery,
-    PythonSourcePathPolicy,
-    SourceRoot,
-)
+from nominal_refactor_advisor.source_identity import PythonSourcePathDiscovery, PythonSourcePathPolicy, SourceRoot
 
 class _ContainerHop(ABC, metaclass=AutoRegisterMeta):
     """A receiver-chain step through a container whose recorded element type is `elem`."""
@@ -393,23 +351,19 @@ class _OtherTypedReceiver(_ReceiverClassification):
         excluded_counter[0] += 1
 
 
-def _c3_merge_checked(
-    sequences: list[list[str]],
-) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+def _c3_merge_checked(sequences: list[list[str]]) -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
     """Standard C3 linearization merge; returns `(mro, ())` or `(None, stuck_heads)`."""
-
     result: list[str] = []
     seqs = [list(s) for s in sequences if s]
     while seqs:
         chosen: str | None = None
         for seq in seqs:
             candidate = seq[0]
-            if all(candidate not in other[1:] for other in seqs):
+            if all((candidate not in other[1:] for other in seqs)):
                 chosen = candidate
                 break
         if not chosen:
-            stuck = tuple(dict.fromkeys(seq[0] for seq in seqs))
-            return None, stuck
+            return (None, tuple(dict.fromkeys((seq[0] for seq in seqs))))
         result.append(chosen)
         next_seqs: list[list[str]] = []
         for seq in seqs:
@@ -420,7 +374,7 @@ def _c3_merge_checked(
             else:
                 next_seqs.append(seq)
         seqs = next_seqs
-    return tuple(result), ()
+    return (tuple(result), ())
 
 
 def _tarjan_sccs(
@@ -489,18 +443,7 @@ _DATACLASS_FIELD_PREFIXES: tuple[str, ...] = (
 
 def _dataclass_field_init_spec(default_summary: str) -> tuple[bool, bool, bool | None]:
     """Return `(in_init, has_default, kw_only_override)` from a recorded field default summary."""
-    if not default_summary or default_summary == "field(...)":
-        return (True, False, None)
-    if default_summary.startswith(_DATACLASS_FIELD_PREFIXES):
-        in_init = "init=False" not in default_summary
-        has_default = ("default=" in default_summary) or ("default_factory=" in default_summary)
-        kw_only_override: bool | None = (
-            True
-            if "kw_only=True" in default_summary
-            else (False if "kw_only=False" in default_summary else None)
-        )
-        return (in_init, has_default, kw_only_override)
-    return (True, True, None)
+    return (True, False, None) if not default_summary or default_summary == 'field(...)' else ('init=False' not in default_summary, 'default=' in default_summary or 'default_factory=' in default_summary, True if 'kw_only=True' in default_summary else False if 'kw_only=False' in default_summary else None) if default_summary.startswith(_DATACLASS_FIELD_PREFIXES) else (True, True, None)
 
 
 DataclassInitSignature = declare_record('DataclassInitSignature', [('owner_fqn', 'str'), ('accepted_keywords', 'frozenset[str]'), ('required_params', 'tuple[tuple[str, bool, int | None], ...]')], namespace={'unsatisfied_required': lambda self, required, keywords, positional_count: tuple((param_name for param_name, _is_kw_only, pos_index in required if param_name not in keywords and (not (pos_index is not None and pos_index < positional_count))))})
@@ -524,8 +467,7 @@ class QueryRetentionPolicy:
         deleted_names = self.deleted_member_names
         kept_accesses = tuple((site for site in summary.field_accesses if site[3] in write_labels or site[0] in deleted_names)) if deleted_names else tuple((site for site in summary.field_accesses if site[3] in write_labels))
         trimmed_summary = replace(summary, source_text=QuerySourceText.digest_only(summary.source_text.digest), references=(), field_accesses=kept_accesses, call_sites=())
-        keep_shapes = bool(self.removed_keywords and (not record.call_keyword_names.isdisjoint(self.removed_keywords)))
-        return (record, trimmed_summary) if keep_shapes or not record.call_shapes else (replace(record, call_shapes=()), trimmed_summary)
+        return (record, trimmed_summary) if bool(self.removed_keywords and (not record.call_keyword_names.isdisjoint(self.removed_keywords))) or not record.call_shapes else (replace(record, call_shapes=()), trimmed_summary)
 
 
 @dataclass(frozen=True)
@@ -546,24 +488,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
         """Return a production-only view of this index without reloading summaries."""
         if not self.include_tests:
             return self
-        prod_modules = tuple(
-            mod
-            for mod in self.modules
-            if not PythonSourcePathPolicy.is_test_path(Path(mod.source_path))
-        )
-        prod_paths = frozenset(mod.source_path for mod in prod_modules)
-        prod_summaries = {
-            path: summary
-            for path, summary in self._summaries.items()
-            if path in prod_paths
-        }
-        return replace(
-            self,
-            include_tests=False,
-            modules=prod_modules,
-            load_seconds=0.0,
-            _summaries=prod_summaries,
-        )
+        prod_modules = tuple((mod for mod in self.modules if not PythonSourcePathPolicy.is_test_path(Path(mod.source_path))))
+        prod_paths = frozenset((mod.source_path for mod in prod_modules))
+        return replace(self, include_tests=False, modules=prod_modules, load_seconds=0.0, _summaries={path: summary for path, summary in self._summaries.items() if path in prod_paths})
 
     def sources_digest(self) -> str:
         """Content digest over every indexed module's path and source digest."""
@@ -992,31 +919,19 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return _CachedModuleSummaries(cache_dir if cache_dir is not None else default_query_index_cache_dir()) if use_cache else _ModuleSummaries()
 
     @classmethod
-    def from_reader_snapshot(
-        cls,
-        root: Path,
-        modules: Sequence[SourceModule | ParsedModule],
-        *,
-        include_tests: bool = False,
-        use_cache: bool = True,
-        cache_dir: Path | None = None,
-        source_bases: tuple[Path, ...] = (),
-        overlay_modules: Sequence[ParsedModule] = (),
-        overlay_source_type: type[_CapturedSourceTextBase] = _CapturedQuerySource,
-        retention: QueryRetentionPolicy | None = None,
-    ) -> RepositoryQueryIndex:
+    def from_reader_snapshot(cls, root: Path, modules: Sequence[SourceModule | ParsedModule], *, include_tests: bool=False, use_cache: bool=True, cache_dir: Path | None=None, source_bases: tuple[Path, ...]=(), overlay_modules: Sequence[ParsedModule]=(), overlay_source_type: type[_CapturedSourceTextBase]=_CapturedQuerySource, retention: QueryRetentionPolicy | None=None) -> RepositoryQueryIndex:
         """Compile the COMPLETE captured reader domain in one pass, without source filesystem access.
 
-        The capture owner supplies already-absolute logical identities, the full
-        filtered primary/context roster, and its known vendored source bases.
-        Overlay modules replace matching paths in place and append new paths in
-        overlay order before the single compilation pass. Primary module namespaces
-        shadow declared vendored copies; non-vendored context modules remain readers,
-        including tests whose import names match tests in another root.
-        """
+            The capture owner supplies already-absolute logical identities, the full
+            filtered primary/context roster, and its known vendored source bases.
+            Overlay modules replace matching paths in place and append new paths in
+            overlay order before the single compilation pass. Primary module namespaces
+            shadow declared vendored copies; non-vendored context modules remain readers,
+            including tests whose import names match tests in another root.
+            """
         started = time.perf_counter()
         if not root.is_absolute():
-            raise ValueError(f"Captured root identity must be absolute: {root}")
+            raise ValueError(f'Captured root identity must be absolute: {root}')
         sources: dict[str, _QuerySource] = {}
         source: _QuerySource
         for module in modules:
@@ -1026,12 +941,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
             source = overlay_source_type(module)
             sources[source.source_path] = source
         admitted = tuple(sources.values())
-        roots = frozenset(source.identity.import_name.split(".", 1)[0] for source in admitted)
-        return cls._from_sources(
-            root, admitted, roots, cls._summary_store(use_cache, cache_dir),
-            include_tests=include_tests, started=started, source_bases=source_bases,
-            retention=retention,
-        )
+        return cls._from_sources(root, admitted, frozenset((source.identity.import_name.split('.', 1)[0] for source in admitted)), cls._summary_store(use_cache, cache_dir), include_tests=include_tests, started=started, source_bases=source_bases, retention=retention)
 
     @staticmethod
     def _primary_namespace_sources(
@@ -1989,18 +1899,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
         return {}
 
     @cached_property
-    def _relpath_prefixes(
-        self,
-    ) -> tuple[bool, str, str, str, tuple[tuple[str, str], ...]]:
+    def _relpath_prefixes(self) -> tuple[bool, str, str, str, tuple[tuple[str, str], ...]]:
         root_posix = self.root.as_posix()
-        root_is_file = root_posix in self._summaries
-        root_prefix = root_posix.rstrip("/") + "/"
-        parent_prefix = self.root.parent.as_posix().rstrip("/") + "/"
-        base_prefixes = tuple(
-            (base.as_posix().rstrip("/") + "/", f"{base.name}/")
-            for base in self._source_bases
-        )
-        return root_is_file, root_posix, root_prefix, parent_prefix, base_prefixes
+        return (root_posix in self._summaries, root_posix, root_posix.rstrip('/') + '/', self.root.parent.as_posix().rstrip('/') + '/', tuple(((base.as_posix().rstrip('/') + '/', f'{base.name}/') for base in self._source_bases)))
 
     def relpath(self, source_path: str) -> str:
         memo = self._relpath_memo
@@ -2280,9 +2181,8 @@ class RepositoryQueryIndex(_QueryIndexScope):
         by_short = self.classes_by_short_name.get(query)
         if by_short:
             return by_short
-        suffix = f".{query}"
-        matches = [c for fqn, c in self.classes_by_fqn.items() if fqn.endswith(suffix)]
-        return tuple(sorted(matches, key=lambda c: c.fqn))
+        suffix = f'.{query}'
+        return tuple(sorted([c for fqn, c in self.classes_by_fqn.items() if fqn.endswith(suffix)], key=lambda c: c.fqn))
 
     def find_symbols(self, query: str) -> tuple[QuerySymbolRecord, ...]:
         if query in self.symbols_by_fqn:
@@ -2290,9 +2190,8 @@ class RepositoryQueryIndex(_QueryIndexScope):
         by_short = self.symbols_by_short_name.get(query)
         if by_short:
             return by_short
-        suffix = f".{query}"
-        matches = [s for fqn, s in self.symbols_by_fqn.items() if fqn.endswith(suffix)]
-        return tuple(sorted(matches, key=lambda s: s.fqn))
+        suffix = f'.{query}'
+        return tuple(sorted([s for fqn, s in self.symbols_by_fqn.items() if fqn.endswith(suffix)], key=lambda s: s.fqn))
 
     @cached_property
     def modules_by_source_path(self) -> dict[Path, QueryModuleRecord]:
@@ -2314,13 +2213,8 @@ class RepositoryQueryIndex(_QueryIndexScope):
         matches = [m for name, m in self.modules_by_name.items() if name.endswith(suffix)]
         return matches[0] if len(matches) == 1 else None
 
-    def suggest_classes(self, query: str, *, limit: int = 8) -> tuple[str, ...]:
-        candidates: Iterable[str] = (
-            self.classes_by_fqn.keys()
-            if "." in query
-            else self.classes_by_short_name.keys()
-        )
-        return _suggest_close_names(query, candidates, limit=limit)
+    def suggest_classes(self, query: str, *, limit: int=8) -> tuple[str, ...]:
+        return _suggest_close_names(query, self.classes_by_fqn.keys() if '.' in query else self.classes_by_short_name.keys(), limit=limit)
 
     def suggest_symbols(self, query: str, *, limit: int = 8) -> tuple[str, ...]:
         if "." in query:
@@ -2349,11 +2243,8 @@ class RepositoryQueryIndex(_QueryIndexScope):
             candidates.extend(m[0] for m in cls_rec.members)
         return _suggest_close_names(query, candidates, limit=limit)
 
-    def suggest_modules(self, query: str, *, limit: int = 8) -> tuple[str, ...]:
-        normalized = query.removesuffix(".py").replace("/", ".").strip(".")
-        return _suggest_close_names(
-            normalized or query, self.modules_by_name.keys(), limit=limit
-        )
+    def suggest_modules(self, query: str, *, limit: int=8) -> tuple[str, ...]:
+        return _suggest_close_names(query.removesuffix('.py').replace('/', '.').strip('.') or query, self.modules_by_name.keys(), limit=limit)
 
     @cached_property
     def _mro_memo(self) -> dict[str, tuple[str, ...]]:
@@ -2681,34 +2572,30 @@ class RepositoryQueryIndex(_QueryIndexScope):
     @cached_property
     def external_base_classes(self) -> dict[str, tuple[QueryClassRecord, str]]:
         """Installed external base classes referenced by repo classes, loaded purely via AST."""
-
         seed_refs: set[str] = set()
         for cls_rec in self.classes_by_fqn.values():
             for base_ref in cls_rec.resolved_bases:
-                if base_ref in self.classes_by_fqn or "." not in base_ref:
+                if base_ref in self.classes_by_fqn or '.' not in base_ref:
                     continue
-                tail = base_ref.rsplit(".", 1)[-1]
-                if tail in _EXTERNAL_BASE_SKIP_NAMES:
+                if base_ref.rsplit('.', 1)[-1] in _EXTERNAL_BASE_SKIP_NAMES:
                     continue
                 if self._resolve_class_fqn(base_ref) is not None:
                     continue
                 seed_refs.add(base_ref)
-
         parsed_cache = self._external_module_sources
         loaded: dict[str, tuple[QueryClassRecord, str]] = {}
         queue: deque[str] = deque(sorted(seed_refs))
         visited: set[str] = set()
         attempted_modules: set[str] = set(parsed_cache)
-
         while queue:
             wave: list[tuple[str, str, str]] = []
             pending_mod_names: list[str] = []
             while queue:
                 ref = queue.popleft()
-                if ref in visited or "." not in ref:
+                if ref in visited or '.' not in ref:
                     continue
                 visited.add(ref)
-                mod_name, cls_name = ref.rsplit(".", 1)
+                mod_name, cls_name = ref.rsplit('.', 1)
                 if cls_name in _EXTERNAL_BASE_SKIP_NAMES:
                     continue
                 wave.append((ref, mod_name, cls_name))
@@ -2718,9 +2605,7 @@ class RepositoryQueryIndex(_QueryIndexScope):
             if pending_mod_names:
                 pending_sources: list[ExternalModuleSource] = []
                 for mod_name in pending_mod_names:
-                    src_path_obj = InstalledModule.source_path(
-                        mod_name, repo_root=self._external_repo_root
-                    )
+                    src_path_obj = InstalledModule.source_path(mod_name, repo_root=self._external_repo_root)
                     if src_path_obj is None:
                         continue
                     source = ExternalModuleSource.capture(src_path_obj, mod_name)
@@ -2741,18 +2626,17 @@ class RepositoryQueryIndex(_QueryIndexScope):
                 src_path = parsed.inputs.identity.path.as_posix()
                 ext_cls = parsed.classes.get(cls_name)
                 if ext_cls is None:
-                    reexported = parsed.top_bindings.get(cls_name, "")
+                    reexported = parsed.top_bindings.get(cls_name, '')
                     if reexported and reexported not in visited:
-                        if "." in reexported:
+                        if '.' in reexported:
                             queue.append(reexported)
                     continue
                 loaded[ext_cls.fqn] = (ext_cls, src_path)
                 if ref != ext_cls.fqn:
                     loaded[ref] = (ext_cls, src_path)
                 for parent_ref in ext_cls.resolved_bases:
-                    if "." in parent_ref and parent_ref not in visited:
-                        parent_tail = parent_ref.rsplit(".", 1)[-1]
-                        if parent_tail not in _EXTERNAL_BASE_SKIP_NAMES:
+                    if '.' in parent_ref and parent_ref not in visited:
+                        if parent_ref.rsplit('.', 1)[-1] not in _EXTERNAL_BASE_SKIP_NAMES:
                             queue.append(parent_ref)
         return loaded
 

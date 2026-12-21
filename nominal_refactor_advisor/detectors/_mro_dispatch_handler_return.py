@@ -18,16 +18,10 @@ from dataclasses import dataclass
 from typing import cast
 
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
-from nominal_refactor_advisor.detectors._relocation_escapes import (
-    FileScopedEscapeDetector,
-    is_test_module_path,
-)
+from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector, is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    ScanModule,
-    ScanSiteFamily,
-)
+from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
 from nominal_refactor_advisor.restated_fact_observations import RestatingSite
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
@@ -525,15 +519,12 @@ class MroDispatchIncompatibleHandlerReturnDetector(
     def restates(self, site: RestatingSite, context: MroDispatchContractContext) -> bool:
         return site.group in context.incompatible_details
 
-    def joined(
-        self, modules: Sequence[ScanModule[RestatingSite, MroDispatchModuleFacts]]
-    ) -> MroDispatchContractContext:
+    def joined(self, modules: Sequence[ScanModule[RestatingSite, MroDispatchModuleFacts]]) -> MroDispatchContractContext:
         bases_by_class: dict[str, set[str]] = {}
         overridden_classes: set[str] = set()
         self_dispatch_classes: set[str] = set()
         external_dispatch_receivers: set[str] = set()
         all_handlers: list[MroDispatchHandlerFact] = []
-
         for module in modules:
             external_dispatch_receivers.update(module.facts.external_dispatch_receivers)
             for cls_fact in module.facts.classes:
@@ -543,10 +534,8 @@ class MroDispatchIncompatibleHandlerReturnDetector(
                 if cls_fact.calls_self_dispatch:
                     self_dispatch_classes.add(cls_fact.name)
                 all_handlers.extend(cls_fact.handlers)
-
         if not all_handlers:
             return MroDispatchContractContext(incompatible_details={})
-
         ancestors_cache: dict[str, frozenset[str]] = {}
         mro_classes: set[str] = set()
         for cls_name in bases_by_class:
@@ -554,43 +543,29 @@ class MroDispatchIncompatibleHandlerReturnDetector(
             ancestors_cache[cls_name] = ancestors
             if _MRO_DISPATCH_BASE in ancestors:
                 mro_classes.add(cls_name)
-
         descendants_by_class: dict[str, set[str]] = {cls_name: set() for cls_name in mro_classes}
         for cls_name in mro_classes:
             for anc in ancestors_cache[cls_name]:
                 if anc in descendants_by_class:
                     descendants_by_class[anc].add(cls_name)
-
         dispatch_callers = self_dispatch_classes | external_dispatch_receivers
         active_dispatch_classes: set[str] = set()
         for cls_name in mro_classes:
             lineage_ancestors = ancestors_cache[cls_name] & mro_classes
-            if cls_name in overridden_classes or (lineage_ancestors & overridden_classes):
+            if cls_name in overridden_classes or lineage_ancestors & overridden_classes:
                 continue
-            family = {cls_name} | lineage_ancestors | descendants_by_class.get(cls_name, set())
-            if family & dispatch_callers:
+            if ({cls_name} | lineage_ancestors | descendants_by_class.get(cls_name, set())) & dispatch_callers:
                 active_dispatch_classes.add(cls_name)
-
         incompatible_details: dict[str, str] = {}
         for handler in all_handlers:
             if handler.class_name not in active_dispatch_classes:
                 continue
-            bad_returns = tuple(
-                ret
-                for ret in handler.return_types
-                if not _is_compatible_return_type(
-                    ret, handler.handled_types, bases_by_class, ancestors_cache
-                )
-            )
+            bad_returns = tuple((ret for ret in handler.return_types if not _is_compatible_return_type(ret, handler.handled_types, bases_by_class, ancestors_cache)))
             if not bad_returns:
                 continue
-            handled_desc = ", ".join(handler.handled_types)
-            bad_desc = ", ".join(bad_returns)
-            incompatible_details[handler.site_key] = (
-                f"`{handler.class_name}.{handler.method_name}` (`@handles({handled_desc})`) "
-                f"returns `{bad_desc}`"
-            )
-
+            handled_desc = ', '.join(handler.handled_types)
+            bad_desc = ', '.join(bad_returns)
+            incompatible_details[handler.site_key] = f'`{handler.class_name}.{handler.method_name}` (`@handles({handled_desc})`) returns `{bad_desc}`'
         return MroDispatchContractContext(incompatible_details=incompatible_details)
 
     restated = RestatedFact(

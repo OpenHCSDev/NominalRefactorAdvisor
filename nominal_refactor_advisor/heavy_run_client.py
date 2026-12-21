@@ -27,56 +27,20 @@ from typing import ClassVar, Self
 from zmqruntime.config import ZMQConfig
 from zmqruntime.execution import ExecutionClient, ExecutionWaitResult
 from zmqruntime.execution.responses import ExecutionSubmissionResponse
-from zmqruntime.messages import (
-    CancelRequest,
-    CancelResponse,
-    ControlErrorResponse,
-    EndpointAudience,
-    EndpointLaunch,
-    EndpointLaunchMismatchError,
-    ExecuteRequest,
-    ExecuteResponse,
-    MessageFields,
-    ProcessIdentity,
-    ResponseType,
-    TaskProgress,
-)
+from zmqruntime.messages import CancelRequest, CancelResponse, ControlErrorResponse, EndpointAudience, EndpointLaunch, EndpointLaunchMismatchError, ExecuteRequest, ExecuteResponse, MessageFields, ProcessIdentity, ResponseType, TaskProgress
 
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.deadline import (
-    ScanDeadlineExceeded,
-    resume_active_scan_deadline_from_queue,
-    suspend_active_scan_deadline_for_queue,
-)
+from nominal_refactor_advisor.deadline import ScanDeadlineExceeded, resume_active_scan_deadline_from_queue, suspend_active_scan_deadline_for_queue
 from nominal_refactor_advisor.heavy_run_progress import HeavyRunProgress, QueuedProgress
 from nominal_refactor_advisor.heavy_run_lifetime import CoordinatorLifetime
-from nominal_refactor_advisor.heavy_run_envelope import (
-    HeavyAnswer,
-    LocalHeavyAnswer,
-    HeavyRequest,
-    HeavyRequestOwner,
-    code_identity,
-)
-from nominal_refactor_advisor.heavy_run_memory_cost import (
-    HeavyJobMemoryCost,
-    WorkloadMemoryCost,
-    repository_of,
-)
-from nominal_refactor_advisor.heavy_run_reservations import (
-    AdmissionBudget,
-    AdmissionLane,
-    ForecastAdmissionBudget,
-    HostMemoryReservations,
-)
+from nominal_refactor_advisor.heavy_run_envelope import HeavyAnswer, LocalHeavyAnswer, HeavyRequest, HeavyRequestOwner, code_identity
+from nominal_refactor_advisor.heavy_run_memory_cost import HeavyJobMemoryCost, WorkloadMemoryCost, repository_of
+from nominal_refactor_advisor.heavy_run_reservations import AdmissionBudget, AdmissionLane, ForecastAdmissionBudget, HostMemoryReservations
 from nominal_refactor_advisor.local_operation_cancellation import LocalOperationCancellation
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.resident_store import ExecutionCancelled, ExecutionCancelToken
-from nominal_refactor_advisor.operation_journal import (
-    HeavyOutcome,
-    OperationJournal,
-    SubmittedInputReceipt,
-)
+from nominal_refactor_advisor.operation_journal import HeavyOutcome, OperationJournal, SubmittedInputReceipt
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 
 
@@ -394,34 +358,12 @@ class HostAdmissionLease:
     poll_seconds: ClassVar[float] = 0.5
 
     @classmethod
-    def for_request(
-        cls,
-        request: HeavyRequest,
-        receipt_inputs: SubmittedInputReceipt,
-        reservations: HostMemoryReservations,
-    ) -> HostAdmissionLease:
+    def for_request(cls, request: HeavyRequest, receipt_inputs: SubmittedInputReceipt, reservations: HostMemoryReservations) -> HostAdmissionLease:
         directory = request.resource_directory
         repository = repository_of(directory)
         lane = request.admission_lane
         memory_identity = request.memory_workload_identity(lambda: receipt_inputs)
-        memory_cost: HeavyJobMemoryCost = (
-            WorkloadMemoryCost.for_workload(
-                repository,
-                memory_identity,
-                lane=lane,
-                module_count=receipt_inputs.module_count,
-            )
-            if memory_identity
-            else HeavyJobMemoryCost.at(repository)
-        )
-        return cls(
-            reservations=reservations,
-            execution_id=request.operation.hex,
-            repository=repository,
-            directory=directory,
-            lane=lane,
-            required_kib=memory_cost.forecast_kib(0),
-        )
+        return cls(reservations=reservations, execution_id=request.operation.hex, repository=repository, directory=directory, lane=lane, required_kib=(WorkloadMemoryCost.for_workload(repository, memory_identity, lane=lane, module_count=receipt_inputs.module_count) if memory_identity else HeavyJobMemoryCost.at(repository)).forecast_kib(0))
 
     @classmethod
     def for_external_command(

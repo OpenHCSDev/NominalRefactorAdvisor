@@ -20,6 +20,7 @@ All four detectors are 100% compact-context (`AST_RETAINING = 0`):
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
 from collections import defaultdict
@@ -28,64 +29,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
-from nominal_refactor_advisor.ast_tools import (
-    CollectedFamily,
-    ParsedModule,
-    ParsedModuleSet,
-    PresenceSiteModuleFamilyMixin,
-    PythonSourcePathPolicy,
-    ScanCache,
-    collect_family_items,
-)
-from nominal_refactor_advisor.class_index import (
-    CompactCallableMemberDeclaration,
-    CompactClassFamilyIndex,
-    CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
-    CompactRepositoryPublicExposureIndex,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, PresenceSiteModuleFamilyMixin, PythonSourcePathPolicy, ScanCache, collect_family_items
+from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
-from nominal_refactor_advisor.detectors._base import (
-    CandidateFindingRenderer,
-    CompactClassIndexMultiProjectionDetector,
-    CompactClassRepositoryCandidateDetector,
-    CompactClassRepositoryContext,
-    CompactProjectionCandidateDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
-    FocusedCompactScopeContext,
-    IssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import CandidateFindingRenderer, CompactClassIndexMultiProjectionDetector, CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-)
-from nominal_refactor_advisor.installed_ancestry import (
-    _TRIVIAL_EXTERNAL_BASES,
-    InstalledAncestry,
-    installed_external_ancestry,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
+from nominal_refactor_advisor.installed_ancestry import _TRIVIAL_EXTERNAL_BASES, InstalledAncestry, installed_external_ancestry
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
-from nominal_refactor_advisor.role_suffixes import (
-    EXTERNAL_NON_FAMILY_BASES,
-    GENERIC_CONSTRUCTOR_METHOD_NAMES,
-    VISITOR_BASE_NAMES,
-    is_non_dunder_method,
-    trailing_role_suffix,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.role_suffixes import EXTERNAL_NON_FAMILY_BASES, GENERIC_CONSTRUCTOR_METHOD_NAMES, VISITOR_BASE_NAMES, is_non_dunder_method, trailing_role_suffix
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
@@ -175,10 +132,7 @@ def _is_visitor_class(
 
 
 def _is_unrooted_concrete_class(decl: CompactIndexedClass, class_index: CompactClassFamilyIndex) -> bool:
-    if not _is_non_test_concrete_class(decl) or decl.simple_name.startswith('Test') or _is_visitor_class(decl, class_index) or any((base.rsplit('.', 1)[-1] in EXTERNAL_NON_FAMILY_BASES for base in decl.declared_base_names)):
-        return False
-    has_repo_ancestor = any((anc in class_index.classes_by_symbol for anc in class_index.ancestor_symbols(decl.symbol)))
-    return not (has_repo_ancestor or class_index.descendant_symbols(decl.symbol))
+    return False if not _is_non_test_concrete_class(decl) or decl.simple_name.startswith('Test') or _is_visitor_class(decl, class_index) or any((base.rsplit('.', 1)[-1] in EXTERNAL_NON_FAMILY_BASES for base in decl.declared_base_names)) else not (any((anc in class_index.classes_by_symbol for anc in class_index.ancestor_symbols(decl.symbol))) or class_index.descendant_symbols(decl.symbol))
 
 
 def _method_line_for_class(decl: CompactIndexedClass, method_name: str) -> int:
@@ -350,20 +304,7 @@ class SiblingMethodDuplicationCandidate:
     peer_subclasses: tuple[CompactIndexedClass, ...]
 
     def summary(self) -> str:
-        peers = ", ".join(f"`{peer.simple_name}`" for peer in self.peer_subclasses[:4])
-        extra = (
-            f" (+{len(self.peer_subclasses) - 4} more)"
-            if len(self.peer_subclasses) > 4
-            else ""
-        )
-        return (
-            f"`{self.subclass.qualname}.{self.method_name}` is one of {self.sibling_count} "
-            f"concrete subclasses of `{self.base.qualname}` independently defining "
-            f"`{self.method_name}` (peers: {peers}{extra}) while neither "
-            f"`{self.base.simple_name}` nor any ancestor declares it — lift the shared "
-            f"template/contract onto `{self.base.simple_name}` instead of restating it on "
-            "each leaf (Paper1 Thm 4.6, Thm 4.7; IMPL-12)."
-        )
+        return f"`{self.subclass.qualname}.{self.method_name}` is one of {self.sibling_count} concrete subclasses of `{self.base.qualname}` independently defining `{self.method_name}` (peers: {', '.join((f'`{peer.simple_name}`' for peer in self.peer_subclasses[:4]))}{(f' (+{len(self.peer_subclasses) - 4} more)' if len(self.peer_subclasses) > 4 else '')}) while neither `{self.base.simple_name}` nor any ancestor declares it — lift the shared template/contract onto `{self.base.simple_name}` instead of restating it on each leaf (Paper1 Thm 4.6, Thm 4.7; IMPL-12)."
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:
@@ -855,8 +796,7 @@ class _OomHandlerBodyProbe(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        op_probe = _HalvingOpProbe()
-        if op_probe.matches(node):
+        if _halving_op_probe(node):
             self.has_backoff = True
         self.generic_visit(node)
 
@@ -865,25 +805,23 @@ class _OomHandlerBodyProbe(ast.NodeVisitor):
             self.has_oom_guard = True
 
 
-class _HalvingOpProbe(ShallowAstNodeProbe):
-    """Detect `// 2`, `* 0.5`, or `>> 1` halving arithmetic without `isinstance` switches."""
+def _halving_op_probe(node: ast.BinOp) -> bool:
+    matched = False
 
-    def __init__(self) -> None:
-        self.matched = False
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        rhs = _numeric_constant_probe_fn(node.right)
-        if rhs is None:
-            return
-        op_kind = _halving_operator_kind_probe(node.op)
-        expected = _HALVING_RHS_BY_OP.get(op_kind)
-        if expected is not None and rhs == expected:
-            self.matched = True
-
-    def matches(self, node: ast.BinOp) -> bool:
-        self.matched = False
-        self.visit(node)
-        return self.matched
+    def _visit(_node):
+        nonlocal matched
+        match _node:
+            case ast.BinOp() as node:
+                rhs = _numeric_constant_probe_fn(node.right)
+                if rhs is None:
+                    return
+                op_kind = _halving_operator_kind_probe(node.op)
+                expected = _HALVING_RHS_BY_OP.get(op_kind)
+                if expected is not None and rhs == expected:
+                    matched = True
+    matched = False
+    _visit(node)
+    return matched
 
 
 def _numeric_constant_probe_fn(node: ast.AST) -> int | float | None:
@@ -977,38 +915,7 @@ class OomRetryLoopSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamily)
                 )
 
 
-@dataclass(frozen=True)
-class RepeatedOomRetryCandidate:
-    """One hand-rolled OOM backoff site paired with peer sites in other modules."""
-
-    site: RestatingSite
-    peer_sites: tuple[RestatingSite, ...]
-    module_count: int
-
-    def summary(self) -> str:
-        exc_label = self.site.detail[0] if self.site.detail else "OOM"
-        peers = ", ".join(f"`{peer.symbol}`" for peer in self.peer_sites[:4])
-        extra = (
-            f" (+{len(self.peer_sites) - 4} more)"
-            if len(self.peer_sites) > 4
-            else ""
-        )
-        return (
-            f"`{self.site.symbol}` hand-rolls an `except {exc_label}` OOM backoff/retry "
-            f"handler duplicated across {self.module_count} modules (peers: {peers}{extra}) — "
-            "factor one shared OOM-backoff batcher or stage capability instead of repeating "
-            "halving/retry loops per stage (IMPL-12 / IMPL-13)."
-        )
-
-    @property
-    def evidence(self) -> tuple[SourceLocation, ...]:
-        return (
-            SourceLocation(self.site.file_path, self.site.lineno, self.site.symbol),
-            *(
-                SourceLocation(peer.file_path, peer.lineno, peer.symbol)
-                for peer in self.peer_sites[:3]
-            ),
-        )
+RepeatedOomRetryCandidate = declare_record('RepeatedOomRetryCandidate', [('site', 'RestatingSite'), ('peer_sites', 'tuple[RestatingSite, ...]'), ('module_count', 'int')], namespace={'summary': lambda self: f"`{self.site.symbol}` hand-rolls an `except {(self.site.detail[0] if self.site.detail else 'OOM')}` OOM backoff/retry handler duplicated across {self.module_count} modules (peers: {', '.join((f'`{peer.symbol}`' for peer in self.peer_sites[:4]))}{(f' (+{len(self.peer_sites) - 4} more)' if len(self.peer_sites) > 4 else '')}) — factor one shared OOM-backoff batcher or stage capability instead of repeating halving/retry loops per stage (IMPL-12 / IMPL-13).", 'evidence': property(lambda self: (SourceLocation(self.site.file_path, self.site.lineno, self.site.symbol), *(SourceLocation(peer.file_path, peer.lineno, peer.symbol) for peer in self.peer_sites[:3])))})
 
 
 class RepeatedOomRetryLoopDetector(
@@ -1036,36 +943,15 @@ class RepeatedOomRetryLoopDetector(
         evidence=lambda candidate: candidate.evidence,
     )
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        target_modules = tuple((m for m in modules if includes_path(m.path)))
         if not target_modules:
             return []
-        target_paths = frozenset(m.file_path for m in target_modules)
-        target_sites = [
-            site
-            for m in target_modules
-            for item in collect_family_items(m, OomRetryLoopSiteFamily)
-            for site in item.sites
-        ]
-        if not target_sites:
+        target_paths = frozenset((m.file_path for m in target_modules))
+        if not [site for m in target_modules for item in collect_family_items(m, OomRetryLoopSiteFamily) for site in item.sites]:
             return []
-        projections = tuple(
-            item
-            for m in modules
-            for item in collect_family_items(m, OomRetryLoopSiteFamily)
-        )
-        return [
-            self._finding_for_candidate(candidate)
-            for candidate in self._candidates_from_compact_projections(
-                projections, config
-            )
-            if any(loc.file_path in target_paths for loc in candidate.evidence)
-        ]
+        projections = tuple((item for m in modules for item in collect_family_items(m, OomRetryLoopSiteFamily)))
+        return [self._finding_for_candidate(candidate) for candidate in self._candidates_from_compact_projections(projections, config) if any((loc.file_path in target_paths for loc in candidate.evidence))]
 
     def _candidates_from_compact_projections(self, projections: Sequence[RestatingSiteModule], config: DetectorConfig) -> Sequence[RepeatedOomRetryCandidate]:
         all_sites = sorted_tuple((site for module_proj in projections for site in module_proj.sites), key=lambda site: (site.file_path, site.lineno, site.symbol))

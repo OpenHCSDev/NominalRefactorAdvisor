@@ -13,17 +13,11 @@ from collections.abc import Iterator, Sequence
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import is_ast
 
@@ -194,8 +188,7 @@ class BorrowedContextManagerEntryDetector(SingleFamilyRestatedFactDetector):
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         site = sites[0]
         param_name, ann_leaf = site.detail
-        typed = f': {ann_leaf}' if ann_leaf else ''
-        return f"`{site.symbol}` enters `with {param_name}` on borrowed parameter `{param_name}{typed}` without constructing it, invoking `__exit__` on the caller's handle."
+        return f"`{site.symbol}` enters `with {param_name}` on borrowed parameter `{param_name}{(f': {ann_leaf}' if ann_leaf else '')}` without constructing it, invoking `__exit__` on the caller's handle."
 
 
 __all__ = (

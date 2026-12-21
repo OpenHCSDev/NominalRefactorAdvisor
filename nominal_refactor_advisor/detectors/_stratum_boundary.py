@@ -20,17 +20,8 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import import_modules
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    IssueDetector,
-    finding_spec_template,
-)
-from nominal_refactor_advisor.models import (
-    CapabilityTag,
-    ObservationTag,
-    RefactorFinding,
-    SourceLocation,
-)
+from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetector, finding_spec_template
+from nominal_refactor_advisor.models import CapabilityTag, ObservationTag, RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph, SymbolStratumBounds

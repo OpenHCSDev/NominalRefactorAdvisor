@@ -6,22 +6,13 @@ from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 
 import ast
 import json
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
-from typing import (
-    cast,
-)
+from typing import cast
 
-from nominal_refactor_advisor.ast_projection import (
-    FunctionDefVisitorMixin,
-    StatementValues,
-    single_name_targets,
-)
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin, StatementValues, single_name_targets
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.export_tools import PYTHON_PUBLIC_EXPORT_ASSIGNMENT
@@ -116,12 +107,8 @@ def _module_scope_name_reference_collector_fn(_target: ast.AST, name: str) -> li
     return references
 
 
-def _module_scope_name_references(
-    module: ast.Module,
-    name: str,
-) -> tuple[ast.Name, ...]:
-    _collector_references = _module_scope_name_reference_collector_fn(module, name)
-    return tuple(_collector_references)
+def _module_scope_name_references(module: ast.Module, name: str) -> tuple[ast.Name, ...]:
+    return tuple(_module_scope_name_reference_collector_fn(module, name))
 
 
 @dataclass(frozen=True)
@@ -317,8 +304,7 @@ def _public_names_call_decoder(_node: ast.AST, collector: _PublicNamesModuleBind
     result: tuple[tuple[str, ...], tuple[PublicExportNameReference, ...]] | None = None
     match _node:
         case ast.Call():
-            callee = _public_names_callee_matcher(_node.func, _collector)
-            if not callee:
+            if not _public_names_callee_matcher(_node.func, _collector):
                 return result
             arg_decoder = _PublicNamesArgDecoder(_collector.resolved_object_name_map())
             for arg in _node.args:
@@ -361,8 +347,7 @@ def format_export_string_sequence(names: tuple[str, ...], *, is_tuple: bool, mul
     render_name = json.dumps if double_quotes else repr
     if multiline:
         item_indent = f'{indent}    '
-        body = '\n'.join((f'{item_indent}{render_name(name)},' for name in names))
-        return f'{open_ch}\n{body}\n{indent}{close_ch}'
+        return f"{open_ch}\n{'\n'.join((f'{item_indent}{render_name(name)},' for name in names))}\n{indent}{close_ch}"
     return f'({render_name(names[0])},)' if is_tuple and len(names) == 1 else f"{open_ch}{', '.join((render_name(name) for name in names))}{close_ch}"
 
 
@@ -373,8 +358,7 @@ def _pruned_public_names_arg_filter(_node: ast.AST, object_name_map: dict[str, s
     pruned_name_id: str = ''
     match _node:
         case ast.Name():
-            resolved = _object_name_map.get(_node.id, _node.id)
-            if resolved in _removed_names or _node.id in _removed_names:
+            if _object_name_map.get(_node.id, _node.id) in _removed_names or _node.id in _removed_names:
                 keep = False
                 pruned_name_id = _node.id
         case ast.Constant():
@@ -465,16 +449,9 @@ class _PrunedExportValueRenderer(_ShallowNodeVisitor):
         else:
             self.rendered_value = f"{callee_src}({', '.join(rendered_items)})"
 
-    def render_statement(
-        self,
-        statement: ast.Assign | ast.AnnAssign,
-        value: ast.expr,
-    ) -> tuple[str, frozenset[str]] | None:
+    def render_statement(self, statement: ast.Assign | ast.AnnAssign, value: ast.expr) -> tuple[str, frozenset[str]] | None:
         self.visit(value)
-        if self.rendered_value is None:
-            return None
-        prefix = _export_assignment_prefix_reader(statement)
-        return (f"{prefix}{self.rendered_value}", frozenset(self.pruned_name_ids))
+        return None if self.rendered_value is None else (f'{_export_assignment_prefix_reader(statement)}{self.rendered_value}', frozenset(self.pruned_name_ids))
 
 
 @dataclass(frozen=True)
@@ -529,42 +506,18 @@ class ModulePublicExportSourceAuthority:
         )
 
     @classmethod
-    def from_module(
-        cls,
-        module: ast.Module,
-    ) -> ModulePublicExportSourceAuthority | None:
-        # A bare `__all__: T` declares no export list.
-        declarations = tuple(
-            cls(statement, target, supplied.value)
-            for (target, statement), supplied in StatementValues.keyed(
-                ((target, statement), statement)
-                for statement in module.body
-                if isinstance(statement, ast.Assign | ast.AnnAssign)
-                for target in cls.export_targets(statement)
-            ).supplied
-        )
+    def from_module(cls, module: ast.Module) -> ModulePublicExportSourceAuthority | None:
+        declarations = tuple((cls(statement, target, supplied.value) for (target, statement), supplied in StatementValues.keyed((((target, statement), statement) for statement in module.body if isinstance(statement, ast.Assign | ast.AnnAssign) for target in cls.export_targets(statement))).supplied))
         if len(declarations) != 1:
             return None
         declaration = declarations[0]
-        references = _module_scope_name_references(
-            module,
-            PYTHON_PUBLIC_EXPORT_ASSIGNMENT,
-        )
-        if references != (declaration.target,):
+        if _module_scope_name_references(module, PYTHON_PUBLIC_EXPORT_ASSIGNMENT) != (declaration.target,):
             return None
-        resolved_call = _resolve_public_names_from_objects_call(
-            module, declaration.value
-        )
+        resolved_call = _resolve_public_names_from_objects_call(module, declaration.value)
         if resolved_call is None:
             return declaration
         call_exported_names, call_literal_refs = resolved_call
-        return cls(
-            statement=declaration.statement,
-            target=declaration.target,
-            value=declaration.value,
-            _call_exported_names=call_exported_names,
-            _call_literal_references=call_literal_refs,
-        )
+        return cls(statement=declaration.statement, target=declaration.target, value=declaration.value, _call_exported_names=call_exported_names, _call_literal_references=call_literal_refs)
 
     def name_references(self, name: str) -> tuple[PublicExportNameReference, ...]:
         references = self.literal_references
@@ -607,14 +560,13 @@ def _lazy_export_entry_removal_offsets(source: str, key_start: int, val_end: int
 
 
 def _line_indent_at(source: str, offset: int) -> tuple[str, bool]:
-    line_start = source.rfind("\n", 0, offset) + 1
+    line_start = source.rfind('\n', 0, offset) + 1
     prefix = source[line_start:offset]
     if not prefix.strip():
-        return prefix, True
-    full_line_end = source.find("\n", line_start)
+        return (prefix, True)
+    full_line_end = source.find('\n', line_start)
     line_text = source[line_start:] if full_line_end == -1 else source[line_start:full_line_end]
-    indent = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
-    return indent, False
+    return (line_text[:len(line_text) - len(line_text.lstrip(' \t'))], False)
 
 
 @dataclass(frozen=True)
@@ -643,40 +595,16 @@ class LazyExportTableRewrite(ABC):
 class LazyExportTableInsertDestinationRewrite(LazyExportTableRewrite):
     """Insert a new destination module entry beside the updated source entry."""
 
-    def span_replacements(
-        self,
-        source: str,
-        *,
-        destination_module_name: str,
-        node_offsets: Callable[[ast.AST], tuple[int, int]],
-    ) -> tuple[tuple[int, int, str], ...]:
+    def span_replacements(self, source: str, *, destination_module_name: str, node_offsets: Callable[[ast.AST], tuple[int, int]]) -> tuple[tuple[int, int, str], ...]:
         key_start, _ = node_offsets(self.source_key)
         val_start, val_end = node_offsets(self.source_entry.value_node)
-        src_multiline = "\n" in source[val_start:val_end]
+        src_multiline = '\n' in source[val_start:val_end]
         double_quotes = key_start < len(source) and source[key_start] == '"'
         render_key = json.dumps if double_quotes else repr
         line_indent, key_on_own_line = _line_indent_at(source, key_start)
         dest_key_src = render_key(destination_module_name)
-        dest_val_src = format_export_string_sequence(
-            self.relocated_names,
-            is_tuple=self.source_entry.is_tuple,
-            multiline=src_multiline,
-            indent=line_indent,
-            double_quotes=double_quotes,
-        )
-        if not self.remaining_source_names:
-            return ((key_start, val_end, f"{dest_key_src}: {dest_val_src}"),)
-        new_src_val = format_export_string_sequence(
-            self.remaining_source_names,
-            is_tuple=self.source_entry.is_tuple,
-            multiline=src_multiline,
-            indent=line_indent,
-            double_quotes=double_quotes,
-        )
-        separator = f",\n{line_indent}" if key_on_own_line else ", "
-        return (
-            (val_start, val_end, f"{new_src_val}{separator}{dest_key_src}: {dest_val_src}"),
-        )
+        dest_val_src = format_export_string_sequence(self.relocated_names, is_tuple=self.source_entry.is_tuple, multiline=src_multiline, indent=line_indent, double_quotes=double_quotes)
+        return ((key_start, val_end, f'{dest_key_src}: {dest_val_src}'),) if not self.remaining_source_names else ((val_start, val_end, f"{format_export_string_sequence(self.remaining_source_names, is_tuple=self.source_entry.is_tuple, multiline=src_multiline, indent=line_indent, double_quotes=double_quotes)}{(f',\n{line_indent}' if key_on_own_line else ', ')}{dest_key_src}: {dest_val_src}"),)
 
 
 @dataclass(frozen=True)
@@ -702,8 +630,7 @@ class LazyExportTableMergeDestinationRewrite(LazyExportTableRewrite):
         dest_indent, _ = _line_indent_at(source, dest_val_start)
         dest_double_quotes = '"' in dest_slice if '"' in dest_slice or "'" in dest_slice else double_quotes
         merged_names = tuple(dict.fromkeys((*self.destination_entry.names, *self.relocated_names)))
-        dest_replacement = (dest_val_start, dest_val_end, format_export_string_sequence(merged_names, is_tuple=self.destination_entry.is_tuple, multiline=dest_multiline, indent=dest_indent, double_quotes=dest_double_quotes))
-        return (source_replacement, dest_replacement)
+        return (source_replacement, (dest_val_start, dest_val_end, format_export_string_sequence(merged_names, is_tuple=self.destination_entry.is_tuple, multiline=dest_multiline, indent=dest_indent, double_quotes=dest_double_quotes)))
 
 
 def _lazy_exports_callee_probe(node: ast.expr) -> bool:

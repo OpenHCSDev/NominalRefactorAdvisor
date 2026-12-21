@@ -11,28 +11,11 @@ from pathlib import Path
 
 from nominal_refactor_advisor.cache_tokens import ReprCacheTokenMixin
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
-from nominal_refactor_advisor.query_ast import (
-    _build_class_record,
-    _ClassDefListProbe,
-    _TopLevelImportStatementCollector,
-)
-from nominal_refactor_advisor.query_collector import (
-    _ClassBodyPrecollectProbe,
-    _ReferenceAndFieldCollector,
-)
-from nominal_refactor_advisor.query_compilation import (
-    ModuleCompilationStamp,
-    query_runtime_identity,
-)
-from nominal_refactor_advisor.query_records import (
-    QueryClassRecord,
-    query_cache_revision,
-)
-from nominal_refactor_advisor.query_syntax import (
-    QuerySourceSnapshot,
-    QuerySourceText,
-    QuerySyntaxInput,
-)
+from nominal_refactor_advisor.query_ast import _build_class_record, _ClassDefListProbe, _TopLevelImportStatementCollector
+from nominal_refactor_advisor.query_collector import _ClassBodyPrecollectProbe, _ReferenceAndFieldCollector
+from nominal_refactor_advisor.query_compilation import ModuleCompilationStamp, query_runtime_identity
+from nominal_refactor_advisor.query_records import QueryClassRecord, query_cache_revision
+from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 

@@ -10,16 +10,9 @@ from functools import cached_property
 from typing import TypeAlias
 
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
-from nominal_refactor_advisor.models import (
-    FindingMetrics,
-    RefactorFinding,
-)
+from nominal_refactor_advisor.models import FindingMetrics, RefactorFinding
 from nominal_refactor_advisor.source_index import SourceIndex
-from nominal_refactor_advisor.json_reports import (
-    SemanticRecord,
-    DataclassJsonReport,
-    json_report_property,
-)
+from nominal_refactor_advisor.json_reports import SemanticRecord, DataclassJsonReport, json_report_property
 from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
@@ -183,36 +176,10 @@ class StructuralOverlapRequest:
     @cached_property
     def _groups(self) -> tuple[StructuralOverlapGroup, ...]:
         minimum_finding_count = max(self.limits.minimum_finding_count, 1)
-        groups = tuple(
-            self._group(
-                key,
-                tuple(
-                    self._findings_by_id[finding_id]
-                    for finding_id in sorted(indexed_finding_ids)
-                ),
-            )
-            for key, indexed_finding_ids in self._finding_ids_by_key.items()
-            if len(indexed_finding_ids) >= minimum_finding_count
-        )
-        return tuple(
-            sorted(
-                groups,
-                key=lambda item: (
-                    item.key.axis.value,
-                    item.key.value,
-                ),
-            )
-        )
+        return tuple(sorted(tuple((self._group(key, tuple((self._findings_by_id[finding_id] for finding_id in sorted(indexed_finding_ids)))) for key, indexed_finding_ids in self._finding_ids_by_key.items() if len(indexed_finding_ids) >= minimum_finding_count)), key=lambda item: (item.key.axis.value, item.key.value)))
 
-    def _keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[StructuralOverlapKey, ...]:
-        keys = [
-            *self._metric_keys(finding),
-            *self._source_target_keys(finding),
-        ]
-        return tuple(sorted(set(keys), key=lambda item: (item.axis.value, item.value)))
+    def _keys_for_finding(self, finding: RefactorFinding) -> tuple[StructuralOverlapKey, ...]:
+        return tuple(sorted(set([*self._metric_keys(finding), *self._source_target_keys(finding)]), key=lambda item: (item.axis.value, item.value)))
 
     @staticmethod
     def _metric_keys(finding: RefactorFinding) -> tuple[StructuralOverlapKey, ...]:

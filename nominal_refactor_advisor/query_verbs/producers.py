@@ -10,13 +10,7 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
-from nominal_refactor_advisor.query_records import (
-    CallableDecl,
-    _is_receiver_param_name,
-    is_public_concrete_callable,
-    matches_subtrees,
-    normalize_subtree_prefixes,
-)
+from nominal_refactor_advisor.query_records import CallableDecl, _is_receiver_param_name, is_public_concrete_callable, matches_subtrees, normalize_subtree_prefixes
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_verbs.base import SubtreeScoped
 
@@ -35,13 +29,10 @@ def _is_owned_factory_member(member_name: str, kind: str, is_abs: bool, is_calla
 
 
 def _return_annotation_names_type(signature: str, type_short_name: str) -> bool:
-    if "->" not in signature:
+    if '->' not in signature:
         return False
-    ret_part = signature.rsplit("->", 1)[-1].strip()
-    if not ret_part:
-        return False
-    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", ret_part)
-    return type_short_name in tokens
+    ret_part = signature.rsplit('->', 1)[-1].strip()
+    return False if not ret_part else type_short_name in re.findall('[A-Za-z_][A-Za-z0-9_]*', ret_part)
 
 
 class ProducersQueryVerb(SubtreeScoped):

@@ -4,12 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from operator import attrgetter
-from typing import (
-    Callable,
-    Generic,
-    TypeVar,
-    overload,
-)
+from typing import Callable, Generic, TypeVar, overload
 
 ValueT = TypeVar("ValueT")
 MemberValueT = TypeVar("MemberValueT")
@@ -32,10 +27,7 @@ class AliasProperty(Generic[ValueT]):
     ) -> ValueT: ...
 
     def __get__(self, instance: object | None, owner: type[object] | None=None) -> ValueT | AliasProperty[ValueT]:
-        if instance is None:
-            return self
-        project: Callable[[object], ValueT] = attrgetter(self.source_name)
-        return project(instance)
+        return self if instance is None else attrgetter(self.source_name)(instance)
 
 
 @dataclass(frozen=True)

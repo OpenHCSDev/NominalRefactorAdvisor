@@ -6,105 +6,42 @@ import ast
 from nominal_refactor_advisor.foreign_family import StatementBlock
 import builtins
 import copy
-from abc import (
-    ABC,
-    abstractmethod,
-)
+from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from nominal_refactor_advisor.ast_projection import (
-    CallKeywords,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-    SpelledReference,
-    ast_line_span,
-)
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe, SpelledReference, ast_line_span
 from nominal_refactor_advisor.refactors.parameter_rename import as_function_node
-from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredMethod,
-    AnsweredProperty,
-    AnsweredUse,
-)
-from nominal_refactor_advisor.refactors.declaration_operations import (
-    DeclarationDecoratorsPayload,
-    DeclarationMutationOperationABC,
-)
-from nominal_refactor_advisor.codemod_call_source import (
-    DeclaredCallArgumentsRewrite,
-    DeclaredCallExpressionRewrite,
-    DeclaredCallRewriteABC,
-    DeclaredCallTargetRewrite,
-)
-from nominal_refactor_advisor.codemod_declaration_source import (
-    AuthoredExpressionReadProjection,
-    FunctionReadProjectionABC,
-    ParameterAccessReadProjection,
-    FunctionAliasSourceAuthority,
-    FunctionBindingProjectionSourceAuthority,
-    FunctionBodyPrefixSourceAuthority,
-    FunctionBodySourceAuthority,
-    FunctionDecoratorsSourceAuthority,
-    FunctionRegionSourceAuthority,
-    FunctionSignatureSourceAuthority,
-)
-from nominal_refactor_advisor.codemod_foreign_adapter_source import (
-    AdapterBindChainAuthority,
-)
-from nominal_refactor_advisor.codemod_foreign_family_source import (
-    ForeignFamilyFilterAuthority,
-    ForeignFamilyReference,
-)
+from nominal_refactor_advisor.refactors.answered_method import AnsweredMethod, AnsweredProperty, AnsweredUse
+from nominal_refactor_advisor.refactors.declaration_operations import DeclarationDecoratorsPayload, DeclarationMutationOperationABC
+from nominal_refactor_advisor.codemod_call_source import DeclaredCallArgumentsRewrite, DeclaredCallExpressionRewrite, DeclaredCallRewriteABC, DeclaredCallTargetRewrite
+from nominal_refactor_advisor.codemod_declaration_source import AuthoredExpressionReadProjection, FunctionReadProjectionABC, ParameterAccessReadProjection, FunctionAliasSourceAuthority, FunctionBindingProjectionSourceAuthority, FunctionBodyPrefixSourceAuthority, FunctionBodySourceAuthority, FunctionDecoratorsSourceAuthority, FunctionRegionSourceAuthority, FunctionSignatureSourceAuthority
+from nominal_refactor_advisor.codemod_foreign_adapter_source import AdapterBindChainAuthority
+from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamilyFilterAuthority, ForeignFamilyReference
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_reproof import (
-    RepositorySourceReprovedOperation,
-    SourceReprovedOperation,
-)
+from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation, SourceReprovedOperation
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
-from nominal_refactor_advisor.refactors.parameter_object import (
-    _ImportedTargetNameVisitor,
-    _SymbolReferenceVisitor,
-)
+from nominal_refactor_advisor.refactors.parameter_object import _ImportedTargetNameVisitor, _SymbolReferenceVisitor
 from nominal_refactor_advisor.refactors.parameter_rename import DirectCallProbe
-from nominal_refactor_advisor.codemod_selection_context import (
-    ResolvedClassTarget,
-)
-from nominal_refactor_advisor.codemod_selector_models import (
-    DeclaredCallSelection,
-    SourceRewriteTarget,
-)
-from nominal_refactor_advisor.codemod_source_edits import (
-    NominalSourceEdit,
-    PhysicalSourceEdit,
-    SourceTextGeometry,
-    SourceTextSpanReplacement,
-)
-from nominal_refactor_advisor.codemod_static_projection_source import (
-    StaticProjection,
-    StaticProjectionAuthority,
-)
-from nominal_refactor_advisor.declaration_dependencies import (
-    FunctionBindingABC,
-    FunctionLocalBinding,
-    FunctionParameterBinding,
-)
+from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
+from nominal_refactor_advisor.codemod_selector_models import DeclaredCallSelection, SourceRewriteTarget
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.codemod_static_projection_source import StaticProjection, StaticProjectionAuthority
+from nominal_refactor_advisor.declaration_dependencies import FunctionBindingABC, FunctionLocalBinding, FunctionParameterBinding
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.product_flow import BareCallTargetReference
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
-from nominal_refactor_advisor.ast_field_decoders import (
-    optional_values,
-    statement_start_line,
-)
+from nominal_refactor_advisor.ast_field_decoders import optional_values, statement_start_line
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
@@ -970,44 +907,13 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
     forwards_to_classmethod: bool = False
 
     @classmethod
-    def of(
-        cls,
-        method: ast.FunctionDef | ast.AsyncFunctionDef,
-        qualname: str,
-        *,
-        snapshot: CodemodSourceSnapshot | None = None,
-        source_class: ResolvedClassTarget | None = None,
-    ) -> _ForwarderBody:
+    def of(cls, method: ast.FunctionDef | ast.AsyncFunctionDef, qualname: str, *, snapshot: CodemodSourceSnapshot | None=None, source_class: ResolvedClassTarget | None=None) -> _ForwarderBody:
         arguments = method.args
         is_classmethod = _is_single_classmethod_decorator(method.decorator_list)
-        if (
-            (method.decorator_list and not is_classmethod)
-            or arguments.vararg
-            or arguments.kwarg
-            or arguments.posonlyargs
-            or not arguments.args
-        ):
-            raise NeedsInput(
-                f"{qualname!r} is not a plain one-call forwarder",
-                NeededInput.OPERATION,
-            )
+        if method.decorator_list and (not is_classmethod) or arguments.vararg or arguments.kwarg or arguments.posonlyargs or (not arguments.args):
+            raise NeedsInput(f'{qualname!r} is not a plain one-call forwarder', NeededInput.OPERATION)
         value, returns_value, imports = _ForwarderBodyProbe().extract_body(method, qualname)
-        to_classmethod = (
-            is_classmethod
-            and snapshot is not None
-            and source_class is not None
-            and _forwards_to_classmethod(
-                snapshot, source_class, value, arguments.args[0].arg
-            )
-        )
-        return cls(
-            method,
-            value,
-            returns_value,
-            imports,
-            is_classmethod=is_classmethod,
-            forwards_to_classmethod=to_classmethod,
-        )
+        return cls(method, value, returns_value, imports, is_classmethod=is_classmethod, forwards_to_classmethod=is_classmethod and snapshot is not None and (source_class is not None) and _forwards_to_classmethod(snapshot, source_class, value, arguments.args[0].arg))
 
     @property
     def free_names(self) -> frozenset[str]:
@@ -1058,17 +964,11 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
             parts.append(f"{label}={matched if matched is not None else '<bound>'}")
         return tuple(parts)
 
-    def enrich_bound_method_refusal(
-        self,
-        reason: str,
-        snapshot: CodemodSourceSnapshot,
-        source_class: ResolvedClassTarget,
-    ) -> str:
+    def enrich_bound_method_refusal(self, reason: str, snapshot: CodemodSourceSnapshot, source_class: ResolvedClassTarget) -> str:
         """When inlining stops at a bound-method value read, group sibling forwarders
-        to the same callee by (parameter names, forwarded argument shape) and suggest
-        functools.partialmethod / a shared typed method factory."""
-
-        if "other than by calling it" not in reason:
+                to the same callee by (parameter names, forwarded argument shape) and suggest
+                functools.partialmethod / a shared typed method factory."""
+        if 'other than by calling it' not in reason:
             return reason
         target_callee = ast.unparse(self.call.func)
         groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[str]] = {}
@@ -1077,34 +977,16 @@ class _ForwarderBody(_Forwarder, _FixedForwarderBindings):
             if stmt is None:
                 continue
             try:
-                sibling = _ForwarderBody.of(
-                    stmt,
-                    f"{source_class.qualname}.{stmt.name}",
-                    snapshot=snapshot,
-                    source_class=source_class,
-                )
+                sibling = _ForwarderBody.of(stmt, f'{source_class.qualname}.{stmt.name}', snapshot=snapshot, source_class=source_class)
             except NeedsInput:
                 continue
             if ast.unparse(sibling.call.func) != target_callee:
                 continue
-            params = tuple(a.arg for a in stmt.args.args[1:]) + tuple(
-                a.arg for a in stmt.args.kwonlyargs
-            )
+            params = tuple((a.arg for a in stmt.args.args[1:])) + tuple((a.arg for a in stmt.args.kwonlyargs))
             shape = sibling._forwarded_arg_shape(frozenset(params))
             groups.setdefault((params, shape), []).append(stmt.name)
-        total = sum(len(names) for names in groups.values())
-        if total < 2:
-            return reason
-        rendered_groups = "; ".join(
-            f"({', '.join(params)}) [shape: ({', '.join(shape)})]: {', '.join(names)}"
-            for (params, shape), names in groups.items()
-        )
-        return (
-            f"{reason}; {total} sibling forwarders on {source_class.qualname} "
-            f"targeting {target_callee} are candidates for functools.partialmethod / "
-            f"a shared typed method factory instead of inlining at callers "
-            f"(preserving callable signatures and bound-method reads) — {rendered_groups}"
-        )
+        total = sum((len(names) for names in groups.values()))
+        return reason if total < 2 else f"""{reason}; {total} sibling forwarders on {source_class.qualname} targeting {target_callee} are candidates for functools.partialmethod / a shared typed method factory instead of inlining at callers (preserving callable signatures and bound-method reads) — {'; '.join((f"({', '.join(params)}) [shape: ({', '.join(shape)})]: {', '.join(names)}" for (params, shape), names in groups.items()))}"""
 
 
 class _StandaloneForwarderBody(_FixedForwarderBindings):
@@ -1240,11 +1122,8 @@ class _SelfExpressionForwarder(_Forwarder):
     returns: bool = True
 
     @staticmethod
-    def _body_without_docstring(
-        method: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> list[ast.stmt]:
-        start_idx = 1 if ast.get_docstring(method) is not None else 0
-        return list(method.body[start_idx:])
+    def _body_without_docstring(method: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+        return list(method.body[1 if ast.get_docstring(method) is not None else 0:])
 
     @staticmethod
     def chain_root(value: ast.expr) -> str | None:
@@ -1702,11 +1581,7 @@ def docstring(node: ast.Constant, parents: Mapping[ast.AST, ast.AST]) -> bool:
 def _forwarded_names_tables(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody) -> tuple[ModuleSymbolTable, ...]:
     source = snapshot.sources_by_file_path[source_path]
     module = snapshot.module_nodes_by_file_path[source_path]
-    local = ast.Module(body=list(forwarder.imports), type_ignores=[])
-    return (
-        ModuleSymbolTable(file_path=source_path, source=source, module=local),
-        ModuleSymbolTable(file_path=source_path, source=source, module=module),
-    )
+    return (ModuleSymbolTable(file_path=source_path, source=source, module=ast.Module(body=list(forwarder.imports), type_ignores=[])), ModuleSymbolTable(file_path=source_path, source=source, module=module))
 
 
 def _forwarded_names_imports_into(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody, file_path: str) -> tuple[ModuleImportMutation, ...]:
@@ -1756,19 +1631,15 @@ def _forwarded_names_imports_for(snapshot: CodemodSourceSnapshot, source_path: s
     )
 
 
-def method_deletion_offsets(
-    geometry: SourceTextGeometry, method: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> tuple[int, int]:
+def method_deletion_offsets(geometry: SourceTextGeometry, method: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, int]:
     """A method's whole lines, decorators included, plus one blank line after it if there is one."""
-
     lines = geometry.source.splitlines(keepends=True)
     first_line = statement_start_line(method)
-    start = sum(len(line) for line in lines[: first_line - 1])
+    start = sum((len(line) for line in lines[:first_line - 1]))
     end_line = method.end_lineno or method.lineno
-    if end_line < len(lines) and not lines[end_line].strip():
+    if end_line < len(lines) and (not lines[end_line].strip()):
         end_line += 1
-    end = sum(len(line) for line in lines[:end_line])
-    return start, end
+    return (start, sum((len(line) for line in lines[:end_line])))
 
 
 def imports_only_read_by(

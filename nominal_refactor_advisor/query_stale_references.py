@@ -12,23 +12,12 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.class_index import CompactRepositoryPublicExposureIndex
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
-from nominal_refactor_advisor.installed_ancestry import (
-    InstalledAncestry,
-    installed_external_ancestry,
-)
+from nominal_refactor_advisor.installed_ancestry import InstalledAncestry, installed_external_ancestry
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import AllRows, ResultLimit
-from nominal_refactor_advisor.query_records import (
-    ReadAccess,
-    ResolvedFieldAccessTuple,
-    WriteAccess,
-)
-from nominal_refactor_advisor.query_report_rows import (
-    CallSiteRow,
-    QueryPayload,
-    QueryReportRow,
-)
+from nominal_refactor_advisor.query_records import ReadAccess, ResolvedFieldAccessTuple, WriteAccess
+from nominal_refactor_advisor.query_report_rows import CallSiteRow, QueryPayload, QueryReportRow
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
@@ -140,19 +129,7 @@ MissingFamilyReadCoverage = declare_member('MissingFamilyReadCoverage', (ReadCov
 DeclaredFamilyReadCoverage = declare_member('DeclaredFamilyReadCoverage', (ReadCoverage,), verdict='FAMILY DECLARES', explanation='some class in the receiver family declares this member; not a runtime lookup proof')
 
 
-@dataclass(frozen=True)
-class MemberReadCoverage(CallSiteRow):
-    """A recorded read and the limits of the existing stale-member detector's answer."""
-
-    member: str
-    receiver: str
-    mro: tuple[str, ...] = field()
-    coverage: ReadCoverage
-
-    def line(self) -> str:
-        receiver = self.receiver or "receiver unresolved"
-        mro = f"; MRO: {', '.join(self.mro)}" if self.mro else ""
-        return f"    [{self.coverage.verdict}] {self.location} {self.expr}: {self.coverage.explanation} ({receiver}{mro})"
+MemberReadCoverage = declare_record('MemberReadCoverage', [('member', 'str'), ('receiver', 'str'), ('mro', 'tuple[str, ...]', field()), ('coverage', 'ReadCoverage')], _bases=(CallSiteRow,), namespace={'line': lambda self: f"""    [{self.coverage.verdict}] {self.location} {self.expr}: {self.coverage.explanation} ({self.receiver or 'receiver unresolved'}{(f"; MRO: {', '.join(self.mro)}" if self.mro else '')})"""})
 
 
 SourceMemberReadCoverage = declare_record('SourceMemberReadCoverage', [('location', 'str'), ('indexed', 'bool'), ('reads', 'tuple[MemberReadCoverage, ...]'), ('scope_note', 'str', field(init=False, default='Ordinary reads selected by this query, using indexed receivers and existing family checks; no runtime lookup or complete union-arm proof. OPEN is not clean. Untyped parameters need an indexed caller or annotation. A clean type check does not prove member coverage.'))], _bases=(QueryPayload,), namespace={'lines': lambda self, limit=AllRows(): ['  member-read coverage: OPEN (source lies outside the indexed modules)'] if not self.indexed else [f'  member-read coverage ({len(self.reads)} ordinary indexed reads):', f'    {self.scope_note}', *(read.line() for read in limit.take(self.reads)), *limit.more(len(self.reads), '    ')]})

@@ -19,32 +19,13 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
-    PerModuleIssueDetector,
-    finding_spec_template,
-)
+from nominal_refactor_advisor.detectors._base import DetectorConfig, PerModuleIssueDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.extract_predicate import narrowing_loss_sites
-from nominal_refactor_advisor.refactors.sibling_predicate import (
-    _AstMatchProbe,
-    _ClassBodyCollector,
-    _IdentityOpProbe,
-    _LiteralKindProbe,
-    _NameOnlyProbe,
-    _has_skipped_decorator,
-    _is_dunder,
-    _iter_method_predicates,
-    _terminal_name,
-)
-from nominal_refactor_advisor.relocation_observations import (
-    ScopedDefinition,
-    function_nodes,
-    optional_annotation,
-    scoped_definitions,
-)
+from nominal_refactor_advisor.refactors.sibling_predicate import _AstMatchProbe, _ClassBodyCollector, _IdentityOpProbe, _LiteralKindProbe, _NameOnlyProbe, _has_skipped_decorator, _is_dunder, _iter_method_predicates, _terminal_name
+from nominal_refactor_advisor.relocation_observations import ScopedDefinition, function_nodes, optional_annotation, scoped_definitions
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
 from collections.abc import Iterable

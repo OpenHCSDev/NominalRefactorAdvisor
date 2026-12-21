@@ -14,22 +14,12 @@ from collections.abc import Iterator, Sequence
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.relocation_escape_observations import (
-    FunctionNode,
-    qualified,
-    statements_after_docstring,
-)
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.relocation_escape_observations import FunctionNode, qualified, statements_after_docstring
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import is_ast
 
@@ -112,50 +102,26 @@ class DispatchTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
         for _cls_index, class_node in classes:
             for stmt in FunctionDefinition.within(class_node.body):
                 if _is_trampoline_method_name(stmt.name):
-                    params = frozenset(_non_receiver_param_names(stmt))
-                    if _is_noop_stub_method(stmt, params):
+                    if _is_noop_stub_method(stmt, frozenset(_non_receiver_param_names(stmt))):
                         noop_method_names.add(stmt.name)
-
         for cls_index, class_node in classes:
             cls_symbol = qualified(index.lexical_symbol(cls_index), class_node.name)
             for stmt in FunctionDefinition.within(class_node.body):
                 name = stmt.name
-                if name.startswith("__") and name.endswith("__"):
+                if name.startswith('__') and name.endswith('__'):
                     continue
                 param_names = _non_receiver_param_names(stmt)
-                if name.startswith("handle_handle_"):
-                    yield cls.site(
-                        parsed_module,
-                        stmt,
-                        f"{cls_symbol}.{name}",
-                        f"{cls_symbol}.{name}",
-                        ("double-prefixed", str(len(param_names)), ""),
-                    )
+                if name.startswith('handle_handle_'):
+                    yield cls.site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('double-prefixed', str(len(param_names)), ''))
                     continue
                 if not _is_trampoline_method_name(name) or len(param_names) < _MIN_TRAMPOLINE_PARAMS:
                     continue
-                suspicious = tuple(
-                    param for param in param_names if _is_class_or_private_helper_param(param)
-                )
+                suspicious = tuple((param for param in param_names if _is_class_or_private_helper_param(param)))
                 if suspicious:
-                    yield cls.site(
-                        parsed_module,
-                        stmt,
-                        f"{cls_symbol}.{name}",
-                        f"{cls_symbol}.{name}",
-                        ("class-or-helper-bag", str(len(param_names)), ", ".join(suspicious[:6])),
-                    )
+                    yield cls.site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('class-or-helper-bag', str(len(param_names)), ', '.join(suspicious[:6])))
                     continue
-                if name in noop_method_names and not _is_noop_stub_method(
-                    stmt, frozenset(param_names)
-                ):
-                    yield cls.site(
-                        parsed_module,
-                        stmt,
-                        f"{cls_symbol}.{name}",
-                        f"{cls_symbol}.{name}",
-                        ("noop-base-scope-dump", str(len(param_names)), ", ".join(param_names[:6])),
-                    )
+                if name in noop_method_names and (not _is_noop_stub_method(stmt, frozenset(param_names))):
+                    yield cls.site(parsed_module, stmt, f'{cls_symbol}.{name}', f'{cls_symbol}.{name}', ('noop-base-scope-dump', str(len(param_names)), ', '.join(param_names[:6])))
 
 
 class DispatchTrampolineMethodDetector(SingleFamilyRestatedFactDetector):
@@ -179,8 +145,7 @@ class DispatchTrampolineMethodDetector(SingleFamilyRestatedFactDetector):
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         site = sites[0]
         kind, arity, sample = site.detail
-        detail = f' (captured: {sample})' if sample else ''
-        return f'`{site.symbol}` is a `{kind}` dispatch trampoline taking {arity} non-receiver parameter(s){detail}.'
+        return f"`{site.symbol}` is a `{kind}` dispatch trampoline taking {arity} non-receiver parameter(s){(f' (captured: {sample})' if sample else '')}."
 
 
 __all__ = (

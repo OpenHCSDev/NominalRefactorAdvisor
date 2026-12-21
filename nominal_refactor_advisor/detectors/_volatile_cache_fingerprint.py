@@ -16,25 +16,16 @@ import ast
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.detectors._restated_facts import (
-    RestatedFact,
-    SingleFamilyRestatedFactDetector,
-    _listed,
-)
+from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector, _listed
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import (
-    RestatingSiteFamily,
-    RestatingSiteModule,
-)
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
 _MTIME_ATTRS = frozenset({"st_mtime", "st_mtime_ns", "st_ctime", "st_ctime_ns"})
@@ -153,9 +144,7 @@ class VolatileCacheFingerprintDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        symbol = sites[0].symbol
-        reasons = _listed((detail for site in sites for detail in site.detail))
-        return f'`{symbol}` hashes volatile metadata ({reasons}) into a cache key or fingerprint — comment edits or file restores will silently bust the cache.'
+        return f'`{sites[0].symbol}` hashes volatile metadata ({_listed((detail for site in sites for detail in site.detail))}) into a cache key or fingerprint — comment edits or file restores will silently bust the cache.'
 
 
 __all__ = [
