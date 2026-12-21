@@ -1227,16 +1227,17 @@ class CompilerNamespaceSources:
         for name, provider in originals.items():
             address = provider
             if project:
-                policy_root = next(
-                    (parent for parent in provider.parents if parent in policy_roots),
-                    None,
-                )
-                if policy_root is not None:
+                if fixed_ns_root is not None:
+                    root = view_roots.setdefault(fixed_ns_root, fixed_ns_root)
+                elif (
+                    policy_root := next(
+                        (parent for parent in provider.parents if parent in policy_roots),
+                        None,
+                    )
+                ) is not None:
                     root = view_roots.setdefault(
                         policy_root, policy_root / ".nra-compiler-namespaces" / scope,
                     )
-                elif fixed_ns_root is not None:
-                    root = view_roots.setdefault(fixed_ns_root, fixed_ns_root)
                 else:
                     root = view_roots.setdefault(
                         common, common / ".nra-compiler-namespaces" / scope,

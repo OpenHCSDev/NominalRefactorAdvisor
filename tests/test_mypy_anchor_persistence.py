@@ -58,3 +58,38 @@ def test_advancing_baseline_persists_fresh_anchor_db(tmp_path: Path) -> None:
     assert Path(anchor2.db_path) == cache2.db_path
     changed, removed, _, _ = anchor2.diff_target(repo, base2)
     assert not changed and not removed
+
+
+def test_cross_worktree_anchor_keeps_fixed_virtual_namespace(tmp_path: Path) -> None:
+    import sqlite3
+
+    repo_a = tmp_path / "wt_a"
+    repo_b = tmp_path / "wt_b"
+    cache_root = tmp_path / "cache"
+    files = {
+        "pkg/leaf.py": "def leaf(x: int) -> int:\n    return x + 1\n",
+        "pkg/consumer.py": "from pkg.leaf import leaf\ndef use(x: int) -> int:\n    return leaf(x)\n",
+    }
+    base_a = _make_state(repo_a, files)
+    key_a = _make_key(repo_a, "c1", "b1")
+    stored_a = ForkPointBaselineCache(key=key_a, root=cache_root).ensure_in_process(base_a)
+    con = sqlite3.connect(stored_a.db_path)
+    try:
+        data_blob = con.execute(
+            "SELECT data FROM files2 WHERE path LIKE '%leaf.data.%'"
+        ).fetchone()[0]
+    finally:
+        con.close()
+    assert str(repo_a).encode("utf-8") not in data_blob
+
+    head_b = _make_state(
+        repo_b,
+        {
+            "pkg/leaf.py": "def leaf(x: int) -> int:\n    return x + 1\n# comment\n",
+            "pkg/consumer.py": files["pkg/consumer.py"],
+        },
+    )
+    anchor_a = stored_a._usable_anchor()
+    assert anchor_a is not None
+    head_errors = stored_a.incremental_head(head_b, _make_state(repo_b, files))
+    assert not head_errors.by_file
