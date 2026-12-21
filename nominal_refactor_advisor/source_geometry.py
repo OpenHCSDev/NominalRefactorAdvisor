@@ -91,9 +91,19 @@ class ClassHeaderSourceSpan:
         except tokenize.TokenError:
             return True
 
+    @cached_property
+    def is_class_statement(self) -> bool:
+        """True only for literal `class ...:` statements, not dynamic factory calls."""
+        if self.start_line < 1 or self.start_line > len(self.source_lines):
+            return False
+        stripped = self.source_lines[self.start_line - 1].lstrip()
+        return stripped.startswith("class") and (
+            len(stripped) == 5 or not (stripped[5].isalnum() or stripped[5] == "_")
+        )
+
     @property
     def is_reconstructible(self) -> bool:
-        return not self.contains_comment
+        return self.is_class_statement and not self.contains_comment
 
 
 def read_source_text(path: Path, *, encoding: str = "utf-8") -> str:
