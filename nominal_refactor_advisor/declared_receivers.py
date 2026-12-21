@@ -32,6 +32,7 @@ import importlib.util
 import sys
 import types
 from abc import ABC, abstractmethod
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
@@ -1213,12 +1214,12 @@ class DeclaredReceiverTyping:
         cached = self._generic_arguments_cache.get(key)
         if cached is not None:
             return cached
-        pending: list[tuple[str, Mapping[str, DeclaredType]]] = [(symbol, {})]
+        pending: deque[tuple[str, Mapping[str, DeclaredType]]] = deque([(symbol, {})])
         seen: set[str] = set()
         for _step in range(len(self.class_index.classes_by_symbol) + 1):
             if not pending:
                 break
-            current, bound = pending.pop(0)
+            current, bound = pending.popleft()
             if current == owner_symbol:
                 self._generic_arguments_cache[key] = bound
                 return bound
@@ -1774,7 +1775,7 @@ class ScannedClassLookup(ABC):
 
     def pend_base(
         self,
-        pending: list[tuple[str, Mapping[str, DeclaredType]]],
+        pending: deque[tuple[str, Mapping[str, DeclaredType]]],
         bindings: Callable[[tuple[str, ...]], Mapping[str, DeclaredType]],
         typing: DeclaredReceiverTyping,
     ) -> None:
@@ -1803,7 +1804,7 @@ class ScannedClass(ScannedClassLookup):
 
     def pend_base(
         self,
-        pending: list[tuple[str, Mapping[str, DeclaredType]]],
+        pending: deque[tuple[str, Mapping[str, DeclaredType]]],
         bindings: Callable[[tuple[str, ...]], Mapping[str, DeclaredType]],
         typing: DeclaredReceiverTyping,
     ) -> None:

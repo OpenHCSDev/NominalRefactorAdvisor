@@ -22,11 +22,11 @@ expression it could not prove.
 from __future__ import annotations
 
 import ast
-from nominal_refactor_advisor.refactors.class_attribute_reads import _AstReadShapeVisitor
+from nominal_refactor_advisor.refactors.class_attribute_reads import ClassAttributeReaders, GlobalTypeVariableSources, _AstReadShapeVisitor
 import inspect
 import types
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from abc import ABC, abstractmethod
@@ -47,7 +47,9 @@ from nominal_refactor_advisor.foreign_family import (
 )
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import (
+    CONDITIONAL_BRANCH_NODES,
     SCOPE_DECLARATION_NODES,
+    ExpressionReference,
     ast_line_span,
 )
 from nominal_refactor_advisor.ast_tools import (
@@ -65,7 +67,6 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.class_creation_store import (
     ABC_META,
-    ABSTRACT_HOOKS_META,
     AUTO_REGISTER_PROTOCOL_NAMES,
     MODELLED_METACLASSES,
     REGISTRY_NAMES,
@@ -119,19 +120,35 @@ class DirectSubclassAttributeReads(ParsedModuleSetFact):
     """Every `.__subclasses__` attribute read across the scanned module set."""
 
     reads: tuple[tuple[ParsedModule, ast.Attribute], ...]
+    truth_sites: frozenset[tuple[str, int, int]] = frozenset()
+    custom_owners: frozenset[str] = frozenset()
 
     @classmethod
     def derive(cls, modules: ParsedModuleSet) -> DirectSubclassAttributeReads:
         found: list[tuple[ParsedModule, ast.Attribute]] = []
+        truth_sites: set[tuple[str, int, int]] = set()
+        custom_owners: set[str] = set()
         for parsed_module in modules:
             if "__subclasses__" not in parsed_module.source:
                 continue
-            for _idx, attr in parsed_module.syntax_index.indexed_nodes_of_type(
-                ast.Attribute
-            ):
-                if attr.attr == "__subclasses__":
-                    found.append((parsed_module, attr))
-        return cls(tuple(found))
+            index = parsed_module.syntax_index
+            bindings = parsed_module.fact(GlobalTypeVariableSources).scope_bindings
+            for node_index, declaration in index.indexed_nodes_of_type(ast.ClassDef):
+                if "__subclasses__" in bindings[declaration]:
+                    enclosing = index.scopes[index.scope_ids[node_index]].names
+                    custom_owners.add(".".join((parsed_module.module_name, *enclosing, declaration.name)))
+            for node_index, attr in index.indexed_nodes_of_type(ast.Attribute):
+                if attr.attr != "__subclasses__":
+                    continue
+                found.append((parsed_module, attr))
+                for call in ExpressionReference.decoded(index.parent_node(node_index)).argumentless_calls:
+                    if call.func is not attr:
+                        continue
+                    call_index = index.parent_indices[node_index]
+                    parent = index.parent_node(call_index)
+                    if isinstance(parent, CONDITIONAL_BRANCH_NODES) and parent.test is call:
+                        truth_sites.add((parsed_module.file_path, attr.lineno, attr.col_offset))
+        return cls(tuple(found), frozenset(truth_sites), frozenset(custom_owners))
 
 
 @dataclass(frozen=True)
@@ -889,6 +906,38 @@ class BuiltinContainer:
     line: int
 
 
+class DirectSubclassEffect(ABC):
+    """What the proved base change preserves about direct-child queries."""
+
+    @abstractmethod
+    def preserves_truth(self, proof: ClassCreationProof) -> bool: ...
+
+
+class UnknownDirectSubclassEffect(DirectSubclassEffect):
+    def preserves_truth(self, proof: ClassCreationProof) -> bool:
+        return False
+
+
+@dataclass(frozen=True)
+class ReplacementDirectSubclassEffect(DirectSubclassEffect):
+    """An already-declared replacement remains a direct child of every dropped base."""
+
+    replacement: CompactIndexedClass
+
+    def preserves_truth(self, proof: ClassCreationProof) -> bool:
+        changed = proof.changed_direct_bases_for_membership()
+        if changed is None or self.replacement.symbol == proof.composer.symbol:
+            return False
+        if proof.class_index.class_for(self.replacement.symbol) is None:
+            return False
+        if (
+            self.replacement.file_path == proof.composer.file_path
+            and proof.class_node(self.replacement).lineno > proof.class_node(proof.composer).lineno
+        ):
+            return False
+        return changed <= frozenset(self.replacement.resolved_base_symbols)
+
+
 @dataclass(frozen=True)
 class ClassCreationProof:
     """Composing new owners leaves the composer's creation unchanged."""
@@ -900,6 +949,9 @@ class ClassCreationProof:
     moved: frozenset[str]
     abstract_moved: frozenset[str]
     walk: MroWalk
+    direct_subclass_effect: DirectSubclassEffect = field(
+        default_factory=UnknownDirectSubclassEffect, kw_only=True
+    )
 
     @classmethod
     def composing(
@@ -999,6 +1051,8 @@ class ClassCreationProof:
                 line=attr.lineno,
             )
             if witness is not None and witness.qualified_name in affected_ancestors:
+                if self._subclass_read_unchanged(parsed_module, attr):
+                    continue
                 target_name = witness.qualified_name.rpartition(".")[2]
                 raise NeedsInput(
                     f"{parsed_module.file_path}:{attr.lineno} `{ast.unparse(attr)}` "
@@ -1007,6 +1061,68 @@ class ClassCreationProof:
                     "changes direct-subclass enumeration",
                     NeededInput.PROOF,
                 )
+
+    def require_unmodified_metaclass_lookup(self, attributes: frozenset[str]) -> None:
+        """Prove named class attributes are not intercepted by a metaclass."""
+        watched = attributes | {"__getattribute__"}
+        verdicts = self.snapshot.class_overlap_verdicts
+        pending = list(self.metaclasses())
+        seen: set[str] = set()
+        while pending:
+            meta = pending.pop()
+            if meta in seen or meta in ("builtins.type", ABC_META):
+                continue
+            seen.add(meta)
+            declaration = verdicts.ancestor(meta)
+            if declaration is None:
+                raise NeedsInput(
+                    f"Metaclass `{meta}` has no source proving attribute lookup",
+                    NeededInput.PROOF,
+                )
+            node = self.class_node(declaration)
+            if watched.intersection(declaration.member_binding_names) or any(
+                keyword.arg == "metaclass" for keyword in node.keywords
+            ):
+                raise NeedsInput(
+                    f"Metaclass `{meta}` may intercept {sorted(attributes)!r}",
+                    NeededInput.PROOF,
+                )
+            pending.extend(".".join(reference.resolved_parts) for reference in declaration.base_references)
+
+    def _subclass_read_unchanged(
+        self, module: ParsedModule, read: ast.Attribute
+    ) -> bool:
+        readers = ClassAttributeReaders(self.snapshot)
+        family = (
+            readers.classmethod_receiver_family(module, read, read.value)
+            or readers.annotated_family(module, read, read.value)
+            or readers.subclass_family(module, read, read.value)
+            or readers.annotated_iterable_family(module, read, read.value)
+            or readers.popped_list_family(module, read, read.value)
+            or readers.named(module, read.value)
+        )
+        if family is None or self.class_index.class_for(family) is None:
+            return False
+        self.require_unmodified_metaclass_lookup(frozenset({"__subclasses__"}))
+        verdicts = self.snapshot.class_overlap_verdicts
+        for symbol in verdicts.linearized(family):
+            if NativeMroBase.for_qualified_name(symbol) is not None:
+                continue
+            declaration = verdicts.ancestor(symbol)
+            if declaration is None or "__subclasses__" in declaration.member_binding_names:
+                return False
+        reads = self.snapshot.module_set.fact(DirectSubclassAttributeReads)
+        for symbol in reads.custom_owners:
+            if self.class_index.class_for(symbol) is None or family in verdicts.linearized(symbol):
+                return False
+        changed = self.changed_direct_bases_for_membership()
+        if changed is not None and all(
+            family not in verdicts.linearized(symbol) for symbol in changed
+        ):
+            return True
+        if not self.direct_subclass_effect.preserves_truth(self):
+            return False
+        return (module.file_path, read.lineno, read.col_offset) in reads.truth_sites
 
     def _require_ancestor_body_no_subclasses_reads(
         self,
@@ -1039,6 +1155,8 @@ class ClassCreationProof:
                 )
                 if witness is not None and witness.qualified_name not in watched:
                     continue
+            if self._subclass_read_unchanged(parsed, attr):
+                continue
             raise NeedsInput(
                 f"{indexed.file_path}:{attr.lineno} ancestor "
                 f"`{indexed.qualname}` reads `{ast.unparse(attr)}`, and "
@@ -1211,6 +1329,21 @@ class ClassCreationProof:
             frozenset(),
             MroWalk.unmoved(ancestry),
             dropped,
+        )
+
+    @classmethod
+    def rebasing(
+        cls,
+        snapshot: CodemodSourceSnapshot,
+        composer: CompactIndexedClass,
+        ancestry: tuple[CompactIndexedClass, ...],
+        dropped: tuple[str, ...],
+        replacement: CompactIndexedClass,
+    ) -> ClassCreationProof:
+        """The caller proves the replacement is declared/imported before the composer."""
+        return replace(
+            cls.dropping(snapshot, composer, ancestry, dropped),
+            direct_subclass_effect=ReplacementDirectSubclassEffect(replacement),
         )
 
     @classmethod
