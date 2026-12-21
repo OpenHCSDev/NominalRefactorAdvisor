@@ -20,11 +20,11 @@ from dataclasses import (
 )
 from enum import StrEnum
 from typing import (
-    TYPE_CHECKING,
     Callable,
     ClassVar,
     Self,
     TypedDict,
+    TypeVar,
     Unpack,
     cast,
 )
@@ -48,11 +48,7 @@ from nominal_refactor_advisor.relation_factorization import (
 )
 from nominal_refactor_advisor.semantic_description_length import CompressionCertificate
 
-if TYPE_CHECKING:
-    from nominal_refactor_advisor.codemod_runtime import (
-        FindingRecipeEvaluation,
-        FindingRecipeEvaluator,
-    )
+_EvaluationT = TypeVar("_EvaluationT")
 from nominal_refactor_advisor.source_location import (
     SourceLocation,
     stable_source_location_id,
@@ -816,14 +812,18 @@ class DeclarationReferenceMetrics(FindingMetrics):
         return ()
 
     def uncarried_evaluation(
-        self, evaluator: FindingRecipeEvaluator
-    ) -> FindingRecipeEvaluation:
+        self,
+        *,
+        reject: Callable[[str, tuple[NeededInput, ...]], _EvaluationT],
+        cover: Callable[[str], _EvaluationT],
+    ) -> _EvaluationT:
         """The evaluation of this finding when it carries no rewrite: no site of it is rewritable."""
 
-        return evaluator.rejected_evaluation(
+        del cover
+        return reject(
             "every site of this finding needs a change before it can take the "
             "reference where it stands",
-            needs=(NeededInput.SOURCE_CHANGE,),
+            (NeededInput.SOURCE_CHANGE,),
         )
 
 
@@ -835,19 +835,23 @@ class StoppedReferenceRewrites(DeclarationReferenceMetrics):
     site_kinds: tuple[str, ...]
 
     def uncarried_evaluation(
-        self, evaluator: FindingRecipeEvaluator
-    ) -> FindingRecipeEvaluation:
+        self,
+        *,
+        reject: Callable[[str, tuple[NeededInput, ...]], _EvaluationT],
+        cover: Callable[[str], _EvaluationT],
+    ) -> _EvaluationT:
+        del cover
         kinds = ", ".join(self.site_kinds)
         if self.site_kinds == ("flattened",):
-            return evaluator.rejected_evaluation(
+            return reject(
                 "reading a family member's spelling as text (`flattened`) needs callers "
                 "to pass the member directly instead of flattening it",
-                needs=(NeededInput.SOURCE_CHANGE,),
+                (NeededInput.SOURCE_CHANGE,),
             )
-        return evaluator.rejected_evaluation(
+        return reject(
             f"every site of this finding ({kinds}) needs a change before it can take "
             "the reference where it stands",
-            needs=(NeededInput.SOURCE_CHANGE,),
+            (NeededInput.SOURCE_CHANGE,),
         )
 
 
@@ -869,11 +873,15 @@ class CoveredReferenceRewrites(DeclarationReferenceMetrics):
     carriers: tuple[tuple[str, str], ...]
 
     def uncarried_evaluation(
-        self, evaluator: FindingRecipeEvaluator
-    ) -> FindingRecipeEvaluation:
+        self,
+        *,
+        reject: Callable[[str, tuple[NeededInput, ...]], _EvaluationT],
+        cover: Callable[[str], _EvaluationT],
+    ) -> _EvaluationT:
         """Covered by the rewrites other findings carry, each named with where its carrier stands."""
 
-        return evaluator.covered_evaluation(
+        del reject
+        return cover(
             ", ".join(
                 f"the {kind} rewrite carried at {where}" for kind, where in self.carriers
             )
