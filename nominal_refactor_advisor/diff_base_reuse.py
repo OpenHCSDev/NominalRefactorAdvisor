@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import os
@@ -9,7 +10,7 @@ import tokenize
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, singledispatch
 from pathlib import Path
 
 from nominal_refactor_advisor.analysis import (
@@ -409,12 +410,162 @@ def _pair_check_priority(
     return (both_in_mem, len(head_module.source) + len(base_module.source))
 
 
-def _family_items_match_across_diff(
+@dataclass(frozen=True, slots=True)
+class _FamilyDiffMatchResult:
+    is_clean: bool
+    is_exact: bool
+
+
+_FAMILY_MATCH_EXACT = _FamilyDiffMatchResult(is_clean=True, is_exact=True)
+_FAMILY_MATCH_MODULO_LINES = _FamilyDiffMatchResult(is_clean=True, is_exact=False)
+_FAMILY_MATCH_DIFFER = _FamilyDiffMatchResult(is_clean=False, is_exact=False)
+
+
+_ABSOLUTE_LINE_FIELD_NAMES = frozenset(
+    {
+        "line",
+        "end_line",
+        "lineno",
+        "end_lineno",
+        "col",
+        "col_offset",
+        "end_col_offset",
+        "start_line_index",
+        "end_line_index",
+    }
+)
+_LINE_SPAN_FIELD_PAIRS = (
+    ("line", "end_line"),
+    ("lineno", "end_lineno"),
+    ("start_line_index", "end_line_index"),
+)
+
+
+def _is_absolute_line_field(field_name: str) -> bool:
+    return field_name in _ABSOLUTE_LINE_FIELD_NAMES or field_name.endswith(
+        ("_line", "_lineno")
+    )
+
+
+@singledispatch
+def _exact_int_or_none(value: object) -> int | None:
+    return None
+
+
+@_exact_int_or_none.register(int)
+def _exact_int_from_int(value: int) -> int | None:
+    return value
+
+
+@_exact_int_or_none.register(bool)
+def _exact_int_from_bool(value: bool) -> int | None:
+    return None
+
+
+def _line_span_entries(fmap: dict[str, object]) -> list[tuple[str, int]]:
+    spans: list[tuple[str, int]] = []
+    for start_name, end_name in _LINE_SPAN_FIELD_PAIRS:
+        start_val = _exact_int_or_none(fmap.get(start_name))
+        end_val = _exact_int_or_none(fmap.get(end_name))
+        if start_val is not None and end_val is not None:
+            spans.append((f"{start_name}_span", end_val - start_val))
+    return spans
+
+
+@singledispatch
+def _normalize_top_level_definition_entry(entry: object) -> object:
+    return _normalize_value_for_line_shift(entry)
+
+
+@_normalize_top_level_definition_entry.register(tuple)
+def _normalize_top_level_definition_tuple(entry: tuple[object, ...]) -> object:
+    if len(entry) == 2 and _exact_int_or_none(entry[1]) is not None:
+        return entry[0]
+    return _normalize_value_for_line_shift(entry)
+
+
+@singledispatch
+def _normalize_top_level_definitions(entries: object) -> object:
+    return _normalize_value_for_line_shift(entries)
+
+
+@_normalize_top_level_definitions.register(tuple)
+def _normalize_top_level_definitions_tuple(
+    entries: tuple[object, ...],
+) -> tuple[object, ...]:
+    return tuple(_normalize_top_level_definition_entry(entry) for entry in entries)
+
+
+def _normalize_record_fields(
+    record_type: type[object],
+    field_names: tuple[str, ...],
+    fmap: dict[str, object],
+) -> tuple[object, ...]:
+    out: list[object] = [record_type, *_line_span_entries(fmap)]
+    for name in field_names:
+        val = fmap[name]
+        if _is_absolute_line_field(name) and (
+            val is None or _exact_int_or_none(val) is not None
+        ):
+            continue
+        if name == "top_level_definitions":
+            out.append((name, _normalize_top_level_definitions(val)))
+            continue
+        out.append((name, _normalize_value_for_line_shift(val)))
+    return tuple(out)
+
+
+@singledispatch
+def _normalize_value_for_line_shift(obj: object) -> object:
+    """Strip absolute source line/col positions while preserving entity spans."""
+    if dataclasses.is_dataclass(obj):
+        flds = tuple(f.name for f in dataclasses.fields(obj))
+        fmap = {name: getattr(obj, name) for name in flds}
+        return _normalize_record_fields(type(obj), flds, fmap)
+    return obj
+
+
+@_normalize_value_for_line_shift.register(type)
+def _normalize_type_for_line_shift(obj: type) -> type:
+    return obj
+
+
+@_normalize_value_for_line_shift.register(tuple)
+def _normalize_tuple_for_line_shift(obj: tuple[object, ...]) -> tuple[object, ...]:
+    try:
+        nt_fields: tuple[str, ...] = obj._fields  # type: ignore[attr-defined]
+    except AttributeError:
+        return tuple(_normalize_value_for_line_shift(item) for item in obj)
+    return _normalize_record_fields(type(obj), nt_fields, dict(zip(nt_fields, obj)))
+
+
+@_normalize_value_for_line_shift.register(list)
+def _normalize_list_for_line_shift(obj: list[object]) -> tuple[object, ...]:
+    return tuple(_normalize_value_for_line_shift(item) for item in obj)
+
+
+@_normalize_value_for_line_shift.register(frozenset)
+def _normalize_frozenset_for_line_shift(
+    obj: frozenset[object],
+) -> frozenset[object]:
+    return frozenset(_normalize_value_for_line_shift(item) for item in obj)
+
+
+@_normalize_value_for_line_shift.register(dict)
+def _normalize_dict_for_line_shift(
+    obj: dict[object, object],
+) -> tuple[tuple[object, object], ...]:
+    return tuple(
+        (key, _normalize_value_for_line_shift(val)) for key, val in obj.items()
+    )
+
+
+def _family_items_match_status_across_diff(
     family: type[CollectedFamily],
     differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]],
     *,
     skip_disk_cache_read: bool = False,
-) -> bool:
+) -> _FamilyDiffMatchResult:
     ordered_pairs = (
         differing_pairs
         if len(differing_pairs) <= 1
@@ -423,17 +574,23 @@ def _family_items_match_across_diff(
             key=lambda pair: _pair_check_priority(family, pair),
         )
     )
+    status = _FAMILY_MATCH_EXACT
     for head_module, base_module in ordered_pairs:
         if head_module is not None and base_module is not None:
-            if not head_module.family_batch(
+            head_batch = head_module.family_batch(
                 family, skip_disk_cache_read=skip_disk_cache_read
-            ).matches_batch(
-                base_module.family_batch(
-                    family, skip_disk_cache_read=skip_disk_cache_read
-                )
-            ):
-                return False
-            continue
+            )
+            base_batch = base_module.family_batch(
+                family, skip_disk_cache_read=skip_disk_cache_read
+            )
+            if head_batch.matches_batch(base_batch):
+                continue
+            if _normalize_value_for_line_shift(
+                head_batch.items
+            ) == _normalize_value_for_line_shift(base_batch.items):
+                status = _FAMILY_MATCH_MODULO_LINES
+                continue
+            return _FAMILY_MATCH_DIFFER
         head_items = (
             ()
             if head_module is None
@@ -449,8 +606,22 @@ def _family_items_match_across_diff(
             ).items
         )
         if head_items != base_items:
-            return False
-    return True
+            return _FAMILY_MATCH_DIFFER
+    return status
+
+
+def _family_items_match_across_diff(
+    family: type[CollectedFamily],
+    differing_pairs: Sequence[tuple[ParsedModule | None, ParsedModule | None]],
+    *,
+    skip_disk_cache_read: bool = False,
+) -> bool:
+    return (
+        _family_items_match_status_across_diff(
+            family, differing_pairs, skip_disk_cache_read=skip_disk_cache_read
+        )
+        .is_exact
+    )
 
 
 def carry_forward_pure_compact_detector_findings(
@@ -537,12 +708,15 @@ def carry_forward_pure_compact_detector_findings(
     )
     if not semantic_differing_pairs:
         semantic_clean_families: set[type[CollectedFamily]] = set(families)
+        semantic_exact_families: set[type[CollectedFamily]] = set(families)
         surviving_eligible = eligible
     else:
         semantic_clean_families = set()
+        semantic_exact_families = set()
         if report_local_families:
             if not target_semantic_pairs:
                 semantic_clean_families.update(report_local_families)
+                semantic_exact_families.update(report_local_families)
             else:
                 target_diff_modules = tuple(
                     module
@@ -555,12 +729,15 @@ def carry_forward_pure_compact_detector_findings(
                         target_diff_modules, tuple(report_local_families)
                     )
                 for family in report_local_families:
-                    if _family_items_match_across_diff(
+                    match_status = _family_items_match_status_across_diff(
                         family,
                         target_semantic_pairs,
                         skip_disk_cache_read=bool(target_diff_modules),
-                    ):
+                    )
+                    if match_status.is_clean:
                         semantic_clean_families.add(family)
+                        if match_status .is_exact:
+                            semantic_exact_families.add(family)
         surviving_eligible = tuple(
             (detector_type, detector_families)
             for detector_type, detector_families in eligible
@@ -593,12 +770,15 @@ def carry_forward_pure_compact_detector_findings(
                     diff_modules, (gate_family,)
                 )
                 checked_repo_wide.add(gate_family)
-                if _family_items_match_across_diff(
+                match_status = _family_items_match_status_across_diff(
                     gate_family,
                     semantic_differing_pairs,
                     skip_disk_cache_read=True,
-                ):
+                )
+                if match_status.is_clean:
                     semantic_clean_families.add(gate_family)
+                    if match_status .is_exact:
+                        semantic_exact_families.add(gate_family)
                 else:
                     surviving_eligible = tuple(
                         (detector_type, detector_families)
@@ -629,12 +809,15 @@ def carry_forward_pure_compact_detector_findings(
                 ):
                     continue
                 checked_repo_wide.add(family)
-                if _family_items_match_across_diff(
+                match_status = _family_items_match_status_across_diff(
                     family,
                     semantic_differing_pairs,
                     skip_disk_cache_read=bool(diff_modules),
-                ):
+                )
+                if match_status.is_clean:
                     semantic_clean_families.add(family)
+                    if match_status .is_exact:
+                        semantic_exact_families.add(family)
                 else:
                     surviving_eligible = tuple(
                         (detector_type, detector_families)
@@ -661,12 +844,15 @@ def carry_forward_pure_compact_detector_findings(
                     for _, detector_families in surviving_eligible
                 ):
                     continue
-                if _family_items_match_across_diff(
+                match_status = _family_items_match_status_across_diff(
                     family,
                     semantic_differing_pairs,
                     skip_disk_cache_read=bool(diff_modules),
-                ):
+                )
+                if match_status.is_clean:
                     semantic_clean_families.add(family)
+                    if match_status .is_exact:
+                        semantic_exact_families.add(family)
                 else:
                     surviving_eligible = tuple(
                         (detector_type, detector_families)
@@ -697,7 +883,14 @@ def carry_forward_pure_compact_detector_findings(
     formatting_only_paths = frozenset(
         str(pair[0].resolved_file_path) for pair in formatting_only_pairs
     )
+    semantic_differing_paths = frozenset(
+        str(module.resolved_file_path)
+        for pair in semantic_differing_pairs
+        for module in pair
+        if module is not None
+    )
     detectors_touching_formatting_only: set[str] = set()
+    detectors_touching_semantic_diff: set[str] = set()
     for finding in source_findings_raw:
         if finding.detector_id not in semantic_unchanged_by_id:
             continue
@@ -706,6 +899,11 @@ def carry_forward_pure_compact_detector_findings(
             if resolved_root is not None
             else finding
         )
+        if semantic_differing_paths and any(
+            str(Path(item.file_path).resolve()) in semantic_differing_paths
+            for item in rebased.evidence
+        ):
+            detectors_touching_semantic_diff.add(rebased.detector_id)
         if not same_report_roots and not any(
             target_scope.includes_report_file_path(item.file_path)
             for item in rebased.evidence
@@ -719,6 +917,12 @@ def carry_forward_pure_compact_detector_findings(
         grouped[rebased.detector_id].append(rebased)
 
     unchanged_ids = set(semantic_unchanged_by_id)
+    for detector_id in detectors_touching_semantic_diff:
+        if not all(
+            family in semantic_exact_families
+            for family in semantic_unchanged_by_id[detector_id]
+        ):
+            unchanged_ids.discard(detector_id)
     if detectors_touching_formatting_only:
         formatting_pairs_wide: tuple[tuple[ParsedModule | None, ParsedModule | None], ...] = (
             formatting_only_pairs
