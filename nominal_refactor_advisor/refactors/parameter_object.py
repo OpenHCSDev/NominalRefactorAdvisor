@@ -25,14 +25,11 @@ from nominal_refactor_advisor.ast_projection import (
     LoadContextProbe,
     ShallowAstNodeProbe,
 )
-from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
-    OptionalStringArrayPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -619,26 +616,16 @@ class IntroduceParameterObjectOperation(RepositorySourceReprovedOperation):
     the old free function with zero shims, and rewrite every proved call site and import
     across the repository."""
 
-    class_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    class_name: str
     method_name: str = codemod_payload_field(
         RequiredStringPayloadValueCodec(), default="build"
     )
-    base_class: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    consumer_expression: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    add_import: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    consumer_import: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
+    base_class: str | None = None
+    consumer_expression: str | None = None
+    add_import: str | None = None
+    consumer_import: str | None = None
     frozen: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=True)
-    parameters: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(), default=()
-    )
+    parameters: tuple[str, ...] = ()
 
     def source_edits_from_snapshot(
         self,

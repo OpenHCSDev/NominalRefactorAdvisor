@@ -10,10 +10,8 @@ from abc import (
 )
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import cached_property
 from typing import (
-    Self,
     cast,
 )
 
@@ -28,20 +26,17 @@ from nominal_refactor_advisor.export_tools import PYTHON_PUBLIC_EXPORT_ASSIGNMEN
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.resident_store import SingletonValue
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
-class CompactPublicNameExposure(StrEnum):
+class CompactPublicNameExposure(AttributedStrEnum):
     """Proof result for one name on a module's declared public surface."""
 
     PUBLIC = "public", True
     PRIVATE = "private", False
     UNRESOLVED = "unresolved", True
 
-    def __new__(cls, value: str, blocks_closed_boundary: bool) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._blocks_closed_boundary = blocks_closed_boundary
-        return member
+    _blocks_closed_boundary: bool
 
     @property
     def blocks_closed_boundary(self) -> bool:
@@ -137,36 +132,28 @@ class CompactUnresolvedPublicExportContract(CompactModulePublicExportContract):
         return moved_names
 
 
-class _ModuleScopeNameReferenceCollector(ast.NodeVisitor):
-    """Collect one module binding's syntax without entering child namespaces."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.references: list[ast.Name] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self.name:
-            self.references.append(node)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        return
-
+def _module_scope_name_reference_collector_fn(_target: ast.AST, name: str) -> list[ast.Name]:
     visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        return
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        return
+    references: list[ast.Name] = []
+    match _target:
+        case ast.Name() as node:
+            if node.id == name:
+                references.append(node)
+        case ast.FunctionDef() as node:
+            return references
+        case ast.ClassDef() as node:
+            return references
+        case ast.Lambda() as node:
+            return references
+    return references
 
 
 def _module_scope_name_references(
     module: ast.Module,
     name: str,
 ) -> tuple[ast.Name, ...]:
-    collector = _ModuleScopeNameReferenceCollector(name)
-    collector.visit(module)
-    return tuple(collector.references)
+    _collector_references = _module_scope_name_reference_collector_fn(module, name)
+    return tuple(_collector_references)
 
 
 @dataclass(frozen=True)
@@ -920,21 +907,18 @@ class _DictLiteralCollector(_ShallowNodeVisitor):
         self.dicts.append(node)
 
 
-class _LazyExportsDictCollector(ast.NodeVisitor):
-    """Collect dict literals passed to `lazy_exports(...)` calls in a module."""
-
-    def __init__(self) -> None:
-        self._collector = _DictLiteralCollector()
-
+def _lazy_exports_dict_collector_fn(_target: ast.AST):
     dicts = AliasProperty[list[ast.Dict]]('_collector.dicts')
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if _LazyExportsCalleeProbe.matches(node.func):
-            for arg in node.args:
-                self._collector.visit(arg)
-            for kw in node.keywords:
-                self._collector.visit(kw.value)
-        self.generic_visit(node)
+    _collector = _DictLiteralCollector()
+    for _ast_node in iter_ast_nodes(_target):
+        match _ast_node:
+            case ast.Call() as node:
+                if _LazyExportsCalleeProbe.matches(node.func):
+                    for arg in node.args:
+                        _collector.visit(arg)
+                    for kw in node.keywords:
+                        _collector.visit(kw.value)
+    return dicts
 
 
 def _decode_static_string_sequence(
@@ -962,10 +946,9 @@ def lazy_export_table_rewrites(
 
     if not moved_names or source_module_name == destination_module_name:
         return ()
-    collector = _LazyExportsDictCollector()
-    collector.visit(module)
+    _collector_dicts = _lazy_exports_dict_collector_fn(module)
     rewrites: list[LazyExportTableRewrite] = []
-    for mapping in collector.dicts:
+    for mapping in _collector_dicts:
         entries_by_module: dict[str, tuple[ast.expr, LazyExportTableEntry]] = {}
         for key_node, val_node in zip(mapping.keys, mapping.values, strict=True):
             if key_node is None:

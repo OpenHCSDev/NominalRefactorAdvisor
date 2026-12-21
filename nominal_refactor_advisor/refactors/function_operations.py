@@ -58,21 +58,8 @@ from nominal_refactor_advisor.codemod_foreign_family_source import (
 )
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    EmptyDefaultStringPayloadValueCodec,
-    OptionalStringArrayPayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
-from nominal_refactor_advisor.codemod_preflight import (
-    CodemodOperationPreflightError,
-    CodemodOperationPreflightReport,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
-    SourceReproofDiagnostic,
     SourceReprovedOperation,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -86,14 +73,12 @@ from nominal_refactor_advisor.refactors.parameter_object import (
 )
 from nominal_refactor_advisor.refactors.parameter_rename import DirectCallProbe
 from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
     ResolvedClassTarget,
 )
 from nominal_refactor_advisor.codemod_selector_models import (
     DeclaredCallSelection,
     SourceRewriteTarget,
 )
-from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
     PhysicalSourceEdit,
@@ -135,9 +120,7 @@ class FunctionMutationOperationABC(DeclarationMutationOperationABC):
 class AliasFunctionOperation(RepositorySourceReprovedOperation):
     """Replace a function with an alias to a source-proved same-scope implementation."""
 
-    implementation: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    implementation: SourceRewriteTarget
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -201,7 +184,7 @@ class ReplaceFunctionDecoratorsOperation(
 class ReplaceFunctionSignatureOperation(FunctionMutationOperationABC):
     """Replace function parameters and return annotation, preserving its body."""
 
-    signature_suffix: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    signature_suffix: str
 
     source_authority = FunctionSignatureSourceAuthority
     replacement_source = AliasProperty[str]("signature_suffix")
@@ -213,7 +196,7 @@ class ReplaceFunctionSignatureOperation(FunctionMutationOperationABC):
 class FunctionBodyMutationOperationABC(FunctionMutationOperationABC):
     """Function-suite mutation family carrying authored body statements."""
 
-    body_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    body_source: str
     replacement_source = AliasProperty[str]("body_source")
 
 
@@ -271,9 +254,7 @@ class DeclaredCallMutationOperationABC(
 class ReplaceDeclaredCallArgumentsOperation(DeclaredCallMutationOperationABC):
     """Replace arguments of declaration-resolved calls in one selected scope."""
 
-    arguments_source: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(), default=""
-    )
+    arguments_source: str = ""
     source_authority = DeclaredCallArgumentsRewrite
     replacement_source = AliasProperty[str]("arguments_source")
 
@@ -284,7 +265,7 @@ class ReplaceDeclaredCallArgumentsOperation(DeclaredCallMutationOperationABC):
 class DeclaredCallExpressionMutationOperationABC(DeclaredCallMutationOperationABC):
     """Declared-call mutation family carrying an authored replacement expression."""
 
-    expression_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    expression_source: str
     replacement_source = AliasProperty[str]("expression_source")
 
 
@@ -306,15 +287,13 @@ class ReplaceDeclaredCallTargetOperation(DeclaredCallExpressionMutationOperation
 class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
     """Rewrite owned reads through the selected lexical binding authority."""
 
-    projection_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    projection_source: str
     binding_type: ClassVar[type[FunctionBindingABC]]
     read_projection_type: ClassVar[type[FunctionReadProjectionABC]] = (
         ParameterAccessReadProjection
     )
 
-    attribute_path: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(), default=()
-    )
+    attribute_path: tuple[str, ...] = ()
 
     @property
     @abstractmethod
@@ -354,7 +333,7 @@ class FunctionBindingProjectionOperationABC(SourceReprovedOperation):
 class ProjectFunctionParameterOperation(FunctionBindingProjectionOperationABC):
     """Rewrite parameter reads; signature and caller migrations remain explicit."""
 
-    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    parameter_name: str
     binding_type = FunctionParameterBinding
     binding_name = AliasProperty[str]("parameter_name")
 
@@ -363,7 +342,7 @@ class ProjectFunctionParameterOperation(FunctionBindingProjectionOperationABC):
 class ProjectFunctionLocalOperation(FunctionBindingProjectionOperationABC):
     """Rewrite a single-assignment local's reads onto a parameter access path."""
 
-    local_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    local_name: str
     binding_type = FunctionLocalBinding
     binding_name = AliasProperty[str]("local_name")
 
@@ -385,10 +364,8 @@ class RouteForeignFamilyFilterOperation(SourceReprovedOperation):
     `accept_widening`.
     """
 
-    family: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    accept_widening: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(), default=False
-    )
+    family: str
+    accept_widening: bool = False
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -435,7 +412,7 @@ class FoldAdapterBindChainOperation(SourceReprovedOperation):
     expression is that property's body for the arm's class.
     """
 
-    family: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    family: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -482,8 +459,8 @@ class ProjectStaticCallsToAdapterOperation(SourceReprovedOperation):
     that no read keeps alive are removed from the module's imports.
     """
 
-    projector: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    family: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    projector: str
+    family: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

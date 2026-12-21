@@ -13,10 +13,6 @@ from nominal_refactor_advisor.ast_projection import (
     LoadContextProbe,
 )
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -322,7 +318,7 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
     when a positional parameter after it keeps a default; or, for a method, when an
     override declares it too."""
 
-    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    parameter_name: str
 
     def source_edits_from_snapshot(
         self,

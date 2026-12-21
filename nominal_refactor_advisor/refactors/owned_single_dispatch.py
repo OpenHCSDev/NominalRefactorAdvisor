@@ -24,15 +24,10 @@ from nominal_refactor_advisor.codemod_imports import (
     ModuleImportMutation,
     RequestedImportStatement,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
     FindingRecipeEvaluation,
-    RefactorRecipe,
 )
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -625,7 +620,7 @@ class OwnedSingleDispatchProof:
 class PushOwnedSingleDispatchOperation(RepositorySourceReprovedOperation):
     """Push a module-level `@singledispatch` over scanned classes onto methods."""
 
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    method_name: str
 
     def __post_init__(self) -> None:
         if not self.method_name.isidentifier() or keyword_module.iskeyword(

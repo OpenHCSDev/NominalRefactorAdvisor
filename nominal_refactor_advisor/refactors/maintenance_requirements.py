@@ -9,10 +9,6 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_tools import AstParentIndex
 from nominal_refactor_advisor.codemod_call_source import DeclaredCallAuthority
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_preflight import (
     CodemodOperationPreflightError,
     CodemodOperationPreflightReport,
@@ -140,9 +136,7 @@ class RequireDeclaredCallOperation(
 class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
     """Require one competing declaration to be absent from a final source module."""
 
-    forbidden: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    forbidden: SourceRewriteTarget
 
     def requirement_resolution(
         self,
@@ -173,9 +167,7 @@ class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
 class InheritanceRequirementOperation(MaintenanceRequirementOperation):
     """One consumer/provider pair interpreted through resolved Python ancestry."""
 
-    provider: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    provider: SourceRewriteTarget
 
     def resolved_inheritance(
         self,

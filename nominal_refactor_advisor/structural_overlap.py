@@ -19,12 +19,13 @@ from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
     json_report_property,
 )
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
 MetricCoordinateProjection: TypeAlias = Callable[[FindingMetrics], tuple[str, ...]]
 
 
-class MetricStructuralOverlapAxis(StrEnum):
+class MetricStructuralOverlapAxis(AttributedStrEnum):
     """Metric projections used only to group current-snapshot evidence."""
 
     CLASS_FAMILY = ("class-family", lambda metrics: metrics.plan_class_names)
@@ -58,15 +59,7 @@ class MetricStructuralOverlapAxis(StrEnum):
         ),
     )
 
-    def __new__(
-        cls,
-        value: str,
-        coordinate_projection: MetricCoordinateProjection,
-    ) -> MetricStructuralOverlapAxis:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._coordinate_projection = coordinate_projection
-        return member
+    _coordinate_projection: MetricCoordinateProjection
 
     def coordinate_values(self, metrics: FindingMetrics) -> tuple[str, ...]:
         """Project this axis from one finding's declared metric contract."""

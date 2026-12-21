@@ -52,11 +52,7 @@ from nominal_refactor_advisor.codemod_paths import (
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
     DataclassPayloadProjection,
-    EmptyDefaultStringPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
     PayloadRecordArrayValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_selection_context import (
@@ -279,11 +275,9 @@ class ReplacementSource:
 class SourceEditOrigin(DataclassPayloadProjection):
     """Operation identity retained until a semantic edit has physical geometry."""
 
-    recipe_id: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    plan_item_declaration: str = codemod_payload_field(
-        RequiredStringPayloadValueCodec()
-    )
-    plan_item_index: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    recipe_id: str
+    plan_item_declaration: str
+    plan_item_index: int
 
     @property
     def identity(self) -> tuple[object, ...]:
@@ -319,10 +313,10 @@ class SourceEditOrigin(DataclassPayloadProjection):
 class SourceRewriteContributor(SourceEditOrigin, CodemodPayloadRecord):
     """Nominal plan-item provenance plus its executable source precondition."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    end_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    source_hash: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    file_path: str
+    line: int
+    end_line: int
+    source_hash: str
 
     @classmethod
     def from_target(
@@ -1801,11 +1795,8 @@ class ExactSourceWindow(SourceEditWindowABC):
 class SourceTextReplacement(CodemodPayloadRecord):
     """One exact old/new source transformation."""
 
-    old_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    new_source: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
+    old_source: str
+    new_source: str = ""
 
     def __post_init__(self) -> None:
         if not self.old_source:
@@ -2968,8 +2959,8 @@ class PlannedRewriteSelectionAuthority:
 class CodemodSourceRevision(CodemodPayloadRecord):
     """Full-source revision required by a simulation's read or write context."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    source_hash: str | None = codemod_payload_field(OptionalStringPayloadValueCodec())
+    file_path: str
+    source_hash: str | None
 
     @classmethod
     def capture(

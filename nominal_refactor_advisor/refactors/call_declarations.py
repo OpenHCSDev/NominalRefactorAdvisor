@@ -9,8 +9,6 @@ from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
     FlattenedPayloadRecordValueCodec,
-    OptionalStringArrayPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -66,13 +64,8 @@ class ModuleCallDeclaration:
 class ModuleCallDeclarationSelector(CodemodPayloadRecord):
     """Select top-level call declarations by callee and argument prefix."""
 
-    callee_qualname: str = codemod_payload_field(
-        RequiredStringPayloadValueCodec()
-    )
-    positional_argument_prefix: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
+    callee_qualname: str
+    positional_argument_prefix: tuple[str, ...] = ()
 
     def declarations(self, module: ast.Module) -> tuple[ModuleCallDeclaration, ...]:
         return tuple(

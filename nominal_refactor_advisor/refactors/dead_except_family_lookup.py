@@ -21,10 +21,6 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
     DefinedOrAbsent,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredIntegerPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -236,7 +232,7 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
     the error the lookup raises. `KeyError` stays beside it while anything else in the
     `try` body could still raise one."""
 
-    handler_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    handler_line: int
 
     def source_edits_from_snapshot(
         self,

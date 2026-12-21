@@ -15,12 +15,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
     variadic_parameters,
 )
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -417,12 +411,9 @@ def _flat_nullable_record_diagnostic(
 class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
     """Replace a tuple-returning function with a frozen dataclass return record and migrate unpack callers."""
 
-    record_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    field_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    binding_name: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
+    record_name: str
+    field_names: tuple[str, ...]
+    binding_name: str = ""
 
     def _validate_inputs(self) -> tuple[str, tuple[str, ...]]:
         if not self.record_name.isidentifier():

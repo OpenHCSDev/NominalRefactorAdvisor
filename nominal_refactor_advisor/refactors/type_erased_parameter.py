@@ -12,12 +12,6 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactClassReferenceResolver,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -321,11 +315,9 @@ class TightenTypeErasedParameterOperation(RepositorySourceReprovedOperation):
     """Tighten a type-erased `object`/`Any` parameter to its asserted own class."""
 
     operation_key_value: ClassVar[str] = "tighten_type_erased_parameter"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    param_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    assert_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    target: SourceRewriteTarget
+    param_name: str
+    assert_line: int
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

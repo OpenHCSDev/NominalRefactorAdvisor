@@ -6,13 +6,6 @@ from functools import cached_property
 
 from nominal_refactor_advisor.codemod import RecipeCallReplacement
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStrEnumPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
     SourceReprovedOperation,
@@ -37,19 +30,15 @@ from nominal_refactor_advisor.semantic_descent import (
 class SourceDerivedAuthorityProjectionOperation(RepositorySourceReprovedOperation):
     """Exact authority/projection pair whose edits derive from current source."""
 
-    projection_target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    projection_target: SourceRewriteTarget
 
 
 @dataclass(frozen=True, kw_only=True)
 class AuthoritySourceOperation(SourceReprovedOperation):
     """Codemod operation carrying source for a declared authority boundary."""
 
-    authority_kind: SemanticAuthorityKind = codemod_payload_field(
-        RequiredStrEnumPayloadValueCodec(SemanticAuthorityKind)
-    )
-    authority_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    authority_kind: SemanticAuthorityKind
+    authority_source: str
 
     @cached_property
     def authority_declaration(self) -> ast.ClassDef:
@@ -107,10 +96,7 @@ class AuthoritySourceOperation(SourceReprovedOperation):
 class ExtractAuthorityOperation(AuthoritySourceOperation):
     """Replace a helper target with a nominal authority and route call sites."""
 
-    call_replacements: tuple[RecipeCallReplacement, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RecipeCallReplacement),
-        default=(),
-    )
+    call_replacements: tuple[RecipeCallReplacement, ...] = ()
 
     def source_edits_from_snapshot(
         self,

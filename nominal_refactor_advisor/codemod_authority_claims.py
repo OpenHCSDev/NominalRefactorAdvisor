@@ -7,9 +7,6 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
@@ -113,19 +110,15 @@ def _finding(
 class SourceCreationConflictPreflightDetail(CodemodPayloadRecord):
     """Conflicting source paths retained as typed failed-preflight evidence."""
 
-    duplicate_source_paths: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
-    existing_source_paths: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    duplicate_source_paths: tuple[str, ...]
+    existing_source_paths: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class AuthorityClaimContextPreflightDetail(CodemodPayloadRecord):
     """Recipe identity for an authority check lacking source context."""
 
-    recipe_id: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    recipe_id: str
 
 
 @dataclass(frozen=True)

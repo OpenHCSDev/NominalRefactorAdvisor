@@ -33,10 +33,6 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -44,7 +40,6 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.class_overlap import OverlapClass
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     _CollapseAstProbe,
-    _TopLevelBindingsCollector,
     _bindings_for_parsed_module,
     _class_line_bounds,
     _non_direct_import_refusal_reason,
@@ -831,11 +826,10 @@ class _NamespaceExternalRefCollector(_ModuleRefRewriteVisitor):
         self.generic_visit(node)
 
     def _check_string_annotation(self, ann: ast.expr) -> None:
-        probe = _StringAnnotationRefProbe(self._local_names)
-        probe.visit(ann)
-        if probe.hit:
+        _probe_hit = _string_annotation_ref_probe_fn(ann, self._local_names)
+        if _probe_hit:
             self.unsafe_reason = (
-                f"references `{probe.hit}` inside string annotation at line {ann.lineno}"
+                f"references `{_probe_hit}` inside string annotation at line {ann.lineno}"
             )
 
 
@@ -884,21 +878,18 @@ class _MethodLocalNamesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _StringAnnotationRefProbe(ast.NodeVisitor):
-    """Detect stringized type annotations mentioning a collapsed class name."""
-
-    def __init__(self, target_names: frozenset[str]) -> None:
-        self._targets = target_names
-        self.hit = ""
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        text = _string_constant(node)
-        if text is None:
-            return
-        for name in self._targets:
-            if re.search(rf"\b{re.escape(name)}\b", text):
-                self.hit = name
-                return
+def _string_annotation_ref_probe_fn(_target: ast.AST, target_names: frozenset[str]):
+    hit = ''
+    match _target:
+        case ast.Constant() as node:
+            text = _string_constant(node)
+            if text is None:
+                return hit
+            for name in target_names:
+                if re.search(f'\\b{re.escape(name)}\\b', text):
+                    hit = name
+                    return hit
+    return hit
 
 
 # ---------------------------------------------------------------------------
@@ -1268,10 +1259,7 @@ def collect_module_namespace_class_bindings(
 class CollapseNamespaceClassOperation(RepositorySourceReprovedOperation):
     """Collapse a stateless namespace-bag class into module-level functions and constants."""
 
-    prefix: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    prefix: str | None = None
 
     def source_edits_from_snapshot(
         self,

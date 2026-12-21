@@ -38,10 +38,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
 )
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -57,7 +53,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.semantic_match import (
     as_ast,
-    collect_ast_nodes,
     constant_str,
     is_ast,
     iter_ast_nodes,
@@ -2588,18 +2583,9 @@ class _PhantomFallbackPolicy(_ContractRewritePolicy):
 class CollapseProtocolOperation(RepositorySourceReprovedOperation):
     """Eliminate a dead, single-owner, or 0-subclass phantom Protocol / pure-abstract ABC husk."""
 
-    replacement_file_path: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
-    replacement_qualname: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
-    phantom_fallback_type: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    replacement_file_path: str | None = None
+    replacement_qualname: str | None = None
+    phantom_fallback_type: str | None = None
 
     @classmethod
     def to_owner(

@@ -23,11 +23,6 @@ from typing import Generic, TypeVar
 from nominal_refactor_advisor.ast_field_decoders import end_line_numbers
 from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.codemod_module_declarations import SourceTopLevelDeclarationIndex
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_source_edits import (
     NominalSourceEdit,
@@ -235,8 +230,8 @@ class CutHiddenCycleOperation(RelocationStep, RepositorySourceReprovedOperation)
     on the moved source, now accepts, each step proved on the source the
     previous one left."""
 
-    moved: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    destination: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    moved: tuple[str, ...]
+    destination: str
 
     def relocation(
         self, snapshot: CodemodSourceSnapshot

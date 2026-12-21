@@ -25,10 +25,6 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -697,8 +693,8 @@ class RenameFunctionParameterOperation(
     call site in the repository. Optionally updates the parameter's annotation and adds
     its companion import."""
 
-    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    parameter_name: str
+    new_name: str
 
     def source_edits_from_snapshot(
         self,

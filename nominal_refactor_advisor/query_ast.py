@@ -106,20 +106,19 @@ def _expr_label(expr: ast.expr) -> str:
     return ast.unparse(expr)
 
 
-class _AsyncFnPrefixProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.prefix = "def "
-        self.decl_kind = FunctionDecl.label
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
-        self.prefix = "async def "
-        self.decl_kind = AsyncFunctionDecl.label
+def _async_fn_prefix_probe_fn(_target: ast.AST):
+    prefix = 'def '
+    decl_kind = FunctionDecl.label
+    match _target:
+        case ast.AsyncFunctionDef() as node:
+            del node
+            prefix = 'async def '
+            decl_kind = AsyncFunctionDecl.label
+    return (prefix, decl_kind)
 
 
 def _function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    probe = _AsyncFnPrefixProbe()
-    probe.visit(node)
+    _probe_prefix, _probe_decl_kind = _async_fn_prefix_probe_fn(node)
     args_src = ast.unparse(node.args)
     ret_anns = declared_annotations(node)
     ret_src = f" -> {ast.unparse(ret_anns[0])}" if ret_anns else ""
@@ -127,7 +126,7 @@ def _function_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
         f"[{', '.join(ast.unparse(parameter) for parameter in node.type_params)}]"
         if node.type_params else ""
     )
-    return f"{probe.prefix}{node.name}{type_params}({args_src}){ret_src}"
+    return f"{_probe_prefix}{node.name}{type_params}({args_src}){ret_src}"
 
 
 def _decorator_label_probe(node: ast.AST):
@@ -152,40 +151,37 @@ class _FalseKeywordProbe(ShallowAstNodeProbe):
             self._matched.add(self._keyword_name)
 
 
-class _DataclassDecoratorProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_dataclass = False
-        self.is_frozen = False
-        self.kw_only_default = False
-        self.init_enabled = True
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_dataclass = node.id == "dataclass"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.is_dataclass = node.attr == "dataclass"
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if _name_or_attr_tail(node.func) != "dataclass":
-            return
-        true_kw_args: set[str] = set()
-        false_kw_args: set[str] = set()
-        for kw in node.keywords:
-            if kw.arg:
-                _TrueKeywordProbe(kw.arg, true_kw_args).visit(kw.value)
-                _FalseKeywordProbe(kw.arg, false_kw_args).visit(kw.value)
-        self.is_dataclass = True
-        self.is_frozen = "frozen" in true_kw_args
-        self.kw_only_default = "kw_only" in true_kw_args
-        self.init_enabled = "init" not in false_kw_args
+def _dataclass_decorator_probe_fn(_target: ast.AST):
+    is_dataclass = False
+    is_frozen = False
+    kw_only_default = False
+    init_enabled = True
+    match _target:
+        case ast.Name() as node:
+            is_dataclass = node.id == 'dataclass'
+        case ast.Attribute() as node:
+            is_dataclass = node.attr == 'dataclass'
+        case ast.Call() as node:
+            if _name_or_attr_tail(node.func) != 'dataclass':
+                return (is_dataclass, is_frozen, kw_only_default, init_enabled)
+            true_kw_args: set[str] = set()
+            false_kw_args: set[str] = set()
+            for kw in node.keywords:
+                if kw.arg:
+                    _TrueKeywordProbe(kw.arg, true_kw_args).visit(kw.value)
+                    _FalseKeywordProbe(kw.arg, false_kw_args).visit(kw.value)
+            is_dataclass = True
+            is_frozen = 'frozen' in true_kw_args
+            kw_only_default = 'kw_only' in true_kw_args
+            init_enabled = 'init' not in false_kw_args
+    return (is_dataclass, is_frozen, kw_only_default, init_enabled)
 
 
 def _dataclass_decorator_flags(decorator: ast.expr) -> tuple[bool, bool, bool, bool]:
     """Return `(is_dataclass, is_frozen, kw_only_default, init_enabled)` for one decorator."""
 
-    probe = _DataclassDecoratorProbe()
-    probe.visit(decorator)
-    return probe.is_dataclass, probe.is_frozen, probe.kw_only_default, probe.init_enabled
+    _probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled = _dataclass_decorator_probe_fn(decorator)
+    return _probe_is_dataclass, _probe_is_frozen, _probe_kw_only_default, _probe_init_enabled
 
 
 def _single_dispatch_attr_probe(node: ast.AST):
@@ -211,32 +207,26 @@ def _is_abstractmethod_decorator(decorator: ast.expr) -> bool:
     return _name_or_attr_tail(decorator) == "abstractmethod"
 
 
-class _NamedAnnotationProbe(ShallowAstNodeProbe):
-    def __init__(self, target_name: str, *, allow_string: bool = False) -> None:
-        self._target_name = target_name
-        self._allow_string = allow_string
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.matched = node.id == self._target_name
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.matched = node.attr == self._target_name
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.matched = _name_or_attr_tail(node.value) == self._target_name
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if not self._allow_string:
-            return
-        text = str(node.value).strip()
-        self.matched = text.startswith((self._target_name, f"typing.{self._target_name}"))
+def _named_annotation_probe_fn(_target: ast.AST, target_name: str, *, allow_string: bool=False):
+    matched = False
+    match _target:
+        case ast.Name() as node:
+            matched = node.id == target_name
+        case ast.Attribute() as node:
+            matched = node.attr == target_name
+        case ast.Subscript() as node:
+            matched = _name_or_attr_tail(node.value) == target_name
+        case ast.Constant() as node:
+            if not allow_string:
+                return matched
+            text = str(node.value).strip()
+            matched = text.startswith((target_name, f'typing.{target_name}'))
+    return matched
 
 
 def _is_initvar_annotation(annotation: ast.expr) -> bool:
-    probe = _NamedAnnotationProbe("InitVar", allow_string=False)
-    probe.visit(annotation)
-    return probe.matched
+    _probe_matched = _named_annotation_probe_fn(annotation, "InitVar", allow_string=False)
+    return _probe_matched
 
 
 _DEFAULT_FACTORY_KEYWORD: str = dataclasses.Field.default_factory.__name__  # type: ignore[misc,union-attr]
@@ -1112,30 +1102,22 @@ def _classify_import_roots(
     )
 
 
-class _GuardTestProbe(ShallowAstNodeProbe):
-    """Detect `TYPE_CHECKING` and `__name__ == '__main__'` branch guards."""
-
-    _MAIN_COMPARE_TEXTS: ClassVar[frozenset[str]] = frozenset(
-        ("__name__ == '__main__'", "'__main__' == __name__")
-    )
-
-    def __init__(self) -> None:
-        self.is_guard = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_guard = node.id == "TYPE_CHECKING"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.is_guard = node.attr == "TYPE_CHECKING"
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        self.is_guard = ast.unparse(node) in self._MAIN_COMPARE_TEXTS
+def _guard_test_probe_fn(_target: ast.AST):
+    _MAIN_COMPARE_TEXTS: ClassVar[frozenset[str]] = frozenset(("__name__ == '__main__'", "'__main__' == __name__"))
+    is_guard = False
+    match _target:
+        case ast.Name() as node:
+            is_guard = node.id == 'TYPE_CHECKING'
+        case ast.Attribute() as node:
+            is_guard = node.attr == 'TYPE_CHECKING'
+        case ast.Compare() as node:
+            is_guard = ast.unparse(node) in _MAIN_COMPARE_TEXTS
+    return is_guard
 
 
 def _is_guard_test(test: ast.expr) -> bool:
-    probe = _GuardTestProbe()
-    probe.visit(test)
-    return probe.is_guard
+    _probe_is_guard = _guard_test_probe_fn(test)
+    return _probe_is_guard
 
 
 @singledispatch
@@ -1368,13 +1350,12 @@ class _LexicalSymbolProbe(FunctionDefVisitorMixin, SourceLineSegmentAuthority, S
         if qual in self._seen:
             return
         self._seen.add(qual)
-        kind_probe = _AsyncFnPrefixProbe()
-        kind_probe.visit(stmt)
+        _kind_probe_prefix, _kind_probe_decl_kind = _async_fn_prefix_probe_fn(stmt)
         self._append_symbol(
             stmt,
             qual,
             free_names=self._free_names,
-            decl_kind=kind_probe.decl_kind,
+            decl_kind=_kind_probe_decl_kind,
             call_sig=_function_signature(stmt),
             registered_owner=reg_owner,
         )

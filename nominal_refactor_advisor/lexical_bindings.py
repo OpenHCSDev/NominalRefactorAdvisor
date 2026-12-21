@@ -33,9 +33,10 @@ from nominal_refactor_advisor.ast_field_decoders import (
 )
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace, PythonModulePathIdentity
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
-class CompactParameterKind(StrEnum):
+class CompactParameterKind(AttributedStrEnum):
     """Python parameter kinds with their binding behavior on each member."""
 
     POSITIONAL_ONLY = "positional_only", True, False, False
@@ -44,19 +45,9 @@ class CompactParameterKind(StrEnum):
     KEYWORD_ONLY = "keyword_only", False, True, False
     VAR_KEYWORD = "var_keyword", False, True, True
 
-    def __new__(
-        cls,
-        value: str,
-        accepts_positional: bool,
-        accepts_keyword: bool,
-        variadic: bool,
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._accepts_positional = accepts_positional
-        member._accepts_keyword = accepts_keyword
-        member._variadic = variadic
-        return member
+    _accepts_positional: bool
+    _accepts_keyword: bool
+    _variadic: bool
 
     @property
     def accepts_positional(self) -> bool:

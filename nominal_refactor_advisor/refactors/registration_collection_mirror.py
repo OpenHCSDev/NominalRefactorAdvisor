@@ -27,10 +27,6 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -75,9 +71,9 @@ _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]
 class FamilyCollectionProjectionSpec(CodemodPayloadRecord):
     """One literal collection/dict assignment site mirroring a closed class family."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    symbol: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    file_path: str
+    line: int
+    symbol: str
 
 
 _INLINE_PROJECTION_SUFFIXES = frozenset((":for", ":return", ":if"))
@@ -1366,12 +1362,8 @@ class DeriveFamilyCollectionOperation(RepositorySourceReprovedOperation):
     """Derive a literal collection or uniform-constant dict directly from a closed class family."""
 
     operation_key_value: ClassVar[str] = "derive_family_collection"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    projection: FamilyCollectionProjectionSpec = codemod_payload_field(
-        PayloadRecordValueCodec(FamilyCollectionProjectionSpec)
-    )
+    target: SourceRewriteTarget
+    projection: FamilyCollectionProjectionSpec
 
     def source_edits_from_snapshot(
         self,

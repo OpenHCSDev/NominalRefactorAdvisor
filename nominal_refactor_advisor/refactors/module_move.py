@@ -106,13 +106,7 @@ from nominal_refactor_advisor.codemod_paths import (
     SourcePathResolutionAuthority,
 )
 from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    CasePayloadValueCodec,
     CodemodPayloadRecord,
-    OptionalStringPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -207,10 +201,8 @@ class PromoteGuardedImportOperation(RefactorRecipeOperation):
     against the repository's runtime import graph that the import closes no cycle,
     and refuses (naming the module that reaches back) when it would."""
 
-    module_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    import_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    module_name: str
+    import_names: tuple[str, ...]
     source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = (
         CodemodSourceDependencyScope.REPOSITORY
     )
@@ -2034,19 +2026,11 @@ class NewModuleCreationOperationABC(DestinationModuleOperationABC):
 class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
     """Repository-proved destination contract for module-symbol moves."""
 
-    batch: tuple[BatchModuleMove, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(BatchModuleMove), default=()
-    )
+    batch: tuple[BatchModuleMove, ...] = ()
     """The other moves of the same stage. Every move derives from the stage's
     starting state, so the code this one carries names each batch module at its
     new home, and this move leaves the batch's sources to their own moves."""
-    registration_wiring: type[DestinationRegistrationWiring] = codemod_payload_field(
-        CasePayloadValueCodec(
-            DestinationRegistrationWiring,
-            declared_default=NoDestinationRegistrationWiring,
-        ),
-        default=NoDestinationRegistrationWiring,
-    )
+    registration_wiring: type[DestinationRegistrationWiring] = NoDestinationRegistrationWiring
     """Runtime registration import wiring for the moved destination module."""
     registration_anchors: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(), default=()
@@ -2388,9 +2372,7 @@ class ModuleSymbolMoveOperation(DestinationModuleOperationABC):
 class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
     """Operation whose payload explicitly selects every moved declaration."""
 
-    symbol_qualnames: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    symbol_qualnames: tuple[str, ...]
 
     def moved_symbol_count_limit(self) -> None:
         return None
@@ -2411,12 +2393,8 @@ class ExplicitModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
 class DependencyClosureModuleSymbolSelectionOperationABC(ModuleSymbolMoveOperation):
     """Operation deriving a complete movable closure from semantic roots."""
 
-    root_symbol_qualnames: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
-    maximum_moved_symbol_count: int = codemod_payload_field(
-        RequiredIntegerPayloadValueCodec()
-    )
+    root_symbol_qualnames: tuple[str, ...]
+    maximum_moved_symbol_count: int
     stop_at_source_symbols: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(),
         default=(),
@@ -2521,14 +2499,8 @@ class NewModuleSymbolMoveOperationABC(
             return super().text_file_changes(context)
         return (*super().text_file_changes(context), *self.sibling_data(context).carry(context, self))
 
-    destination_source: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
-    destination_docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    destination_source: str | None = None
+    destination_docstring: str | None = None
 
     def _initial_destination_source_for(
         self, context: CodemodSelectorContext, source_path: str
@@ -2981,10 +2953,7 @@ class SourceBindingPreservingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperat
 class SourceBindingRelocatingModuleSymbolMoveOperationABC(ModuleSymbolMoveOperation):
     """Move declarations only when their former bindings can be removed."""
 
-    prune_source_exports: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(),
-        default=False,
-    )
+    prune_source_exports: bool = False
 
     def text_file_changes(
         self,
@@ -4491,10 +4460,7 @@ class DissolveModuleOperation(RetainedCallOperation):
     module otherwise for its import side effect, or imports a name the module took
     from outside the index, is refused: it has no owner to follow."""
 
-    successor_path: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    successor_path: str | None = None
     peer_paths: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(),
         default=(),
@@ -4727,8 +4693,8 @@ class RetargetModuleMentionsOperation(RetainedCallOperation):
     successor: the cleanup a dissolve does, for a module removed before the
     dissolve could see the mention (prose, embedded program text)."""
 
-    retired_module_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    retired_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    retired_module_name: str
+    retired_path: str
     successor_path: str = codemod_payload_field(SourcePathPayloadValueCodec())
 
     def preflight_reports(

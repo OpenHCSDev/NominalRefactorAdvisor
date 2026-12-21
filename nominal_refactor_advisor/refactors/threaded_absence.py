@@ -36,7 +36,6 @@ from nominal_refactor_advisor.audit.family import snake_case
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
-    RequiredIntegerPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -62,7 +61,6 @@ from nominal_refactor_advisor.local_dataflow import (
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     AnalysisDispatchSiteAdapter,
     AssigningCallSiteMixin,
-    CapturedArgument,
     DispatchSite,
     ElifSiteMixin,
     EnclosedFunctionMixin,
@@ -100,7 +98,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _is_definitely_bound_before,
     _outer_receiver_aliases,
     _reads_before_assign_in_block,
-    _render_indented_statements,
     _render_method,
     _rewrite_bare_returns_for_assigning_targets,
     _rewrite_loop_continues_to_returns,
@@ -4065,8 +4062,8 @@ class NewNominalFamilyOperationABC(
 class ThreadedAbsenceToFamilyOperation(NewNominalFamilyOperationABC):
     """Replace a threaded `T | None` parameter with a `Held` / `Absent` nominal family."""
 
-    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    probe_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    parameter_name: str
+    probe_line: int
 
     def __post_init__(self) -> None:
         if self.probe_line < 1:

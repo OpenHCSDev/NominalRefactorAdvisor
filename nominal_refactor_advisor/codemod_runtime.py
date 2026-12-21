@@ -4,20 +4,14 @@ from __future__ import annotations
 
 import ast
 import difflib
-import gc
 import hashlib
 import multiprocessing
 import os
-import pickle
-import select
-import selectors
-import signal
 import stat
 import re
 import sys
 import time
 import tempfile
-import traceback
 import weakref
 from abc import (
     ABC,
@@ -119,10 +113,8 @@ from nominal_refactor_advisor.codemod_import_graph import (
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    EmptyDefaultStringPayloadValueCodec,
     PayloadRecordArrayValueCodec,
     PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_preflight import (
@@ -1769,24 +1761,15 @@ class SourceRewriteBatchContainer(SourceRewriteReferences):
 class RefactorRecipe(SourceRewriteBatchContainer):
     """Executable batch of source rewrites and post-refactor invariants."""
 
-    recipe_id: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    operations: tuple[RefactorRecipeOperation, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RefactorRecipeOperation),
-        default=(),
-    )
+    recipe_id: str
+    operations: tuple[RefactorRecipeOperation, ...] = ()
     guard_suite: ArchitectureGuardSuite = codemod_payload_field(
         ArchitectureGuardSuitePayloadValueCodec(),
         field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD,
         default_factory=ArchitectureGuardSuite,
     )
-    reason: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
-    authority_claims: tuple[AuthorityClaim, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(AuthorityClaim),
-        default=(),
-    )
+    reason: str = ""
+    authority_claims: tuple[AuthorityClaim, ...] = ()
 
     def has_effective_rewrites(
         self,
@@ -2094,10 +2077,7 @@ class CodemodPlanRoot(JsonReport):
 class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     """Caller-supplied codemod plan plus post-refactor guard invariants."""
 
-    recipes: tuple[RefactorRecipe, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(RefactorRecipe),
-        default=(),
-    )
+    recipes: tuple[RefactorRecipe, ...] = ()
     guard_suite: ArchitectureGuardSuite = codemod_payload_field(
         ArchitectureGuardSuitePayloadValueCodec(),
         field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD,
@@ -2553,9 +2533,7 @@ class _ProjectedCodemodPayloadRecord(CodemodPayloadRecord):
 class _SynthesizedPlanDocumentWrapper(_ProjectedCodemodPayloadRecord):
     """Typed envelope wrapping one ready-to-apply CodemodPlanDocument."""
 
-    document: CodemodPlanDocument = codemod_payload_field(
-        PayloadRecordValueCodec(CodemodPlanDocument)
-    )
+    document: CodemodPlanDocument
 
 
 @dataclass(frozen=True)
@@ -2570,10 +2548,7 @@ class _SynthesizedClassPlanEnvelope(_ProjectedCodemodPayloadRecord):
         PayloadRecordValueCodec(CodemodPlanDocument),
         default=None,
     )
-    classes: tuple[_SynthesizedPlanDocumentWrapper, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(_SynthesizedPlanDocumentWrapper),
-        default=(),
-    )
+    classes: tuple[_SynthesizedPlanDocumentWrapper, ...] = ()
 
     def resolved_document(self) -> CodemodPlanDocument | None:
         if self.finding_recipe_plan is not None:

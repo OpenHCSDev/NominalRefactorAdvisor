@@ -26,9 +26,6 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -1261,15 +1258,12 @@ _DECLARED_FAMILY_CODEC_OWNERS: frozenset[str] = frozenset(
 )
 
 
-class _AttrOwnerProbe(ast.NodeVisitor):
-    """Extract the simple owner name from an `ast.Attribute` node without `isinstance` or `getattr`."""
-
-    def __init__(self, probe: _CollapseAstProbe) -> None:
-        self._probe = probe
-        self.owner_name: str = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.owner_name = self._probe.name_id(node.value) or ""
+def _attr_owner_probe_fn(_target: ast.AST, probe: _CollapseAstProbe) -> str:
+    owner_name: str = ''
+    match _target:
+        case ast.Attribute() as node:
+            owner_name = probe.name_id(node.value) or ''
+    return owner_name
 
 
 class _DeclaredFamilyUsageProbe(ast.NodeVisitor):
@@ -1304,9 +1298,8 @@ class _DeclaredFamilyUsageProbe(ast.NodeVisitor):
                 if arg_name in self._tracked:
                     self._flag(node.lineno, f"calls `issubclass(..., {arg_name})`")
         else:
-            owner_probe = _AttrOwnerProbe(self._probe)
-            owner_probe.visit(node.func)
-            if owner_probe.owner_name in _DECLARED_FAMILY_CODEC_OWNERS:
+            _owner_probe_owner_name = _attr_owner_probe_fn(node.func, self._probe)
+            if _owner_probe_owner_name in _DECLARED_FAMILY_CODEC_OWNERS:
                 for arg in node.args:
                     arg_name = self._probe.name_id(arg)
                     if arg_name in self._tracked:
@@ -1487,10 +1480,7 @@ def _hollow_family_discovery_refusal_reason(
 class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
     """Collapse hollow config-only sibling subclasses into parameterized `Base(...)` calls."""
 
-    subclasses: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget),
-        default=(),
-    )
+    subclasses: tuple[SourceRewriteTarget, ...] = ()
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -1718,12 +1708,8 @@ class _AbsorbedOptionalField:
 class ParallelBoundaryReplacement(CodemodPayloadRecord):
     """Declared producer/decoder boundary function retired and replaced by a canonical target."""
 
-    boundary: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    replacement: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    boundary: SourceRewriteTarget
+    replacement: SourceRewriteTarget
 
     def require_file_and_symbol_pair(self) -> tuple[str, str, str, str]:
         """Return validated (boundary_file, boundary_symbol, replacement_file, replacement_symbol)."""
@@ -2433,14 +2419,8 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
 class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
     """Merge one or more structurally duplicate classes onto one canonical owner class."""
 
-    duplicates: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget),
-        default=(),
-    )
-    boundary_replacements: tuple[ParallelBoundaryReplacement, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ParallelBoundaryReplacement),
-        default=(),
-    )
+    duplicates: tuple[SourceRewriteTarget, ...] = ()
+    boundary_replacements: tuple[ParallelBoundaryReplacement, ...] = ()
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

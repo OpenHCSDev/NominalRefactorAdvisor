@@ -10,11 +10,6 @@ from typing import cast
 from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.family import snake_case
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
@@ -136,9 +131,9 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
     copy) has at least two fields, at least two constructions share it, the class is a dataclass whose other fields
     are keyword-only at every folded construction, and the factory name is free on the class. Fields without a default become keyword parameters of the factory."""
 
-    source_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    factory_name: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default="")
-    source_type: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default="")
+    source_name: str
+    factory_name: str = ""
+    source_type: str = ""
 
     def parameter(self, source_type: str) -> str:
         """The factory's parameter: the source's own name, or, for a receiver such as

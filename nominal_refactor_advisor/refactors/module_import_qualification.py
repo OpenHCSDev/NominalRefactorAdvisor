@@ -6,10 +6,6 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_import_graph import SourceModuleImportGraph
 from nominal_refactor_advisor.codemod_module_declarations import ModuleSymbolTable
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -67,7 +63,7 @@ class RequalifyModuleImportsOperation(RepositorySourceReprovedOperation):
     cutover, not arbitrary initialization or runtime identity equivalence.
     """
 
-    source_namespace: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    source_namespace: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

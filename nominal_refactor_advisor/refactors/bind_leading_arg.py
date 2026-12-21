@@ -15,10 +15,6 @@ from metaclass_registry import AutoRegisterMeta
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.call_binding import CompactFunctionSignature
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -592,7 +588,7 @@ class BindLeadingArgOperation(RepositorySourceReprovedOperation):
     Refuses: a bound parameter given a default or shadowed by a nested scope; a call passing it
     by `*`/`**`; a method overriding one above the base; a base that is a dataclass."""
 
-    parameter: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    parameter: str
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         class_name = self.target.qualname

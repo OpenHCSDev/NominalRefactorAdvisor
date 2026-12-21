@@ -19,12 +19,11 @@ import copy
 import io
 import keyword as keyword_module
 import re
-import textwrap
 import tokenize
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import ClassVar, Generic, TypeVar, cast
+from typing import Generic, TypeVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import (
     TYPE_PARAMETERS,
@@ -68,9 +67,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -308,6 +304,10 @@ class ParsedTypeTest:
     negated: bool
     exact: bool
     test_node: ast.expr
+    arm_key: object = None
+
+    def arm(self, body: tuple[ast.stmt, ...]) -> TypeTestArm:
+        return TypeTestArm(self.tested_exprs, body, self.exact, arm_key=self.arm_key)
 
 
 def _is_pure_subject(expr: ast.expr) -> bool:
@@ -500,6 +500,7 @@ class TypeTestArm:
     alias: str | None = None
     embeds_default: bool = False
     falls_through_to_default: bool = False
+    arm_key: object = None
 
     def is_exact_base_arm(self) -> bool:
         return self.exact and not self.falls_through_to_default and not self.embeds_default
@@ -2376,16 +2377,34 @@ def _extract_compound_if_site(
     in_loop_body: bool = False,
     preferred_tested_names: frozenset[str] = frozenset(),
     fallthrough_returns: tuple[ast.Return, ...] = (),
+    parse_test: Callable[[ast.expr], ParsedTypeTest | None] = _parse_type_test,
 ) -> DispatchSite | None:
     """Extract `if [PREFIX and/or] [not] TEST [and/or REST]:`."""
 
-    if not isinstance(stmt.test, ast.BoolOp) or len(stmt.test.values) < 2:
+    test_expr: ast.expr = stmt.test
+    if (
+        isinstance(test_expr, ast.UnaryOp)
+        and isinstance(test_expr.op, ast.Not)
+        and isinstance(test_expr.operand, ast.BoolOp)
+        and len(test_expr.operand.values) >= 2
+    ):
+        de_morgan_op: ast.boolop = (
+            ast.Or() if isinstance(test_expr.operand.op, ast.And) else ast.And()
+        )
+        test_expr = ast.BoolOp(
+            op=de_morgan_op,
+            values=[
+                ast.copy_location(ast.UnaryOp(op=ast.Not(), operand=value), value)
+                for value in test_expr.operand.values
+            ],
+        )
+    if not isinstance(test_expr, ast.BoolOp) or len(test_expr.values) < 2:
         return None
     if len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
         return None
-    first_value = stmt.test.values[0]
+    first_value = test_expr.values[0]
     first_candidate = (
-        _parse_type_test(first_value)
+        parse_test(first_value)
         if first_value.lineno <= test_line <= (first_value.end_lineno or first_value.lineno)
         else None
     )
@@ -2396,11 +2415,11 @@ def _extract_compound_if_site(
         else None
     )
     if first_test is None:
-        if isinstance(stmt.test.op, ast.Or):
+        if isinstance(test_expr.op, ast.Or):
             match_index: int | None = None
             matched_test: ParsedTypeTest | None = None
-            for idx, value in enumerate(stmt.test.values[1:], start=1):
-                parsed = _parse_type_test(value)
+            for idx, value in enumerate(test_expr.values[1:], start=1):
+                parsed = parse_test(value)
                 if (
                     parsed is not None
                     and value.lineno <= test_line <= (value.end_lineno or value.lineno)
@@ -2411,13 +2430,13 @@ def _extract_compound_if_site(
                     break
             if match_index is None or matched_test is None:
                 return None
-            prefix_values = stmt.test.values[:match_index]
+            prefix_values = test_expr.values[:match_index]
             guard_expr: ast.expr = (
                 prefix_values[0]
                 if len(prefix_values) == 1
                 else ast.BoolOp(op=ast.Or(), values=prefix_values)
             )
-            suffix_values = stmt.test.values[match_index + 1 :]
+            suffix_values = test_expr.values[match_index + 1 :]
             suffix_expr: ast.expr | None = (
                 None
                 if not suffix_values
@@ -2452,9 +2471,7 @@ def _extract_compound_if_site(
                         subject=matched_test.subject,
                         kind=matched_test.kind,
                         arms=(
-                            TypeTestArm(
-                                matched_test.tested_exprs, arm_body, matched_test.exact
-                            ),
+                            matched_test.arm(arm_body),
                         ),
                         default_body=default_body,
                         is_whole_function=False,
@@ -2480,9 +2497,7 @@ def _extract_compound_if_site(
                     subject=matched_test.subject,
                     kind=matched_test.kind,
                     arms=(
-                        TypeTestArm(
-                            matched_test.tested_exprs, arm_body, matched_test.exact
-                        ),
+                        matched_test.arm(arm_body),
                     ),
                     default_body=default_body,
                     is_whole_function=False,
@@ -2511,9 +2526,7 @@ def _extract_compound_if_site(
                     subject=matched_test.subject,
                     kind=matched_test.kind,
                     arms=(
-                        TypeTestArm(
-                            matched_test.tested_exprs, arm_body, matched_test.exact
-                        ),
+                        matched_test.arm(arm_body),
                     ),
                     default_body=default_body,
                     is_whole_function=False,
@@ -2550,9 +2563,7 @@ def _extract_compound_if_site(
                     subject=matched_test.subject,
                     kind=matched_test.kind,
                     arms=(
-                        TypeTestArm(
-                            matched_test.tested_exprs, arm_body, matched_test.exact
-                        ),
+                        matched_test.arm(arm_body),
                     ),
                     default_body=default_body,
                     is_whole_function=False,
@@ -2575,9 +2586,7 @@ def _extract_compound_if_site(
                     subject=matched_test.subject,
                     kind=matched_test.kind,
                     arms=(
-                        TypeTestArm(
-                            matched_test.tested_exprs, arm_body, matched_test.exact
-                        ),
+                        matched_test.arm(arm_body),
                     ),
                     default_body=default_body,
                     is_whole_function=False,
@@ -2588,12 +2597,12 @@ def _extract_compound_if_site(
                 )
             return None
         # `if PREFIX and [not] TEST [and SUFFIX]: body` preserves PREFIX short-circuiting.
-        if not isinstance(stmt.test.op, ast.And):
+        if not isinstance(test_expr.op, ast.And):
             return None
         match_index = None
         matched_test = None
-        for idx, value in enumerate(stmt.test.values[1:], start=1):
-            parsed = _parse_type_test(value)
+        for idx, value in enumerate(test_expr.values[1:], start=1):
+            parsed = parse_test(value)
             if (
                 parsed is not None
                 and value.lineno <= test_line <= (value.end_lineno or value.lineno)
@@ -2604,13 +2613,13 @@ def _extract_compound_if_site(
                 break
         if match_index is None or matched_test is None:
             return None
-        prefix_values = stmt.test.values[:match_index]
+        prefix_values = test_expr.values[:match_index]
         guard_expr = (
             prefix_values[0]
             if len(prefix_values) == 1
             else ast.BoolOp(op=ast.And(), values=prefix_values)
         )
-        suffix_values = stmt.test.values[match_index + 1 :]
+        suffix_values = test_expr.values[match_index + 1 :]
         suffix_expr: ast.expr | None = (
             None
             if not suffix_values
@@ -2645,9 +2654,7 @@ def _extract_compound_if_site(
                     subject=matched_test.subject,
                     kind=matched_test.kind,
                     arms=(
-                        TypeTestArm(
-                            matched_test.tested_exprs, arm_body, matched_test.exact
-                        ),
+                        matched_test.arm(arm_body),
                     ),
                     default_body=default_body,
                     is_whole_function=False,
@@ -2682,7 +2689,7 @@ def _extract_compound_if_site(
                 )
                 return _build_statement_site(
                     matched_test,
-                    (TypeTestArm(matched_test.tested_exprs, arm_body, matched_test.exact),),
+                    (matched_test.arm(arm_body),),
                     default_body,
                     (stmt,),
                     container is whole_fn_body and len(whole_fn_body) == 1,
@@ -2725,9 +2732,7 @@ def _extract_compound_if_site(
                 subject=matched_test.subject,
                 kind=matched_test.kind,
                 arms=(
-                    TypeTestArm(
-                        matched_test.tested_exprs, arm_body, matched_test.exact
-                    ),
+                    matched_test.arm(arm_body),
                 ),
                 default_body=default_body,
                 is_whole_function=False,
@@ -2764,7 +2769,7 @@ def _extract_compound_if_site(
             )
             return _build_statement_site(
                 matched_test,
-                (TypeTestArm(matched_test.tested_exprs, arm_body, matched_test.exact),),
+                (matched_test.arm(arm_body),),
                 default_body,
                 tuple(container[index:]),
                 container is whole_fn_body and index == 0,
@@ -2787,9 +2792,7 @@ def _extract_compound_if_site(
             subject=matched_test.subject,
             kind=matched_test.kind,
             arms=(
-                TypeTestArm(
-                    matched_test.tested_exprs, arm_body, matched_test.exact
-                ),
+                matched_test.arm(arm_body),
             ),
             default_body=default_body,
             is_whole_function=False,
@@ -2797,13 +2800,13 @@ def _extract_compound_if_site(
             replaced_nodes=(stmt,),
             guard_expr=guard_expr,
         )
-    rest_values = stmt.test.values[1:]
+    rest_values = test_expr.values[1:]
     rest_expr: ast.expr = (
         rest_values[0]
         if len(rest_values) == 1
-        else ast.BoolOp(op=stmt.test.op, values=rest_values)
+        else ast.BoolOp(op=test_expr.op, values=rest_values)
     )
-    if isinstance(stmt.test.op, ast.And):
+    if isinstance(test_expr.op, ast.And):
         # `if [not] TEST and REST: body [else: orelse]`
         tail = container[index + 1 :]
         if stmt.orelse:
@@ -2816,7 +2819,7 @@ def _extract_compound_if_site(
             is_whole = container is whole_fn_body and len(whole_fn_body) == 1
             return _build_statement_site(
                 first_test,
-                (TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                (first_test.arm(arm_body),),
                 default_body,
                 (stmt,),
                 is_whole,
@@ -2843,9 +2846,7 @@ def _extract_compound_if_site(
                     subject=first_test.subject,
                     kind=first_test.kind,
                     arms=(
-                        TypeTestArm(
-                            first_test.tested_exprs,
-                            arm_only,
+                        first_test.arm(arm_only,
                             first_test.exact,
                             falls_through_to_default=True,
                         ),
@@ -2865,7 +2866,7 @@ def _extract_compound_if_site(
             is_whole = container is whole_fn_body and index == 0
             return _build_statement_site(
                 first_test,
-                (TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                (TypeTestArm(first_test.tested_exprs, arm_body),),
                 default_body,
                 tuple(container[index:]),
                 is_whole,
@@ -2887,7 +2888,7 @@ def _extract_compound_if_site(
             return StatementDispatchSite(
                 subject=first_test.subject,
                 kind=first_test.kind,
-                arms=(TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                arms=(first_test.arm(arm_body),),
                 default_body=default_body,
                 is_whole_function=index == 0,
                 test_nodes=(first_test.test_node,),
@@ -2913,7 +2914,7 @@ def _extract_compound_if_site(
             return StatementDispatchSite(
                 subject=first_test.subject,
                 kind=first_test.kind,
-                arms=(TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                arms=(first_test.arm(arm_body),),
                 default_body=default_body,
                 is_whole_function=False,
                 test_nodes=(first_test.test_node,),
@@ -2928,14 +2929,14 @@ def _extract_compound_if_site(
             return StatementDispatchSite(
                 subject=first_test.subject,
                 kind=first_test.kind,
-                arms=(TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                arms=(first_test.arm(arm_body),),
                 default_body=default_body,
                 is_whole_function=is_whole,
                 test_nodes=(first_test.test_node,),
                 replaced_nodes=(stmt,),
             )
         return None
-    if isinstance(stmt.test.op, ast.Or):
+    if isinstance(test_expr.op, ast.Or):
         # `if [not] TEST or REST: body [else: orelse]`
         tail = container[index + 1 :]
         if stmt.orelse:
@@ -2948,7 +2949,7 @@ def _extract_compound_if_site(
             is_whole = container is whole_fn_body and len(whole_fn_body) == 1
             return _build_statement_site(
                 first_test,
-                (TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                (first_test.arm(arm_body),),
                 default_body,
                 (stmt,),
                 is_whole,
@@ -2972,7 +2973,7 @@ def _extract_compound_if_site(
             is_whole = container is whole_fn_body and index == 0
             return _build_statement_site(
                 first_test,
-                (TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                (first_test.arm(arm_body),),
                 default_body,
                 tuple(container[index:]),
                 is_whole,
@@ -2997,7 +2998,7 @@ def _extract_compound_if_site(
             return StatementDispatchSite(
                 subject=first_test.subject,
                 kind=first_test.kind,
-                arms=(TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                arms=(first_test.arm(arm_body),),
                 default_body=default_body,
                 is_whole_function=index == 0,
                 test_nodes=(first_test.test_node,),
@@ -3023,7 +3024,7 @@ def _extract_compound_if_site(
             return StatementDispatchSite(
                 subject=first_test.subject,
                 kind=first_test.kind,
-                arms=(TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                arms=(first_test.arm(arm_body),),
                 default_body=default_body,
                 is_whole_function=False,
                 test_nodes=(first_test.test_node,),
@@ -3038,7 +3039,7 @@ def _extract_compound_if_site(
             return StatementDispatchSite(
                 subject=first_test.subject,
                 kind=first_test.kind,
-                arms=(TypeTestArm(first_test.tested_exprs, arm_body, first_test.exact),),
+                arms=(first_test.arm(arm_body),),
                 default_body=default_body,
                 is_whole_function=is_whole,
                 test_nodes=(first_test.test_node,),
@@ -3048,10 +3049,14 @@ def _extract_compound_if_site(
     return None
 
 
-def _contains_type_test_on(node: ast.AST, subject_dump: str) -> bool:
+def _contains_type_test_on(
+    node: ast.AST,
+    subject_dump: str,
+    parse_test: Callable[[ast.expr], ParsedTypeTest | None] = _parse_type_test,
+) -> bool:
     for child in ast.walk(node):
         if isinstance(child, ast.expr):
-            parsed = _parse_type_test(child)
+            parsed = parse_test(child)
             if parsed is not None and ast.dump(parsed.subject) == subject_dump:
                 return True
     return False
@@ -3067,8 +3072,10 @@ def _extract_if_site(
     preferred_tested_names: frozenset[str] = frozenset(),
     fallthrough_returns: tuple[ast.Return, ...] = (),
     used_local_names: frozenset[str] = frozenset(),
+    parse_test: Callable[[ast.expr], ParsedTypeTest | None] = _parse_type_test,
+    prefer_raise_guard: bool = False,
 ) -> DispatchSite | None:
-    first_test = _parse_type_test(stmt.test)
+    first_test = parse_test(stmt.test)
     if first_test is None:
         return _extract_compound_if_site(
             container,
@@ -3079,6 +3086,7 @@ def _extract_if_site(
             in_loop_body=in_loop_body,
             preferred_tested_names=preferred_tested_names,
             fallthrough_returns=fallthrough_returns,
+            parse_test=parse_test,
         )
     if not _matches_preferred_tested(first_test, preferred_tested_names):
         return None
@@ -3092,12 +3100,12 @@ def _extract_if_site(
             if (
                 len(stmt.orelse) == 1
                 and isinstance(stmt.orelse[0], ast.If)
-                and _contains_type_test_on(stmt.orelse[0], subject_dump)
+                and _contains_type_test_on(stmt.orelse[0], subject_dump, parse_test=parse_test)
             ):
                 return None
             replaced = (stmt,)
             is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            arms = (TypeTestArm(first_test.tested_exprs, tuple(stmt.orelse), first_test.exact),)
+            arms = (first_test.arm(tuple(stmt.orelse)),)
             default_body = tuple(stmt.body)
             return _build_statement_site(
                 first_test,
@@ -3111,6 +3119,16 @@ def _extract_if_site(
                 whole_fn_body=whole_fn_body,
             )
         # Guard without else: early return followed by tail, loop continue, or void/raising `if not test:`.
+        if prefer_raise_guard and len(stmt.body) == 1 and isinstance(stmt.body[0], ast.Raise):
+            return StatementDispatchSite(
+                subject=first_test.subject,
+                kind=first_test.kind,
+                arms=(first_test.arm((ast.Pass(),)),),
+                default_body=tuple(stmt.body),
+                is_whole_function=container is whole_fn_body and len(whole_fn_body) == 1,
+                test_nodes=(first_test.test_node,),
+                replaced_nodes=(stmt,),
+            )
         tail = container[index + 1 :]
         if (
             tail
@@ -3119,7 +3137,7 @@ def _extract_if_site(
         ):
             replaced = tuple(container[index:])
             is_whole = container is whole_fn_body and index == 0
-            arms = (TypeTestArm(first_test.tested_exprs, tuple(tail), first_test.exact),)
+            arms = (first_test.arm(tuple(tail)),)
             return _build_statement_site(
                 first_test,
                 arms,
@@ -3140,7 +3158,7 @@ def _extract_if_site(
             return StatementDispatchSite(
                 subject=first_test.subject,
                 kind=first_test.kind,
-                arms=(TypeTestArm(first_test.tested_exprs, tuple(tail), first_test.exact),),
+                arms=(first_test.arm(tuple(tail)),),
                 default_body=_strip_trailing_bare_return(stmt.body),
                 is_whole_function=index == 0,
                 test_nodes=(first_test.test_node,),
@@ -3156,7 +3174,7 @@ def _extract_if_site(
             return StatementDispatchSite(
                 subject=first_test.subject,
                 kind=first_test.kind,
-                arms=(TypeTestArm(first_test.tested_exprs, rewritten_tail, first_test.exact),),
+                arms=(first_test.arm(rewritten_tail),),
                 default_body=_strip_trailing_continue(stmt.body),
                 is_whole_function=False,
                 test_nodes=(first_test.test_node,),
@@ -3165,7 +3183,7 @@ def _extract_if_site(
         if in_loop_body and tail and _ends_with_continue_only(stmt.body):
             loop_ret = _build_loop_return_site(
                 first_test,
-                (TypeTestArm(first_test.tested_exprs, tuple(tail), first_test.exact),),
+                (first_test.arm(tuple(tail)),),
                 tuple(stmt.body),
                 tuple(container[index:]),
                 (first_test.test_node,),
@@ -3176,7 +3194,7 @@ def _extract_if_site(
         if not _has_any_return(stmt.body) and not _has_loop_escape(stmt.body):
             replaced = (stmt,)
             is_whole = container is whole_fn_body and len(whole_fn_body) == 1
-            arms = (TypeTestArm(first_test.tested_exprs, (ast.Pass(),), first_test.exact),)
+            arms = (first_test.arm((ast.Pass(),)),)
             return StatementDispatchSite(
                 subject=first_test.subject,
                 kind=first_test.kind,
@@ -3190,13 +3208,13 @@ def _extract_if_site(
 
     # Positive `if test:` / `elif test:` chain.
     arms_list: list[TypeTestArm] = [
-        TypeTestArm(first_test.tested_exprs, tuple(stmt.body), first_test.exact)
+        first_test.arm(tuple(stmt.body))
     ]
     test_nodes: list[ast.AST] = [first_test.test_node]
     current_orelse = stmt.orelse
     while len(current_orelse) == 1 and isinstance(current_orelse[0], ast.If):
         branch = current_orelse[0]
-        branch_test = _parse_type_test(branch.test)
+        branch_test = parse_test(branch.test)
         if branch_test is None:
             if _contains_type_test_on(branch, subject_dump):
                 return None
@@ -3210,7 +3228,7 @@ def _extract_if_site(
                 return None
             break
         arms_list.append(
-            TypeTestArm(branch_test.tested_exprs, tuple(branch.body), branch_test.exact)
+            branch_test.arm(tuple(branch.body))
         )
         test_nodes.append(branch_test.test_node)
         current_orelse = branch.orelse
@@ -3241,7 +3259,7 @@ def _extract_if_site(
             nxt = container[end_index]
             if not isinstance(nxt, ast.If):
                 break
-            nxt_test = _parse_type_test(nxt.test)
+            nxt_test = parse_test(nxt.test)
             if (
                 nxt_test is None
                 or nxt_test.negated
@@ -3250,14 +3268,14 @@ def _extract_if_site(
             ):
                 break
             nxt_arms: list[TypeTestArm] = [
-                TypeTestArm(nxt_test.tested_exprs, tuple(nxt.body), nxt_test.exact)
+                nxt_test.arm(tuple(nxt.body))
             ]
             nxt_test_nodes: list[ast.AST] = [nxt_test.test_node]
             nxt_orelse = nxt.orelse
             valid_chain = True
             while len(nxt_orelse) == 1 and isinstance(nxt_orelse[0], ast.If):
                 branch = nxt_orelse[0]
-                branch_test = _parse_type_test(branch.test)
+                branch_test = parse_test(branch.test)
                 if (
                     branch_test is None
                     or branch_test.negated
@@ -3267,9 +3285,7 @@ def _extract_if_site(
                     valid_chain = False
                     break
                 nxt_arms.append(
-                    TypeTestArm(
-                        branch_test.tested_exprs, tuple(branch.body), branch_test.exact
-                    )
+                    branch_test.arm(tuple(branch.body))
                 )
                 nxt_test_nodes.append(branch_test.test_node)
                 nxt_orelse = branch.orelse
@@ -3412,6 +3428,7 @@ def _extract_if_site(
                 _strip_trailing_continue(arm.body),
                 arm.exact,
                 alias=arm.alias,
+                arm_key=arm.arm_key,
             )
             for arm in arms_list
         )
@@ -3466,7 +3483,7 @@ def _extract_if_site(
                 nxt = container[void_end]
                 if not isinstance(nxt, ast.If) or nxt.orelse:
                     break
-                nxt_test = _parse_type_test(nxt.test)
+                nxt_test = parse_test(nxt.test)
                 if (
                     nxt_test is None
                     or nxt_test.negated
@@ -3482,7 +3499,7 @@ def _extract_if_site(
                     break
                 seen_targets.update(nxt_dumps)
                 exact_void_arms.append(
-                    TypeTestArm(nxt_test.tested_exprs, tuple(nxt.body), nxt_test.exact)
+                    nxt_test.arm(tuple(nxt.body))
                 )
                 exact_void_tests.append(nxt_test.test_node)
                 void_end += 1
@@ -3565,6 +3582,7 @@ def _build_statement_site(
                     alias=arm.alias,
                     embeds_default=arm.embeds_default,
                     falls_through_to_default=True,
+                    arm_key=arm.arm_key,
                 )
                 if default_is_tail
                 and names_stored_in(arm.body).isdisjoint(tail_loads)
@@ -3574,6 +3592,7 @@ def _build_statement_site(
                     arm.exact,
                     alias=arm.alias,
                     embeds_default=arm.embeds_default,
+                    arm_key=arm.arm_key,
                 )
             )
             for arm in arms
@@ -3937,8 +3956,9 @@ def _extract_ternary_site(
     is_whole_return: bool,
     test_line: int | None = None,
     preferred_tested_names: frozenset[str] = frozenset(),
+    parse_test: Callable[[ast.expr], ParsedTypeTest | None] = _parse_type_test,
 ) -> TernaryDispatchSite | None:
-    parsed = _parse_type_test(node.test)
+    parsed = parse_test(node.test)
     if parsed is not None:
         if not _matches_preferred_tested(parsed, preferred_tested_names):
             return None
@@ -3951,7 +3971,7 @@ def _extract_ternary_site(
         return TernaryDispatchSite(
             subject=parsed.subject,
             kind=parsed.kind,
-            arms=(TypeTestArm(parsed.tested_exprs, arm_body, parsed.exact),),
+            arms=(parsed.arm(arm_body),),
             default_body=default_body,
             is_whole_function=is_whole_return,
             test_nodes=(parsed.test_node,),
@@ -3966,7 +3986,7 @@ def _extract_ternary_site(
             value.lineno <= test_line <= (value.end_lineno or value.lineno)
         ):
             continue
-        candidate = _parse_type_test(value)
+        candidate = parse_test(value)
         if candidate is not None and _matches_preferred_tested(
             candidate, preferred_tested_names
         ):
@@ -4000,7 +4020,7 @@ def _extract_ternary_site(
             return TernaryDispatchSite(
                 subject=matched.subject,
                 kind=matched.kind,
-                arms=(TypeTestArm(matched.tested_exprs, arm_body, matched.exact),),
+                arms=(matched.arm(arm_body),),
                 default_body=default_body,
                 is_whole_function=is_whole_return,
                 test_nodes=(matched.test_node,),
@@ -4016,7 +4036,7 @@ def _extract_ternary_site(
         return PrefixGuardedAndTernaryDispatchSite(
             subject=matched.subject,
             kind=matched.kind,
-            arms=(TypeTestArm(matched.tested_exprs, arm_body, matched.exact),),
+            arms=(matched.arm(arm_body),),
             default_body=default_body,
             is_whole_function=False,
             test_nodes=(matched.test_node,),
@@ -4038,7 +4058,7 @@ def _extract_ternary_site(
             return TernaryDispatchSite(
                 subject=matched.subject,
                 kind=matched.kind,
-                arms=(TypeTestArm(matched.tested_exprs, arm_body, matched.exact),),
+                arms=(matched.arm(arm_body),),
                 default_body=default_body,
                 is_whole_function=is_whole_return,
                 test_nodes=(matched.test_node,),
@@ -4054,7 +4074,7 @@ def _extract_ternary_site(
         return PrefixGuardedOrTernaryDispatchSite(
             subject=matched.subject,
             kind=matched.kind,
-            arms=(TypeTestArm(matched.tested_exprs, arm_body, matched.exact),),
+            arms=(matched.arm(arm_body),),
             default_body=default_body,
             is_whole_function=False,
             test_nodes=(matched.test_node,),
@@ -4089,11 +4109,7 @@ def _extract_multi_test_boolop_site(
         if is_or and not first.negated:
             # `TEST(A) or TEST(B) [or (TEST(C) and COND)] [or REST]`
             arms.append(
-                TypeTestArm(
-                    first.tested_exprs,
-                    (ast.Return(value=ast.Constant(value=True)),),
-                    first.exact,
-                )
+                first.arm((ast.Return(value=ast.Constant(value=True)),))
             )
             test_nodes.append(first.test_node)
             while end_idx < len(values):
@@ -4106,11 +4122,7 @@ def _extract_multi_test_boolop_site(
                     and type(parsed.kind) is kind_cls
                 ):
                     arms.append(
-                        TypeTestArm(
-                            parsed.tested_exprs,
-                            (ast.Return(value=ast.Constant(value=True)),),
-                            parsed.exact,
-                        )
+                        parsed.arm((ast.Return(value=ast.Constant(value=True)),))
                     )
                     test_nodes.append(parsed.test_node)
                     end_idx += 1
@@ -4135,11 +4147,7 @@ def _extract_multi_test_boolop_site(
                             else ast.BoolOp(op=ast.And(), values=cond_values)
                         )
                         arms.append(
-                            TypeTestArm(
-                                head.tested_exprs,
-                                (ast.Return(value=cond_expr),),
-                                head.exact,
-                            )
+                            head.arm((ast.Return(value=cond_expr),))
                         )
                         test_nodes.append(head.test_node)
                         end_idx += 1
@@ -4168,11 +4176,7 @@ def _extract_multi_test_boolop_site(
                     and type(parsed.kind) is kind_cls
                 ):
                     positive_arms.append(
-                        TypeTestArm(
-                            parsed.tested_exprs,
-                            (ast.Return(value=ast.Constant(value=True)),),
-                            parsed.exact,
-                        )
+                        parsed.arm((ast.Return(value=ast.Constant(value=True)),))
                     )
                     positive_nodes.append(parsed.test_node)
                     end_idx += 1
@@ -4192,7 +4196,7 @@ def _extract_multi_test_boolop_site(
             )
             arms = [
                 *positive_arms,
-                TypeTestArm(first.tested_exprs, (ast.Return(value=a_expr),), first.exact),
+                first.arm((ast.Return(value=a_expr),)),
             ]
             test_nodes = [*positive_nodes, first.test_node]
             default_expr = ast.Constant(value=True)
@@ -4210,11 +4214,7 @@ def _extract_multi_test_boolop_site(
                     and type(parsed.kind) is kind_cls
                 ):
                     neg_arms.append(
-                        TypeTestArm(
-                            parsed.tested_exprs,
-                            (ast.Return(value=ast.Constant(value=False)),),
-                            parsed.exact,
-                        )
+                        parsed.arm((ast.Return(value=ast.Constant(value=False)),))
                     )
                     neg_nodes.append(parsed.test_node)
                     end_idx += 1
@@ -4234,18 +4234,14 @@ def _extract_multi_test_boolop_site(
             )
             arms = [
                 *neg_arms,
-                TypeTestArm(first.tested_exprs, (ast.Return(value=a_expr),), first.exact),
+                first.arm((ast.Return(value=a_expr),)),
             ]
             test_nodes = [*neg_nodes, first.test_node]
             default_expr = ast.Constant(value=False)
         else:
             # `not TEST(A) and not TEST(B) [...] [and REST]`
             arms.append(
-                TypeTestArm(
-                    first.tested_exprs,
-                    (ast.Return(value=ast.Constant(value=False)),),
-                    first.exact,
-                )
+                first.arm((ast.Return(value=ast.Constant(value=False)),))
             )
             test_nodes.append(first.test_node)
             while end_idx < len(values):
@@ -4257,11 +4253,7 @@ def _extract_multi_test_boolop_site(
                     and type(parsed.kind) is kind_cls
                 ):
                     arms.append(
-                        TypeTestArm(
-                            parsed.tested_exprs,
-                            (ast.Return(value=ast.Constant(value=False)),),
-                            parsed.exact,
-                        )
+                        parsed.arm((ast.Return(value=ast.Constant(value=False)),))
                     )
                     test_nodes.append(parsed.test_node)
                     end_idx += 1
@@ -4313,10 +4305,13 @@ def _extract_boolean_expr_site(
     is_whole_return: bool,
     test_line: int | None = None,
     preferred_tested_names: frozenset[str] = frozenset(),
+    parse_test: Callable[[ast.expr], ParsedTypeTest | None] = _parse_type_test,
+    allow_bare: bool = True,
+    allow_multi: bool = True,
 ) -> BooleanPredicateDispatchSite | None:
     """Extract bare `isinstance(x, Sub)` or compound `[PREFIX and/or] isinstance(x, Sub) [and/or REST]`."""
 
-    parsed = _parse_type_test(expr)
+    parsed = parse_test(expr) if allow_bare else None
     if parsed is not None:
         if not _matches_preferred_tested(parsed, preferred_tested_names):
             return None
@@ -4325,11 +4320,7 @@ def _extract_boolean_expr_site(
             subject=parsed.subject,
             kind=parsed.kind,
             arms=(
-                TypeTestArm(
-                    parsed.tested_exprs,
-                    (ast.Return(value=ast.Constant(value=true_val)),),
-                    parsed.exact,
-                ),
+                parsed.arm((ast.Return(value=ast.Constant(value=true_val)),)),
             ),
             default_body=(ast.Return(value=ast.Constant(value=not true_val)),),
             is_whole_function=is_whole_return,
@@ -4338,7 +4329,7 @@ def _extract_boolean_expr_site(
         )
     if not isinstance(expr, ast.BoolOp) or len(expr.values) < 2:
         return None
-    multi = _extract_multi_test_boolop_site(expr, is_whole_return, test_line=test_line)
+    multi = _extract_multi_test_boolop_site(expr, is_whole_return, test_line=test_line) if allow_multi else None
     if multi is not None and (
         not preferred_tested_names
         or bool(
@@ -4354,7 +4345,7 @@ def _extract_boolean_expr_site(
             value.lineno <= test_line <= (value.end_lineno or value.lineno)
         ):
             continue
-        candidate = _parse_type_test(value)
+        candidate = parse_test(value)
         if candidate is not None and _matches_preferred_tested(
             candidate, preferred_tested_names
         ):
@@ -4370,11 +4361,7 @@ def _extract_boolean_expr_site(
             subject=matched.subject,
             kind=matched.kind,
             arms=(
-                TypeTestArm(
-                    matched.tested_exprs,
-                    (ast.Return(value=ast.Constant(value=true_val)),),
-                    matched.exact,
-                ),
+                matched.arm((ast.Return(value=ast.Constant(value=true_val)),)),
             ),
             default_body=(ast.Return(value=ast.Constant(value=not true_val)),),
             is_whole_function=False,
@@ -4404,7 +4391,7 @@ def _extract_boolean_expr_site(
         return BooleanPredicateDispatchSite(
             subject=matched.subject,
             kind=matched.kind,
-            arms=(TypeTestArm(matched.tested_exprs, arm_body, matched.exact),),
+            arms=(matched.arm(arm_body),),
             default_body=default_body,
             is_whole_function=is_whole_return,
             test_nodes=(matched.test_node,),
@@ -4413,7 +4400,7 @@ def _extract_boolean_expr_site(
     return BoolOpSuffixDispatchSite(
         subject=matched.subject,
         kind=matched.kind,
-        arms=(TypeTestArm(matched.tested_exprs, arm_body, matched.exact),),
+        arms=(matched.arm(arm_body),),
         default_body=default_body,
         is_whole_function=False,
         test_nodes=(matched.test_node,),
@@ -9687,7 +9674,7 @@ class TautologicalTypeTestProof:
 class EliminateTautologicalTypeTestOperation(RepositorySourceReprovedOperation):
     """Remove a type test proved unconditionally true on its scanned subject family."""
 
-    test_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    test_line: int
 
     def __post_init__(self) -> None:
         if self.test_line < 1:
@@ -9708,14 +9695,10 @@ class EliminateTautologicalTypeTestOperation(RepositorySourceReprovedOperation):
 class PushTypeTestDispatchOperation(RepositorySourceReprovedOperation):
     """Push one consumer type test on a scanned class family onto a method of that family."""
 
-    test_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    base: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
+    test_line: int
+    base: SourceRewriteTarget
+    method_name: str
+    docstring: str | None = None
 
     def __post_init__(self) -> None:
         if self.test_line < 1:
@@ -9744,7 +9727,7 @@ class PushTypeTestDispatchOperation(RepositorySourceReprovedOperation):
 class PushInferredTypeTestDispatchOperation(RepositorySourceReprovedOperation):
     """Push one consumer isinstance/type-test switch onto its tested class family, auto-resolving base and method when omitted."""
 
-    test_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    test_line: int
     base_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default="")
     base_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default="")
     method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default="")

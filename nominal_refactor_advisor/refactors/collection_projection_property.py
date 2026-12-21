@@ -15,10 +15,6 @@ from typing import ClassVar
 from nominal_refactor_advisor.ast_field_decoders import variadic_parameters
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -383,7 +379,7 @@ class DeriveCollectionProjectionDescriptorOperation(RepositorySourceReprovedOper
     """Replace sibling collection-projection `@property` methods with one reusable descriptor."""
 
     operation_key_value: ClassVar[str] = "derive_collection_projection_descriptor"
-    collection_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    collection_name: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

@@ -69,7 +69,6 @@ from nominal_refactor_advisor.ast_tools import (
 from nominal_refactor_advisor.class_body import ProvedClassBodyDeclaration
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
-    ClassBodyDeclarationKind,
     CompactClassFamilyIndex,
     CompactIndexedClass,
     module_import_aliases,
@@ -108,15 +107,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -4750,9 +4740,7 @@ def _receiver_class_calls(
 class ComposeExistingClassOperation(RepositorySourceReprovedOperation):
     """Make a class that restates an existing class's whole body compose that class."""
 
-    owner: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    owner: SourceRewriteTarget
 
     def composition(self, snapshot: CodemodSourceSnapshot) -> ClassComposition:
         return snapshot.retained_operation_derivation(
@@ -4836,15 +4824,11 @@ class ComposeMovedOwnerOperation(RelocationStep, RepositorySourceReprovedOperati
     the owner and refuses what it cannot carry; each composition is then proved
     on the source the move left."""
 
-    owner: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    home_module: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    owner: SourceRewriteTarget
+    home_module: str
     """A module every composer already imports and that imports none of them, or
     a new module of their lowest common package."""
-    composers: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget), default=()
-    )
+    composers: tuple[SourceRewriteTarget, ...] = ()
 
     def relocation(
         self, snapshot: CodemodSourceSnapshot
@@ -5134,12 +5118,8 @@ class ComposeMovedOwnerOperation(RelocationStep, RepositorySourceReprovedOperati
 class ComposeExistingClassesOperation(RepositorySourceReprovedOperation):
     """Make every class restating a block compose the existing classes that own it."""
 
-    owners: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
-    composers: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget), default=()
-    )
+    owners: tuple[SourceRewriteTarget, ...]
+    composers: tuple[SourceRewriteTarget, ...] = ()
 
     def composition(self, snapshot: CodemodSourceSnapshot) -> CoveringComposition:
         return snapshot.retained_operation_derivation(
@@ -5178,9 +5158,7 @@ class ComposeExistingClassesOperation(RepositorySourceReprovedOperation):
 class FoldSharedDeclarationsIntoBaseOperation(RepositorySourceReprovedOperation):
     """Move a block every direct child of a base restates into that base."""
 
-    member_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    member_names: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if not self.member_names or len(set(self.member_names)) != len(self.member_names):
@@ -6013,21 +5991,13 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
     selection does not supply missing import evidence.
     """
 
-    member_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    mixin_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    composers: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget), default=()
-    )
-    home_module: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    kwargify_callers: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(), default=False
-    )
-    partial: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(), default=False
-    )
+    member_names: tuple[str, ...]
+    mixin_name: str
+    docstring: str
+    composers: tuple[SourceRewriteTarget, ...] = ()
+    home_module: str | None = None
+    kwargify_callers: bool = False
+    partial: bool = False
     """The module the mixin is declared in when declaring it beside the anchor
     closes an import cycle: an existing module, or a new one in its package. The
     mixin is created beside the anchor, moved there, then composed."""
@@ -6252,9 +6222,7 @@ class CreateMixinsInOrderOperation(RepositorySourceReprovedOperation):
     left: a block one class inherits is hoisted out of its base before the rest
     of the block is extracted."""
 
-    steps: tuple[CreateMixinOperation, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(CreateMixinOperation)
-    )
+    steps: tuple[CreateMixinOperation, ...]
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -6284,10 +6252,8 @@ class CreateMixinsInOrderOperation(RepositorySourceReprovedOperation):
 class ExtendOwnerOperation(RepositorySourceReprovedOperation):
     """Give an existing owner the block declarations it lacks, copied from the anchor."""
 
-    anchor: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    member_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
+    anchor: SourceRewriteTarget
+    member_names: tuple[str, ...]
 
     def extension(self, snapshot: CodemodSourceSnapshot) -> OwnerExtension:
         return snapshot.retained_operation_derivation(

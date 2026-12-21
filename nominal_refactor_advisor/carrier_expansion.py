@@ -25,6 +25,7 @@ from nominal_refactor_advisor.product_flow_authority import (
 )
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 @dataclass(frozen=True, kw_only=True)
 class ResolvedFieldBindingCall:
@@ -128,7 +129,7 @@ CarrierExpansionAuthorityPredicate: TypeAlias = Callable[
 ]
 
 
-class DeclaredCarrierExpansionAuthorityViolation(StrEnum):
+class DeclaredCarrierExpansionAuthorityViolation(AttributedStrEnum):
     """One failed proof obligation for collapsing a carrier expansion graph."""
 
     UNPROVEN_CARRIER_PRODUCT = (
@@ -218,17 +219,8 @@ class DeclaredCarrierExpansionAuthorityViolation(StrEnum):
         lambda proof: proof.batch_compression_delta <= 0,
     )
 
-    def __new__(
-        cls,
-        value: str,
-        explanation: str,
-        predicate: CarrierExpansionAuthorityPredicate,
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._explanation = explanation
-        member._predicate = predicate
-        return member
+    _explanation: str
+    _predicate: CarrierExpansionAuthorityPredicate
 
     @property
     def explanation(self) -> str:

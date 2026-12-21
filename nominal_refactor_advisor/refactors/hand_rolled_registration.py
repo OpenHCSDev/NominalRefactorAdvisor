@@ -25,10 +25,6 @@ from typing import ClassVar
 
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.class_index import CompactIndexedClass
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -983,9 +979,7 @@ class MigrateHandRolledRegistrationOperation(RepositorySourceReprovedOperation):
     """Migrate a hand-rolled `__init_subclass__` registry class onto `AutoRegisterMeta` or `DeclaredFamily`."""
 
     operation_key_value: ClassVar[str] = "migrate_hand_rolled_registration"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    target: SourceRewriteTarget
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

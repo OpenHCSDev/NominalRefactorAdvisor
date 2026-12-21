@@ -20,8 +20,6 @@ from nominal_refactor_advisor.codemod_operations import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     EmptyDefaultStringPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
@@ -76,8 +74,8 @@ class CreateAuthoredModuleOperation(CreateFileOperation):
     """Create a genuine new authored Python module in an admitted package home
     with optional source provenance, without requiring a temporary holder."""
 
-    package_home: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default="")
-    source_provenance: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default="")
+    package_home: str = ""
+    source_provenance: str = ""
 
     def source_file_creations(
         self,
@@ -121,7 +119,7 @@ class CreateAuthoredModuleOperation(CreateFileOperation):
 class TargetAdjacentInsertionOperationABC(SourceReprovedOperation):
     """Source-proved insertion adjacent to one indexed declaration."""
 
-    source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    source: str
 
     def source_edits_from_snapshot(
         self,
@@ -212,7 +210,7 @@ class InsertAfterImportsOperation(SourcePayloadOperation):
 class EnsureImportOperation(RefactorRecipeOperation):
     """Insert import source after leading imports unless it already exists."""
 
-    import_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    import_source: str
 
     def source_edits(
         self,
@@ -304,10 +302,8 @@ class DeclaredNameImport:
 class RemoveImportNamesOperation(RefactorRecipeOperation):
     """Remove selected names from a from-import statement."""
 
-    module_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    import_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    module_name: str
+    import_names: tuple[str, ...]
 
     def source_edits(
         self,
@@ -337,9 +333,7 @@ class RemoveImportBindingsOperation(RefactorRecipeOperation):
     leaves its imports unread can drop them in the next stage.
     """
 
-    bound_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    bound_names: tuple[str, ...]
 
     def source_edits(
         self,

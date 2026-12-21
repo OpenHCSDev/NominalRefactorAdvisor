@@ -21,11 +21,6 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.class_index import CompactIndexedClass
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -693,11 +688,9 @@ class SubclassLookupToDeclaredFamilyOperation(RepositorySourceReprovedOperation)
     """Migrate a `__subclasses__()` key-scanning root class family to `DeclaredFamily`."""
 
     operation_key_value: ClassVar[str] = "subclass_lookup_to_declared_family"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    lookup_method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    key_attr: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    lookup_method_name: str
+    key_attr: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

@@ -18,11 +18,6 @@ from functools import cached_property
 from typing import cast
 
 from nominal_refactor_advisor.audit.family import snake_case
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -636,8 +631,8 @@ class ClosureToOwnerOperation(RepositorySourceReprovedOperation):
     is one an attribute can carry. Without `from __future__ import annotations` the
     owner's annotations are quoted, since it is declared above the names they read."""
 
-    closures: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    owner: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    closures: tuple[str, ...]
+    owner: str
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         qualname = self.target.qualname

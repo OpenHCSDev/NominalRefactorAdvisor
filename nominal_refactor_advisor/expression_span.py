@@ -5,9 +5,6 @@ from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 
 
@@ -15,11 +12,11 @@ from nominal_refactor_advisor.codemod_payload import (
 class ReceiverSpan(CodemodPayloadRecord):
     """Where a probe's receiver expression is, as the type checker addresses it."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    column: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    end_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    end_column: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    file_path: str
+    line: int
+    column: int
+    end_line: int
+    end_column: int
 
     def contains(self, other: ReceiverSpan) -> bool:
         """Whether the other expression lies completely within this one."""

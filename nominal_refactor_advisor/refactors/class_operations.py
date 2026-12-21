@@ -11,11 +11,6 @@ from nominal_refactor_advisor.codemod_field_metadata_source import (
     PrunedFieldMetadataKeywordRemoval,
 )
 from nominal_refactor_advisor.codemod_operations import SourcePayloadOperation
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
     SourceReprovedOperation,
@@ -57,10 +52,8 @@ class RemoveFieldMetadataKeywordsOperation(
 ):
     """Remove inert keyword expressions, retaining an emptied metadata constructor."""
 
-    field_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    keyword_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    field_name: str
+    keyword_names: tuple[str, ...]
     source_authority: ClassVar[type[FieldMetadataKeywordRemoval]] = (
         FieldMetadataKeywordRemoval
     )

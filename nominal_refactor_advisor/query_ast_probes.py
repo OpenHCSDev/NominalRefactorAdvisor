@@ -144,22 +144,19 @@ def argparse_dest(call: ast.Call) -> str:
     return chosen.lstrip("-").replace("-", "_")
 
 
-class _DottedNameStepProbe(ShallowAstNodeProbe):
-    def __init__(self, parts: list[str]) -> None:
-        self._parts = parts
-        self.next_expr: list[ast.expr] = []
-        self.done = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._parts.append(node.id)
-        self.done = True
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._parts.append(node.attr)
-        self.next_expr.append(node.value)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.next_expr.append(node.value)
+def _dotted_name_step_probe_fn(_target: ast.AST, parts: list[str]):
+    next_expr: list[ast.expr] = []
+    done = False
+    match _target:
+        case ast.Name() as node:
+            parts.append(node.id)
+            done = True
+        case ast.Attribute() as node:
+            parts.append(node.attr)
+            next_expr.append(node.value)
+        case ast.Subscript() as node:
+            next_expr.append(node.value)
+    return (next_expr, done)
 
 
 def _dotted_name(expr: ast.expr) -> str:
@@ -168,14 +165,13 @@ def _dotted_name(expr: ast.expr) -> str:
     parts: list[str] = []
     cur = expr
     while True:
-        step = _DottedNameStepProbe(parts)
-        step.visit(cur)
-        if step.done:
+        _step_next_expr, _step_done = _dotted_name_step_probe_fn(cur, parts)
+        if _step_done:
             parts.reverse()
             return ".".join(parts)
-        if not step.next_expr:
+        if not _step_next_expr:
             return ""
-        cur = step.next_expr[0]
+        cur = _step_next_expr[0]
 
 
 class _CompactExprLabelProbe(ShallowAstNodeProbe):
@@ -221,26 +217,21 @@ class _CallFuncUnwrapProbe(ShallowAstNodeProbe):
         self.funcs.append(node.func)
 
 
-class _PropertyDecoratorProbe(ShallowAstNodeProbe):
-    _NAME_TARGETS: ClassVar[frozenset[str]] = frozenset({"property", "cached_property"})
-    _ATTR_TARGETS: ClassVar[frozenset[str]] = frozenset(
-        {"property", "cached_property", "setter", "deleter"}
-    )
-
-    def __init__(self) -> None:
-        self.is_property = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_property = node.id in self._NAME_TARGETS
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.is_property = node.attr in self._ATTR_TARGETS
+def _property_decorator_probe_fn(_target: ast.AST):
+    _NAME_TARGETS: ClassVar[frozenset[str]] = frozenset({'property', 'cached_property'})
+    _ATTR_TARGETS: ClassVar[frozenset[str]] = frozenset({'property', 'cached_property', 'setter', 'deleter'})
+    is_property = False
+    match _target:
+        case ast.Name() as node:
+            is_property = node.id in _NAME_TARGETS
+        case ast.Attribute() as node:
+            is_property = node.attr in _ATTR_TARGETS
+    return is_property
 
 
 def _is_property_decorator(decorator: ast.expr) -> bool:
-    probe = _PropertyDecoratorProbe()
-    probe.visit(decorator)
-    return probe.is_property
+    _probe_is_property = _property_decorator_probe_fn(decorator)
+    return _probe_is_property
 
 
 class _DeclaredNameKwProbe(ShallowAstNodeProbe):

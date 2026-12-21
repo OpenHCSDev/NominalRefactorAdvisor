@@ -17,9 +17,6 @@ from weakref import WeakValueDictionary
 
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.generated_binding_probe import BindingProbe
 from nominal_refactor_advisor.expression_span import ReceiverSpan
@@ -35,12 +32,12 @@ class SnapshotSourceOperand:
 class SourceOperandOrigin(CodemodPayloadRecord):
     """One argument of an actual owned invocation, pinned to its source text."""
 
-    span: ReceiverSpan = codemod_payload_field(PayloadRecordValueCodec(ReceiverSpan))
-    source_sha256: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    factory_file: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    factory_sha256: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    factory_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    parameter: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    span: ReceiverSpan
+    source_sha256: str
+    factory_file: str
+    factory_sha256: str
+    factory_qualname: str
+    parameter: str
 
     def require_literal_provenance(self, related: Callable[[str], bool]) -> None:
         """An unscanned wrapper cannot hide an unresolved source dependency."""

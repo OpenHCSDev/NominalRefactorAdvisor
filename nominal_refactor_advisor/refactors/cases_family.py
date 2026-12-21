@@ -2757,7 +2757,7 @@ class _MemberRefCollector(ast.NodeVisitor):
             return
         names: list[str] = []
         for element in elements:
-            member_name = _MemberAttrNameVisitor.extract(
+            member_name = _member_attr_name_visitor_fn(
                 element, self._class_names, self._prefixes
             )
             if not member_name:
@@ -2778,44 +2778,22 @@ class _MemberRefCollector(ast.NodeVisitor):
         self._collect_elements([node])
 
 
-class _MemberAttrNameVisitor(ast.NodeVisitor):
-    """Extract ``member`` from ``<prefix>.<member>`` when ``prefix`` names the enum."""
-
-    def __init__(self, class_names: dict[str, str], prefixes: frozenset[str]) -> None:
-        self._class_names = class_names
-        self._prefixes = prefixes
-        self._member_name: str = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if is_name(node.value, self._prefixes) and node.attr in self._class_names:
-            self._member_name = node.attr
-
-    @classmethod
-    def extract(
-        cls, node: ast.AST, class_names: dict[str, str], prefixes: frozenset[str]
-    ) -> str:
-        visitor = cls(class_names, prefixes)
-        visitor.visit(node)
-        return visitor._member_name
+def _member_attr_name_visitor_fn(node: ast.AST, class_names: dict[str, str], prefixes: frozenset[str]) -> str:
+    _member_name: str = ''
+    match node:
+        case ast.Attribute() as node:
+            if is_name(node.value, prefixes) and node.attr in class_names:
+                _member_name = node.attr
+    return _member_name
 
 
-class _HeldFieldNameVisitor(ast.NodeVisitor):
-    """Extract ``field`` from ``<receiver>.<field>`` when ``field`` is in ``held``."""
-
-    def __init__(self, receiver: str, held: frozenset[str]) -> None:
-        self._receiver = receiver
-        self._held = held
-        self._field_name: str = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if is_name(node.value, [self._receiver]) and node.attr in self._held:
-            self._field_name = node.attr
-
-    @classmethod
-    def extract(cls, node: ast.AST, receiver: str, held: frozenset[str]) -> str:
-        visitor = cls(receiver, held)
-        visitor.visit(node)
-        return visitor._field_name
+def _held_field_name_visitor_fn(node: ast.AST, receiver: str, held: frozenset[str]) -> str:
+    _field_name: str = ''
+    match node:
+        case ast.Attribute() as node:
+            if is_name(node.value, [receiver]) and node.attr in held:
+                _field_name = node.attr
+    return _field_name
 
 
 class _CompareOpKindVisitor(ast.NodeVisitor):
@@ -2850,50 +2828,30 @@ class _CompareOpKindVisitor(ast.NodeVisitor):
         self.membership = True
 
 
-class _HeldMemberCompareVisitor(ast.NodeVisitor):
-    """Match ``self.<field> is/==/in/is not/!=/not in <Enum.X | collection>`` (or symmetric)."""
-
-    def __init__(
-        self,
-        receiver: str,
-        held: frozenset[str],
-        model: CaseModel,
-        enum_names: frozenset[str],
-    ) -> None:
-        self._receiver = receiver
-        self._held = held
-        self._model = model
-        self._enum_names = enum_names
-        self.match: tuple[str, frozenset[str], bool] | None = None
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) != 1 or len(node.comparators) != 1:
-            return
-        op_visitor = _CompareOpKindVisitor()
-        op_visitor.visit(node.ops[0])
-        if not op_visitor.matched:
-            return
-        left_field = _HeldFieldNameVisitor.extract(
-            node.left, self._receiver, self._held
-        )
-        if left_field:
-            members = CasesFamily.member_refs_with(
-                self._model, node.comparators[0], self._enum_names
-            )
-            if members is not None:
-                self.match = (left_field, members, op_visitor.negated)
-            return
-        if op_visitor.membership:
-            return
-        right_field = _HeldFieldNameVisitor.extract(
-            node.comparators[0], self._receiver, self._held
-        )
-        if right_field:
-            members = CasesFamily.member_refs_with(
-                self._model, node.left, self._enum_names
-            )
-            if members is not None:
-                self.match = (right_field, members, op_visitor.negated)
+def _held_member_compare_visitor_fn(_target: ast.AST, receiver: str, held: frozenset[str], model: CaseModel, enum_names: frozenset[str]) -> tuple[str, frozenset[str], bool] | None:
+    match: tuple[str, frozenset[str], bool] | None = None
+    match _target:
+        case ast.Compare() as node:
+            if len(node.ops) != 1 or len(node.comparators) != 1:
+                return match
+            op_visitor = _CompareOpKindVisitor()
+            op_visitor.visit(node.ops[0])
+            if not op_visitor.matched:
+                return match
+            left_field = _held_field_name_visitor_fn(node.left, receiver, held)
+            if left_field:
+                members = CasesFamily.member_refs_with(model, node.comparators[0], enum_names)
+                if members is not None:
+                    match = (left_field, members, op_visitor.negated)
+                return match
+            if op_visitor.membership:
+                return match
+            right_field = _held_field_name_visitor_fn(node.comparators[0], receiver, held)
+            if right_field:
+                members = CasesFamily.member_refs_with(model, node.left, enum_names)
+                if members is not None:
+                    match = (right_field, members, op_visitor.negated)
+    return match
 
 
 def _match_held_member_compare(
@@ -2903,9 +2861,8 @@ def _match_held_member_compare(
     model: CaseModel,
     enum_names: frozenset[str],
 ) -> tuple[str, frozenset[str], bool] | None:
-    visitor = _HeldMemberCompareVisitor(receiver, frozenset(held), model, enum_names)
-    visitor.visit(node)
-    return visitor.match
+    _visitor_match = _held_member_compare_visitor_fn(node, receiver, frozenset(held), model, enum_names)
+    return _visitor_match
 
 
 def _if_test_node_probe(node: ast.AST) -> tuple[ast.expr, ...]:

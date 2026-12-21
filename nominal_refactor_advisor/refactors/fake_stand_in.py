@@ -5,10 +5,6 @@ import re
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -24,8 +20,8 @@ from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImpo
 class InheritDeclaredContractOperation(SourceReprovedOperation, DeclaredNameImport):
     """Add a stateless production ABC base class onto a conforming test class."""
 
-    contract_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    contract_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    contract_file_path: str
+    contract_name: str
 
     def source_edits_from_snapshot(
         self,

@@ -204,6 +204,7 @@ from nominal_refactor_advisor.detectors._substrate_support import (
     CLASS_NODE_AUTHORITY,
 )
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 @dataclass(frozen=True)
 class PositionalForwardingCall:
@@ -308,21 +309,12 @@ FindingSpecT = TypeVar("FindingSpecT", bound=FindingSpec)
 FindingSpecSemanticValue: TypeAlias = ConfidenceLevel | CertificationLevel
 
 
-class FindingSpecSemanticField(StrEnum):
+class FindingSpecSemanticField(AttributedStrEnum):
     CONFIDENCE = ("confidence", ConfidenceLevel, "_CONFIDENCE")
     CERTIFICATION = ("certification", CertificationLevel, "")
 
-    def __new__(
-        cls,
-        value: str,
-        semantic_value_type: type[ConfidenceLevel] | type[CertificationLevel],
-        import_name_suffix: str,
-    ) -> FindingSpecSemanticField:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._semantic_value_type = semantic_value_type
-        member._import_name_suffix = import_name_suffix
-        return member
+    _semantic_value_type: type[ConfidenceLevel] | type[CertificationLevel]
+    _import_name_suffix: str
 
     @classmethod
     def from_keyword_name(cls, keyword_name: str) -> Self | None:
@@ -5224,24 +5216,12 @@ class RegistryProjectionRole(StrEnum):
         return default
 
 
-class RegistryProjectionSurfaceKind(StrEnum):
-    def __new__(
-        cls,
-        value: str,
-        claims_surface: Callable[[RegistryProjectionSurfaceEvidence], bool],
-        proof_names: Callable[[InjectiveTypeRegistryProof], tuple[str, ...]],
-        shared_names: Callable[[RegistryProjectionSurfaceEvidence], tuple[str, ...]],
-        default_role: RegistryProjectionRole,
-        fixed_materialization: RegistryProjectionMaterialization | None,
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._claims_surface = claims_surface
-        member._proof_names = proof_names
-        member._shared_names = shared_names
-        member._default_role = default_role
-        member._fixed_materialization = fixed_materialization
-        return member
+class RegistryProjectionSurfaceKind(AttributedStrEnum):
+    _claims_surface: Callable[[RegistryProjectionSurfaceEvidence], bool]
+    _proof_names: Callable[[InjectiveTypeRegistryProof], tuple[str, ...]]
+    _shared_names: Callable[[RegistryProjectionSurfaceEvidence], tuple[str, ...]]
+    _default_role: RegistryProjectionRole
+    _fixed_materialization: RegistryProjectionMaterialization | None
 
     EXPORT_ROSTER = (
         "export_roster",

@@ -23,7 +23,6 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 )
 from nominal_refactor_advisor.codemod_progress import CodemodProgress
 from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -147,41 +146,19 @@ class _EffectiveDataclassField(_DeclaredFieldSpec):
     binding: str
 
 
-class _FieldCallDefaultProbe(ShallowAstNodeProbe):
-    """Extract `has_default` and canonical value/metadata expression from `AnnAssign.value`."""
-
-    def __init__(self, value: ast.expr) -> None:
-        self.has_default = True
-        self.canonical_value: str | None = ast.unparse(value)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        ref_name = ExpressionReference.decoded(node.func).qualified_name or ""
-        if ref_name.rpartition(".")[2] == _DATACLASS_FIELD_FN_NAME:
-            self.has_default = any(
-                kw.arg in _DATACLASS_DEFAULT_KEYWORDS for kw in node.keywords
-            )
-            kw_pairs = [
-                (kw.arg, ast.unparse(kw.value))
-                for kw in node.keywords
-                if kw.arg
-            ]
-            if not node.args and len(kw_pairs) == len(node.keywords):
-                kept = sorted(
-                    (arg_name, arg_val)
-                    for arg_name, arg_val in kw_pairs
-                    if arg_name != _DATACLASS_KW_ONLY_KEYWORD
-                )
-                self.canonical_value = (
-                    f"field({', '.join(f'{k}={v}' for k, v in kept)})"
-                    if kept
-                    else None
-                )
-
-    @classmethod
-    def inspect_value(cls, value: ast.expr) -> tuple[bool, str | None]:
-        probe = cls(value)
-        probe.visit(value)
-        return probe.has_default, probe.canonical_value
+def _field_call_default_probe_fn(value: ast.expr) -> tuple[bool, str | None]:
+    has_default = True
+    canonical_value: str | None = ast.unparse(value)
+    match value:
+        case ast.Call() as node:
+            ref_name = ExpressionReference.decoded(node.func).qualified_name or ''
+            if ref_name.rpartition('.')[2] == _DATACLASS_FIELD_FN_NAME:
+                has_default = any((kw.arg in _DATACLASS_DEFAULT_KEYWORDS for kw in node.keywords))
+                kw_pairs = [(kw.arg, ast.unparse(kw.value)) for kw in node.keywords if kw.arg]
+                if not node.args and len(kw_pairs) == len(node.keywords):
+                    kept = sorted(((arg_name, arg_val) for arg_name, arg_val in kw_pairs if arg_name != _DATACLASS_KW_ONLY_KEYWORD))
+                    canonical_value = f"field({', '.join((f'{k}={v}' for k, v in kept))})" if kept else None
+    return (has_default, canonical_value)
 
 
 class _ClassFieldSpecsProbe(ShallowAstNodeProbe):
@@ -195,7 +172,7 @@ class _ClassFieldSpecsProbe(ShallowAstNodeProbe):
         if name is not None:
             has_default, value_expr = next(
                 (
-                    _FieldCallDefaultProbe.inspect_value(optional_value)
+                    _field_call_default_probe_fn(optional_value)
                     for optional_value in optional_values(node)
                 ),
                 (False, None),
@@ -743,20 +720,17 @@ def _single_string_literal(expr: ast.expr) -> str | None:
     return probe.values[0] if len(probe.values) == 1 else None
 
 
-class _ContextRoleProbe(ShallowAstNodeProbe):
-    """Classify an `ast.expr_context` as load or store via visitor dispatch."""
-
-    def __init__(self) -> None:
-        self.is_load = False
-        self.is_store = False
-
-    def visit_Load(self, node: ast.Load) -> None:
-        del node
-        self.is_load = True
-
-    def visit_Store(self, node: ast.Store) -> None:
-        del node
-        self.is_store = True
+def _context_role_probe_fn(_target: ast.AST):
+    is_load = False
+    is_store = False
+    match _target:
+        case ast.Load() as node:
+            del node
+            is_load = True
+        case ast.Store() as node:
+            del node
+            is_store = True
+    return (is_load, is_store)
 
 
 class _MethodSelfAccessCollector(AstNodeVisitor):
@@ -788,11 +762,10 @@ class _MethodSelfAccessCollector(AstNodeVisitor):
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if ExpressionReference.decoded(node.value).identifier == self._self_name:
-            role = _ContextRoleProbe()
-            role.visit(node.ctx)
-            if role.is_store:
+            _role_is_load, _role_is_store = _context_role_probe_fn(node.ctx)
+            if _role_is_store:
                 self.writes.add(node.attr)
-            elif role.is_load and not (
+            elif _role_is_load and not (
                 node.attr.startswith("__") and node.attr.endswith("__")
             ):
                 self.reads.append(_SelfAttributeRead(attr=node.attr, lineno=node.lineno))
@@ -1005,9 +978,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
     """Add a shared mixin/capability base to multiple target classes, wire imports,
     drop or replace specified redundant overrides, and prune newly-unused imports atomically."""
 
-    adopters: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
+    adopters: tuple[SourceRewriteTarget, ...]
     drop_members: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(), default=()
     )

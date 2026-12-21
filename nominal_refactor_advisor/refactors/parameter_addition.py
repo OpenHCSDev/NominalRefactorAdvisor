@@ -32,11 +32,6 @@ from dataclasses import dataclass, field
 from nominal_refactor_advisor.ast_field_decoders import kwarg_parameters
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -214,9 +209,9 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
     the call proofs resolve to it. `default_source` gives the parameter a default, which
     covers the calls no proof resolves; `new_annotation` annotates it."""
 
-    parameter_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    caller_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    default_source: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
+    parameter_name: str
+    caller_source: str
+    default_source: str | None = None
 
     def declared_entry(self) -> str:
         """The parameter as each declaration spells it."""

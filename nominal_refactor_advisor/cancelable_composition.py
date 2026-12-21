@@ -26,6 +26,7 @@ from nominal_refactor_advisor.source_index import (
     SourceIndex,
     SourceTargetSpan,
 )
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -146,7 +147,7 @@ class _PackUnpackForwardProjection(_CancelableCompositionProjectionABC):
                 return None
 
 
-class CancelableCompositionKind(StrEnum):
+class CancelableCompositionKind(AttributedStrEnum):
     """Kinds of product-carrier compositions with member-owned execution."""
 
     PRODUCT_PACK_FORWARD = (
@@ -158,15 +159,7 @@ class CancelableCompositionKind(StrEnum):
         _PackUnpackForwardProjection(),
     )
 
-    def __new__(
-        cls,
-        value: str,
-        projection: _CancelableCompositionProjectionABC,
-    ) -> CancelableCompositionKind:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._projection = projection
-        return member
+    _projection: _CancelableCompositionProjectionABC
 
     @property
     def load_bearing_bonus(self) -> int:

@@ -30,7 +30,6 @@ from nominal_refactor_advisor.codemod_paths import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -338,25 +337,21 @@ def _snapshot_unreached_modules(snapshot: CodemodSourceSnapshot) -> UnreachedMod
     )
 
 
-class _TypeCheckingTestVisitor(ast.NodeVisitor):
-    """Identify `TYPE_CHECKING` / `typing.TYPE_CHECKING` test expressions."""
-
-    def __init__(self) -> None:
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.matched = node.id == "TYPE_CHECKING"
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.matched = node.attr == "TYPE_CHECKING"
+def _type_checking_test_visitor_fn(_target: ast.AST):
+    matched = False
+    match _target:
+        case ast.Name() as node:
+            matched = node.id == 'TYPE_CHECKING'
+        case ast.Attribute() as node:
+            matched = node.attr == 'TYPE_CHECKING'
+    return matched
 
 
 def _is_type_checking_guard(stmt: ast.If) -> bool:
     if stmt.orelse:
         return False
-    visitor = _TypeCheckingTestVisitor()
-    visitor.visit(stmt.test)
-    return visitor.matched
+    _visitor_matched = _type_checking_test_visitor_fn(stmt.test)
+    return _visitor_matched
 
 
 class _AllExportVisitor(ast.NodeVisitor):
@@ -767,36 +762,26 @@ def newly_unused_import_names(
     return tuple(dict.fromkeys(prunable))
 
 
-class _ImportSignatureFormatter(ast.NodeVisitor):
-    """Canonical signature and absolute rendering for one top-level import alias."""
-
-    def __init__(self, parsed: ParsedModule, alias: ast.alias) -> None:
-        self.parsed = parsed
-        self.alias = alias
-        self.signature: tuple[str, str, str] = ("", "", "")
-        self.rendered: str = ""
-        self.targets: tuple[str, ...] = ()
-
-    def visit_Import(self, node: ast.Import) -> None:
-        del node
-        as_suffix = f" as {self.alias.asname}" if self.alias.asname else ""
-        self.signature = ("import", self.alias.name, "")
-        self.rendered = f"import {self.alias.name}{as_suffix}"
-        self.targets = (self.alias.name,)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        resolved = self.parsed.module_path_identity.resolve_import_from_module(
-            imported_module=node.module,
-            level=node.level,
-        )
-        as_suffix = f" as {self.alias.asname}" if self.alias.asname else ""
-        self.signature = ("from", resolved or (node.module or ""), self.alias.name)
-        if resolved is None:
-            raise ValueError(
-                f"{self.parsed.file_path!r}:{node.lineno} has an unresolvable relative import"
-            )
-        self.rendered = f"from {resolved} import {self.alias.name}{as_suffix}"
-        self.targets = (resolved, f"{resolved}.{self.alias.name}")
+def _import_signature_formatter_fn(_target: ast.AST, parsed: ParsedModule, alias: ast.alias) -> tuple[tuple[str, str, str], str, tuple[str, ...]]:
+    signature: tuple[str, str, str] = ('', '', '')
+    rendered: str = ''
+    targets: tuple[str, ...] = ()
+    match _target:
+        case ast.Import() as node:
+            del node
+            as_suffix = f' as {alias.asname}' if alias.asname else ''
+            signature = ('import', alias.name, '')
+            rendered = f'import {alias.name}{as_suffix}'
+            targets = (alias.name,)
+        case ast.ImportFrom() as node:
+            resolved = parsed.module_path_identity.resolve_import_from_module(imported_module=node.module, level=node.level)
+            as_suffix = f' as {alias.asname}' if alias.asname else ''
+            signature = ('from', resolved or (node.module or ''), alias.name)
+            if resolved is None:
+                raise ValueError(f'{parsed.file_path!r}:{node.lineno} has an unresolvable relative import')
+            rendered = f'from {resolved} import {alias.name}{as_suffix}'
+            targets = (resolved, f'{resolved}.{alias.name}')
+    return (signature, rendered, targets)
 
 
 def _canonical_import_binding_signature(
@@ -806,9 +791,8 @@ def _canonical_import_binding_signature(
 ) -> tuple[str, str, str]:
     """Normalized `(kind, resolved_module, imported_name)` for binding-equality checks."""
 
-    formatter = _ImportSignatureFormatter(parsed, alias)
-    formatter.visit(stmt)
-    return formatter.signature
+    _formatter_signature, _formatter_rendered, _formatter_targets = _import_signature_formatter_fn(stmt, parsed, alias)
+    return _formatter_signature
 
 
 def _render_absolute_import_for_alias(
@@ -818,9 +802,8 @@ def _render_absolute_import_for_alias(
 ) -> tuple[str, tuple[str, ...]]:
     """Render one absolute import statement for `alias` plus its referenced module targets."""
 
-    formatter = _ImportSignatureFormatter(parsed, alias)
-    formatter.visit(stmt)
-    return formatter.rendered, formatter.targets
+    _formatter_signature, _formatter_rendered, _formatter_targets = _import_signature_formatter_fn(stmt, parsed, alias)
+    return _formatter_rendered, _formatter_targets
 
 
 def _top_level_import_signatures(
@@ -1248,14 +1231,8 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
 
     deletion_action_label: ClassVar[str] = "Inline thin module"
 
-    destination_path: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
-    allow_internal: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(),
-        default=False,
-    )
+    destination_path: str | None = None
+    allow_internal: bool = False
 
     def _resolve_destination_path(
         self,
@@ -1758,10 +1735,7 @@ class RetargetReexportsOperation(RepositorySourceReprovedOperation):
         BooleanPayloadValueCodec(),
         default=True,
     )
-    destination_owner: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    destination_owner: str | None = None
 
     @staticmethod
     def _resolve_module_or_file(

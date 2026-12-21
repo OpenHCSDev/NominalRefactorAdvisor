@@ -20,17 +20,12 @@ from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    CollectedFamilyCacheContext,
     NonNestedScopeVisitor,
     ParsedModule,
-    ParsedModuleSet,
     PythonSourcePathPolicy,
-    collect_family_items,
-    suspend_cyclic_gc,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
-    CompactModuleClassProjection,
     CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.declared_receivers import DeclaredReceiverTyping
@@ -138,25 +133,22 @@ class ConsumerDictAssemblyModule(RestatingSiteModule):
     sites: tuple[ConsumerDictAssemblySite, ...]
 
 
-class _ReceiverChainVisitor(ShallowAstNodeProbe):
-    """Inspect a receiver expression: simple Name/Attribute chain, root name, and attr steps."""
-
-    def __init__(self) -> None:
-        self.is_simple: bool = False
-        self.root_name: str = ""
-        self.attr_steps: list[str] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_simple = True
-        self.root_name = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        inner = _ReceiverChainVisitor()
-        inner.visit(node.value)
-        if inner.is_simple:
-            self.is_simple = True
-            self.root_name = inner.root_name
-            self.attr_steps = [*inner.attr_steps, node.attr]
+def _receiver_chain_visitor_fn(_target: ast.AST) -> tuple[bool, str, list[str]]:
+    is_simple: bool = False
+    root_name: str = ''
+    attr_steps: list[str] = []
+    match _target:
+        case ast.Name() as node:
+            is_simple = True
+            root_name = node.id
+        case ast.Attribute() as node:
+            inner = _ReceiverChainVisitor()
+            inner.visit(node.value)
+            if inner.is_simple:
+                is_simple = True
+                root_name = inner.root_name
+                attr_steps = [*inner.attr_steps, node.attr]
+    return (is_simple, root_name, attr_steps)
 
 
 def _attr_callee_visitor_probe(node: ast.AST) -> tuple[ast.expr, str] | None:
@@ -196,15 +188,14 @@ class _RawMethodCallExtractor(ShallowAstNodeProbe):
                     not method_name.startswith("_")
                     and method_name not in _GENERIC_EXTRACTION_METHODS
                 ):
-                    chain = _ReceiverChainVisitor()
-                    chain.visit(receiver)
+                    _chain_is_simple, _chain_root_name, _chain_attr_steps = _receiver_chain_visitor_fn(receiver)
                     if (
-                        chain.is_simple
-                        and chain.root_name not in self._imported
+                        _chain_is_simple
+                        and _chain_root_name not in self._imported
                         and not (
                             self._self_param
-                            and chain.root_name == self._self_param
-                            and not chain.attr_steps
+                            and _chain_root_name == self._self_param
+                            and not _chain_attr_steps
                         )
                     ):
                         self._extraction = (receiver, method_name)
@@ -241,27 +232,17 @@ class _RawMethodCallExtractor(ShallowAstNodeProbe):
             self.visit(node.generators[0].iter)
 
 
-class _BindingTargetKeyVisitor(ShallowAstNodeProbe):
-    """Identify a local variable ``name`` or ``self.<attr>`` binding target."""
-
-    def __init__(self, self_param: str) -> None:
-        self._self_param = self_param
-        self._key: str = ""
-        self._self_attr: str = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._key = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self._self_param and (name_id(node.value) or '') == self._self_param:
-            self._key = f"{self._self_param}.{node.attr}"
-            self._self_attr = node.attr
-
-    @classmethod
-    def extract(cls, node: ast.AST, self_param: str) -> tuple[str, str]:
-        visitor = cls(self_param)
-        visitor.visit(node)
-        return visitor._key, visitor._self_attr
+def _binding_target_key_visitor_fn(node: ast.AST, self_param: str) -> tuple[str, str]:
+    _key: str = ''
+    _self_attr: str = ''
+    match node:
+        case ast.Name() as node:
+            _key = node.id
+        case ast.Attribute() as node:
+            if self_param and (name_id(node.value) or '') == self_param:
+                _key = f'{self_param}.{node.attr}'
+                _self_attr = node.attr
+    return (_key, _self_attr)
 
 
 class _FunctionHasSchemaDictProbe(NonNestedScopeVisitor):
@@ -327,7 +308,7 @@ class _FunctionDictAssemblyVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
         del node
 
     def _record_binding(self, target: ast.expr, value: ast.expr) -> None:
-        key, self_attr = _BindingTargetKeyVisitor.extract(target, self._self_param)
+        key, self_attr = _binding_target_key_visitor_fn(target, self._self_param)
         if not key:
             return
         if self_attr and self_attr not in self._self_attr_rhs:
@@ -352,7 +333,7 @@ class _FunctionDictAssemblyVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
         if len(node.args) == 1 and not node.keywords:
             matched = _attr_callee_visitor_probe(node.func)
             if matched is not None and matched[1] in _MUTATING_COLLECTION_METHODS:
-                key, _self_attr = _BindingTargetKeyVisitor.extract(
+                key, _self_attr = _binding_target_key_visitor_fn(
                     matched[0], self._self_param
                 )
                 if key:
@@ -366,7 +347,7 @@ class _FunctionDictAssemblyVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     def _owners_for(self, receiver: ast.expr) -> tuple[ProbeOwner, ...]:
         resolver = self._resolver_factory()
         owners: list[ProbeOwner] = [resolver.owner(receiver)]
-        _key, self_attr = _BindingTargetKeyVisitor.extract(receiver, self._self_param)
+        _key, self_attr = _binding_target_key_visitor_fn(receiver, self._self_param)
         if self_attr and self_attr in self._self_attr_rhs:
             owners.append(resolver.owner(self._self_attr_rhs[self_attr]))
         return tuple(owners)
@@ -391,7 +372,7 @@ class _FunctionDictAssemblyVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
                         value_node, self._imported, self._self_param
                     )
                     if extracted is None:
-                        ref_key, _self_attr = _BindingTargetKeyVisitor.extract(
+                        ref_key, _self_attr = _binding_target_key_visitor_fn(
                             value_node, self._self_param
                         )
                         if ref_key in self._extracted_vars:

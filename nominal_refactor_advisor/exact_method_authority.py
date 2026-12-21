@@ -38,6 +38,7 @@ from nominal_refactor_advisor.semantic_description_length import (
     ExistingAuthorityMethodPromotionCompressionProfile,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
 ClosedLeafMethodAuthorityPredicate: TypeAlias = Callable[
@@ -46,7 +47,7 @@ ClosedLeafMethodAuthorityPredicate: TypeAlias = Callable[
 ]
 
 
-class ClosedLeafMethodAuthorityViolation(StrEnum):
+class ClosedLeafMethodAuthorityViolation(AttributedStrEnum):
     """One failed proof obligation for promoting leaf methods to an ancestor."""
 
     TOO_FEW_PARTICIPANTS = (
@@ -117,17 +118,8 @@ class ClosedLeafMethodAuthorityViolation(StrEnum):
         ),
     )
 
-    def __new__(
-        cls,
-        value: str,
-        explanation: str,
-        predicate: ClosedLeafMethodAuthorityPredicate,
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._explanation = explanation
-        member._predicate = predicate
-        return member
+    _explanation: str
+    _predicate: ClosedLeafMethodAuthorityPredicate
 
     @property
     def explanation(self) -> str:

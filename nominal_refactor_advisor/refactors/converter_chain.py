@@ -34,12 +34,6 @@ from nominal_refactor_advisor.class_index import (
     NotStandardDataclass,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    IntegerPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceSpanEdit
@@ -2031,18 +2025,9 @@ def _find_proved_converter_calls(
 class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
     """Collapse dataclass field projections without changing their target constructors."""
 
-    min_copied_fields: int = codemod_payload_field(
-        RequiredIntegerPayloadValueCodec(),
-        default=3,
-    )
-    projector: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
-    call_line: int | None = codemod_payload_field(
-        IntegerPayloadValueCodec(),
-        default=None,
-    )
+    min_copied_fields: int = 3
+    projector: str | None = None
+    call_line: int | None = None
 
     def source_edits_from_snapshot(
         self,

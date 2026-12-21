@@ -980,7 +980,7 @@ class _HalvingOpProbe(ShallowAstNodeProbe):
         self.matched = False
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        rhs = _NumericConstantProbe.value_of(node.right)
+        rhs = _numeric_constant_probe_fn(node.right)
         if rhs is None:
             return
         op_kind = _halving_operator_kind_probe(node.op)
@@ -994,27 +994,18 @@ class _HalvingOpProbe(ShallowAstNodeProbe):
         return self.matched
 
 
-class _NumericConstantProbe(ShallowAstNodeProbe):
-    """Extract a halving numeric constant (`2`, `0.5`, `1`) without type tests."""
-
+def _numeric_constant_probe_fn(node: ast.AST) -> int | float | None:
     _HALVING_VALUES: tuple[int | float, ...] = (2, 0.5, 1)
-
-    def __init__(self) -> None:
-        self.number: int | float | None = None
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value is True or node.value is False:
-            return
-        for candidate in self._HALVING_VALUES:
-            if node.value == candidate:
-                self.number = candidate
-                return
-
-    @classmethod
-    def value_of(cls, node: ast.AST) -> int | float | None:
-        probe = cls()
-        probe.visit(node)
-        return probe.number
+    number: int | float | None = None
+    match node:
+        case ast.Constant() as node:
+            if node.value is True or node.value is False:
+                return number
+            for candidate in _HALVING_VALUES:
+                if node.value == candidate:
+                    number = candidate
+                    return number
+    return number
 
 
 @singledispatch
@@ -1230,41 +1221,25 @@ class RepeatedOomRetryLoopDetector(
 # ---------------------------------------------------------------------------
 
 
-class _AttrTargetProbe(ShallowAstNodeProbe):
-    """Extract `(receiver_text, attr_name)` from an `ast.Attribute` node."""
-
-    def __init__(self) -> None:
-        self.receiver_text = ""
-        self.attr_name = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.receiver_text = ast.unparse(node.value)
-        self.attr_name = node.attr
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> tuple[str, str]:
-        probe = cls()
-        probe.visit(node)
-        return probe.receiver_text, probe.attr_name
+def _attr_target_probe_fn(node: ast.AST) -> tuple[str, str]:
+    receiver_text = ''
+    attr_name = ''
+    match node:
+        case ast.Attribute() as node:
+            receiver_text = ast.unparse(node.value)
+            attr_name = node.attr
+    return (receiver_text, attr_name)
 
 
-class _ZeroArgAttrCallProbe(ShallowAstNodeProbe):
-    """Match zero-arg `<receiver>.<attr>()` calls and return `(receiver_text, attr)`."""
-
-    def __init__(self) -> None:
-        self.receiver_text = ""
-        self.attr_name = ""
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if node.args or node.keywords:
-            return
-        self.receiver_text, self.attr_name = _AttrTargetProbe.extract(node.func)
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> tuple[str, str]:
-        probe = cls()
-        probe.visit(node)
-        return probe.receiver_text, probe.attr_name
+def _zero_arg_attr_call_probe_fn(node: ast.AST) -> tuple[str, str]:
+    receiver_text = ''
+    attr_name = ''
+    match node:
+        case ast.Call() as node:
+            if node.args or node.keywords:
+                return (receiver_text, attr_name)
+            receiver_text, attr_name = _attr_target_probe_fn(node.func)
+    return (receiver_text, attr_name)
 
 
 class _ManualNbytesVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -1275,8 +1250,8 @@ class _ManualNbytesVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
         if _halving_operator_kind_probe(node.op) == "mult":
-            left_recv, left_attr = _ZeroArgAttrCallProbe.extract(node.left)
-            right_recv, right_attr = _ZeroArgAttrCallProbe.extract(node.right)
+            left_recv, left_attr = _zero_arg_attr_call_probe_fn(node.left)
+            right_recv, right_attr = _zero_arg_attr_call_probe_fn(node.right)
             if left_recv and left_recv == right_recv:
                 if {left_attr, right_attr} == {"numel", "element_size"}:
                     self.hits.append((node, left_recv))

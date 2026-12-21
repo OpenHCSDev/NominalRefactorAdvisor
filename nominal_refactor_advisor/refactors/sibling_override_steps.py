@@ -35,7 +35,6 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import (
     PER_CLASS_NAMES,
-    ClassBodyDeclarationKind,
     ClassBodyModuleScope,
     CompactClassFamilyIndex,
     CompactIndexedClass,
@@ -50,10 +49,6 @@ from nominal_refactor_advisor.class_syntax_facets import _trim_leading_docstring
 from nominal_refactor_advisor.codemod_declaration_source import ClassBodySourceAuthority
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import (
@@ -4208,8 +4203,8 @@ class HoistSiblingOverrideStepOperation(RepositorySourceReprovedOperation):
     """Hoist identical leading/trailing step(s) from sibling overrides into their
     declaring ancestor's template method and route differing bodies through a hook."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    hook_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    member_name: str
+    hook_name: str
 
     def __post_init__(self) -> None:
         _require_identifier(self.member_name, "member_name")

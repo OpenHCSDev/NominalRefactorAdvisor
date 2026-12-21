@@ -30,12 +30,6 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    SourceLinePayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -539,11 +533,9 @@ class DeriveLatentImplementationRosterOperation(RepositorySourceReprovedOperatio
     """Replace a hand-written concrete-subclass roster with its family's native derivation."""
 
     operation_key_value: ClassVar[str] = "derive_latent_implementation_roster"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    roster: SourceLineReference = codemod_payload_field(SourceLinePayloadValueCodec())
-    roster_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    roster: SourceLineReference
+    roster_name: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

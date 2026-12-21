@@ -9,11 +9,6 @@ from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.codemod_declaration_source import (
     FunctionBindingProjectionSourceAuthority,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -178,10 +173,8 @@ class CopyReturnedTupleElementsOperation(SourceReprovedOperation):
     order. It neither invents phase membership nor infers artifact dependencies.
     """
 
-    destinations: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
-    return_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    destinations: tuple[SourceRewriteTarget, ...]
+    return_line: int
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -269,11 +262,7 @@ class CopyProjectedReturnedTupleElementsOperation(CopyReturnedTupleElementsOpera
     expressions may change evaluation count/order; no effects equivalence follows.
     """
 
-    projections: tuple[FunctionBindingProjectionOperationABC, ...] = (
-        codemod_payload_field(
-            PayloadRecordArrayValueCodec(FunctionBindingProjectionOperationABC)
-        )
-    )
+    projections: tuple[FunctionBindingProjectionOperationABC, ...]
 
     def source_authority(
         self,

@@ -21,11 +21,6 @@ from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_foreign_family_source import RewrittenLineFit
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredIntegerPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
     SourceReprovedOperation,
@@ -86,7 +81,7 @@ FoundT = TypeVar("FoundT")
 class ScopeBranchOperation(SourceReprovedOperation):
     """Rewrite the branch at `line` of the scope the target names."""
 
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    line: int
 
     target_description: ClassVar[str]
 
@@ -586,7 +581,7 @@ class FoldEnumMembersOperation(RepositorySourceReprovedOperation):
     all of them.
     """
 
-    members: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
+    members: tuple[str, ...]
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

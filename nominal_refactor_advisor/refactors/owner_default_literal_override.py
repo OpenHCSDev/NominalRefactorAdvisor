@@ -28,10 +28,6 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
@@ -467,10 +463,10 @@ def _remove_keyword_arg_source(
 class OwnerDefaultCallSiteSpec(CodemodPayloadRecord):
     """One constructor call site passing a bare scalar literal for an owner-defaulted kwarg."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    param_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    constant_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    file_path: str
+    line: int
+    param_name: str
+    constant_name: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -478,12 +474,8 @@ class DropRedundantOwnerDefaultArgOperation(RepositorySourceReprovedOperation):
     """Drop a redundant bare-literal kwarg matching its owner class's declared default constant."""
 
     operation_key_value: ClassVar[str] = "drop_redundant_owner_default_arg"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    site: OwnerDefaultCallSiteSpec = codemod_payload_field(
-        PayloadRecordValueCodec(OwnerDefaultCallSiteSpec)
-    )
+    target: SourceRewriteTarget
+    site: OwnerDefaultCallSiteSpec
 
     def source_edits_from_snapshot(
         self,

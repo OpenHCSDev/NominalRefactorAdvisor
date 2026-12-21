@@ -36,11 +36,6 @@ from nominal_refactor_advisor.codemod_imports import (
     ModuleImportMutation,
 )
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -400,10 +395,10 @@ class SwapGuardedImportOperation(RefactorRecipeOperation):
     """Inside the module's `if TYPE_CHECKING:` guard, import `base_name` from
     `base_module` instead of `name` from `module_name`."""
 
-    module_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    base_module: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    module_name: str
+    name: str
+    base_module: str
+    base_name: str
 
     def source_edits(self, context: CodemodSelectorContext) -> tuple[ModuleImportMutation, ...]:
         source_path = self.required_source_path(context, self.operation_key())
@@ -435,11 +430,11 @@ class RetypeTypeOnlyReadsOperation(RepositorySourceReprovedOperation):
     that closes a cycle; the whole-tree type check refuses a retype whose value
     reaches a consumer of a member only the class declares."""
 
-    readers: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    hubs: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    base_modules: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    base_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
+    readers: tuple[str, ...]
+    hubs: tuple[str, ...]
+    names: tuple[str, ...]
+    base_modules: tuple[str, ...]
+    base_names: tuple[str, ...]
 
     @classmethod
     def of(cls, reads: tuple[TypeOnlyRead, ...]) -> RetypeTypeOnlyReadsOperation:
@@ -1550,8 +1545,8 @@ def _insert_class_after_imports(source: str, file_path: str, class_source: str) 
 class RemoveGuardedImportOperation(RefactorRecipeOperation):
     """Remove `name` from `module_name` inside the module's `if TYPE_CHECKING:` guard."""
 
-    module_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    module_name: str
+    name: str
 
     def source_edits(self, context: CodemodSelectorContext) -> tuple[ModuleImportMutation, ...]:
         source_path = self.required_source_path(context, self.operation_key())
@@ -1573,12 +1568,12 @@ class DeclareContractBaseOperation(RepositorySourceReprovedOperation):
     base, drop the `if TYPE_CHECKING:` import, and prove zero new type errors
     across the whole repository."""
 
-    readers: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    hubs: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    class_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    contract_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    destination_module: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    readers: tuple[str, ...]
+    hubs: tuple[str, ...]
+    class_name: str
+    contract_name: str
+    docstring: str
+    destination_module: str
 
     def _destination_file_path(self, snapshot: CodemodSourceSnapshot) -> tuple[str, bool]:
         existing = snapshot.module_import_graph.unique_source_file_for_module_name(

@@ -23,7 +23,7 @@ import ast
 import re
 from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum, IntEnum, StrEnum
 from pathlib import Path
@@ -40,28 +40,23 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
-    collect_family_items,
     fast_ast_nodes,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.dataclass_projectors import DATACLASS_PROJECTOR_CALL_NAMES
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import (
     SingleProjectionSpecDetector,
     path_outside_scope as _path_outside_scope,
-    CompactProjectionGroups,
-    DetectorConfig,
     finding_spec_template,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.relocation_hints import package_of_module
@@ -558,56 +553,46 @@ def _stored_name_ids(target: ast.AST) -> set[str]:
     return collector.stored
 
 
-class _DecoderFlowVisitor(ast.NodeVisitor):
-    """Collect intra-function assignment dependencies and class constructor calls."""
-
-    def __init__(self) -> None:
-        self.assignment_deps: list[tuple[set[str], set[str]]] = []
-        self.class_calls: list[tuple[str, set[str]]] = []
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        rhs_names = _loaded_name_ids(node.value)
-        lhs_names: set[str] = set()
-        for target in node.targets:
-            lhs_names.update(_stored_name_ids(target))
-        if lhs_names and rhs_names:
-            self.assignment_deps.append((lhs_names, rhs_names))
-        self.generic_visit(node)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        for value in StatementValues.of((node,)).values:
-            lhs_names = _stored_name_ids(node.target)
-            rhs_names = _loaded_name_ids(value)
-            if lhs_names and rhs_names:
-                self.assignment_deps.append((lhs_names, rhs_names))
-        self.generic_visit(node)
-
-    def visit_comprehension(self, node: ast.comprehension) -> None:
-        lhs_names = _stored_name_ids(node.target)
-        rhs_names = _loaded_name_ids(node.iter)
-        if lhs_names and rhs_names:
-            self.assignment_deps.append((lhs_names, rhs_names))
-        self.generic_visit(node)
-
-    def visit_For(self, node: ast.For) -> None:
-        lhs_names = _stored_name_ids(node.target)
-        rhs_names = _loaded_name_ids(node.iter)
-        if lhs_names and rhs_names:
-            self.assignment_deps.append((lhs_names, rhs_names))
-        self.generic_visit(node)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        called = _base_simple_name(node.func)
-        stripped = called.lstrip("_")
-        if stripped and stripped[0].isupper():
-            arg_names: set[str] = set()
-            for arg in node.args:
-                arg_names.update(_loaded_name_ids(arg))
-            for kw in node.keywords:
-                arg_names.update(_loaded_name_ids(kw.value))
-            if arg_names:
-                self.class_calls.append((called, arg_names))
-        self.generic_visit(node)
+def _decoder_flow_visitor_fn(_target: ast.AST) -> tuple[list[tuple[set[str], set[str]]], list[tuple[str, set[str]]]]:
+    assignment_deps: list[tuple[set[str], set[str]]] = []
+    class_calls: list[tuple[str, set[str]]] = []
+    for _ast_node in iter_ast_nodes(_target):
+        match _ast_node:
+            case ast.Assign() as node:
+                rhs_names = _loaded_name_ids(node.value)
+                lhs_names: set[str] = set()
+                for target in node.targets:
+                    lhs_names.update(_stored_name_ids(target))
+                if lhs_names and rhs_names:
+                    assignment_deps.append((lhs_names, rhs_names))
+            case ast.AnnAssign() as node:
+                for value in StatementValues.of((node,)).values:
+                    lhs_names = _stored_name_ids(node.target)
+                    rhs_names = _loaded_name_ids(value)
+                    if lhs_names and rhs_names:
+                        assignment_deps.append((lhs_names, rhs_names))
+            case ast.comprehension() as node:
+                lhs_names = _stored_name_ids(node.target)
+                rhs_names = _loaded_name_ids(node.iter)
+                if lhs_names and rhs_names:
+                    assignment_deps.append((lhs_names, rhs_names))
+            case ast.For() as node:
+                lhs_names = _stored_name_ids(node.target)
+                rhs_names = _loaded_name_ids(node.iter)
+                if lhs_names and rhs_names:
+                    assignment_deps.append((lhs_names, rhs_names))
+            case ast.Call() as node:
+                called = _base_simple_name(node.func)
+                stripped = called.lstrip('_')
+                if stripped and stripped[0].isupper():
+                    arg_names: set[str] = set()
+                    for arg in node.args:
+                        arg_names.update(_loaded_name_ids(arg))
+                    for kw in node.keywords:
+                        arg_names.update(_loaded_name_ids(kw.value))
+                    if arg_names:
+                        class_calls.append((called, arg_names))
+    return (assignment_deps, class_calls)
 
 
 def _decoded_into_classes_by_receiver(
@@ -618,9 +603,8 @@ def _decoded_into_classes_by_receiver(
 
     if not receivers:
         return {}
-    visitor = _DecoderFlowVisitor()
-    visitor.visit(fn)
-    if not visitor.class_calls:
+    _visitor_assignment_deps, _visitor_class_calls = _decoder_flow_visitor_fn(fn)
+    if not _visitor_class_calls:
         return {}
 
     result: dict[str, tuple[str, ...]] = {}
@@ -629,12 +613,12 @@ def _decoded_into_classes_by_receiver(
         changed = True
         while changed:
             changed = False
-            for lhs_names, rhs_names in visitor.assignment_deps:
+            for lhs_names, rhs_names in _visitor_assignment_deps:
                 if rhs_names & tainted and not lhs_names <= tainted:
                     tainted.update(lhs_names)
                     changed = True
         matched = sorted(
-            {called for called, arg_names in visitor.class_calls if arg_names & tainted}
+            {called for called, arg_names in _visitor_class_calls if arg_names & tainted}
         )
         if matched:
             result[recv] = tuple(matched)

@@ -48,12 +48,6 @@ from nominal_refactor_advisor.codemod_module_declarations import (
     MovedTopLevelDeclarationSource,
     SourceTopLevelDeclarationIndex,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    BooleanPayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
     SourceReprovedOperation,
@@ -61,7 +55,6 @@ from nominal_refactor_advisor.codemod_reproof import (
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
     FindingRecipeEvaluation,
-    RefactorRecipe,
 )
 from nominal_refactor_advisor.codemod_selection_context import (
     CodemodSelectorContext,
@@ -96,7 +89,7 @@ from functools import singledispatch
 class ClassBaseMutationOperationABC(SourceReprovedOperation):
     """Source-proved mutation of one class declaration's direct bases."""
 
-    base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    base_name: str
 
     def source_edits_from_snapshot(
         self,
@@ -249,9 +242,7 @@ class RemoveClassBaseOperation(ClassBaseMutationOperationABC):
 class ReplaceClassBaseOperation(ClassBaseMutationOperationABC):
     """Replace one authored direct base while preserving direct-base precedence."""
 
-    replacement_base_name: str = codemod_payload_field(
-        RequiredStringPayloadValueCodec()
-    )
+    replacement_base_name: str
 
     def replacement_header_lines(
         self,
@@ -266,9 +257,7 @@ class ReplaceClassBaseOperation(ClassBaseMutationOperationABC):
 class DirectClassBaseReplacementOperationABC(RepositorySourceReprovedOperation):
     """Shared source proof for replacing one complete direct-child cohort."""
 
-    replacement_base: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
+    replacement_base: SourceRewriteTarget
 
     def direct_class_base_source_edits(
         self,
@@ -1035,10 +1024,8 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
     """Hoist a capability base onto a common ancestor and prune redundant direct
     descendant bases and now-unused imports atomically (edit location = 1)."""
 
-    hoisted_base: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    prepend: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=False)
+    hoisted_base: SourceRewriteTarget
+    prepend: bool = False
 
     def current_source_authority_claims(
         self,

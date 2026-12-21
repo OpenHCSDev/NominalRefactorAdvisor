@@ -1281,76 +1281,63 @@ class _ClassShape:
         return self.is_abc or self.non_trivial_method_count > 0
 
 
-class _TrivialReturnExprVisitor(ast.NodeVisitor):
-    """Check whether a return expression is a simple literal/name/attribute/constant tuple."""
-
-    def __init__(self) -> None:
-        self.trivial = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.trivial = True
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.trivial = True
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.trivial = True
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        if not node.elts:
-            self.trivial = True
-            return
-        for elt in node.elts:
-            sub = _TrivialReturnExprVisitor()
-            sub.visit(elt)
-            if not sub.trivial:
-                self.trivial = False
-            return
-        self.trivial = True
+def _trivial_return_expr_visitor_fn(_target: ast.AST):
+    trivial = False
+    match _target:
+        case ast.Constant() as node:
+            trivial = True
+        case ast.Name() as node:
+            trivial = True
+        case ast.Attribute() as node:
+            trivial = True
+        case ast.Tuple() as node:
+            if not node.elts:
+                trivial = True
+                return trivial
+            for elt in node.elts:
+                sub = _TrivialReturnExprVisitor()
+                sub.visit(elt)
+                if not sub.trivial:
+                    trivial = False
+                return trivial
+            trivial = True
+    return trivial
 
 
-class _TrivialStmtVisitor(ast.NodeVisitor):
-    """Classify a single method-body statement as trivial or behavioral."""
-
-    def __init__(self) -> None:
-        self.trivial = False
-        self.is_docstring = False
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        self.trivial = True
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        probe = _TrivialReturnExprVisitor()
-        probe.visit(node.value)
-        if probe.trivial:
-            self.trivial = True
-            self.is_docstring = True
-
-    def visit_Return(self, node: ast.Return) -> None:
-        children = list(ast.iter_child_nodes(node))
-        if not children:
-            self.trivial = True
-            return
-        probe = _TrivialReturnExprVisitor()
-        probe.visit(children[0])
-        self.trivial = probe.trivial
+def _trivial_stmt_visitor_fn(_target: ast.AST):
+    trivial = False
+    is_docstring = False
+    match _target:
+        case ast.Pass() as node:
+            trivial = True
+        case ast.Expr() as node:
+            _probe_trivial = _trivial_return_expr_visitor_fn(node.value)
+            if _probe_trivial:
+                trivial = True
+                is_docstring = True
+        case ast.Return() as node:
+            children = list(ast.iter_child_nodes(node))
+            if not children:
+                trivial = True
+                return (trivial, is_docstring)
+            _probe_trivial = _trivial_return_expr_visitor_fn(children[0])
+            trivial = _probe_trivial
+    return (trivial, is_docstring)
 
 
 def _is_trivial_method_body(body: Sequence[ast.stmt]) -> bool:
     meaningful: list[ast.stmt] = []
     for idx, stmt in enumerate(body):
-        v = _TrivialStmtVisitor()
-        v.visit(stmt)
-        if idx == 0 and v.is_docstring:
+        _v_trivial, _v_is_docstring = _trivial_stmt_visitor_fn(stmt)
+        if idx == 0 and _v_is_docstring:
             continue
         meaningful.append(stmt)
     if not meaningful:
         return True
     if len(meaningful) > 1:
         return False
-    only = _TrivialStmtVisitor()
-    only.visit(meaningful[0])
-    return only.trivial
+    _only_trivial, _only_is_docstring = _trivial_stmt_visitor_fn(meaningful[0])
+    return _only_trivial
 
 
 class _ClassBodyShapeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):

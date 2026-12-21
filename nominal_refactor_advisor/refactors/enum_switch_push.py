@@ -22,12 +22,6 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -2166,9 +2160,9 @@ def _render_enum_method_lines(
 class PushEnumSwitchToOwnerOperation(RepositorySourceReprovedOperation):
     """Push an external enum switch (`if`/`elif`/`match`/dict facade) onto its `Enum` owner (IMPL-2)."""
 
-    consumer_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    switch_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    method_name: str = codemod_payload_field(EmptyDefaultStringPayloadValueCodec(), default="")
+    consumer_file_path: str
+    switch_line: int
+    method_name: str = ""
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

@@ -143,33 +143,30 @@ _PURE_BUILTIN_CALLS: frozenset[str] = frozenset(
 )
 
 
-class _WriteCtxVisitor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_write = False
+def _write_ctx_visitor_fn(_target: ast.AST):
+    is_write = False
+    match _target:
+        case ast.Store() as node:
+            is_write = True
+        case ast.Del() as node:
+            is_write = True
+    return is_write
 
-    def visit_Store(self, node: ast.Store) -> None:
-        self.is_write = True
 
-    def visit_Del(self, node: ast.Del) -> None:
-        self.is_write = True
-
-
-class _ImportTargetsVisitor(ast.NodeVisitor):
-    def __init__(self, current_module: str) -> None:
-        self._current_module = current_module
-        self.targets: set[str] = set()
-
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.targets.add(alias.name)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        base = _resolve_relative_import(self._current_module, node.module, node.level)
-        if base:
-            self.targets.add(base)
-        for alias in node.names:
-            if base and alias.name != "*":
-                self.targets.add(f"{base}.{alias.name}")
+def _import_targets_visitor_fn(_target: ast.AST, current_module: str) -> set[str]:
+    targets: set[str] = set()
+    match _target:
+        case ast.Import() as node:
+            for alias in node.names:
+                targets.add(alias.name)
+        case ast.ImportFrom() as node:
+            base = _resolve_relative_import(current_module, node.module, node.level)
+            if base:
+                targets.add(base)
+            for alias in node.names:
+                if base and alias.name != '*':
+                    targets.add(f'{base}.{alias.name}')
+    return targets
 
 
 class _MentionedNamesVisitor(ast.NodeVisitor):
@@ -218,9 +215,8 @@ class _ModuleBoundNamesAndCallsVisitor(FunctionDefVisitorMixin, ast.NodeVisitor)
         self.constants.add(node.value)
 
     def visit_Name(self, node: ast.Name) -> None:
-        ctx_check = _WriteCtxVisitor()
-        ctx_check.visit(node.ctx)
-        if ctx_check.is_write:
+        _ctx_check_is_write = _write_ctx_visitor_fn(node.ctx)
+        if _ctx_check_is_write:
             self.bound.add(node.id)
 
 
@@ -278,9 +274,8 @@ def _resolve_relative_import(
 
 
 def _imported_module_targets(tree: ast.AST, current_module: str) -> frozenset[str]:
-    visitor = _ImportTargetsVisitor(current_module)
-    visitor.visit(tree)
-    return frozenset(visitor.targets)
+    _visitor_targets = _import_targets_visitor_fn(tree, current_module)
+    return frozenset(_visitor_targets)
 
 
 def _module_mentions_any_name(tree: ast.AST, names: frozenset[str]) -> bool:

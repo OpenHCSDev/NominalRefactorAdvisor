@@ -46,10 +46,6 @@ from nominal_refactor_advisor.codemod_foreign_family_source import (
     FunctionRewriteAuthority,
     ImportedClassReference,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_runtime import (
@@ -3884,7 +3880,7 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
 class RouteOptionalAstFieldProbesOperation(SourceReprovedOperation):
     """Rewrite one function's probes of an optional ast field onto its decoder."""
 
-    decoder: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    decoder: str
 
     @property
     def decoder_type(self) -> type[OptionalAstFieldDecoder]:

@@ -644,23 +644,19 @@ def _annotated_instance_field_count(node: ast.ClassDef) -> int:
     return probe.count
 
 
-class _ModuleUseCollector(ast.NodeVisitor):
-    """Collect imported names, attribute names, and load-context attribute counts."""
-
-    def __init__(self) -> None:
-        self.named: set[str] = set()
-        self.attr_counts: Counter[str] = Counter()
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.named.update(alias.name for alias in node.names)
-        self.generic_visit(node)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.named.add(node.attr)
-        match node.ctx:
-            case ast.Load():
-                self.attr_counts[node.attr] += 1
-        self.generic_visit(node)
+def _module_use_collector_fn(_target: ast.AST) -> tuple[set[str], Counter[str]]:
+    named: set[str] = set()
+    attr_counts: Counter[str] = Counter()
+    for _ast_node in iter_ast_nodes(_target):
+        match _ast_node:
+            case ast.ImportFrom() as node:
+                named.update((alias.name for alias in node.names))
+            case ast.Attribute() as node:
+                named.add(node.attr)
+                match node.ctx:
+                    case ast.Load():
+                        attr_counts[node.attr] += 1
+    return (named, attr_counts)
 
 
 def is_load_context(ctx: ast.expr_context) -> bool:
@@ -693,8 +689,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
 
     @classmethod
     def facts(cls, parsed_module: ParsedModule) -> SingleSiteModuleUses:
-        collector = _ModuleUseCollector()
-        collector.visit(parsed_module.module)
+        _collector_named, _collector_attr_counts = _module_use_collector_fn(parsed_module.module)
         index = parsed_module.syntax_index
         classes = frozenset(node.name for node in ClassDefinition.within(parsed_module.module.body))
         reads: list[FamilyMethodRead] = []
@@ -705,8 +700,8 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
             prefix = consumer.partition(".")[0]
             reads.append(FamilyMethodRead(node.attr, consumer, prefix if prefix in classes else ""))
         return SingleSiteModuleUses(
-            named=tuple(sorted(collector.named)),
-            attr_read_counts=tuple(sorted(collector.attr_counts.items())),
+            named=tuple(sorted(_collector_named)),
+            attr_read_counts=tuple(sorted(_collector_attr_counts.items())),
             method_reads=tuple(reads),
         )
 

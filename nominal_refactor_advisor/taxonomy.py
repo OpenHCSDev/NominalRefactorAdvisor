@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+import inspect
 from typing import Self
 
 
@@ -17,7 +18,7 @@ class AttributedStrEnum(StrEnum):
         for base in reversed(cls.__mro__):
             if base in (AttributedStrEnum, StrEnum, str, object):
                 continue
-            annotations = base.__dict__.get("__annotations__")
+            annotations = inspect.get_annotations(base)
             if annotations:
                 for attr_name, ann in annotations.items():
                     if attr_name not in seen and not str(ann).startswith("ClassVar"):

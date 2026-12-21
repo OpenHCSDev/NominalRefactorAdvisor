@@ -173,6 +173,7 @@ from nominal_refactor_advisor.source_index import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
 @dataclass(frozen=True)
@@ -199,21 +200,13 @@ def _repeated_builder_root_name_source(
     return next(iter(roots)) if len(roots) == 1 else None
 
 
-class RepeatedBuilderParameterProjection(StrEnum):
+class RepeatedBuilderParameterProjection(AttributedStrEnum):
     """How a generated builder parameter is recovered from a matched call."""
 
     VALUE = ("value", _repeated_builder_value_source)
     ROOT_NAME = ("root_name", _repeated_builder_root_name_source)
 
-    def __new__(
-        cls,
-        value: str,
-        source_projection: Callable[[SourceTextGeometry, ast.expr], str | None],
-    ) -> RepeatedBuilderParameterProjection:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._source_projection = source_projection
-        return member
+    _source_projection: Callable[[SourceTextGeometry, ast.expr], str | None]
 
     def source_from(
         self,

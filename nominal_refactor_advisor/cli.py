@@ -274,6 +274,7 @@ from nominal_refactor_advisor.analysis_cache import AnalysisCacheStorage
 from nominal_refactor_advisor.analysis_cache import Disabled
 from nominal_refactor_advisor.analysis_cache import Miss
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
     """One recipe as the files and declarations it targets, then its reason."""
@@ -1533,7 +1534,7 @@ class JsonFindingPayloadEnvelope(DataclassJsonReport):
         return JsonFindingCounts(self.summary)
 
 
-class JsonScanMode(StrEnum):
+class JsonScanMode(AttributedStrEnum):
     """Nominal completeness semantics for one JSON scan execution path."""
 
     exact_cache = (
@@ -1542,12 +1543,8 @@ class JsonScanMode(StrEnum):
         "validated_cache_covers_the_complete_requested_detector_roster",
     )
 
-    def __new__(cls, value: str, complete: bool, reason: str) -> JsonScanMode:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._complete = complete
-        member._reason = reason
-        return member
+    _complete: bool
+    _reason: str
 
     exact_compact_global = (
         "exact_compact_global",

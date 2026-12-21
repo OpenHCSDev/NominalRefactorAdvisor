@@ -22,10 +22,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
     optional_values,
     variadic_parameters,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -1475,10 +1471,7 @@ def _owner_lineage_and_subclass_members(
 class MoveFreeFunctionsToOwnerOperation(RepositorySourceReprovedOperation):
     """Move a module's receiver-typed free-function cluster onto its owner class."""
 
-    function_names: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(),
-        default=(),
-    )
+    function_names: tuple[str, ...] = ()
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

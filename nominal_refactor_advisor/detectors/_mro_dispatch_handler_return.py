@@ -137,19 +137,17 @@ def _return_annotation_arms_for_function(
     return tuple(dict.fromkeys(collector.names))
 
 
-class _HandlesDecoratorExtractor(ast.NodeVisitor):
-    """Extract handled type names from a `@handles(EventA, EventB)` decorator call."""
-
-    def __init__(self) -> None:
-        self.handled_types: list[str] = []
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if _extract_simple_name(node.func) != "handles":
-            return
-        for arg in node.args:
-            name = _extract_simple_name(arg)
-            if name:
-                self.handled_types.append(name)
+def _handles_decorator_extractor_fn(_target: ast.AST) -> list[str]:
+    handled_types: list[str] = []
+    match _target:
+        case ast.Call() as node:
+            if _extract_simple_name(node.func) != 'handles':
+                return handled_types
+            for arg in node.args:
+                name = _extract_simple_name(arg)
+                if name:
+                    handled_types.append(name)
+    return handled_types
 
 
 def _handles_types_for_method(
@@ -157,9 +155,8 @@ def _handles_types_for_method(
 ) -> tuple[str, ...]:
     found: list[str] = []
     for decorator in node.decorator_list:
-        extractor = _HandlesDecoratorExtractor()
-        extractor.visit(decorator)
-        found.extend(extractor.handled_types)
+        _extractor_handled_types = _handles_decorator_extractor_fn(decorator)
+        found.extend(_extractor_handled_types)
     return tuple(dict.fromkeys(found))
 
 
@@ -259,78 +256,67 @@ class _DispatchCallScanner(NonNestedScopeVisitor):
         self.visit(node.value)
 
     def visit_Call(self, node: ast.Call) -> None:
-        probe = _DispatchMethodCallProbe()
-        probe.visit(node.func)
-        if probe.is_dispatch_call:
+        _probe_is_dispatch_call, _probe_is_super_call, _probe_receiver_name, _probe_constructed_receiver = _dispatch_method_call_probe_fn(node.func)
+        if _probe_is_dispatch_call:
             if self._in_class_method and (
-                probe.receiver_name == self._self_param or probe.is_super_call
+                _probe_receiver_name == self._self_param or _probe_is_super_call
             ):
                 self.calls_self_dispatch = True
-            elif probe.receiver_name and probe.receiver_name in self._var_types:
-                self.receiver_types.append(self._var_types[probe.receiver_name])
-            elif probe.constructed_receiver:
-                self.receiver_types.append(probe.constructed_receiver)
+            elif _probe_receiver_name and _probe_receiver_name in self._var_types:
+                self.receiver_types.append(self._var_types[_probe_receiver_name])
+            elif _probe_constructed_receiver:
+                self.receiver_types.append(_probe_constructed_receiver)
         self.generic_visit(node)
 
 
-class _ConstructedClassProbe(ast.NodeVisitor):
-    """Extract `Cls` from a direct constructor call `Cls(...)` or `mod.Cls(...)`."""
-
-    def __init__(self) -> None:
-        self.class_name: str = ""
-
-    def visit_Call(self, node: ast.Call) -> None:
-        candidate = _extract_simple_name(node.func)
-        if candidate and candidate[0].isupper():
-            self.class_name = candidate
+def _constructed_class_probe_fn(_target: ast.AST) -> str:
+    class_name: str = ''
+    match _target:
+        case ast.Call() as node:
+            candidate = _extract_simple_name(node.func)
+            if candidate and candidate[0].isupper():
+                class_name = candidate
+    return class_name
 
 
 def _constructed_class_name(expr: ast.expr) -> str:
-    probe = _ConstructedClassProbe()
-    probe.visit(expr)
-    return probe.class_name
+    _probe_class_name = _constructed_class_probe_fn(expr)
+    return _probe_class_name
 
 
-class _DispatchMethodCallProbe(ast.NodeVisitor):
-    """Inspect a call's `.func` AST node to classify `<receiver>.dispatch(...)`."""
-
-    def __init__(self) -> None:
-        self.is_dispatch_call = False
-        self.is_super_call = False
-        self.receiver_name = ""
-        self.constructed_receiver = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr not in _DISPATCH_CALL_METHODS:
-            return
-        self.is_dispatch_call = True
-        recv_probe = _DispatchReceiverProbe()
-        recv_probe.visit(node.value)
-        self.is_super_call = recv_probe.is_super_call
-        self.receiver_name = recv_probe.receiver_name
-        self.constructed_receiver = recv_probe.constructed_receiver
+def _dispatch_method_call_probe_fn(_target: ast.AST):
+    is_dispatch_call = False
+    is_super_call = False
+    receiver_name = ''
+    constructed_receiver = ''
+    match _target:
+        case ast.Attribute() as node:
+            if node.attr not in _DISPATCH_CALL_METHODS:
+                return (is_dispatch_call, is_super_call, receiver_name, constructed_receiver)
+            is_dispatch_call = True
+            _recv_probe_is_super_call, _recv_probe_receiver_name, _recv_probe_constructed_receiver = _dispatch_receiver_probe_fn(node.value)
+            is_super_call = _recv_probe_is_super_call
+            receiver_name = _recv_probe_receiver_name
+            constructed_receiver = _recv_probe_constructed_receiver
+    return (is_dispatch_call, is_super_call, receiver_name, constructed_receiver)
 
 
-class _DispatchReceiverProbe(ast.NodeVisitor):
-    """Classify the receiver of `<receiver>.dispatch(...)`."""
-
-    def __init__(self) -> None:
-        self.is_super_call = False
-        self.receiver_name = ""
-        self.constructed_receiver = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.receiver_name = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.receiver_name = node.attr
-
-    def visit_Call(self, node: ast.Call) -> None:
-        callee = _extract_simple_name(node.func)
-        if callee == "super":
-            self.is_super_call = True
-        elif callee and callee[0].isupper():
-            self.constructed_receiver = callee
+def _dispatch_receiver_probe_fn(_target: ast.AST):
+    is_super_call = False
+    receiver_name = ''
+    constructed_receiver = ''
+    match _target:
+        case ast.Name() as node:
+            receiver_name = node.id
+        case ast.Attribute() as node:
+            receiver_name = node.attr
+        case ast.Call() as node:
+            callee = _extract_simple_name(node.func)
+            if callee == 'super':
+                is_super_call = True
+            elif callee and callee[0].isupper():
+                constructed_receiver = callee
+    return (is_super_call, receiver_name, constructed_receiver)
 
 
 def _param_type_map(args: ast.arguments) -> dict[str, str]:

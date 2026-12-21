@@ -583,51 +583,38 @@ def _expr_chain_probe_ifexp(node: ast.IfExp, collector: _ReferenceAndFieldCollec
     return collector._infer_expr_chain(node.body) or collector._infer_expr_chain(node.orelse)
 
 
-class _CalleeKeyProbe(ShallowAstNodeProbe):
-    """How the index finds a called function: a class named directly (`@C:`), a module-level
-    callable (`@F:`), or a member of a typed or chained receiver."""
-
-    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
-        self._collector = collector
-        self.owner_key = ""
-        self.member = ""
-        self.is_class_receiver = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if self._collector._class_receiver_stack[-1:] == [node.id]:
-            enclosing = self._collector._current_class_fqn()
-            if enclosing:
-                self.owner_key = f"@F:{enclosing}"
-                self.is_class_receiver = True
-                return
-        resolved = self._collector._resolve_head(node.id)
-        self.owner_key = f"@F:{resolved}" if resolved else ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.member = node.attr
-        class_fqn = self._collector._class_named(_bare_name_id(node.value) or "")
-        if class_fqn:
-            self.owner_key = f"@C:{class_fqn}"
-            return
-        owner_type, owner_chain = self._collector._receiver_type_and_chain(node.value)
-        self.owner_key = f"@T:{owner_type}" if owner_type else owner_chain
+def _callee_key_probe_fn(_target: ast.AST, collector: _ReferenceAndFieldCollector):
+    owner_key = ''
+    member = ''
+    is_class_receiver = False
+    match _target:
+        case ast.Name() as node:
+            if collector._class_receiver_stack[-1:] == [node.id]:
+                enclosing = collector._current_class_fqn()
+                if enclosing:
+                    owner_key = f'@F:{enclosing}'
+                    is_class_receiver = True
+                    return (owner_key, member, is_class_receiver)
+            resolved = collector._resolve_head(node.id)
+            owner_key = f'@F:{resolved}' if resolved else ''
+        case ast.Attribute() as node:
+            member = node.attr
+            class_fqn = collector._class_named(_bare_name_id(node.value) or '')
+            if class_fqn:
+                owner_key = f'@C:{class_fqn}'
+                return (owner_key, member, is_class_receiver)
+            owner_type, owner_chain = collector._receiver_type_and_chain(node.value)
+            owner_key = f'@T:{owner_type}' if owner_type else owner_chain
+    return (owner_key, member, is_class_receiver)
 
 
-class _SuperMemberProbe(ShallowAstNodeProbe):
-    """The member a `super().member` callee names; any other callee names none."""
-
-    def __init__(self) -> None:
-        self.member = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if ExpressionReference.decoded(node.value).called_name == super.__name__:
-            self.member = node.attr
-
-    @classmethod
-    def of(cls, func: ast.expr) -> str:
-        probe = cls()
-        probe.visit(func)
-        return probe.member
+def _super_member_probe_fn(func: ast.expr) -> str:
+    member = ''
+    match func:
+        case ast.Attribute() as node:
+            if ExpressionReference.decoded(node.value).called_name == super.__name__:
+                member = node.attr
+    return member
 
 
 @singledispatch
@@ -652,22 +639,21 @@ def _roster_key_probe_attribute(node: ast.Attribute, collector: _ReferenceAndFie
     return _result
 
 
-class _IsinstanceNarrowProbe(ShallowAstNodeProbe):
-    def __init__(self, collector: _ReferenceAndFieldCollector) -> None:
-        self._collector = collector
-        self.var_name = ""
-        self.narrow_type = ""
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if _bare_name_id(node.func) != "isinstance" or len(node.args) != 2:
-            return
-        var_name = _bare_name_id(node.args[0])
-        if not var_name:
-            return
-        narrow_type = self._collector._type_from_annotation(node.args[1])
-        if narrow_type:
-            self.var_name = var_name
-            self.narrow_type = narrow_type
+def _isinstance_narrow_probe_fn(_target: ast.AST, collector: _ReferenceAndFieldCollector):
+    var_name = ''
+    narrow_type = ''
+    match _target:
+        case ast.Call() as node:
+            if _bare_name_id(node.func) != 'isinstance' or len(node.args) != 2:
+                return (var_name, narrow_type)
+            var_name = _bare_name_id(node.args[0])
+            if not var_name:
+                return (var_name, narrow_type)
+            narrow_type = collector._type_from_annotation(node.args[1])
+            if narrow_type:
+                var_name = var_name
+                narrow_type = narrow_type
+    return (var_name, narrow_type)
 
 
 class _PrecollectModuleProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
@@ -1639,11 +1625,10 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
 
     def visit_If(self, node: ast.If) -> None:
         self.visit(node.test)
-        narrow_probe = _IsinstanceNarrowProbe(self)
-        narrow_probe.visit(node.test)
-        if narrow_probe.var_name:
+        _narrow_probe_var_name, _narrow_probe_narrow_type = _isinstance_narrow_probe_fn(node.test, self)
+        if _narrow_probe_var_name:
             self._push_type_frame(
-                var_types={narrow_probe.var_name: narrow_probe.narrow_type}
+                var_types={_narrow_probe_var_name: _narrow_probe_narrow_type}
             )
             for stmt in node.body:
                 self.visit(stmt)
@@ -2021,7 +2006,7 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         callee = ExpressionReference.decoded(node.func).identifier or ""
         if callee and self._class_receiver_stack[-1:] == [callee]:
             self.receiver_constructions.append((self._scope(), node.lineno, enclosing))
-        super_member = _SuperMemberProbe.of(node.func)
+        super_member = _super_member_probe_fn(node.func)
         if super_member:
             self.super_calls.append((self._scope(), node.lineno, enclosing, super_member))
 
@@ -2231,12 +2216,11 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         """`super().name(...)` keys `@S:` with the enclosing class: it reaches the next class in
         that class's MRO, never the class's own method."""
 
-        probe = _CalleeKeyProbe(self)
-        probe.visit(func)
-        if probe.member and ast.unparse(func).startswith("super()."):
+        _probe_owner_key, _probe_member, _probe_is_class_receiver = _callee_key_probe_fn(func, self)
+        if _probe_member and ast.unparse(func).startswith("super()."):
             enclosing = self._current_class_fqn()
-            return (f"@S:{enclosing}", probe.member, False) if enclosing else ("", "", False)
-        return probe.owner_key, probe.member, probe.is_class_receiver
+            return (f"@S:{enclosing}", _probe_member, False) if enclosing else ("", "", False)
+        return _probe_owner_key, _probe_member, _probe_is_class_receiver
 
     def _class_named(self, name: str) -> str:
         """The class a bare name refers to, or empty for anything else."""

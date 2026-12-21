@@ -47,11 +47,6 @@ from nominal_refactor_advisor.ast_tools import (
     SharedRegistryRootBase,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -1156,11 +1151,9 @@ class DeriveRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
     """Replace repeated literal set rosters with their owning `DeclaredFamily` or dataclass derivation."""
 
     operation_key_value: ClassVar[str] = "derive_repeated_literal_roster"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    site_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    literals_json: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    site_file_path: str
+    literals_json: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -1180,10 +1173,10 @@ class ExtractRepeatedLiteralRosterOperation(RepositorySourceReprovedOperation):
     """Hoist or reuse a module-level constant for an immutable repeated string literal roster."""
 
     operation_key_value: ClassVar[str] = "extract_repeated_literal_roster"
-    site_file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    container_kind: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    literals_json: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    constant_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    site_file_path: str
+    container_kind: str
+    literals_json: str
+    constant_name: str
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

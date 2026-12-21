@@ -11,6 +11,7 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.native_compilation import NativePythonCompilation
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
 class RewriteOperation(StrEnum):
@@ -19,21 +20,13 @@ class RewriteOperation(StrEnum):
     REPLACE_TARGET = "replace_target"
 
 
-class CodemodSourceDependencyScope(StrEnum):
+class CodemodSourceDependencyScope(AttributedStrEnum):
     """Source coverage required to prove one operation's physical edits."""
 
     EXPLICIT_TARGETS = ("explicit_targets", True)
     REPOSITORY = ("repository", False)
 
-    def __new__(
-        cls,
-        value: str,
-        permits_fast_snapshot: bool,
-    ) -> "CodemodSourceDependencyScope":
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._permits_fast_snapshot = permits_fast_snapshot
-        return member
+    _permits_fast_snapshot: bool
 
     @property
     def permits_fast_snapshot(self) -> bool:
@@ -71,20 +64,12 @@ def _validate_ast_span_source(source: str, file_path: str) -> None:
     NativePythonCompilation(source, file_path).compile()
 
 
-class CodemodBackend(StrEnum):
+class CodemodBackend(AttributedStrEnum):
     """Source backend carrying its simulated-source validation behavior."""
 
     AST_SPAN = ("ast_span", _validate_ast_span_source)
 
-    def __new__(
-        cls,
-        value: str,
-        source_validator: Callable[[str, str], None],
-    ) -> "CodemodBackend":
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._source_validator = source_validator
-        return member
+    _source_validator: Callable[[str, str], None]
 
     def validate_source(self, source: str, file_path: str) -> None:
         """Check syntax and Python compilation rules without executing source."""
@@ -163,7 +148,7 @@ FindingRecipePlanningHorizon.CURRENT_SNAPSHOT = (
 FindingRecipePlanningHorizon.UNPROVED = FindingRecipePlanningHorizon()
 
 
-class FindingRecipeSynthesisStatus(StrEnum):
+class FindingRecipeSynthesisStatus(AttributedStrEnum):
     """Recipe-synthesis outcome for one advisor finding, with the kinds of input
     an outcome of it needs before NRA can apply a fix."""
 
@@ -216,19 +201,9 @@ class FindingRecipeSynthesisStatus(StrEnum):
         (),
     )
 
-    def __new__(
-        cls,
-        value: str,
-        default_reason: str,
-        disposition: FindingRecipeSynthesisDisposition,
-        default_needs: tuple[NeededInput, ...],
-    ) -> "FindingRecipeSynthesisStatus":
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._default_reason = default_reason
-        member._disposition = disposition
-        member.default_needs = default_needs
-        return member
+    _default_reason: str
+    _disposition: FindingRecipeSynthesisDisposition
+    default_needs: tuple[NeededInput, ...]
 
     @property
     def default_reason(self) -> str:
@@ -264,25 +239,14 @@ def _failed_preflight_needs(
     return NeededInput.distinct(needs)
 
 
-class CodemodPreflightStatus(StrEnum):
+class CodemodPreflightStatus(AttributedStrEnum):
     """Machine-readable codemod preflight outcome."""
 
     PASSED = ("passed", True, _passed_preflight_needs)
     FAILED = ("failed", False, _failed_preflight_needs)
 
-    def __new__(
-        cls,
-        value: str,
-        is_passed: bool,
-        needs_normalizer: Callable[
-            [tuple[NeededInput, ...]], tuple[NeededInput, ...]
-        ],
-    ) -> "CodemodPreflightStatus":
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._is_passed = is_passed
-        member._needs_normalizer = needs_normalizer
-        return member
+    _is_passed: bool
+    _needs_normalizer: Callable[[tuple[NeededInput, ...]], tuple[NeededInput, ...]]
 
     @property
     def is_passed(self) -> bool:

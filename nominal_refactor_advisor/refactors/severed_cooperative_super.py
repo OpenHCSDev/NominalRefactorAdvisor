@@ -23,10 +23,6 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -49,11 +45,11 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 class SeveredCooperativeSuperSpec(CodemodPayloadRecord):
     """Exact location of a subclass method severing an inherited cooperative mixin."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    subclass_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    mixin_qualname: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    file_path: str
+    line: int
+    subclass_qualname: str
+    method_name: str
+    mixin_qualname: str
 
 
 @dataclass(frozen=True)
@@ -613,12 +609,8 @@ class RestoreCooperativeSuperOperation(RepositorySourceReprovedOperation):
     """Restore cooperative `super()` chaining in a subclass overriding a void or tuple-append mixin."""
 
     operation_key_value: ClassVar[str] = "restore_cooperative_super"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    site: SeveredCooperativeSuperSpec = codemod_payload_field(
-        PayloadRecordValueCodec(SeveredCooperativeSuperSpec)
-    )
+    target: SourceRewriteTarget
+    site: SeveredCooperativeSuperSpec
 
     def source_edits_from_snapshot(
         self,

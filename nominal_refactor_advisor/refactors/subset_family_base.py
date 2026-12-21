@@ -55,10 +55,6 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceSpanReplacement,
     SourceTargetEditor,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthority
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.authority_extraction import (
@@ -527,8 +523,8 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
 class DeclareSubsetFamilyBaseOperation(SourceDerivedAuthorityProjectionOperation):
     """Declare a roster's members as a base of their own and read the roster from it."""
 
-    base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    base_name: str
+    docstring: str
 
     def source_edits_from_snapshot(
         self,

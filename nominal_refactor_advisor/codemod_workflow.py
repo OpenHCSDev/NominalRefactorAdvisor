@@ -106,19 +106,16 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.stage_proof import TrajectoryScans
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
 IdentityT = TypeVar("IdentityT", bound=Hashable)
 
 
-class CodemodWorkflowStopReason(StrEnum):
+class CodemodWorkflowStopReason(AttributedStrEnum):
     """Terminal state for staged codemod workflows."""
 
-    def __new__(cls, value: str, completed: bool) -> CodemodWorkflowStopReason:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._completed = completed
-        return member
+    _completed: bool
 
     ACHIEVED = ("achieved", True)
     PARTIALLY_ACHIEVED = ("partially_achieved", True)
@@ -132,7 +129,7 @@ class CodemodWorkflowStopReason(StrEnum):
         return self._completed
 
 
-class CodemodRefactorTrajectoryStatus(StrEnum):
+class CodemodRefactorTrajectoryStatus(AttributedStrEnum):
     """Proof status for exhaustive reachable-state exploration."""
 
     PROVED = (
@@ -183,19 +180,9 @@ class CodemodRefactorTrajectoryStatus(StrEnum):
         lambda proof: bool(proof.obstacles) and not proof.landable_prefix,
     )
 
-    def __new__(
-        cls,
-        value: str,
-        stop_reason: CodemodWorkflowStopReason,
-        proved: bool,
-        matcher: Callable[[CodemodRefactorTrajectoryProof], bool],
-    ) -> CodemodRefactorTrajectoryStatus:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._stop_reason = stop_reason
-        member._proved = proved
-        member._matcher = matcher
-        return member
+    _stop_reason: CodemodWorkflowStopReason
+    _proved: bool
+    _matcher: Callable[[CodemodRefactorTrajectoryProof], bool]
 
     @property
     def stop_reason(self) -> CodemodWorkflowStopReason:
@@ -246,36 +233,24 @@ class CodemodRefactorTrajectoryBudget(DataclassJsonReport):
         if self.max_states < 1:
             raise ValueError("trajectory state budget must be at least 1")
 
-class CodemodProjectedScanMode(StrEnum):
+class CodemodProjectedScanMode(AttributedStrEnum):
     """Completeness contract for a projected post-codemod scan."""
 
     EXACT = ("exact", True)
     EVIDENCE_LOCAL_PARTIAL = ("evidence_local_partial", False)
     TARGET_DETECTOR_PARTIAL = ("target_detector_partial", False)
 
-    def __new__(cls, value: str, exact: bool) -> CodemodProjectedScanMode:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._exact = exact
-        return member
+    _exact: bool
 
     @property
     def exact(self) -> bool:
         return self._exact
 
 
-class CodemodFindingClassStatus(StrEnum):
+class CodemodFindingClassStatus(AttributedStrEnum):
     """Projected status for one semantic class of advisor findings."""
 
-    def __new__(
-        cls,
-        value: str,
-        matcher: Callable[[CodemodFindingClassChange], bool] | None,
-    ) -> CodemodFindingClassStatus:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._matcher = matcher
-        return member
+    _matcher: Callable[[CodemodFindingClassChange], bool] | None
 
     ELIMINATED = (
         "eliminated",

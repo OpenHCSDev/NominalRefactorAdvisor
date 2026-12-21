@@ -25,7 +25,7 @@ import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field as dataclass_field
 import re
-from typing import TypeGuard, ClassVar
+from typing import ClassVar
 
 from nominal_refactor_advisor.ast_field_decoders import (
     PositionedAstNode,
@@ -3157,70 +3157,35 @@ def _compute_needed_fields_by_method(
     return result
 
 
-class _LocalVarUseCollector(ast.NodeVisitor):
-    """Collect and validate every read of an ephemeral local variable `var_name` inside `caller_fn`."""
-
-    def __init__(
-        self,
-        *,
-        var_name: str,
-        ctor_stmt: ast.stmt,
-        fn_parents: Mapping[ast.AST, ast.AST],
-        valid_wrapper_attrs: frozenset[str],
-        catalog: _WrapperMemberCatalog,
-        needed_fields_by_method: Mapping[str, tuple[str, ...]],
-        field_names: frozenset[str],
-    ) -> None:
-        self.var_name = var_name
-        self.ctor_stmt = ctor_stmt
-        self.fn_parents = fn_parents
-        self.valid_wrapper_attrs = valid_wrapper_attrs
-        self.catalog = catalog
-        self.needed_fields_by_method = needed_fields_by_method
-        self.field_names = field_names
-        self.uses: list[_EphemeralUse] = []
-        self.used_fields: set[str] = set()
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id != self.var_name:
-            return
-        probe = _WrapperAstProbe()
-        if _node_is_inside(node, self.ctor_stmt) and _NamespaceAstProbe().is_store_ctx(node.ctx):
-            return
-        if probe.is_write_ctx(node.ctx):
-            raise NeedsInput(
-                f"wrapper local `{self.var_name}` is mutated at line {node.lineno}.",
-                NeededInput.PROOF,
-            )
-        attr_node = _lookup_parent_attr(self.fn_parents, node)
-        if attr_node is None:
-            raise NeedsInput(
-                f"wrapper local `{self.var_name}` escapes as a bare value at line {node.lineno}.",
-                NeededInput.PROOF,
-            )
-        if probe.is_write_ctx(attr_node.ctx):
-            raise NeedsInput(
-                f"`{self.var_name}.{attr_node.attr}` is mutated at line {attr_node.lineno}.",
-                NeededInput.PROOF,
-            )
-        member_name = attr_node.attr
-        if member_name not in self.valid_wrapper_attrs:
-            raise NeedsInput(
-                f"`{self.var_name}.{member_name}` at line {attr_node.lineno} "
-                "is not a declared wrapper member.",
-                NeededInput.PROOF,
-            )
-        call_ref = _lookup_parent_call(self.fn_parents, attr_node)
-        if self.catalog.is_callable_method(member_name) and call_ref is None:
-            raise NeedsInput(
-                f"bound method `{self.var_name}.{member_name}` escapes without call at line {attr_node.lineno}.",
-                NeededInput.PROOF,
-            )
-        self.uses.append(_make_ephemeral_use(attr_node, self.fn_parents, member_name))
-        if member_name in self.needed_fields_by_method:
-            self.used_fields.update(self.needed_fields_by_method[member_name])
-        elif member_name in self.field_names:
-            self.used_fields.add(member_name)
+def _local_var_use_collector_fn(_target: ast.AST, *, var_name: str, ctor_stmt: ast.stmt, fn_parents: Mapping[ast.AST, ast.AST], valid_wrapper_attrs: frozenset[str], catalog: _WrapperMemberCatalog, needed_fields_by_method: Mapping[str, tuple[str, ...]], field_names: frozenset[str]) -> tuple[list[_EphemeralUse], set[str]]:
+    uses: list[_EphemeralUse] = []
+    used_fields: set[str] = set()
+    match _target:
+        case ast.Name() as node:
+            if node.id != var_name:
+                return (uses, used_fields)
+            probe = _WrapperAstProbe()
+            if _node_is_inside(node, ctor_stmt) and _NamespaceAstProbe().is_store_ctx(node.ctx):
+                return (uses, used_fields)
+            if probe.is_write_ctx(node.ctx):
+                raise NeedsInput(f'wrapper local `{var_name}` is mutated at line {node.lineno}.', NeededInput.PROOF)
+            attr_node = _lookup_parent_attr(fn_parents, node)
+            if attr_node is None:
+                raise NeedsInput(f'wrapper local `{var_name}` escapes as a bare value at line {node.lineno}.', NeededInput.PROOF)
+            if probe.is_write_ctx(attr_node.ctx):
+                raise NeedsInput(f'`{var_name}.{attr_node.attr}` is mutated at line {attr_node.lineno}.', NeededInput.PROOF)
+            member_name = attr_node.attr
+            if member_name not in valid_wrapper_attrs:
+                raise NeedsInput(f'`{var_name}.{member_name}` at line {attr_node.lineno} is not a declared wrapper member.', NeededInput.PROOF)
+            call_ref = _lookup_parent_call(fn_parents, attr_node)
+            if catalog.is_callable_method(member_name) and call_ref is None:
+                raise NeedsInput(f'bound method `{var_name}.{member_name}` escapes without call at line {attr_node.lineno}.', NeededInput.PROOF)
+            uses.append(_make_ephemeral_use(attr_node, fn_parents, member_name))
+            if member_name in needed_fields_by_method:
+                used_fields.update(needed_fields_by_method[member_name])
+            elif member_name in field_names:
+                used_fields.add(member_name)
+    return (uses, used_fields)
 
 
 def _build_ephemeral_helper_plan(
@@ -3340,17 +3305,8 @@ def _build_ephemeral_helper_plan(
                     f"wrapper local `{var_name}` is a parameter, nonlocal/global, or reassigned in `{caller_fn.name}`.",
                     NeededInput.PROOF,
                 )
-            var_collector = _LocalVarUseCollector(
-                var_name=var_name,
-                ctor_stmt=ctor_stmt,
-                fn_parents=fn_parents,
-                valid_wrapper_attrs=valid_wrapper_attrs,
-                catalog=catalog,
-                needed_fields_by_method=needed_fields_by_method,
-                field_names=frozenset(field_specs),
-            )
-            var_collector.visit(caller_fn)
-            if not var_collector.uses:
+            _var_collector_uses, _var_collector_used_fields = _local_var_use_collector_fn(caller_fn, var_name=var_name, ctor_stmt=ctor_stmt, fn_parents=fn_parents, valid_wrapper_attrs=valid_wrapper_attrs, catalog=catalog, needed_fields_by_method=needed_fields_by_method, field_names=frozenset(field_specs))
+            if not _var_collector_uses:
                 raise NeedsInput(
                     f"wrapper local `{var_name}` has no attribute/method uses in `{caller_fn.name}`.",
                     NeededInput.PROOF,
@@ -3358,7 +3314,7 @@ def _build_ephemeral_helper_plan(
             temp_local_bindings: list[tuple[str, str, str]] = []
             caller_field_expr: dict[str, str] = {}
             for bf in bound_fields:
-                if bf.spec.name not in var_collector.used_fields:
+                if bf.spec.name not in _var_collector_used_fields:
                     continue
                 if bf.can_inline_direct(caller_local_info):
                     caller_field_expr[bf.spec.name] = bf.expr_text
@@ -3376,7 +3332,7 @@ def _build_ephemeral_helper_plan(
                 _LocalVarEphemeralSite(
                     local_var_name=var_name,
                     ctor_stmt=ctor_stmt,
-                    var_attr_uses=tuple(var_collector.uses),
+                    var_attr_uses=tuple(_var_collector_uses),
                     temp_local_bindings=tuple(temp_local_bindings),
                     caller_field_expr=caller_field_expr,
                 )

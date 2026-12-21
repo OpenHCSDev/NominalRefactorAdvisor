@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator
 from dataclasses import dataclass
 
 from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
@@ -62,18 +61,12 @@ class _ClassDefProbe(_AstMatchProbe):
         self.matched = True
 
 
-class _ReferencedNamesCollector(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.names.add(node.id)
-
-    @classmethod
-    def collect(cls, expr: ast.AST) -> frozenset[str]:
-        collector = cls()
-        collector.visit(expr)
-        return frozenset(collector.names)
+def _referenced_names_collector_fn(expr: ast.AST) -> frozenset[str]:
+    names: set[str] = set()
+    match expr:
+        case ast.Name() as node:
+            names.add(node.id)
+    return frozenset(names)
 
 
 def _is_bool_annotation(annotation: ast.expr | None = None) -> bool:
@@ -194,7 +187,7 @@ class _ModeBagBranchProbe(ShallowAstNodeProbe):
         self.branch_lines: set[int] = set()
 
     def visit_If(self, node: ast.If) -> None:
-        test_names = _ReferencedNamesCollector.collect(node.test)
+        test_names = _referenced_names_collector_fn(node.test)
         hit_bools = test_names & self._sig.bool_params
         hit_opts = {
             opt
@@ -207,7 +200,7 @@ class _ModeBagBranchProbe(ShallowAstNodeProbe):
             self.branch_lines.add(node.lineno)
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
-        test_names = _ReferencedNamesCollector.collect(node.test)
+        test_names = _referenced_names_collector_fn(node.test)
         hit_bools = test_names & self._sig.bool_params
         hit_opts = {
             opt

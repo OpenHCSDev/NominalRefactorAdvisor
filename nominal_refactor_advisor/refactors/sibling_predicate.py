@@ -26,11 +26,6 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader
-from nominal_refactor_advisor.codemod_payload import (
-    EmptyDefaultStringPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceInsertion
@@ -447,37 +442,25 @@ class _ClassBodyCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         del node
 
 
-class _UnsafeExprProbe(ast.NodeVisitor):
-    """Detect side-effectful/control-flow expressions forbidden inside extracted predicates."""
-
-    def __init__(self) -> None:
-        self.unsafe_reason = ""
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        del node
-        self.unsafe_reason = "contains walrus assignment (`:=`)"
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        del node
-        self.unsafe_reason = "contains `yield`"
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        del node
-        self.unsafe_reason = "contains `yield from`"
-
-    def visit_Await(self, node: ast.Await) -> None:
-        del node
-        self.unsafe_reason = "contains `await`"
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        del node
-        self.unsafe_reason = "contains nested `lambda`"
-
-    @classmethod
-    def check(cls, expr: ast.AST) -> str:
-        probe = cls()
-        probe.visit(expr)
-        return probe.unsafe_reason
+def _unsafe_expr_probe_fn(expr: ast.AST) -> str:
+    unsafe_reason = ''
+    match expr:
+        case ast.NamedExpr() as node:
+            del node
+            unsafe_reason = 'contains walrus assignment (`:=`)'
+        case ast.Yield() as node:
+            del node
+            unsafe_reason = 'contains `yield`'
+        case ast.YieldFrom() as node:
+            del node
+            unsafe_reason = 'contains `yield from`'
+        case ast.Await() as node:
+            del node
+            unsafe_reason = 'contains `await`'
+        case ast.Lambda() as node:
+            del node
+            unsafe_reason = 'contains nested `lambda`'
+    return unsafe_reason
 
 
 class _TargetNameCollector(ast.NodeVisitor):
@@ -620,14 +603,8 @@ def _choose_helper_name(
 class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
     """Extract a non-trivial boolean predicate repeated across >=3 sibling methods on one class."""
 
-    predicate_key: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
-    helper_name: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    predicate_key: str = ""
+    helper_name: str | None = None
 
     def source_edits_from_snapshot(
         self,
@@ -711,7 +688,7 @@ class ExtractSiblingPredicateHelperOperation(RepositorySourceReprovedOperation):
             pos_args = tuple(a.arg for a in (*method.args.posonlyargs, *method.args.args))
             first_param = binding.receiver_from_params(pos_args) if pos_args else ""
             for expr in exprs:
-                unsafe = _UnsafeExprProbe.check(expr)
+                unsafe = _unsafe_expr_probe_fn(expr)
                 if unsafe:
                     raise NeedsInput(
                         f"`{class_qualname}.{method.name}` predicate {unsafe}",

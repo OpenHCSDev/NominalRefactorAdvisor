@@ -25,13 +25,9 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import ParsedModule
-from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
-    OptionalStringArrayPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
@@ -607,23 +603,15 @@ class ReplaceExpressionPatternOperation(RepositorySourceReprovedOperation):
     modules (or the whole snapshot), replace each outermost match with `replacement_source`,
     optionally add `add_import`, and prune imports whose last module reference was removed."""
 
-    pattern_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    replacement_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    bound_from_source: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    add_import: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
+    pattern_source: str
+    replacement_source: str
+    bound_from_source: str | None = None
+    add_import: str | None = None
     prune_unused_imports: bool = codemod_payload_field(
         BooleanPayloadValueCodec(), default=True
     )
-    file_paths: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(), default=()
-    )
-    drop_dead_del: bool = codemod_payload_field(
-        BooleanPayloadValueCodec(), default=False
-    )
+    file_paths: tuple[str, ...] = ()
+    drop_dead_del: bool = False
     """Remove each `del name` the rewrite makes dead (`_DeadDeletes`) in the same edit."""
 
     def reproved_simulation_reports(

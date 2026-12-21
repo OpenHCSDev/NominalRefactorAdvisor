@@ -29,12 +29,6 @@ from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
 )
-from nominal_refactor_advisor.codemod_payload import (
-    LineArrayPayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -793,11 +787,9 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
 class _AttributeProbeOperation(RepositorySourceReprovedOperation):
     """Shared payload for literal attribute-probe codemods: the target, receiver and site lines."""
 
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    receiver_source: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    site_lines: tuple[int, ...] = codemod_payload_field(LineArrayPayloadValueCodec())
+    target: SourceRewriteTarget
+    receiver_source: str
+    site_lines: tuple[int, ...]
 
 
 @dataclass(frozen=True, kw_only=True)

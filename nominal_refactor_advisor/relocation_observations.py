@@ -481,14 +481,12 @@ def _module_type_var_names(parsed_module: ParsedModule) -> frozenset[str]:
     return frozenset(visitor.names)
 
 
-class _SubscriptBaseProbe(ShallowAstNodeProbe):
-    """Unwrap `X[...]` to `X`, returning any other expression unchanged."""
-
-    def __init__(self, node: ast.AST) -> None:
-        self.base: ast.AST = node
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self.base = node.value
+def _subscript_base_probe_fn(_target: ast.AST, node: ast.AST) -> ast.AST:
+    base: ast.AST = node
+    match _target:
+        case ast.Subscript() as node:
+            base = node.value
+    return base
 
 
 def _is_parametric_parameter(
@@ -504,9 +502,8 @@ def _is_parametric_parameter(
     parsed = NominalAnnotationSourceAuthority.expression_or_none(annotations[0])
     if parsed is None:
         return False
-    base_probe = _SubscriptBaseProbe(parsed)
-    base_probe.visit(parsed)
-    base = base_probe.base
+    _base_probe_base = _subscript_base_probe_fn(parsed, parsed)
+    base = _base_probe_base
     name = _name_id_or_none(base)
     if name is not None and name in type_vars:
         return True
@@ -2495,12 +2492,11 @@ class _NoneFactoryBodyProbe(ShallowAstNodeProbe):
 
     def visit_Return(self, node: ast.Return) -> None:
         for returned in optional_values(node):
-            expr_probe = _NoneFactoryReturnExprProbe()
-            expr_probe.visit(returned)
-            if expr_probe.is_ternary_factory:
+            _expr_probe_is_call, _expr_probe_is_ternary_factory = _none_factory_return_expr_probe_fn(returned)
+            if _expr_probe_is_ternary_factory:
                 self.is_ternary_factory = True
                 return
-            if expr_probe.is_call:
+            if _expr_probe_is_call:
                 self.return_calls += 1
 
     def visit_If(self, node: ast.If) -> None:
@@ -2508,25 +2504,22 @@ class _NoneFactoryBodyProbe(ShallowAstNodeProbe):
             self.has_none_if = True
 
 
-class _NoneFactoryReturnExprProbe(ShallowAstNodeProbe):
-    """Classifies a factory's return expression as a call or `A() if x is None else B()`."""
-
-    def __init__(self) -> None:
-        self.is_call = False
-        self.is_ternary_factory = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        del node
-        self.is_call = True
-
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        if not _is_none_comparison(node.test):
-            return
-        left = _NoneFactoryReturnExprProbe()
-        left.visit(node.body)
-        right = _NoneFactoryReturnExprProbe()
-        right.visit(node.orelse)
-        self.is_ternary_factory = left.is_call and right.is_call
+def _none_factory_return_expr_probe_fn(_target: ast.AST):
+    is_call = False
+    is_ternary_factory = False
+    match _target:
+        case ast.Call() as node:
+            del node
+            is_call = True
+        case ast.IfExp() as node:
+            if not _is_none_comparison(node.test):
+                return (is_call, is_ternary_factory)
+            left = _NoneFactoryReturnExprProbe()
+            left.visit(node.body)
+            right = _NoneFactoryReturnExprProbe()
+            right.visit(node.orelse)
+            is_ternary_factory = left.is_call and right.is_call
+    return (is_call, is_ternary_factory)
 
 
 def _is_none_dispatch_factory(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -2770,40 +2763,18 @@ class _IterLoopCollector(ShallowAstNodeProbe):
         self._record_comp(node.lineno, node.generators)
 
 
-class _IterTargetExprProbe(ShallowAstNodeProbe):
-    """Resolves a loop iterable or RHS expression as a call or a bound local name."""
-
-    def __init__(
-        self,
-        *,
-        import_aliases: Mapping[str, str],
-        local_symbols: frozenset[str],
-        module_name: str,
-        owner_qualname: str,
-        local_bindings: Mapping[str, tuple[str, str, str, str, str]] = MappingProxyType({}),
-    ) -> None:
-        self.import_aliases = import_aliases
-        self.local_symbols = local_symbols
-        self.module_name = module_name
-        self.owner_qualname = owner_qualname
-        self.local_bindings = local_bindings
-        self.matches: list[tuple[str, str, str, str, str]] = []
-
-    def visit_Call(self, node: ast.Call) -> None:
-        resolved = _resolve_iterable_call(
-            node,
-            import_aliases=self.import_aliases,
-            local_symbols=self.local_symbols,
-            module_name=self.module_name,
-            owner_qualname=self.owner_qualname,
-        )
-        if resolved is not None:
-            self.matches.append(resolved)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        resolved = self.local_bindings.get(node.id)
-        if resolved is not None:
-            self.matches.append(resolved)
+def _iter_target_expr_probe_fn(_target: ast.AST, *, import_aliases: Mapping[str, str], local_symbols: frozenset[str], module_name: str, owner_qualname: str, local_bindings: Mapping[str, tuple[str, str, str, str, str]]=MappingProxyType({})) -> list[tuple[str, str, str, str, str]]:
+    matches: list[tuple[str, str, str, str, str]] = []
+    match _target:
+        case ast.Call() as node:
+            resolved = _resolve_iterable_call(node, import_aliases=import_aliases, local_symbols=local_symbols, module_name=module_name, owner_qualname=owner_qualname)
+            if resolved is not None:
+                matches.append(resolved)
+        case ast.Name() as node:
+            resolved = local_bindings.get(node.id)
+            if resolved is not None:
+                matches.append(resolved)
+    return matches
 
 
 class _LocalCallBindingCollector(ShallowAstNodeProbe):
@@ -2827,15 +2798,9 @@ class _LocalCallBindingCollector(ShallowAstNodeProbe):
         var_name = ExpressionReference.decoded(target).identifier
         if var_name is None:
             return
-        expr_probe = _IterTargetExprProbe(
-            import_aliases=self.import_aliases,
-            local_symbols=self.local_symbols,
-            module_name=self.module_name,
-            owner_qualname=self.owner_qualname,
-        )
-        expr_probe.visit(value)
-        if expr_probe.matches:
-            self.bindings[var_name] = expr_probe.matches[0]
+        _expr_probe_matches = _iter_target_expr_probe_fn(value, import_aliases=self.import_aliases, local_symbols=self.local_symbols, module_name=self.module_name, owner_qualname=self.owner_qualname)
+        if _expr_probe_matches:
+            self.bindings[var_name] = _expr_probe_matches[0]
 
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) == 1:
@@ -2881,17 +2846,10 @@ class IteratedAbsenceSiteFamily(
                 binding_collector.visit(child)
                 loop_collector.visit(child)
             for lineno, iter_expr, loop_kind in loop_collector.targets:
-                expr_probe = _IterTargetExprProbe(
-                    import_aliases=import_aliases,
-                    local_symbols=local_symbols,
-                    module_name=parsed_module.module_name,
-                    owner_qualname=owner_qualname,
-                    local_bindings=binding_collector.bindings,
-                )
-                expr_probe.visit(iter_expr)
-                if not expr_probe.matches:
+                _expr_probe_matches = _iter_target_expr_probe_fn(iter_expr, import_aliases=import_aliases, local_symbols=local_symbols, module_name=parsed_module.module_name, owner_qualname=owner_qualname, local_bindings=binding_collector.bindings)
+                if not _expr_probe_matches:
                     continue
-                callee_symbol, method_name, iter_kind, display, arg_display = expr_probe.matches[0]
+                callee_symbol, method_name, iter_kind, display, arg_display = _expr_probe_matches[0]
                 group = f"{display}:{arg_display}" if arg_display else display
                 yield RestatingSite(
                     parsed_module.file_path,

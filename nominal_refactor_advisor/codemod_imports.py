@@ -49,6 +49,7 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 class ImportBlockInsertionPointABC(ABC):
     """Shared insertion geometry for one contiguous Python import block."""
@@ -1655,7 +1656,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         import_mutations_by_file.setdefault(self.file_path, []).append(self)
 
 
-class ImportSourceGroup(StrEnum):
+class ImportSourceGroup(AttributedStrEnum):
     """Canonical Python import group derived from an import declaration."""
 
     FUTURE = ("future", 0, lambda reference, first_party: False)
@@ -1685,17 +1686,8 @@ class ImportSourceGroup(StrEnum):
     def stays_before_bootstrap(self) -> bool:
         return self.canonical_rank <= 1
 
-    def __new__(
-        cls,
-        value: str,
-        canonical_rank: int,
-        reference_matcher: Callable[[ImportFromModuleName, frozenset[str]], bool],
-    ) -> ImportSourceGroup:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._canonical_rank = canonical_rank
-        member._reference_matcher = reference_matcher
-        return member
+    _canonical_rank: int
+    _reference_matcher: Callable[[ImportFromModuleName, frozenset[str]], bool]
 
     @property
     def canonical_rank(self) -> int:

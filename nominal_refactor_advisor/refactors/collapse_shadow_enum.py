@@ -39,7 +39,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     vararg_parameters,
 )
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
-from nominal_refactor_advisor.ast_projection import CallKeywords, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -157,20 +157,12 @@ def _is_single_op_compare(cmp_node: ast.Compare) -> bool:
     return len(cmp_node.ops) == 1 and len(cmp_node.comparators) == 1
 
 
-class _SubtreeNameCollector(ast.NodeVisitor):
-    """Collect every `ast.Name` node inside an AST subtree."""
-
-    def __init__(self) -> None:
-        self.names: list[ast.Name] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.names.append(node)
-
-    @classmethod
-    def collect(cls, node: ast.AST) -> tuple[ast.Name, ...]:
-        collector = cls()
-        collector.visit(node)
-        return tuple(collector.names)
+def _subtree_name_collector_fn(node: ast.AST) -> tuple[ast.Name, ...]:
+    names: list[ast.Name] = []
+    match node:
+        case ast.Name() as node:
+            names.append(node)
+    return tuple(names)
 
 
 class _ClassDefCollector(ast.NodeVisitor):
@@ -1343,7 +1335,7 @@ class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
     def _visit_annotation(self, ann: ast.expr) -> None:
         if self._failure is not None:
             return
-        for name_node in _SubtreeNameCollector.collect(ann):
+        for name_node in _subtree_name_collector_fn(ann):
             ident = name_node.id
             if ident in self.base_local_names:
                 span = _ast_span_offsets(name_node, self.line_offsets, self.source)
@@ -1563,7 +1555,7 @@ def _build_folded_methods(
                 f"class attribute `{attr_name}` collides with existing member on Enum `{enum_record.owner_qualname}`"
             )
         for cls_name_key, val_expr in extra_attr_values[attr_name].items():
-            for ref_node in _SubtreeNameCollector.collect(val_expr):
+            for ref_node in _subtree_name_collector_fn(val_expr):
                 if ref_node.id in forbidden_names:
                     raise ValueError(
                         f"`{cls_name_key}.{attr_name}` references deleted strategy symbol `{ref_node.id}`"

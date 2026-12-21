@@ -510,20 +510,12 @@ def _attribute_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
     return () if node is None else ((node.value,))
 
 
-class _CallArgumentsProbe(ShallowAstNodeProbe):
-    """A call's argument expressions; the expression itself when it is no call."""
-
-    def __init__(self, node: ast.expr) -> None:
-        self.arguments: tuple[ast.expr, ...] = (node,)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.arguments = (*node.args, *(keyword.value for keyword in node.keywords))
-
-    @classmethod
-    def of(cls, node: ast.expr) -> tuple[ast.expr, ...]:
-        probe = cls(node)
-        probe.visit(node)
-        return probe.arguments
+def _call_arguments_probe_fn(node: ast.expr) -> tuple[ast.expr, ...]:
+    arguments: tuple[ast.expr, ...] = (node,)
+    match node:
+        case ast.Call() as node:
+            arguments = (*node.args, *(keyword.value for keyword in node.keywords))
+    return arguments
 
 
 class _FreshValueProbe(ShallowAstNodeProbe):
@@ -707,7 +699,7 @@ class _InitSubclassEscapeProbe(_SkipsNestedScopes):
         `cls` then holds (`cls._resolved = ResolvedHandlers(cls)`) registers
         nothing beyond the class."""
 
-        for child in _CallArgumentsProbe.of(value):
+        for child in _call_arguments_probe_fn(value):
             self.visit(child)
 
     def visit_Call(self, node: ast.Call) -> None:

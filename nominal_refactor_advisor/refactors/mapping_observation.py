@@ -2,10 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -37,9 +33,7 @@ class RequireDictionaryCopyMappingOperation(SourceReprovedOperation):
     value identity, dictionary identity and insertion order need separate proofs.
     """
 
-    call_spans: tuple[SourceByteSpan, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceByteSpan)
-    )
+    call_spans: tuple[SourceByteSpan, ...]
 
     def selected_calls(
         self,

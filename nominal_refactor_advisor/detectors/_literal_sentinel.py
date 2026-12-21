@@ -36,73 +36,62 @@ type _ScalarLiteral = str | int | float | bytes
 type _CoercionHit = tuple[SourceLocation, str, _ScalarLiteral, str]
 
 
-class _SimpleNameExtractor(ast.NodeVisitor):
-    """Extract a bare identifier from a Name or Attribute node."""
-
-    def __init__(self) -> None:
-        self.name = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.name = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.name = node.attr
+def _simple_name_extractor_fn(_target: ast.AST):
+    name = ''
+    match _target:
+        case ast.Name() as node:
+            name = node.id
+        case ast.Attribute() as node:
+            name = node.attr
+    return name
 
 
 def _is_none_constant(node: ast.AST) -> bool:
     return ast.dump(node) == "Constant(value=None)"
 
 
-class _SelfAttrExtractor(ast.NodeVisitor):
-    """Extract `<attr>` from `self.<attr>`."""
-
-    def __init__(self) -> None:
-        self.attr = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        base = _SimpleNameExtractor()
-        base.visit(node.value)
-        if base.name == "self":
-            self.attr = node.attr
+def _self_attr_extractor_fn(_target: ast.AST):
+    attr = ''
+    match _target:
+        case ast.Attribute() as node:
+            _base_name = _simple_name_extractor_fn(node.value)
+            if _base_name == 'self':
+                attr = node.attr
+    return attr
 
 
 def _self_attr(node: ast.AST) -> str:
-    extractor = _SelfAttrExtractor()
-    extractor.visit(node)
-    return extractor.attr
+    _extractor_attr = _self_attr_extractor_fn(node)
+    return _extractor_attr
 
 
-class _DomainLiteralExtractor(ast.NodeVisitor):
-    """Extract a hardcoded non-None, non-bool scalar literal (including negated numbers)."""
-
-    def __init__(self) -> None:
-        self.found = False
-        self.value: _ScalarLiteral = ""
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        val = node.value
-        if type(val) in _SCALAR_LITERAL_TYPES:
-            self.found = True
-            self.value = val  # type: ignore[assignment]
-
-    def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
-        neg = _NegationProbe()
-        neg.visit(node.op)
-        if not neg.is_usub:
-            return
-        _inner_found, _inner_value = _numeric_constant_extractor(node.operand)
-        if _inner_found:
-            self.found = True
-            self.value = -_inner_value
+def _domain_literal_extractor_fn(_target: ast.AST):
+    found = False
+    value: _ScalarLiteral = ''
+    match _target:
+        case ast.Constant() as node:
+            val = node.value
+            if type(val) in _SCALAR_LITERAL_TYPES:
+                found = True
+                value = val
+        case ast.UnaryOp() as node:
+            _neg_is_usub = _negation_probe_fn(node.op)
+            if not _neg_is_usub:
+                return (found, value)
+            _inner_found, _inner_value = _numeric_constant_extractor(node.operand)
+            if _inner_found:
+                found = True
+                value = -_inner_value
+    return (found, value)
 
 
-class _NegationProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_usub = False
-
-    def visit_USub(self, node: ast.USub) -> None:
-        del node
-        self.is_usub = True
+def _negation_probe_fn(_target: ast.AST):
+    is_usub = False
+    match _target:
+        case ast.USub() as node:
+            del node
+            is_usub = True
+    return is_usub
 
 
 def _numeric_constant_extractor(root: ast.AST):
@@ -117,9 +106,8 @@ def _numeric_constant_extractor(root: ast.AST):
 
 
 def _extract_domain_literal(node: ast.AST) -> tuple[bool, _ScalarLiteral]:
-    extractor = _DomainLiteralExtractor()
-    extractor.visit(node)
-    return extractor.found, extractor.value
+    _extractor_found, _extractor_value = _domain_literal_extractor_fn(node)
+    return _extractor_found, _extractor_value
 
 
 class _OptionalAnnotationProbe(ast.NodeVisitor):
@@ -139,69 +127,63 @@ class _OptionalAnnotationProbe(ast.NodeVisitor):
             self.visit(node.right)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        base = _SimpleNameExtractor()
-        base.visit(node.value)
-        if base.name in _OPTIONAL_SUBSCRIPT_NAMES:
+        _base_name = _simple_name_extractor_fn(node.value)
+        if _base_name in _OPTIONAL_SUBSCRIPT_NAMES:
             self.is_optional = True
             return
-        if base.name in _UNION_SUBSCRIPT_NAMES:
-            tuple_probe = _TupleContainsNoneProbe()
-            tuple_probe.visit(node.slice)
-            self.is_optional = tuple_probe.contains_none
+        if _base_name in _UNION_SUBSCRIPT_NAMES:
+            _tuple_probe_contains_none = _tuple_contains_none_probe_fn(node.slice)
+            self.is_optional = _tuple_probe_contains_none
 
 
-class _TupleContainsNoneProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.contains_none = False
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        for elt in node.elts:
-            if _is_none_constant(elt):
-                self.contains_none = True
-                return
-
-
-class _NoneCompareExtractor(ast.NodeVisitor):
-    """Match `self.<attr> is None` or `self.<attr> is not None`."""
-
-    def __init__(self) -> None:
-        self.attr = ""
-        self.is_none_branch = False
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) != 1:
-            return
-        if len(node.comparators) != 1:
-            return
-        op_probe = _IsOpProbe()
-        op_probe.visit(node.ops[0])
-        if not op_probe.matched:
-            return
-        left_attr = _self_attr(node.left)
-        if left_attr and _is_none_constant(node.comparators[0]):
-            self.attr = left_attr
-            self.is_none_branch = op_probe.is_positive
-            return
-        right_attr = _self_attr(node.comparators[0])
-        if right_attr and _is_none_constant(node.left):
-            self.attr = right_attr
-            self.is_none_branch = op_probe.is_positive
+def _tuple_contains_none_probe_fn(_target: ast.AST):
+    contains_none = False
+    match _target:
+        case ast.Tuple() as node:
+            for elt in node.elts:
+                if _is_none_constant(elt):
+                    contains_none = True
+                    return contains_none
+    return contains_none
 
 
-class _IsOpProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.matched = False
-        self.is_positive = False
+def _none_compare_extractor_fn(_target: ast.AST):
+    attr = ''
+    is_none_branch = False
+    match _target:
+        case ast.Compare() as node:
+            if len(node.ops) != 1:
+                return (attr, is_none_branch)
+            if len(node.comparators) != 1:
+                return (attr, is_none_branch)
+            _op_probe_matched, _op_probe_is_positive = _is_op_probe_fn(node.ops[0])
+            if not _op_probe_matched:
+                return (attr, is_none_branch)
+            left_attr = _self_attr(node.left)
+            if left_attr and _is_none_constant(node.comparators[0]):
+                attr = left_attr
+                is_none_branch = _op_probe_is_positive
+                return (attr, is_none_branch)
+            right_attr = _self_attr(node.comparators[0])
+            if right_attr and _is_none_constant(node.left):
+                attr = right_attr
+                is_none_branch = _op_probe_is_positive
+    return (attr, is_none_branch)
 
-    def visit_Is(self, node: ast.Is) -> None:
-        del node
-        self.matched = True
-        self.is_positive = True
 
-    def visit_IsNot(self, node: ast.IsNot) -> None:
-        del node
-        self.matched = True
-        self.is_positive = False
+def _is_op_probe_fn(_target: ast.AST):
+    matched = False
+    is_positive = False
+    match _target:
+        case ast.Is() as node:
+            del node
+            matched = True
+            is_positive = True
+        case ast.IsNot() as node:
+            del node
+            matched = True
+            is_positive = False
+    return (matched, is_positive)
 
 
 class _OrOpProbe(ast.NodeVisitor):
@@ -213,12 +195,12 @@ class _OrOpProbe(ast.NodeVisitor):
         self.is_or = True
 
 
-class _DocstringProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_docstring = False
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self.is_docstring = _str_constant_probe(node.value)
+def _docstring_probe_fn(_target: ast.AST):
+    is_docstring = False
+    match _target:
+        case ast.Expr() as node:
+            is_docstring = _str_constant_probe(node.value)
+    return is_docstring
 
 
 def _str_constant_probe(root: ast.AST):
@@ -231,79 +213,65 @@ def _str_constant_probe(root: ast.AST):
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     if not body:
         return body
-    probe = _DocstringProbe()
-    probe.visit(body[0])
-    return body[1:] if probe.is_docstring else body
+    _probe_is_docstring = _docstring_probe_fn(body[0])
+    return body[1:] if _probe_is_docstring else body
 
 
-class _ReturnExprExtractor(ast.NodeVisitor):
-    """Extract the returned expression from a single `return <expr>` statement."""
-
-    def __init__(self) -> None:
-        self.exprs: list[ast.AST] = []
-        self.lineno = 0
-
-    def visit_Return(self, node: ast.Return) -> None:
-        self.exprs.extend(ast.iter_child_nodes(node))
-        self.lineno = node.lineno
+def _return_expr_extractor_fn(_target: ast.AST):
+    exprs: list[ast.AST] = []
+    lineno = 0
+    match _target:
+        case ast.Return() as node:
+            exprs.extend(ast.iter_child_nodes(node))
+            lineno = node.lineno
+    return (exprs, lineno)
 
 
-class _SingleReturnCoercionMatcher(ast.NodeVisitor):
-    """Match ternary or `self.<attr> or <literal>` inside a single-return method."""
-
-    def __init__(self, optional_attrs: frozenset[str], lineno: int) -> None:
-        self._optional_attrs = optional_attrs
-        self._lineno = lineno
-        self.hit: tuple[str, _ScalarLiteral, int] | None = None
-
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        cmp_probe = _NoneCompareExtractor()
-        cmp_probe.visit(node.test)
-        if not cmp_probe.attr:
-            return
-        none_expr = node.body if cmp_probe.is_none_branch else node.orelse
-        present_expr = node.orelse if cmp_probe.is_none_branch else node.body
-        ok, lit = _extract_domain_literal(none_expr)
-        if ok and _self_attr(present_expr) == cmp_probe.attr:
-            self.hit = (cmp_probe.attr, lit, self._lineno)
-
-    def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        op_probe = _OrOpProbe()
-        op_probe.visit(node.op)
-        if not op_probe.is_or or len(node.values) != 2:
-            return
-        attr = _self_attr(node.values[0])
-        if attr not in self._optional_attrs:
-            return
-        ok, lit = _extract_domain_literal(node.values[1])
-        if ok:
-            self.hit = (attr, lit, self._lineno)
+def _single_return_coercion_matcher_fn(_target: ast.AST, optional_attrs: frozenset[str], lineno: int) -> tuple[str, _ScalarLiteral, int] | None:
+    hit: tuple[str, _ScalarLiteral, int] | None = None
+    match _target:
+        case ast.IfExp() as node:
+            _cmp_probe_attr, _cmp_probe_is_none_branch = _none_compare_extractor_fn(node.test)
+            if not _cmp_probe_attr:
+                return hit
+            none_expr = node.body if _cmp_probe_is_none_branch else node.orelse
+            present_expr = node.orelse if _cmp_probe_is_none_branch else node.body
+            ok, lit = _extract_domain_literal(none_expr)
+            if ok and _self_attr(present_expr) == _cmp_probe_attr:
+                hit = (_cmp_probe_attr, lit, lineno)
+        case ast.BoolOp() as node:
+            op_probe = _OrOpProbe()
+            op_probe.visit(node.op)
+            if not op_probe.is_or or len(node.values) != 2:
+                return hit
+            attr = _self_attr(node.values[0])
+            if attr not in optional_attrs:
+                return hit
+            ok, lit = _extract_domain_literal(node.values[1])
+            if ok:
+                hit = (attr, lit, lineno)
+    return hit
 
 
-class _GuardReturnCoercionMatcher(ast.NodeVisitor):
-    """Match `if self.<attr> is [not] None: return ...` followed by `return ...`."""
-
-    def __init__(self, fallback_expr: ast.AST) -> None:
-        self._fallback_expr = fallback_expr
-        self.hit: tuple[str, _ScalarLiteral, int] | None = None
-
-    def visit_If(self, node: ast.If) -> None:
-        if len(node.body) != 1:
-            return
-        cmp_probe = _NoneCompareExtractor()
-        cmp_probe.visit(node.test)
-        if not cmp_probe.attr:
-            return
-        branch_ret = _ReturnExprExtractor()
-        branch_ret.visit(node.body[0])
-        if not branch_ret.exprs:
-            return
-        branch_expr = branch_ret.exprs[0]
-        none_expr = branch_expr if cmp_probe.is_none_branch else self._fallback_expr
-        present_expr = self._fallback_expr if cmp_probe.is_none_branch else branch_expr
-        ok, lit = _extract_domain_literal(none_expr)
-        if ok and _self_attr(present_expr) == cmp_probe.attr:
-            self.hit = (cmp_probe.attr, lit, node.lineno)
+def _guard_return_coercion_matcher_fn(_target: ast.AST, fallback_expr: ast.AST) -> tuple[str, _ScalarLiteral, int] | None:
+    hit: tuple[str, _ScalarLiteral, int] | None = None
+    match _target:
+        case ast.If() as node:
+            if len(node.body) != 1:
+                return hit
+            _cmp_probe_attr, _cmp_probe_is_none_branch = _none_compare_extractor_fn(node.test)
+            if not _cmp_probe_attr:
+                return hit
+            _branch_ret_exprs, _branch_ret_lineno = _return_expr_extractor_fn(node.body[0])
+            if not _branch_ret_exprs:
+                return hit
+            branch_expr = _branch_ret_exprs[0]
+            none_expr = branch_expr if _cmp_probe_is_none_branch else fallback_expr
+            present_expr = fallback_expr if _cmp_probe_is_none_branch else branch_expr
+            ok, lit = _extract_domain_literal(none_expr)
+            if ok and _self_attr(present_expr) == _cmp_probe_attr:
+                hit = (_cmp_probe_attr, lit, node.lineno)
+    return hit
 
 
 def _match_coercion_in_body(
@@ -312,21 +280,17 @@ def _match_coercion_in_body(
 ) -> tuple[str, _ScalarLiteral, int] | None:
     stmts = _strip_docstring(body)
     if len(stmts) == 1:
-        ret = _ReturnExprExtractor()
-        ret.visit(stmts[0])
-        if not ret.exprs:
+        _ret_exprs, _ret_lineno = _return_expr_extractor_fn(stmts[0])
+        if not _ret_exprs:
             return None
-        matcher = _SingleReturnCoercionMatcher(optional_attrs, ret.lineno)
-        matcher.visit(ret.exprs[0])
-        return matcher.hit
+        _matcher_hit = _single_return_coercion_matcher_fn(_ret_exprs[0], optional_attrs, _ret_lineno)
+        return _matcher_hit
     if len(stmts) == 2:
-        tail_ret = _ReturnExprExtractor()
-        tail_ret.visit(stmts[1])
-        if not tail_ret.exprs:
+        _tail_ret_exprs, _tail_ret_lineno = _return_expr_extractor_fn(stmts[1])
+        if not _tail_ret_exprs:
             return None
-        guard = _GuardReturnCoercionMatcher(tail_ret.exprs[0])
-        guard.visit(stmts[0])
-        return guard.hit
+        _guard_hit = _guard_return_coercion_matcher_fn(stmts[0], _tail_ret_exprs[0])
+        return _guard_hit
     return None
 
 
@@ -339,14 +303,13 @@ class _OptionalFieldCollector(ast.NodeVisitor):
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if not node.simple:
             return
-        target = _SimpleNameExtractor()
-        target.visit(node.target)
-        if not target.name:
+        _target_name = _simple_name_extractor_fn(node.target)
+        if not _target_name:
             return
         opt = _OptionalAnnotationProbe()
         opt.visit(node.annotation)
         if opt.is_optional:
-            self.attrs.add(target.name)
+            self.attrs.add(_target_name)
 
 
 class _ClassCoercionScanner(ast.NodeVisitor):
@@ -422,13 +385,12 @@ class _EnumAssignCollector(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) != 1:
             return
-        target = _SimpleNameExtractor()
-        target.visit(node.targets[0])
-        if not target.name:
+        _target_name = _simple_name_extractor_fn(node.targets[0])
+        if not _target_name:
             return
         ok, lit = _extract_domain_literal(node.value)
         if ok:
-            self._sink[lit].append((f"{self._enum_name}.{target.name}", self._module_name))
+            self._sink[lit].append((f"{self._enum_name}.{_target_name}", self._module_name))
 
 
 class _ModuleEnumCollector(ast.NodeVisitor):
@@ -440,9 +402,8 @@ class _ModuleEnumCollector(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         for base in node.bases:
-            extractor = _SimpleNameExtractor()
-            extractor.visit(base)
-            if extractor.name in _ENUM_BASE_NAMES:
+            _extractor_name = _simple_name_extractor_fn(base)
+            if _extractor_name in _ENUM_BASE_NAMES:
                 assign_col = _EnumAssignCollector(node.name, self._module_name, self._sink)
                 for stmt in node.body:
                     assign_col.visit(stmt)

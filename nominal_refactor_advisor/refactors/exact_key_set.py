@@ -30,12 +30,6 @@ from nominal_refactor_advisor.class_index import (
     CompactIndexedClass,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    SourceLinePayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import (
     RepositorySourceReprovedOperation,
 )
@@ -468,10 +462,8 @@ class DeriveExactKeySetOperation(RepositorySourceReprovedOperation):
     """Replace an exact literal key set with its owning dataclass or `DeclaredFamily` derivation."""
 
     operation_key_value: ClassVar[str] = "derive_exact_key_set"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    site: SourceLineReference = codemod_payload_field(SourceLinePayloadValueCodec())
+    target: SourceRewriteTarget
+    site: SourceLineReference
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

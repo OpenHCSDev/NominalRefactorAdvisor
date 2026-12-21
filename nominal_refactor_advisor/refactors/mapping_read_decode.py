@@ -21,7 +21,7 @@ import inspect
 import keyword
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -39,11 +39,6 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -114,10 +109,10 @@ _ComprehensionNode = ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorEx
 class MappingReadSiteSpec(CodemodPayloadRecord):
     """One proved mapping-read site targeted for boundary decoding."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    function_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    subject_expr: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    file_path: str
+    line: int
+    function_name: str
+    subject_expr: str
 
     @classmethod
     def from_source_location(
@@ -3421,13 +3416,9 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
     """Declare a frozen dataclass for an unmodeled raw mapping shape and decode at each proved site."""
 
     operation_key_value: ClassVar[str] = "extract_unmodeled_record"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    record_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    sites: tuple[MappingReadSiteSpec, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(MappingReadSiteSpec)
-    )
+    target: SourceRewriteTarget
+    record_name: str
+    sites: tuple[MappingReadSiteSpec, ...]
 
     def _declaring_file(self, snapshot: CodemodSourceSnapshot) -> str:
         if not self.sites:
@@ -3720,12 +3711,8 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
     """Decode raw mapping reads into an already-declared `@dataclass` authority at the boundary."""
 
     operation_key_value: ClassVar[str] = "decode_mapping_read"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    site: MappingReadSiteSpec = codemod_payload_field(
-        PayloadRecordValueCodec(MappingReadSiteSpec)
-    )
+    target: SourceRewriteTarget
+    site: MappingReadSiteSpec
 
     def source_edits_from_snapshot(
         self,

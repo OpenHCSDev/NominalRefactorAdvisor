@@ -57,11 +57,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -1938,7 +1933,7 @@ class LiftSiblingOverrideOperation(RepositorySourceReprovedOperation):
     """Lift one identically overridden member onto the shared ancestor that owns it
     and delete the sibling copies."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    member_name: str
 
     def __post_init__(self) -> None:
         if not self.member_name.isidentifier() or keyword_module.iskeyword(
@@ -3495,12 +3490,10 @@ class ExtractSiblingOverrideBaseOperation(RepositorySourceReprovedOperation):
     """Declare a new intermediate base beneath `target` holding one identically
     overridden member and rebase the answering sibling classes onto it."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    sibling_targets: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
-    base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    member_name: str
+    sibling_targets: tuple[SourceRewriteTarget, ...]
+    base_name: str
+    docstring: str
 
     def __post_init__(self) -> None:
         if not self.member_name.isidentifier() or keyword_module.iskeyword(
@@ -3719,10 +3712,8 @@ class RebaseSiblingOverrideOntoHolderOperation(RepositorySourceReprovedOperation
     """Rebase the other siblings of one identically overridden member onto the sibling
     `target` that is already exactly the parent plus the member, and delete their copies."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    sibling_targets: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
+    member_name: str
+    sibling_targets: tuple[SourceRewriteTarget, ...]
 
     def __post_init__(self) -> None:
         if not self.member_name.isidentifier() or keyword_module.iskeyword(

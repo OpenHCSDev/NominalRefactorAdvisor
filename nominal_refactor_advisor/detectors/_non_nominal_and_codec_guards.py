@@ -15,11 +15,9 @@ All three detectors share one cached single-pass AST projection (`NonNominalAndC
 from __future__ import annotations
 
 import ast
-from abc import abstractmethod
 from collections import defaultdict, deque
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import (
     AstNodeVisitor,
@@ -29,25 +27,20 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    CollectedFamilyCacheContext,
     ParsedModule,
     ParsedModuleSet,
-    collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
     CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.detectors._base import (
     SingleProjectionSpecDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
     finding_spec_template,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from functools import singledispatch
@@ -339,22 +332,19 @@ def _codec_value_arg_probe_name(node: ast.Name, local_var_types: dict[str, str])
     return _result
 
 
-class _CodecCallFuncProbe(ShallowAstNodeProbe):
-    """Recognize `FieldCodec.<method>(...)` vs `compile_decoder`/`TypedTable`/`LockedStore`."""
-
-    def __init__(self) -> None:
-        self.codec_method = ""
-        self.boundary_callee = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _leaf_name(node.value) in _CODEC_OWNER_NAMES:
-            self.codec_method = node.attr
-        elif node.attr in _CODEC_BOUNDARY_CALLS:
-            self.boundary_callee = node.attr
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in _CODEC_BOUNDARY_CALLS:
-            self.boundary_callee = node.id
+def _codec_call_func_probe_fn(_target: ast.AST):
+    codec_method = ''
+    boundary_callee = ''
+    match _target:
+        case ast.Attribute() as node:
+            if _leaf_name(node.value) in _CODEC_OWNER_NAMES:
+                codec_method = node.attr
+            elif node.attr in _CODEC_BOUNDARY_CALLS:
+                boundary_callee = node.attr
+        case ast.Name() as node:
+            if node.id in _CODEC_BOUNDARY_CALLS:
+                boundary_callee = node.id
+    return (codec_method, boundary_callee)
 
 
 class _TopLevelIndexProbe(ShallowAstNodeProbe):
@@ -604,11 +594,10 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
         self.generic_visit(node)
 
     def _record_codec_call(self, node: ast.Call) -> None:
-        func_probe = _CodecCallFuncProbe()
-        func_probe.visit(node.func)
-        if func_probe.codec_method:
+        _func_probe_codec_method, _func_probe_boundary_callee = _codec_call_func_probe_fn(node.func)
+        if _func_probe_codec_method:
             self.uses_field_codec = True
-            method_name = func_probe.codec_method
+            method_name = _func_probe_codec_method
             if method_name in _CODEC_TARGET_CLASS_METHODS and node.args:
                 for type_name in _collect_annotation_type_names(node.args[0]):
                     self.codec_targets.append(
@@ -623,9 +612,9 @@ class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
                         )
                     )
             return
-        if func_probe.boundary_callee:
+        if _func_probe_boundary_callee:
             self.uses_field_codec = True
-            callee = func_probe.boundary_callee
+            callee = _func_probe_boundary_callee
             arg_index = 0 if callee == "compile_decoder" else 1
             if len(node.args) > arg_index:
                 for type_name in _collect_annotation_type_names(node.args[arg_index]):

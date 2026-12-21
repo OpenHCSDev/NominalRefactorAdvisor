@@ -18,15 +18,9 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import (
-    CodemodSelectorContext,
     ResolvedClassTarget,
 )
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -170,15 +164,9 @@ class RealignCoincidentSpellingOperation(RepositorySourceReprovedOperation):
     """
 
     operation_key_value: ClassVar[str] = "realign_coincident_spelling"
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    family: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    coincident: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
+    target: SourceRewriteTarget
+    family: SourceRewriteTarget
+    coincident: tuple[SourceRewriteTarget, ...]
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

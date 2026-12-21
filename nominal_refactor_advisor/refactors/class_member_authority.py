@@ -43,12 +43,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
     ClassHeaderSpanSourceAuthority,
 )
 from nominal_refactor_advisor.codemod_paths import SourcePathResolutionAuthority
-from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import (
@@ -925,7 +919,7 @@ class FactorNamedClassMemberAuthorityOperationABC(
 ):
     """Shared execution shell for a newly named, source-reproved member owner."""
 
-    base_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    base_name: str
 
     def __post_init__(self) -> None:
         if not self.base_name.isidentifier() or keyword_module.iskeyword(
@@ -971,7 +965,7 @@ class FactorExactDataclassFieldAuthorityOperation(
 ):
     """Re-prove repeated leading fields and give them one dataclass authority."""
 
-    evidence_field_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    evidence_field_name: str
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -1225,7 +1219,7 @@ class PromoteExactDataclassFieldsToExistingAuthorityOperation(
 ):
     """Re-prove repeated fields and descend their cohort from an existing owner."""
 
-    evidence_field_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    evidence_field_name: str
 
     def __post_init__(self) -> None:
         ExactDataclassFieldEvidence(self.evidence_field_name)
@@ -2089,12 +2083,8 @@ class ClassMemberMoveSelection:
 class PromoteClassMembersToAncestorOperation(RepositorySourceReprovedOperation):
     """Move selected direct members into one existing nominal ancestor."""
 
-    destination: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    member_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    destination: SourceRewriteTarget
+    member_names: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if not self.member_names:

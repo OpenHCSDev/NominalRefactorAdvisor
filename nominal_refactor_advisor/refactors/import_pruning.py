@@ -113,23 +113,19 @@ def prune_unused_imports_for_removed_nodes(
     return tuple(cleanup_edits)
 
 
-class _LoadedNameCollector(ast.NodeVisitor):
-    """Every name a removed subtree reads: the imports it may have been the last
-    reader of."""
-
-    def __init__(self) -> None:
-        self.names: set[str] = set()
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if LoadContextProbe.is_load_context(node.ctx):
-            self.names.add(node.id)
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        try:
-            tokens = _IDENT_RE.findall(node.value)  # type: ignore[arg-type]
-        except TypeError:
-            return
-        self.names.update(tokens)
+def _loaded_name_collector_fn(_target: ast.AST) -> set[str]:
+    names: set[str] = set()
+    match _target:
+        case ast.Name() as node:
+            if LoadContextProbe.is_load_context(node.ctx):
+                names.add(node.id)
+        case ast.Constant() as node:
+            try:
+                tokens = _IDENT_RE.findall(node.value)
+            except TypeError:
+                return names
+            names.update(tokens)
+    return names
 
 
 def prune_imports_for_removed_statements(
@@ -145,9 +141,8 @@ def prune_imports_for_removed_statements(
     names_by_file: dict[str, set[str]] = {}
     node_ids_by_file: dict[str, set[int]] = {}
     for file_path, node in removed:
-        collector = _LoadedNameCollector()
-        collector.visit(node)
-        names_by_file.setdefault(file_path, set()).update(collector.names)
+        _collector_names = _loaded_name_collector_fn(node)
+        names_by_file.setdefault(file_path, set()).update(_collector_names)
         node_ids_by_file.setdefault(file_path, set()).add(id(node))
     return prune_unused_imports_for_removed_nodes(
         snapshot,

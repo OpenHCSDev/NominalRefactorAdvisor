@@ -35,6 +35,7 @@ from nominal_refactor_advisor.product_flow_authority import (
 )
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 class ParameterConveyorCallEdge(CarrierCollapseCallEdge, ABC):
     """Carrier-collapse edge descending from an explicit product construction."""
@@ -126,7 +127,7 @@ ParameterConveyorAuthorityPredicate: TypeAlias = Callable[
 ]
 
 
-class ClosedParameterConveyorAuthorityViolation(StrEnum):
+class ClosedParameterConveyorAuthorityViolation(AttributedStrEnum):
     """One failed proof obligation for an atomic parameter-conveyor rewrite."""
 
     NO_UNIQUE_NOMINAL_AUTHORITY = (
@@ -233,17 +234,8 @@ class ClosedParameterConveyorAuthorityViolation(StrEnum):
         lambda proof: proof.batch_compression_delta <= 0,
     )
 
-    def __new__(
-        cls,
-        value: str,
-        explanation: str,
-        predicate: ParameterConveyorAuthorityPredicate,
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._explanation = explanation
-        member._predicate = predicate
-        return member
+    _explanation: str
+    _predicate: ParameterConveyorAuthorityPredicate
 
     @property
     def explanation(self) -> str:

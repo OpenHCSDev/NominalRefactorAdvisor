@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field, replace
-from enum import StrEnum
 from functools import cached_property
 
 from nominal_refactor_advisor.ast_tools import ParsedModule
@@ -16,13 +15,7 @@ from nominal_refactor_advisor.captured_reference import OpenCapturedReference
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    EmptyDefaultStringPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
     ResolvableCodemodPayloadRecord,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.codemod_semantics import CodemodPreflightStatus
@@ -41,6 +34,7 @@ from nominal_refactor_advisor.product_flow import (
 )
 from nominal_refactor_advisor.product_flow_authority import SourceProductFlowRepository
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 @dataclass(frozen=True)
 class NativeUseReceipt(CodemodPayloadRecord):
@@ -50,16 +44,10 @@ class NativeUseReceipt(CodemodPayloadRecord):
     are never imported or converted into trusted declarations by the payload.
     """
 
-    operation: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    revision: CodemodSourceRevision = codemod_payload_field(
-        PayloadRecordValueCodec(CodemodSourceRevision)
-    )
-    span: SourceByteSpan = codemod_payload_field(
-        PayloadRecordValueCodec(SourceByteSpan)
-    )
-    native_declarations: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    operation: str
+    revision: CodemodSourceRevision
+    span: SourceByteSpan
+    native_declarations: tuple[str, ...]
 
     def __post_init__(self) -> None:
         if self.revision.source_hash is None:
@@ -87,12 +75,8 @@ class DeclaredNativeUseInvariants(
     Empty acceptance leaves every unproved native-use requirement unresolved.
     """
 
-    requirements: tuple[NativeUseReceipt, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(NativeUseReceipt), default=()
-    )
-    rationale: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(), default=""
-    )
+    requirements: tuple[NativeUseReceipt, ...] = ()
+    rationale: str = ""
 
     def __post_init__(self) -> None:
         if len(set(self.requirements)) != len(self.requirements):
@@ -137,7 +121,7 @@ class DeclaredNativeUseInvariants(
         return tuple(resolutions)
 
 
-class NativeUseProvenance(StrEnum):
+class NativeUseProvenance(AttributedStrEnum):
     PROVED = ("proved", CodemodPreflightStatus.PASSED, ())
     CAPTURED_IDENTITY = (
         "captured_identity",
@@ -151,17 +135,8 @@ class NativeUseProvenance(StrEnum):
         (NeededInput.PROOF,),
     )
 
-    def __new__(
-        cls,
-        value: str,
-        status: CodemodPreflightStatus,
-        preflight_needs: tuple[NeededInput, ...],
-    ) -> NativeUseProvenance:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.preflight_status = status
-        member.preflight_needs = preflight_needs
-        return member
+    preflight_status: CodemodPreflightStatus
+    preflight_needs: tuple[NeededInput, ...]
 
     @property
     def is_admitted(self) -> bool:

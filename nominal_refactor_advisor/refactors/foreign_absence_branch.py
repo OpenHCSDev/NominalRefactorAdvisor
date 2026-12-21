@@ -12,7 +12,7 @@ import ast
 import copy
 import keyword as keyword_module
 import re
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
@@ -32,13 +32,6 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import PythonSourcePathPolicy
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    PayloadRecordValueCodec,
-    RequiredIntegerPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
     CodemodSourceSnapshot,
@@ -101,7 +94,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     InstanceDispatchKind,
     LocalEscapeCheckedNonPropagatingSiteMixin,
     MethodTargetProofABC,
-    ModuleEnclosure,
     NestedFunctionEnclosure,
     ProofMethodTargetABC,
     OrElseGuardedRenderMixin,
@@ -121,7 +113,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _expr_call,
     _expr_name_id,
     _is_none_const_expr,
-    OuterReceiverAlias,
     ResolvedMethodAnnotations,
     TypeTestDispatchProof,
     _all_returns_proved_non_none,
@@ -146,7 +137,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _normalized_body_dumps,
     _outer_receiver_aliases,
     _reads_before_assign_in_block,
-    _render_indented_statements,
     _render_method,
     _rewrite_bare_returns_for_assigning_targets,
     _rewrite_loop_continues_to_returns,
@@ -3216,17 +3206,11 @@ class ForeignAbsenceBranchProof(MethodTargetProofABC):
 class PushForeignAbsenceBranchOperation(RepositorySourceReprovedOperation):
     """Push a foreign absence-probe branch onto the scanned class that owns the probed field."""
 
-    test_line: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    owner: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
-    subject_source: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
+    test_line: int
+    owner: SourceRewriteTarget
+    method_name: str
+    docstring: str | None = None
+    subject_source: str | None = None
 
     def __post_init__(self) -> None:
         if self.test_line < 1:

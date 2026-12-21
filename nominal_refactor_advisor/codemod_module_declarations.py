@@ -1951,14 +1951,12 @@ class _OptionalImportBranchStmtVisitor(ast.NodeVisitor):
     visit_Pass = _permit
 
 
-class _OptionalImportTryVisitor(ast.NodeVisitor):
-    """Capture a top-level `ast.Try` statement without descending into children."""
-
-    def __init__(self) -> None:
-        self.try_stmt: ast.Try | None = None
-
-    def visit_Try(self, node: ast.Try) -> None:
-        self.try_stmt = node
+def _optional_import_try_visitor_fn(_target: ast.AST) -> ast.Try | None:
+    try_stmt: ast.Try | None = None
+    match _target:
+        case ast.Try() as node:
+            try_stmt = node
+    return try_stmt
 
 
 def _catches_import_error_only(handler: ast.ExceptHandler) -> bool:
@@ -2004,9 +2002,8 @@ class ModuleOptionalImportBlock:
         cls,
         statement: ast.stmt,
     ) -> tuple[ast.Try, tuple[str, ...]] | None:
-        matcher = _OptionalImportTryVisitor()
-        matcher.visit(statement)
-        try_stmt = matcher.try_stmt
+        _matcher_try_stmt = _optional_import_try_visitor_fn(statement)
+        try_stmt = _matcher_try_stmt
         if try_stmt is None or not try_stmt.handlers or try_stmt.finalbody:
             return None
         body_checks = tuple(

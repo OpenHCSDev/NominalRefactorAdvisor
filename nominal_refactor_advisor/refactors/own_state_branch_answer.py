@@ -17,7 +17,7 @@ import copy
 import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import optional_values
@@ -34,7 +34,6 @@ from nominal_refactor_advisor.class_symbols import ClassSymbolResolutionAuthorit
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     BooleanPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
     RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
@@ -72,7 +71,6 @@ from nominal_refactor_advisor.refactors.constant_subtype_answer import (
     find_answer_dispatch_site,
 )
 from nominal_refactor_advisor.local_dataflow import (
-    FunctionNode,
     escaping_local_stores,
 )
 from nominal_refactor_advisor.refactors.restated_overrides import NamespaceReaders
@@ -82,7 +80,6 @@ from nominal_refactor_advisor.refactors.threaded_absence import (
 )
 from nominal_refactor_advisor.refactors.type_test_dispatch import (
     CapturedArgument,
-    FunctionEnclosure,
     InstanceDispatchKind,
     OuterReceiverAlias,
     ResolvedMethodAnnotations,
@@ -2489,12 +2486,10 @@ def _can_delete_own_state_member(
 class OwnStateBranchAnswerOperation(RepositorySourceReprovedOperation):
     """Split a frozen record's derived bool state into a subtype and push consumer branches onto it."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    subtype_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    subtype_docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    consumers: tuple[PushForeignAbsenceBranchOperation, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(PushForeignAbsenceBranchOperation)
-    )
+    member_name: str
+    subtype_name: str
+    subtype_docstring: str
+    consumers: tuple[PushForeignAbsenceBranchOperation, ...]
     factory_name: str = codemod_payload_field(
         RequiredStringPayloadValueCodec(), default="classified"
     )

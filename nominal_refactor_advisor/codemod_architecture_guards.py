@@ -29,16 +29,9 @@ from nominal_refactor_advisor.codemod_paths import (
     SourcePathResolutionAuthority,
 )
 from nominal_refactor_advisor.codemod_payload import (
-    CodemodPayloadRecord,
     DiscriminatedPayloadRecord,
-    EmptyDefaultStringPayloadValueCodec,
-    OptionalStringPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
     PayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     ResolvableCodemodPayloadRecord,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.json_reports import (
@@ -112,7 +105,7 @@ class ArchitectureGuardConstraint(
 class ForbiddenNameArchitectureGuardConstraint(ArchitectureGuardConstraint):
     """Shared declared source names for call and attribute constraints."""
 
-    names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
+    names: tuple[str, ...]
 
     def may_match_source(self, source: str) -> bool:
         return any(name.rsplit(".", 1)[-1] in source for name in self.names)
@@ -345,7 +338,7 @@ class ForbiddenDispatchArchitectureGuardConstraint(ArchitectureGuardConstraint):
     """Forbid downstream case recovery for declared semantic subjects."""
 
     constraint_key_value: ClassVar[str] = "forbidden_dispatch"
-    subjects: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
+    subjects: tuple[str, ...]
 
     @cached_property
     def _required_tokens_per_subject(self) -> tuple[tuple[str, ...], ...]:
@@ -378,11 +371,8 @@ class ArchitectureGuardTargetScope(
 ):
     """One source path and optional nominal target guarded as a unit."""
 
-    file_path: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    target_qualname: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        default=None,
-    )
+    file_path: str
+    target_qualname: str | None = None
 
     def resolve(
         self,
@@ -430,19 +420,10 @@ class ArchitectureGuardRule(
 ):
     """Caller-supplied invariant for a completed authority-boundary refactor."""
 
-    rule_id: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    constraints: tuple[ArchitectureGuardConstraint, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ArchitectureGuardConstraint),
-        default=(),
-    )
-    scopes: tuple[ArchitectureGuardTargetScope, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ArchitectureGuardTargetScope),
-        default=(),
-    )
-    reason: str = codemod_payload_field(
-        EmptyDefaultStringPayloadValueCodec(),
-        default="",
-    )
+    rule_id: str
+    constraints: tuple[ArchitectureGuardConstraint, ...] = ()
+    scopes: tuple[ArchitectureGuardTargetScope, ...] = ()
+    reason: str = ""
 
     def resolve(
         self,

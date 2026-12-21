@@ -23,8 +23,6 @@ from nominal_refactor_advisor.ast_field_decoders import (
 from nominal_refactor_advisor.value_graph import FastSlottedState
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    RequiredIntegerPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -135,10 +133,10 @@ def unenclosed_python_tokens(
 class SourceByteSpan(FastSlottedState, CodemodPayloadRecord):
     """Validated UTF-8 byte span over one parsed source buffer."""
 
-    start_line_index: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    end_line_index: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    start_byte: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
-    end_byte: int = codemod_payload_field(RequiredIntegerPayloadValueCodec())
+    start_line_index: int
+    end_line_index: int
+    start_byte: int
+    end_byte: int
 
     @property
     def end_line(self) -> int:

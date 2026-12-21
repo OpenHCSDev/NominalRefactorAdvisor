@@ -52,11 +52,6 @@ from nominal_refactor_advisor.refactors.answered_method import (
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode
 from nominal_refactor_advisor.codemod_import_scopes import ModuleImportScope
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringPayloadValueCodec,
-    PayloadRecordValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -1065,11 +1060,9 @@ class MoveMethodToClassOperation(RepositorySourceReprovedOperation):
     `receiver_parameter` names the old receiver's parameter on the destination; only a plain
     method has a receiver to keep."""
 
-    destination: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    receiver_parameter: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
-    destination_name: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), default=None)
+    destination: SourceRewriteTarget
+    receiver_parameter: str | None = None
+    destination_name: str | None = None
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot,

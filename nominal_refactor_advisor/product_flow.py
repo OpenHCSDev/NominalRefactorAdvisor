@@ -118,6 +118,7 @@ from nominal_refactor_advisor.value_graph import (
     StoredDataclassState,
 )
 from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
@@ -129,7 +130,7 @@ SourcePositionedNode: TypeAlias = (
 )
 
 
-class CompactTransparentSignatureDecorator(StrEnum):
+class CompactTransparentSignatureDecorator(AttributedStrEnum):
     """Known decorators which preserve callable binding/signature semantics."""
 
     ABSTRACT_METHOD = (
@@ -172,15 +173,7 @@ class CompactTransparentSignatureDecorator(StrEnum):
     )
     STATIC_METHOD = "staticmethod", (("staticmethod",),)
 
-    def __new__(
-        cls,
-        value: str,
-        accepted_reference_parts: tuple[tuple[str, ...], ...],
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._accepted_reference_parts = accepted_reference_parts
-        return member
+    _accepted_reference_parts: tuple[tuple[str, ...], ...]
 
     def matches(self, decorator: CompactValueExpression) -> bool:
         return bool(
@@ -195,7 +188,7 @@ class CompactTransparentSignatureDecorator(StrEnum):
         return any(member.matches(decorator) for member in cls)
 
 
-class CompactDescriptorAccess(StrEnum):
+class CompactDescriptorAccess(AttributedStrEnum):
     """Descriptor lookup form with member-owned implicit argument projection."""
 
     DIRECT = "direct", lambda kind: kind.direct_implicit_parameter_count
@@ -203,15 +196,7 @@ class CompactDescriptorAccess(StrEnum):
     INSTANCE = "instance", lambda kind: kind.implicit_parameter_count
     UNKNOWN = "unknown", lambda kind: None
 
-    def __new__(
-        cls,
-        value: str,
-        parameter_count: Callable[[CompactFunctionBindingKind], int | None],
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member._parameter_count = parameter_count
-        return member
+    _parameter_count: Callable[[CompactFunctionBindingKind], int | None]
 
     def implicit_parameter_count(self, kind: CompactFunctionBindingKind) -> int | None:
         return self._parameter_count(kind)

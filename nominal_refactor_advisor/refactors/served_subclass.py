@@ -32,9 +32,6 @@ from nominal_refactor_advisor.codemod_declaration_source import (
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -56,10 +53,8 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 class ServedClass(CodemodPayloadRecord):
     """One declaration, the header of the class that serves it, and the members that move."""
 
-    target: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    served_header: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    target: SourceRewriteTarget
+    served_header: str
     member_names: tuple[str, ...] = codemod_payload_field(
         StringArrayPayloadValueCodec(), default=()
     )
@@ -485,9 +480,7 @@ class ServeClassMembersOperation(RepositorySourceReprovedOperation):
     instances, which the served header's metaclass owns (a ServesDeclaration member takes the
     declaration's slot wherever its module is imported)."""
 
-    classes: tuple[ServedClass, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ServedClass)
-    )
+    classes: tuple[ServedClass, ...]
 
     def __post_init__(self) -> None:
         if not self.classes:

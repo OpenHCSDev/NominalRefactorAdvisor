@@ -49,10 +49,6 @@ from nominal_refactor_advisor.codemod_architecture_guards import (
     ForbiddenAttributeArchitectureGuardConstraint,
 )
 from nominal_refactor_advisor.codemod_imports import ImportFromSource, ImportLayout
-from nominal_refactor_advisor.codemod_payload import (
-    OptionalStringArrayPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -901,9 +897,7 @@ def _loaded_names(tree: ast.AST) -> frozenset[str]:
 class Descent(RepositorySourceReprovedOperation):
     """Re-prove from current source where a restated fact goes, then move it there."""
 
-    names: tuple[str, ...] = codemod_payload_field(
-        OptionalStringArrayPayloadValueCodec(), default=()
-    )
+    names: tuple[str, ...] = ()
 
     def current_source_authority_claims(
         self, context: CodemodSelectorContext
@@ -1502,30 +1496,13 @@ class _TopLevelEnumImportVisitor(ast.NodeVisitor):
                 self.names.add(projection.alias_bound_name(alias))
 
 
-class _EnumMemberAttrVisitor(ast.NodeVisitor):
-    """Extract the enum member name from ``<Enum>.<MEMBER>`` when matched."""
-
-    def __init__(
-        self, enum_names: frozenset[str], members_by_name: dict[str, Member]
-    ) -> None:
-        self._enum_names = enum_names
-        self._members_by_name = members_by_name
-        self._member_name: str = ""
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if _is_any_name(node.value, self._enum_names) and node.attr in self._members_by_name:
-            self._member_name = node.attr
-
-    @classmethod
-    def extract(
-        cls,
-        node: ast.AST,
-        enum_names: frozenset[str],
-        members_by_name: dict[str, Member],
-    ) -> str:
-        visitor = cls(enum_names, members_by_name)
-        visitor.visit(node)
-        return visitor._member_name
+def _enum_member_attr_visitor_fn(node: ast.AST, enum_names: frozenset[str], members_by_name: dict[str, Member]) -> str:
+    _member_name: str = ''
+    match node:
+        case ast.Attribute() as node:
+            if _is_any_name(node.value, enum_names) and node.attr in members_by_name:
+                _member_name = node.attr
+    return _member_name
 
 
 def _drop_call_argument(
@@ -2103,7 +2080,7 @@ class Fold(Cases):
             (index, member_name)
             for index, argument in enumerate(call.args)
             if (
-                member_name := _EnumMemberAttrVisitor.extract(
+                member_name := _enum_member_attr_visitor_fn(
                     argument, names.enum, enum.members_by_name
                 )
             )
@@ -2113,7 +2090,7 @@ class Fold(Cases):
             for index, kw in enumerate(call.keywords)
             if kw.arg == holder.field_name
             and (
-                member_name := _EnumMemberAttrVisitor.extract(
+                member_name := _enum_member_attr_visitor_fn(
                     kw.value, names.enum, enum.members_by_name
                 )
             )

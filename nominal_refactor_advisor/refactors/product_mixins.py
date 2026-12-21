@@ -25,12 +25,6 @@ from nominal_refactor_advisor.codemod_authority_claims import (
 )
 from nominal_refactor_advisor.codemod_payload import (
     CodemodPayloadRecord,
-    OptionalStringPayloadValueCodec,
-    PayloadRecordArrayValueCodec,
-    PayloadRecordValueCodec,
-    RequiredStringPayloadValueCodec,
-    StringArrayPayloadValueCodec,
-    codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import (
@@ -144,24 +138,18 @@ def _apply_edits_to_snapshot(
 class ProductAxisGeometry(CodemodPayloadRecord):
     """Shared anchor, member block, and composing classes for one orthogonal capability axis."""
 
-    anchor: SourceRewriteTarget = codemod_payload_field(
-        PayloadRecordValueCodec(SourceRewriteTarget)
-    )
-    member_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec())
-    composers: tuple[SourceRewriteTarget, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(SourceRewriteTarget)
-    )
+    anchor: SourceRewriteTarget
+    member_names: tuple[str, ...]
+    composers: tuple[SourceRewriteTarget, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
 class ProductMixinAxisSpec(ProductAxisGeometry):
     """One orthogonal capability axis factored out of a crossing class product."""
 
-    mixin_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    docstring: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    home_module: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(), default=None
-    )
+    mixin_name: str
+    docstring: str
+    home_module: str | None = None
 
     def relocation_steps(
         self,
@@ -361,9 +349,7 @@ class ProductMixinFactorizationProof:
 class FactorProductMixinsOperation(RepositorySourceReprovedOperation):
     """Factor two or more crossing restated capability axes into orthogonal mixins atomically."""
 
-    axes: tuple[ProductMixinAxisSpec, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(ProductMixinAxisSpec)
-    )
+    axes: tuple[ProductMixinAxisSpec, ...]
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

@@ -52,8 +52,6 @@ from nominal_refactor_advisor.class_index import ModuleNominalBindingAuthority
 from nominal_refactor_advisor.codemod_imports import ModuleImportMutation
 from nominal_refactor_advisor.codemod_payload import (
     OptionalStringPayloadValueCodec,
-    BooleanPayloadValueCodec,
-    RequiredStringPayloadValueCodec,
     codemod_payload_field,
 )
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
@@ -68,9 +66,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.module_node_index import ModuleNodeIndex
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.answered_method import (
-    AnsweredMethod,
     AnsweredUse,
-    ClassBinding,
     FieldWalk,
     MethodReference,
     NamedFamilyMember,
@@ -1121,9 +1117,9 @@ class RenameClassMemberOperation(
     family, and, for a dataclass field, the keyword of every proved construction. Optionally
     updates annotated field declarations with `new_annotation` and adds `add_import`."""
 
-    member_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    new_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
-    shadow_only: bool = codemod_payload_field(BooleanPayloadValueCodec(), default=False)
+    member_name: str
+    new_name: str
+    shadow_only: bool = False
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot,

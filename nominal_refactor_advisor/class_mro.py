@@ -18,24 +18,19 @@ from typing import (
 
 from nominal_refactor_advisor.native_declarations import QualifiedDeclaration
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.class_index import CompactIndexedClass
 
 
-class NativeMroBase(StrEnum):
+class NativeMroBase(AttributedStrEnum):
     """Standard terminal bases whose native construction has no repository hooks."""
 
     OBJECT = "builtins.object", object
     ABSTRACT_ROOT = "abc.ABC", ABC
 
     python_type: type
-
-    def __new__(cls, qualified_name: str, python_type: type) -> NativeMroBase:
-        member = str.__new__(cls, qualified_name)
-        member._value_ = qualified_name
-        member.python_type = python_type
-        return member
 
     @classmethod
     def for_qualified_name(cls, qualified_name: str) -> NativeMroBase | None:

@@ -6,7 +6,7 @@ from pathlib import Path
 from abc import abstractmethod
 from dataclasses import dataclass
 from collections.abc import Sequence
-from typing import cast, ClassVar
+from typing import ClassVar
 
 from nominal_refactor_advisor.ast_projection import LoadContextProbe
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
@@ -18,7 +18,6 @@ from nominal_refactor_advisor.codemod_architecture_guards import (
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_payload import (
-    PayloadRecordValueCodec,
     StringArrayPayloadValueCodec,
     codemod_payload_field,
 )
@@ -57,9 +56,7 @@ from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 class AssignmentDeletionOperationABC(SourceReprovedOperation):
     """Explicit removal of selected assignments, including their evaluations."""
 
-    assignment_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec()
-    )
+    assignment_names: tuple[str, ...]
 
     def __post_init__(self) -> None:
         operation_key = self.operation_key()
@@ -793,9 +790,7 @@ class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
 class SelectedTargetsOperation(RefactorRecipeOperation):
     """Operation base whose target set comes from a registered selector."""
 
-    selector: CodemodTargetSelector = codemod_payload_field(
-        PayloadRecordValueCodec(CodemodTargetSelector)
-    )
+    selector: CodemodTargetSelector
     selection_count: SelectionCountExpectation = codemod_payload_field(
         SelectionCountPayloadValueCodec(),
         default_factory=SelectionCountExpectation,

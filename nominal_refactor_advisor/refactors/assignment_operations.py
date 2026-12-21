@@ -5,10 +5,6 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from nominal_refactor_advisor.codemod_operations import SourcePayloadOperation
-from nominal_refactor_advisor.codemod_payload import (
-    RequiredStringPayloadValueCodec,
-    codemod_payload_field,
-)
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import PhysicalSourceEdit
@@ -75,7 +71,7 @@ class ReplaceModuleAssignmentOperation(AssignmentReplacementOperationABC):
 class ReplaceScopeAssignmentOperation(AssignmentReplacementOperationABC):
     """Replace one direct assignment in a selected class or function scope."""
 
-    assignment_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
+    assignment_name: str
     selected_name = AliasProperty[str]("assignment_name")
 
     def source_authority(
