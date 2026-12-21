@@ -416,6 +416,8 @@ class CompactRemainingSystemicModuleProjection(CompactModuleIdentity):
 def _compact_concrete_type_case_function_facts(
     module: ParsedModule,
 ) -> tuple[CompactConcreteTypeCaseFunctionFact, ...]:
+    if "isinstance" not in module.source:
+        return ()
     union_aliases = tuple(sorted(_module_union_type_aliases(module).items()))
     facts: list[CompactConcreteTypeCaseFunctionFact] = []
     for qualname, function in module.syntax_index.named_functions:
@@ -477,6 +479,8 @@ def _iter_qualified_classes(
 def _compact_implicit_self_mixin_facts(
     module: ParsedModule,
 ) -> tuple[CompactImplicitSelfMixinFact, ...]:
+    if "class " not in module.source:
+        return ()
     facts: list[CompactImplicitSelfMixinFact] = []
     for qualname, class_node in _iter_qualified_classes(module.module.body):
         if not class_node.name.endswith("Mixin") or CLASS_NODE_AUTHORITY.is_abstract(

@@ -1535,14 +1535,22 @@ class CompactModuleProjectionDetectorMixin(
         families = cls.compact_projection_families()
         for family in families:
             CollectedFamilyCacheContext.preload_family_batches(modules, family)
-        return {
-            family: tuple(
-                projection
-                for module in modules
-                for projection in collect_family_items(module, family)
-            )
-            for family in families
+        if len(families) <= 1:
+            return {
+                family: tuple(
+                    projection
+                    for module in modules
+                    for projection in collect_family_items(module, family)
+                )
+                for family in families
+            }
+        grouped: dict[type[CollectedFamily[Any]], list[Any]] = {
+            family: [] for family in families
         }
+        for module in modules:
+            for family in families:
+                grouped[family].extend(collect_family_items(module, family))
+        return {family: tuple(items) for family, items in grouped.items()}
 
     @classmethod
     def compact_module_projections(

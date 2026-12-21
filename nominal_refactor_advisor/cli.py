@@ -248,6 +248,7 @@ from nominal_refactor_advisor.semantic_refactor_gate import (
     ssot_authority_findings,
 )
 from nominal_refactor_advisor.source_index import (
+    AstTargetDigestFamily,
     AstTargetNodeIndex,
     IndexedSourceAuthority,
     build_lazy_source_index_artifacts,
@@ -5263,7 +5264,7 @@ class DeferredSourceSnapshotBuilder:
         if len(modules.modules) >= 128:
             for module in modules.modules:
                 module.release_transient_ast_caches()
-                module.release_family_batches()
+                module.release_family_batches(keep=(AstTargetDigestFamily,))
             gc.collect()
             release_process_heap_pages()
         StructuralProgress(

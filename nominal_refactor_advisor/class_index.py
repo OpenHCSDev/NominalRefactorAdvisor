@@ -10852,11 +10852,12 @@ def _best_base_class_family_index(
         tuple[tuple[CompactModuleClassHeader, ...], frozenset[int], CompactClassFamilyIndex]
     ],
 ) -> tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex] | None:
-    best_diff = 65
-    best_entry: tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex] | None = None
     key_len = len(key)
+    max_diff = max(64, min(key_len // 4, 256))
+    best_diff = max_diff + 1
+    best_entry: tuple[tuple[CompactModuleClassHeader, ...], CompactClassFamilyIndex] | None = None
     for base_projs, base_ids, base_index in candidates:
-        if abs(key_len - len(base_projs)) > 64:
+        if abs(key_len - len(base_projs)) > max_diff:
             continue
         diff_count = sum(1 for item_id in key if item_id not in base_ids)
         if diff_count < best_diff:

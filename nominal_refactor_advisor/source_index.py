@@ -1127,10 +1127,10 @@ class SourceIndexBuildAuthority:
                         )
                     else:
                         targets.extend(cached)
-            if cold_parsed > 0 or module_count > wave_size:
-                flush_family_sqlite_stores()
-                gc.collect()
-                release_process_heap_pages()
+                if cold_parsed > 0:
+                    flush_family_sqlite_stores()
+                    gc.collect()
+                    release_process_heap_pages()
         source_index = SourceIndex(
             files=files,
             ast_targets=tuple(targets),
