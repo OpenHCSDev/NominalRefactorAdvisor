@@ -40,11 +40,7 @@ class Repository:
     @classmethod
     def virtual_source_text(cls, path: Path) -> str | None:
         """Read immutable Git blob text for a `.nra-git-source/<rev>/<rel>` virtual path."""
-        parts = path.parts
-        if GIT_SOURCE_VIRTUAL_DIR not in parts:
-            return None
-        marker_index = parts.index(GIT_SOURCE_VIRTUAL_DIR)
-        if marker_index + 2 >= len(parts):
+        if GIT_SOURCE_VIRTUAL_DIR not in (parts := path.parts) or (marker_index := parts.index(GIT_SOURCE_VIRTUAL_DIR)) + 2 >= len(parts):
             return None
         repo_path = Path(*parts[:marker_index])
         revision = parts[marker_index + 1]
@@ -55,11 +51,9 @@ class Repository:
         except (OSError, RuntimeError, ValueError):
             return None
 
-    def _run(self, *args: str, input: bytes = b"") -> bytes:
+    def _run(self, *args: str, input: bytes=b'') -> bytes:
         """Git's output for one command, as bytes; a failing command fails loud."""
-        result = subprocess.run(["git", "-C", str(self.path), *args], input=input,
-                                capture_output=True, timeout=20)
-        if result.returncode != 0:
+        if (result := subprocess.run(['git', '-C', str(self.path), *args], input=input, capture_output=True, timeout=20)).returncode != 0:
             raise RuntimeError(f"git {' '.join(args)}: {result.stderr.decode().strip()}")
         return result.stdout
 
@@ -99,8 +93,7 @@ class Repository:
 
     def revision(self, ref: str) -> str:
         """The commit a ref names."""
-        return self._run("rev-parse", "--verify", "--end-of-options",
-                         f"{ref}^{{commit}}").decode().strip()
+        return self._run('rev-parse', '--verify', '--end-of-options', f'{ref}^{{commit}}').decode().strip()
 
     def extract(self, ref: str, into: Path, *paths: str) -> None:
         """Write the revision's tree, or only the paths under it, into a directory."""
@@ -142,22 +135,20 @@ class Repository:
         """Read the selected Git blobs with one batch command."""
         if not selected:
             return []
-        identities = {path: identity.encode()
-                      for path, identity in self.blobs(ref, selected).items()}
+        identities = {path: identity.encode() for path, identity in self.blobs(ref, selected).items()}
         objects = dict.fromkeys(identities.values())
-        stream = io.BytesIO(self._run("cat-file", "--batch", input=b"\n".join(objects) + b"\n"))
+        stream = io.BytesIO(self._run('cat-file', '--batch', input=b'\n'.join(objects) + b'\n'))
         blobs = {}
         for identity in objects:
             recorded, kind, size = stream.readline().split()
-            if recorded != identity or kind != b"blob":
-                raise ValueError("Git returned an unrelated object")
+            if recorded != identity or kind != b'blob':
+                raise ValueError('Git returned an unrelated object')
             length = int(size)
-            content = stream.read(length)
-            if len(content) != length or stream.read(1) != b"\n":
-                raise ValueError("Git returned an incomplete object")
+            if len((content := stream.read(length))) != length or stream.read(1) != b'\n':
+                raise ValueError('Git returned an incomplete object')
             blobs[identity] = content
         if stream.read(1):
-            raise ValueError("Git returned unrequested objects")
+            raise ValueError('Git returned unrequested objects')
         return [(path, blobs[identities[path]]) for path in sorted(selected)]
 
     def merge_base(self, a: str, b: str) -> str:
@@ -165,14 +156,12 @@ class Repository:
 
     def merges(self, since: str, rev: str) -> tuple[Commit, ...]:
         """The first-parent merges after one revision up to another, oldest first."""
-        return Commit.listed(self._run("log", "--first-parent", "--merges", "--reverse",
-                                       Commit.format, f"{since}..{rev}"))
+        return Commit.listed(self._run('log', '--first-parent', '--merges', '--reverse', Commit.format, f'{since}..{rev}'))
 
     def added_at(self, rev: str, path: str) -> Commit:
         """The first-parent commit that first added the path: when it became visible on the
-        main line."""
-        return Commit.listed(self._run("log", "--first-parent", "--diff-filter=A", Commit.format,
-                                       rev, "--", path))[-1]
+            main line."""
+        return Commit.listed(self._run('log', '--first-parent', '--diff-filter=A', Commit.format, rev, '--', path))[-1]
 
     def changes(self, base: str, head: str, root: str='.') -> tuple[Change, ...]:
         """Each path the change touches under the root, with the moves Git detects."""

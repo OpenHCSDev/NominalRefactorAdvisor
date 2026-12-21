@@ -34,20 +34,7 @@ from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.semantic_match import has_future_annotations as _has_future_annotations
 
-_BUILTIN_AND_MODULE_NAMES: frozenset[str] = frozenset(builtins.__dict__) | frozenset(
-    {
-        "__annotations__",
-        "__builtins__",
-        "__cached__",
-        "__class__",
-        "__doc__",
-        "__file__",
-        "__loader__",
-        "__name__",
-        "__package__",
-        "__spec__",
-    }
-)
+_BUILTIN_AND_MODULE_NAMES: frozenset[str] = frozenset(builtins.__dict__) | frozenset({'__annotations__', '__builtins__', '__cached__', '__class__', '__doc__', '__file__', '__loader__', '__name__', '__package__', '__spec__'})
 
 
 class CodemodLexicalScopeError(NeedsInput):
@@ -64,13 +51,7 @@ class CodemodLexicalScopeError(NeedsInput):
 
     @property
     def undefined_names(self) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(
-                issue.name
-                for _file_path, issue in self.issues
-                if issue.kind == "undefined_name"
-            )
-        )
+        return tuple(dict.fromkeys((issue.name for _file_path, issue in self.issues if issue.kind == 'undefined_name')))
 
 
 LexicalScopeIssue = declare_record('LexicalScopeIssue', [('scope', 'str'), ('kind', 'str'), ('name', 'str'), ('line', 'int')], namespace={'identity': property(lambda self: (self.scope, self.kind, self.name))})
@@ -184,8 +165,7 @@ class _FunctionLocalFlowChecker(FunctionDefaultVisitor, AsyncCompoundStatementVi
             self._deleted.discard(name)
 
     def _check_local_read(self, node: ast.Name) -> None:
-        name = node.id
-        if name not in self._local_vars or self._node_index.binder_of(node, name) is not self._fn:
+        if (name := node.id) not in self._local_vars or self._node_index.binder_of(node, name) is not self._fn:
             return
         if name in self._deleted:
             self._issues.append(LexicalScopeIssue(scope=self._scope_name, kind='read_after_delete', name=name, line=node.lineno))
@@ -464,10 +444,7 @@ class _ModuleScopeContext:
 
     @cached_property
     def type_checking_references(self) -> tuple[TypeCheckingGuardReference, ...]:
-        return tuple(
-            TypeCheckingGuardReference(ast.parse(source, mode="eval").body)
-            for source in sorted(self.type_checking_guard_sources)
-        )
+        return tuple((TypeCheckingGuardReference(ast.parse(source, mode='eval').body) for source in sorted(self.type_checking_guard_sources)))
 
     def issues_in(self, parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:
         """Undefined-name, unbound-local and read-after-del issues in `parsed`'s
@@ -520,12 +497,7 @@ class _StatementRun:
 
     def own(self, issues: Iterable[LexicalScopeIssue]) -> tuple[LexicalScopeIssue, ...]:
         """The issues on this run's lines, counted from its first line."""
-
-        return tuple(
-            replace(issue, line=issue.line - self.first_line + 1)
-            for issue in issues
-            if self.first_line <= issue.line <= self.last_line
-        )
+        return tuple((replace(issue, line=issue.line - self.first_line + 1) for issue in issues if self.first_line <= issue.line <= self.last_line))
 
 
 _RUN_ISSUES: dict[tuple[_ModuleScopeContext, str], tuple[LexicalScopeIssue, ...]] = {}
@@ -535,41 +507,20 @@ oldest first; a rewrite leaves most runs unchanged, so each is analysed once."""
 _RUN_ISSUES_LIMIT = 16384
 
 
-def _collect_lexical_scope_issues_for_parsed(
-    parsed: ParsedModule,
-) -> tuple[LexicalScopeIssue, ...]:
+def _collect_lexical_scope_issues_for_parsed(parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:
     """Collect undefined-name, unbound-local, and read-after-del issues. Runs seen
     before under the same module context are looked up; all the others are analysed
     together in one pass, as the module would be."""
-
     context = _ModuleScopeContext.of(parsed)
     runs = tuple(_StatementRun.all_in(parsed))
-    known = {
-        run.text: _RUN_ISSUES[(context, run.text)]
-        for run in runs
-        if (context, run.text) in _RUN_ISSUES
-    }
-    missed = tuple(run for run in runs if run.text not in known)
-    if missed:
-        found = context.issues_in(
-            ParsedModule(
-                path=parsed.path,
-                module_name=parsed.module_name,
-                module=ast.Module(
-                    body=[stmt for run in missed for stmt in run.statements], type_ignores=[]
-                ),
-                source="",
-            )
-        )
+    known = {run.text: _RUN_ISSUES[context, run.text] for run in runs if (context, run.text) in _RUN_ISSUES}
+    if (missed := tuple((run for run in runs if run.text not in known))):
+        found = context.issues_in(ParsedModule(path=parsed.path, module_name=parsed.module_name, module=ast.Module(body=[stmt for run in missed for stmt in run.statements], type_ignores=[]), source=''))
         for run in missed:
-            known[run.text] = _RUN_ISSUES[(context, run.text)] = run.own(found)
+            known[run.text] = _RUN_ISSUES[context, run.text] = run.own(found)
         while len(_RUN_ISSUES) > _RUN_ISSUES_LIMIT:
             del _RUN_ISSUES[next(iter(_RUN_ISSUES))]
-    return tuple(
-        replace(issue, line=issue.line + run.first_line - 1)
-        for run in runs
-        for issue in known[run.text]
-    )
+    return tuple((replace(issue, line=issue.line + run.first_line - 1) for run in runs for issue in known[run.text]))
 
 
 @ScanCache.cached
@@ -589,9 +540,7 @@ def _before_lexical_scope_issues(
         return ()
 
 
-def validate_rewritten_lexical_scopes_batch(
-    file_pairs: Sequence[tuple[str, str, str]],
-) -> None:
+def validate_rewritten_lexical_scopes_batch(file_pairs: Sequence[tuple[str, str, str]]) -> None:
     """Refuse any rewrite batch that introduces new lexical-scope errors.
 
     Issues whose `(scope, kind, name)` identity was retired from another file
@@ -599,37 +548,27 @@ def validate_rewritten_lexical_scopes_batch(
     annotation moved into a newly created module) are accounted for 1-for-1
     instead of reported as newly introduced.
     """
-
     after_by_path: list[tuple[str, str, tuple[LexicalScopeIssue, ...]]] = []
     any_after_issues = False
     for file_path, before_source, after_source in file_pairs:
-        after_issues = _lexical_scope_issues_for_source(after_source, file_path)
-        if after_issues:
+        if (after_issues := _lexical_scope_issues_for_source(after_source, file_path)):
             any_after_issues = True
         after_by_path.append((file_path, before_source, after_issues))
     if not any_after_issues:
         return
-
-    before_by_path: dict[str, tuple[LexicalScopeIssue, ...]] = {
-        file_path: _before_lexical_scope_issues(before_source, file_path)
-        for file_path, before_source, _ in after_by_path
-    }
+    before_by_path: dict[str, tuple[LexicalScopeIssue, ...]] = {file_path: _before_lexical_scope_issues(before_source, file_path) for file_path, before_source, _ in after_by_path}
     retired_pool: Counter[tuple[str, str, str]] = Counter()
     for file_path, _, after_issues in after_by_path:
-        before_counts = Counter(issue.identity for issue in before_by_path[file_path])
-        after_counts = Counter(issue.identity for issue in after_issues)
+        before_counts = Counter((issue.identity for issue in before_by_path[file_path]))
+        after_counts = Counter((issue.identity for issue in after_issues))
         for identity, before_count in before_counts.items():
-            retired = before_count - after_counts[identity]
-            if retired > 0:
+            if (retired := (before_count - after_counts[identity])) > 0:
                 retired_pool[identity] += retired
-
     unmatched_entries: list[tuple[str, LexicalScopeIssue]] = []
     for file_path, _, after_issues in after_by_path:
         if not after_issues:
             continue
-        before_identities = frozenset(
-            issue.identity for issue in before_by_path[file_path]
-        )
+        before_identities = frozenset((issue.identity for issue in before_by_path[file_path]))
         for issue in after_issues:
             if issue.identity in before_identities:
                 continue
@@ -641,32 +580,21 @@ def validate_rewritten_lexical_scopes_batch(
         return
     retired_undefined_names: Counter[str] = Counter()
     for (_scope, kind, name), count in retired_pool.items():
-        if kind == "undefined_name" and count > 0:
+        if kind == 'undefined_name' and count > 0:
             retired_undefined_names[name] += count
     new_entries: list[tuple[str, LexicalScopeIssue]] = []
     for file_path, issue in unmatched_entries:
-        if issue.kind == "undefined_name" and retired_undefined_names[issue.name] > 0:
+        if issue.kind == 'undefined_name' and retired_undefined_names[issue.name] > 0:
             retired_undefined_names[issue.name] -= 1
             continue
         new_entries.append((file_path, issue))
     if not new_entries:
         return
-    details = "; ".join(
-        f"{file_path}:{issue.line} in `{issue.scope}`: {issue.kind} `{issue.name}`"
-        for file_path, issue in new_entries[:6]
-    )
-    extra = f" (+{len(new_entries) - 6} more)" if len(new_entries) > 6 else ""
-    raise CodemodLexicalScopeError(
-        f"rewritten module introduces {len(new_entries)} lexical-scope error(s): {details}{extra}",
-        issues=tuple(new_entries),
-    )
+    details = '; '.join((f'{file_path}:{issue.line} in `{issue.scope}`: {issue.kind} `{issue.name}`' for file_path, issue in new_entries[:6]))
+    extra = f' (+{len(new_entries) - 6} more)' if len(new_entries) > 6 else ''
+    raise CodemodLexicalScopeError(f'rewritten module introduces {len(new_entries)} lexical-scope error(s): {details}{extra}', issues=tuple(new_entries))
 
 
-def validate_rewritten_lexical_scopes(
-    before_source: str,
-    after_source: str,
-    file_path: str,
-) -> None:
+def validate_rewritten_lexical_scopes(before_source: str, after_source: str, file_path: str) -> None:
     """Refuse any rewrite that introduces new undefined/unbound-local/read-after-del names."""
-
     validate_rewritten_lexical_scopes_batch(((file_path, before_source, after_source),))

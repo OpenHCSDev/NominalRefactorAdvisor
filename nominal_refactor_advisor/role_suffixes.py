@@ -11,60 +11,9 @@ from typing import ClassVar
 
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
 
-DOMAIN_ROLE_SUFFIXES: tuple[str, ...] = (
-    "Orchestrator",
-    "CachePolicy",
-    "CacheStore",
-    "Prefetcher",
-    "Dispatcher",
-    "Controller",
-    "Evaluator",
-    "Scheduler",
-    "Collector",
-    "Validator",
-    "Pipeline",
-    "Registry",
-    "Renderer",
-    "Profiler",
-    "Batcher",
-    "Trainer",
-    "Manager",
-    "Tracker",
-    "Planner",
-    "Session",
-    "Monitor",
-    "Builder",
-    "Watcher",
-    "Sampler",
-    "Loader",
-    "Runner",
-    "Worker",
-    "Engine",
-    "Router",
-    "Writer",
-    "Reader",
-    "Feeder",
-    "Buffer",
-    "Cache",
-    "Store",
-    "Queue",
-    "Pool",
-)
+DOMAIN_ROLE_SUFFIXES: tuple[str, ...] = ('Orchestrator', 'CachePolicy', 'CacheStore', 'Prefetcher', 'Dispatcher', 'Controller', 'Evaluator', 'Scheduler', 'Collector', 'Validator', 'Pipeline', 'Registry', 'Renderer', 'Profiler', 'Batcher', 'Trainer', 'Manager', 'Tracker', 'Planner', 'Session', 'Monitor', 'Builder', 'Watcher', 'Sampler', 'Loader', 'Runner', 'Worker', 'Engine', 'Router', 'Writer', 'Reader', 'Feeder', 'Buffer', 'Cache', 'Store', 'Queue', 'Pool')
 
-EXTERNAL_NON_FAMILY_BASES: frozenset[str] = frozenset(
-    {
-        "Exception",
-        "BaseException",
-        "Protocol",
-        "TypedDict",
-        "NamedTuple",
-        "Enum",
-        "StrEnum",
-        "IntEnum",
-        "Flag",
-        "IntFlag",
-    }
-)
+EXTERNAL_NON_FAMILY_BASES: frozenset[str] = frozenset({'Exception', 'BaseException', 'Protocol', 'TypedDict', 'NamedTuple', 'Enum', 'StrEnum', 'IntEnum', 'Flag', 'IntFlag'})
 
 class NameDispatchConvention:
     """A framework base that calls its subclasses' methods by name.
@@ -100,24 +49,9 @@ AstNodeVisitorDispatch = declare_member('AstNodeVisitorDispatch', (NameDispatchC
 TextualMessagePumpDispatch = declare_member('TextualMessagePumpDispatch', (NameDispatchConvention,), roots=frozenset({'textual.message_pump.MessagePump'}), prefixes=tuple((f'{private}{verb}_' for verb in ('on', 'watch', 'compute', 'validate', 'action', 'key') for private in ('', '_'))))
 
 
-VISITOR_BASE_NAMES: frozenset[str] = AstNodeVisitorDispatch.root_simple_names() | {
-    "ShallowAstNodeProbe"
-}
+VISITOR_BASE_NAMES: frozenset[str] = AstNodeVisitorDispatch.root_simple_names() | {'ShallowAstNodeProbe'}
 
-GENERIC_CONSTRUCTOR_METHOD_NAMES: frozenset[str] = frozenset(
-    {
-        "of",
-        "from_raw",
-        "from_dict",
-        "from_json",
-        "from_wire",
-        "from_str",
-        "from_text",
-        "from_path",
-        "parse",
-        "decode",
-    }
-)
+GENERIC_CONSTRUCTOR_METHOD_NAMES: frozenset[str] = frozenset({'of', 'from_raw', 'from_dict', 'from_json', 'from_wire', 'from_str', 'from_text', 'from_path', 'parse', 'decode'})
 
 
 @sheddable_lru_cache(maxsize=8192)
@@ -129,18 +63,7 @@ def trailing_role_suffix(class_name: str) -> str | None:
 
 def is_non_dunder_method(method_name: str) -> bool:
     """Whether `method_name` is not a Python dunder method (`__foo__`)."""
+    return not (method_name.startswith('__') and method_name.endswith('__'))
 
-    return not (method_name.startswith("__") and method_name.endswith("__"))
 
-
-__all__ = [
-    "DOMAIN_ROLE_SUFFIXES",
-    "EXTERNAL_NON_FAMILY_BASES",
-    "GENERIC_CONSTRUCTOR_METHOD_NAMES",
-    "VISITOR_BASE_NAMES",
-    "AstNodeVisitorDispatch",
-    "NameDispatchConvention",
-    "TextualMessagePumpDispatch",
-    "is_non_dunder_method",
-    "trailing_role_suffix",
-]
+__all__ = ['DOMAIN_ROLE_SUFFIXES', 'EXTERNAL_NON_FAMILY_BASES', 'GENERIC_CONSTRUCTOR_METHOD_NAMES', 'VISITOR_BASE_NAMES', 'AstNodeVisitorDispatch', 'NameDispatchConvention', 'TextualMessagePumpDispatch', 'is_non_dunder_method', 'trailing_role_suffix']

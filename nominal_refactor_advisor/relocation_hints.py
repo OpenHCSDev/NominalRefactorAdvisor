@@ -72,11 +72,7 @@ class MemberReaderIndex:
 
     @classmethod
     def from_modules(cls, modules: Sequence[ParsedModule]) -> MemberReaderIndex:
-        return cls._build_index(
-            (mod.module_name, _module_attr_reads(mod))
-            for mod in modules
-            if not _is_test_module(mod)
-        )
+        return cls._build_index(((mod.module_name, _module_attr_reads(mod)) for mod in modules if not _is_test_module(mod)))
 
     @classmethod
     def from_modules_for_names(cls, modules: Sequence[ParsedModule], wanted_names: frozenset[str]) -> MemberReaderIndex:
@@ -88,11 +84,7 @@ class MemberReaderIndex:
 
     def relocation_hint_for_members(self, member_names: Sequence[str], owner_module: str, *, local_fix_label: str) -> str:
         """Return a relocation prescription when all external readers live outside owner's package."""
-        cleaned = tuple(dict.fromkeys((n for n in member_names if n and (not n.startswith('_')))))
-        if not cleaned:
-            return ''
-        external_mods = self.external_reader_modules(cleaned, owner_module)
-        if not external_mods:
+        if not (cleaned := tuple(dict.fromkeys((n for n in member_names if n and (not n.startswith('_')))))) or not (external_mods := self.external_reader_modules(cleaned, owner_module)):
             return ''
         owner_pkg = package_of_module(owner_module)
         reader_pkgs: set[str] = set()

@@ -19,14 +19,8 @@ _MAX_EXTERNAL_FILES = 250
 _CLASS_DEF_RE = re.compile(rb"^[ \t]*class[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b", re.MULTILINE)
 _CLASS_HEADER_START_RE = re.compile(rb"^[ \t]*class[ \t]+[^\s(:]+[ \t]*\(", re.MULTILINE)
 _IDENT_RE = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
-_SYMBOL_DEF_RE = re.compile(
-    rb"^[ \t]*(?:async[ \t]+)?(?:class|def)[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b",
-    re.MULTILINE,
-)
-_TOP_ASSIGN_RE = re.compile(
-    rb"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*(?::[^=\n]+)?=",
-    re.MULTILINE,
-)
+_SYMBOL_DEF_RE = re.compile(b'^[ \\t]*(?:async[ \\t]+)?(?:class|def)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)\\b', re.MULTILINE)
+_TOP_ASSIGN_RE = re.compile(b'^([A-Za-z_][A-Za-z0-9_]*)[ \\t]*(?::[^=\\n]+)?=', re.MULTILINE)
 _FROM_IMPORT_RE = re.compile(
     rb"^[ \t]*from[ \t]+([A-Za-z_0-9.]+)[ \t]+import[ \t]+(\([^)]+\)|[^\n#]+)",
     re.MULTILINE,
@@ -41,13 +35,10 @@ def _normalize_needles(tokens: Sequence[str]) -> tuple[tuple[str, bytes], ...]:
     seen: set[str] = set()
     needles: list[tuple[str, bytes]] = []
     for token in tokens:
-        if not token or not token.isidentifier():
-            continue
-        norm = unicodedata.normalize("NFKC", token)
-        if norm in seen:
+        if not token or not token.isidentifier() or (norm := unicodedata.normalize('NFKC', token)) in seen:
             continue
         seen.add(norm)
-        needles.append((norm, norm.encode("utf-8")))
+        needles.append((norm, norm.encode('utf-8')))
     return tuple(needles)
 
 
@@ -91,20 +82,19 @@ class _ImportResolutionContext:
     is_package_init: bool
 
     def resolve(self, raw_mod: str) -> str:
-        if not raw_mod.startswith("."):
+        if not raw_mod.startswith('.'):
             return raw_mod
         if not self.module_name:
-            return ""
-        dots = len(raw_mod) - len(raw_mod.lstrip("."))
+            return ''
+        dots = len(raw_mod) - len(raw_mod.lstrip('.'))
         remainder = raw_mod[dots:]
-        base_parts = self.module_name.split(".")
+        base_parts = self.module_name.split('.')
         if not self.is_package_init:
             base_parts = base_parts[:-1]
-        ascend = dots - 1
-        if ascend > len(base_parts):
-            return ""
-        prefix = base_parts[: len(base_parts) - ascend] if ascend else base_parts
-        return ".".join((*prefix, remainder)) if remainder else ".".join(prefix)
+        if (ascend := (dots - 1)) > len(base_parts):
+            return ''
+        prefix = base_parts[:len(base_parts) - ascend] if ascend else base_parts
+        return '.'.join((*prefix, remainder)) if remainder else '.'.join(prefix)
 
 
 _REPO_IMPORT_CONTEXT = _ImportResolutionContext(module_name="", is_package_init=False)
@@ -123,12 +113,8 @@ class _ImportFilter(ABC):
     def with_base_identifiers(self, base_idents: set[str]) -> _ImportFilter: ...
 
     @abstractmethod
-    def mark_visited(
-        self,
-        mod_name: str,
-        visited_all: set[str],
-        visited_names: dict[str, set[str]],
-    ) -> bool: ...
+    def mark_visited(self, mod_name: str, visited_all: set[str], visited_names: dict[str, set[str]]) -> bool:
+        ...
 
 
 class _AllImportsFilter(_ImportFilter):
@@ -159,8 +145,7 @@ class _NamedImportsFilter(_ImportFilter):
             return (False, self)
         matched: set[str] = set()
         for part in names_blob.strip('() \t\r\n').split(','):
-            tokens = part.strip().split()
-            if not tokens:
+            if not (tokens := part.strip().split()):
                 continue
             orig = tokens[0]
             if (tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else orig) in self.names or orig in self.names:
@@ -196,20 +181,17 @@ def _extract_relevant_imports(raw: bytes, active_filter: _ImportFilter, context:
     effective_filter = active_filter.with_base_identifiers(_extract_class_base_identifiers(raw))
     results: list[tuple[str, _ImportFilter]] = []
     for match in _FROM_IMPORT_RE.finditer(raw):
-        resolved = context.resolve(match.group(1).decode('ascii', errors='ignore'))
-        if not resolved:
+        if not (resolved := context.resolve(match.group(1).decode('ascii', errors='ignore'))):
             continue
         matched, next_filter = effective_filter.match_from_import(match.group(2).decode('ascii', errors='ignore'))
         if matched:
             results.append((resolved, next_filter))
     for match in _PLAIN_IMPORT_RE.finditer(raw):
         for part in match.group(1).decode('ascii', errors='ignore').split(','):
-            tokens = part.strip().split()
-            if not tokens:
+            if not (tokens := part.strip().split()):
                 continue
             mod_name = tokens[0]
-            root_mod = mod_name.split('.', 1)[0]
-            if effective_filter.allows_plain_import(root_mod, tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else root_mod):
+            if effective_filter.allows_plain_import((root_mod := mod_name.split('.', 1)[0]), tokens[2] if len(tokens) >= 3 and tokens[1] == 'as' else root_mod):
                 results.append((mod_name, _ALL_IMPORTS))
     return results
 
@@ -223,28 +205,17 @@ class FastAbsentScope:
     paths: tuple[Path, ...]
 
     @classmethod
-    def discover(
-        cls,
-        root_path: Path,
-        *,
-        include_tests: bool,
-        subtrees: Sequence[str],
-        min_files: int = _MIN_FILES_FOR_FAST_ABSENT,
-    ) -> FastAbsentScope | None:
-        resolved_root = SourceRoot.admit(root_path).resolved_root
-        if resolved_root.is_file():
+    def discover(cls, root_path: Path, *, include_tests: bool, subtrees: Sequence[str], min_files: int=_MIN_FILES_FOR_FAST_ABSENT) -> FastAbsentScope | None:
+        if (resolved_root := SourceRoot.admit(root_path).resolved_root).is_file():
             return None
         vendored_bases = RepositoryQueryIndex.vendored_import_bases(resolved_root)
         policy = PythonSourcePathPolicy(include_tests=include_tests)
-        paths: list[Path] = list(
-            PythonSourcePathDiscovery(resolved_root, source_policy=policy).paths()
-        )
+        paths: list[Path] = list(PythonSourcePathDiscovery(resolved_root, source_policy=policy).paths())
         for base in vendored_bases:
             paths.extend(PythonSourcePathDiscovery(base, source_policy=policy).paths())
         if len(paths) < min_files:
             return None
-        normalized_subtrees = normalize_subtree_prefixes(subtrees)
-        if normalized_subtrees:
+        if (normalized_subtrees := normalize_subtree_prefixes(subtrees)):
             matched_any = False
             for path in paths:
                 try:
@@ -256,11 +227,7 @@ class FastAbsentScope:
                     break
             if not matched_any:
                 return None
-        return cls(
-            resolved_root=resolved_root,
-            vendored_bases=vendored_bases,
-            paths=tuple(paths),
-        )
+        return cls(resolved_root=resolved_root, vendored_bases=vendored_bases, paths=tuple(paths))
 
     def coverage(self) -> str:
         vendored: list[str] = []
@@ -288,13 +255,7 @@ class FastAbsentScope:
         with InstalledModule.in_repo(root_resolved):
             while queue:
                 mod_name, active_filter = queue.popleft()
-                if not active_filter.mark_visited(mod_name, visited_all, visited_names):
-                    continue
-                src_path = InstalledModule.source_path(mod_name, repo_root=root_resolved)
-                if src_path is None:
-                    continue
-                resolved_src = src_path.resolve()
-                if resolved_src.is_relative_to(root_resolved):
+                if not active_filter.mark_visited(mod_name, visited_all, visited_names) or (src_path := InstalledModule.source_path(mod_name, repo_root=root_resolved)) is None or (resolved_src := src_path.resolve()).is_relative_to(root_resolved):
                     continue
                 visited_files.add(resolved_src)
                 if len(visited_files) > _MAX_EXTERNAL_FILES:
@@ -313,11 +274,8 @@ class FastAbsentPrecheck(ABC):
     """Nominal policy family for proving query targets absent without compiling modules."""
 
     @abstractmethod
-    def check(
-        self,
-        scope: FastAbsentScope,
-        targets: Sequence[str],
-    ) -> QueryResult | None: ...
+    def check(self, scope: FastAbsentScope, targets: Sequence[str]) -> QueryResult | None:
+        ...
 
 
 class AbsentClassPrecheck(FastAbsentPrecheck):
@@ -383,8 +341,7 @@ ABSENT_SYMBOL_PRECHECK = AbsentSymbolPrecheck()
 
 def run_fast_absent_precheck(precheck: FastAbsentPrecheck, root_path: Path, targets: Sequence[str], *, subtrees: Sequence[str]=(), include_tests: bool=False, min_files: int=_MIN_FILES_FOR_FAST_ABSENT) -> tuple[QueryResult, str] | None:
     """Run `precheck` on `root_path` and return `(result, coverage)` when proven absent."""
-    scope = FastAbsentScope.discover(root_path, include_tests=include_tests, subtrees=subtrees, min_files=min_files)
-    if scope is None:
+    if (scope := FastAbsentScope.discover(root_path, include_tests=include_tests, subtrees=subtrees, min_files=min_files)) is None:
         return None
     result = precheck.check(scope, targets)
     return None if result is None else (result, scope.coverage())

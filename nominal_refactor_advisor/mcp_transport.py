@@ -90,18 +90,10 @@ class _IterableJsonAdapter(_JsonValueAdapter):
     value: Sequence[object]
 
     def as_str_tuple(self, key: str) -> tuple[str, ...]:
-        out: list[str] = []
-        for item in self.value:
-            text = _JsonValueAdapter.decode(item).as_optional_str(f"{key}[]").strip()
-            if text:
-                out.append(text)
-        return tuple(out)
+        return tuple((text for item in self.value if (text := _JsonValueAdapter.decode(item).as_optional_str(f'{key}[]').strip())))
 
     def as_mapping_tuple(self, key: str) -> tuple[Mapping[str, object], ...]:
-        return tuple(
-            _JsonValueAdapter.decode(item).as_mapping(f"{key}[{idx}]")
-            for idx, item in enumerate(self.value)
-        )
+        return tuple((_JsonValueAdapter.decode(item).as_mapping(f'{key}[{idx}]') for idx, item in enumerate(self.value)))
 
 
 @dataclass(frozen=True)
@@ -128,8 +120,7 @@ def _decode_rpc_request(raw: object) -> _RpcRequest:
     envelope = _JsonValueAdapter.decode(raw).as_mapping('JSON-RPC message')
     has_id = 'id' in envelope
     req_id = _JsonValueAdapter.decode(envelope.get('id')).as_rpc_id()
-    method = _optional_str(envelope, 'method')
-    if not method:
+    if not (method := _optional_str(envelope, 'method')):
         raise ValueError("JSON-RPC request missing string 'method'")
     return _RpcRequest(id=req_id, has_id=has_id, method=method, params=_JsonValueAdapter.decode(envelope.get('params')).as_optional_mapping("JSON-RPC 'params'"))
 
@@ -144,36 +135,29 @@ class _StdioJsonRpcTransport:
 
     def read_message(self) -> tuple[object, bool]:
         """Return `(decoded_json, eof)`."""
-
         while True:
-            raw_line = self._reader.readline()
-            if not raw_line:
-                return None, True
-            stripped = raw_line.strip()
-            if not stripped:
+            if not (raw_line := self._reader.readline()):
+                return (None, True)
+            if not (stripped := raw_line.strip()):
                 continue
-            if stripped.startswith(b"{") or stripped.startswith(b"["):
+            if stripped.startswith(b'{') or stripped.startswith(b'['):
                 self._use_content_length = False
-                return json.loads(stripped.decode("utf-8")), False
-
+                return (json.loads(stripped.decode('utf-8')), False)
             headers: dict[str, str] = {}
             header_line = stripped
             while header_line:
-                name, sep, val = header_line.decode("ascii", errors="replace").partition(":")
+                name, sep, val = header_line.decode('ascii', errors='replace').partition(':')
                 if sep:
                     headers[name.strip().lower()] = val.strip()
-                next_line = self._reader.readline()
-                if not next_line:
-                    return None, True
+                if not (next_line := self._reader.readline()):
+                    return (None, True)
                 header_line = next_line.strip()
-            length_text = headers.get("content-length", "")
-            if not length_text.isdigit():
-                raise ValueError(f"Malformed Content-Length header: {length_text!r}")
-            body = self._reader.read(int(length_text))
-            if not body:
-                return None, True
+            if not (length_text := headers.get('content-length', '')).isdigit():
+                raise ValueError(f'Malformed Content-Length header: {length_text!r}')
+            if not (body := self._reader.read(int(length_text))):
+                return (None, True)
             self._use_content_length = True
-            return json.loads(body.decode("utf-8")), False
+            return (json.loads(body.decode('utf-8')), False)
 
     def write_message(self, payload: object) -> None:
         encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")

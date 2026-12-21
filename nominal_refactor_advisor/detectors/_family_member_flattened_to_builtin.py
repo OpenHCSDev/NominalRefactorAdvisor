@@ -141,13 +141,7 @@ class _ModuleProjection:
         self.walk(parsed_module.module.body, ())
 
     def module(self) -> FlatteningModule:
-        return FlatteningModule(
-            module_name=self.parsed_module.module_name,
-            sites=tuple(self.literals),
-            kinds=tuple(self.kinds),
-            fields=tuple(self.fields),
-            coercions=tuple(self.coercions),
-        )
+        return FlatteningModule(module_name=self.parsed_module.module_name, sites=tuple(self.literals), kinds=tuple(self.kinds), fields=tuple(self.fields), coercions=tuple(self.coercions))
 
     def symbol(self, qualname: tuple[str, ...]) -> str:
         return f"{self.parsed_module.module_name}.{'.'.join(qualname)}"
@@ -191,24 +185,19 @@ class _ModuleProjection:
         def coerced(builtin: str, node: ast.expr) -> None:
             match node:
                 case ast.Attribute(value=receiver, attr=attr):
-                    resolved = scope.receiver(receiver)
-                    if resolved is not None:
-                        self.coercions.append(CoercionSite(
-                            self.parsed_module.file_path, node.lineno, symbol, symbol,
-                            (builtin, attr), builtin, attr, *resolved,
-                        ))
-
+                    if (resolved := scope.receiver(receiver)) is not None:
+                        self.coercions.append(CoercionSite(self.parsed_module.file_path, node.lineno, symbol, symbol, (builtin, attr), builtin, attr, *resolved))
         for node in ast.walk(function):
             match node:
                 case ast.Call(func=ast.Name(id=builtin), args=[argument]) if builtin in _COERCIONS:
                     coerced(builtin, argument)
                 case ast.If(test=test) | ast.While(test=test) | ast.IfExp(test=test) | ast.Assert(test=test):
-                    coerced("bool", test)
+                    coerced('bool', test)
                 case ast.UnaryOp(op=ast.Not(), operand=operand):
-                    coerced("bool", operand)
+                    coerced('bool', operand)
                 case ast.BoolOp(values=operands):
                     for operand in operands:
-                        coerced("bool", operand)
+                        coerced('bool', operand)
 
 
 FlatteningProjectionFamily = declare_member('FlatteningProjectionFamily', (ModuleBuiltSiteFamily[FlatteningModule],), item_type=FlatteningModule, focused_report_local_only=False, build_module=classmethod(lambda cls, parsed_module, sites: _ModuleProjection(parsed_module).module()))
@@ -235,12 +224,7 @@ def _has_coercion_collision(sites: Sequence[FamilyLiteralSite]) -> bool:
     return False
 
 
-def _mro_owned_sites(
-    class_index: CompactClassFamilyIndex,
-    literals: dict[tuple[str, str], FamilyLiteralSite],
-    candidates: Sequence[FamilyLiteralSite],
-    attr: str,
-) -> Iterator[FamilyLiteralSite]:
+def _mro_owned_sites(class_index: CompactClassFamilyIndex, literals: dict[tuple[str, str], FamilyLiteralSite], candidates: Sequence[FamilyLiteralSite], attr: str) -> Iterator[FamilyLiteralSite]:
     """Filter candidate sites to those whose MRO lookup binds the member itself.
 
     Every caller tests for >= 2 distinct scalar value types across members;
@@ -253,8 +237,7 @@ def _mro_owned_sites(
     for site in candidates:
         member = site.class_symbol
         for owner in authority.lookup_prefix(member):
-            owner_site = literals.get((owner.symbol, attr))
-            if owner_site is not None:
+            if (owner_site := literals.get((owner.symbol, attr))) is not None:
                 if owner.symbol == member:
                     yield owner_site
                 break
@@ -278,16 +261,14 @@ def _member_values(
 
 def _collapses(class_index: CompactClassFamilyIndex, modules: Sequence[FlatteningModule], *, coercion_modules: Sequence[FlatteningModule] | None=None) -> Iterator[CollapsedMembers]:
     active_coercion_modules = modules if coercion_modules is None else coercion_modules
-    active_attrs = frozenset((coercion.attr for module in active_coercion_modules for coercion in module.coercions))
-    if not active_attrs:
+    if not (active_attrs := frozenset((coercion.attr for module in active_coercion_modules for coercion in module.coercions))):
         return
     literals_by_attr: dict[str, list[FamilyLiteralSite]] = defaultdict(list)
     for module in modules:
         for site in module.sites:
             if site.name in active_attrs:
                 literals_by_attr[site.name].append(site)
-    colliding_active_attrs = frozenset((attr for attr, sites in literals_by_attr.items() if _has_coercion_collision(sites)))
-    if not colliding_active_attrs:
+    if not (colliding_active_attrs := frozenset((attr for attr, sites in literals_by_attr.items() if _has_coercion_collision(sites)))):
         return
     literals = {(site.class_symbol, site.name): site for attr in colliding_active_attrs for site in literals_by_attr[attr]}
     declared_by_attr: dict[str, set[str]] = defaultdict(set)
@@ -323,15 +304,13 @@ def _collapses(class_index: CompactClassFamilyIndex, modules: Sequence[Flattenin
         for coercion in module.coercions:
             receivers = symbols_by_leaf.get(coercion.receiver_class, set()) if coercion.receiver_class else field_classes.get(coercion.receiver_field, set())
             for root in roots.get(coercion.attr, ()):
-                family = family_by_root.get(root)
-                if family is None:
+                if (family := family_by_root.get(root)) is None:
                     family = frozenset((root, *class_index.descendant_symbols(root)))
                     family_by_root[root] = family
                 if not receivers & family:
                     continue
                 cache_key = (root, coercion.attr)
-                cached_members = member_values_by_root_attr.get(cache_key)
-                if cached_members is None:
+                if (cached_members := member_values_by_root_attr.get(cache_key)) is None:
                     resolved_members = tuple(_member_values(class_index, literals, root, coercion.attr))
                     cached_members = resolved_members if len({type(member.value) for member in resolved_members}) > 1 else ()
                     member_values_by_root_attr[cache_key] = cached_members
@@ -375,10 +354,7 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
             live_literals: list[FamilyLiteralSite] = []
             live_family_symbols: set[str] = set()
             for lit in target_literals:
-                if lit.class_symbol not in classes:
-                    continue
-                ancs = [anc for anc in class_index.ancestor_symbols(lit.class_symbol) if anc in classes]
-                if not ancs and (not class_index.descendant_symbols(lit.class_symbol)):
+                if lit.class_symbol not in classes or (not (ancs := [anc for anc in class_index.ancestor_symbols(lit.class_symbol) if anc in classes]) and (not class_index.descendant_symbols(lit.class_symbol))):
                     continue
                 lit_roots = {lit.class_symbol, *ancs}
                 lit_family: set[str] = set(lit_roots)
@@ -409,8 +385,7 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
                 live_family_symbols.update(lit_family)
             if live_literals:
                 lit_dot_tokens = tuple((f'.{attr}' for attr in {lit.name for lit in live_literals}))
-                coercion_candidate_mods = {mod_name for mod_name, source in sources_by_mod.items() if mod_name not in target_mods and any((token in source for token in lit_dot_tokens))}
-                if coercion_candidate_mods:
+                if (coercion_candidate_mods := {mod_name for mod_name, source in sources_by_mod.items() if mod_name not in target_mods and any((token in source for token in lit_dot_tokens))}):
                     has_any_candidate = True
                     req_mods.update(coercion_candidate_mods)
                     req_mods.update(scope_context.module_names_for_symbols(live_family_symbols))
@@ -423,17 +398,14 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
             for mod_name in scope_context.modules_mentioning_identifiers(ident_needed) if len(ident_needed) == len(needed_class_tokens) else sources_by_mod.keys():
                 if mod_name in req_mods:
                     continue
-                source = sources_by_mod[mod_name]
-                if 'class ' in source and attr_pattern.search(source) is not None:
+                if 'class ' in (source := sources_by_mod[mod_name]) and attr_pattern.search(source) is not None:
                     req_mods.add(mod_name)
         if field_leaf_tokens:
-            ident_leaves = [tok for tok in field_leaf_tokens if tok.isidentifier()]
-            if len(ident_leaves) == len(field_leaf_tokens):
+            if len((ident_leaves := [tok for tok in field_leaf_tokens if tok.isidentifier()])) == len(field_leaf_tokens):
                 for mod_name in scope_context.modules_mentioning_identifiers(ident_leaves):
                     if mod_name in req_mods:
                         continue
-                    source = sources_by_mod[mod_name]
-                    if 'class ' in source and ':' in source:
+                    if 'class ' in (source := sources_by_mod[mod_name]) and ':' in source:
                         req_mods.add(mod_name)
             else:
                 leaf_pattern = re.compile('\\b(?:' + '|'.join((re.escape(tok) for tok in sorted(field_leaf_tokens))) + ')\\b')
@@ -441,23 +413,8 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
                     if mod_name not in req_mods and 'class ' in source and (':' in source) and (leaf_pattern.search(source) is not None):
                         req_mods.add(mod_name)
         return {FlatteningProjectionFamily: frozenset(req_mods)}
-    module_projection_families = (
-        FlatteningProjectionFamily,
-        CompactModuleClassProjectionFamily,
-    )
-    finding_spec = finding_spec_template(
-        PatternId.FAMILY_MEMBER_FLATTENED_TO_BUILTIN,
-        "Family members merged by a builtin coercion of their value (BOUND-8)",
-        "Members of one family bind an attribute to values of different kinds, and a consumer "
-        "passes it through `bool()`, `int()`, `str()`, `float()` or a truth test that maps two "
-        "of them to one result, so the consumer runs the same path for members the family "
-        "declares distinct.",
-        "ask the member what the consumer needs, as a property or method each member answers, "
-        "instead of coercing its value; the value stays the wire spelling",
-        "consumer reading a family attribute through a builtin coercion that merges members",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    module_projection_families = (FlatteningProjectionFamily, CompactModuleClassProjectionFamily)
+    finding_spec = finding_spec_template(PatternId.FAMILY_MEMBER_FLATTENED_TO_BUILTIN, 'Family members merged by a builtin coercion of their value (BOUND-8)', 'Members of one family bind an attribute to values of different kinds, and a consumer passes it through `bool()`, `int()`, `str()`, `float()` or a truth test that maps two of them to one result, so the consumer runs the same path for members the family declares distinct.', 'ask the member what the consumer needs, as a property or method each member answers, instead of coercing its value; the value stays the wire spelling', 'consumer reading a family attribute through a builtin coercion that merges members', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.CLASS_FAMILY,))
 
     def _findings_from_collapses(
         self, collapses: Iterator[CollapsedMembers]

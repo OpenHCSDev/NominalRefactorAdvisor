@@ -52,11 +52,8 @@ def _param_annotations(source: str, args: ast.arguments) -> dict[str, str]:
     if args.kwarg:
         all_args.append(args.kwarg)
     for arg in all_args:
-        decls = declared_annotations(arg)
-        if decls:
-            rendered = _source_segment_single_line(source, decls[0])
-            if rendered:
-                annotations[arg.arg] = rendered
+        if (decls := declared_annotations(arg)) and (rendered := _source_segment_single_line(source, decls[0])):
+            annotations[arg.arg] = rendered
     return annotations
 
 
@@ -76,11 +73,8 @@ def _decorator_leaf_names(fn: _FunctionNode) -> tuple[str, ...]:
 def _record_local_annotation(stmt: ast.stmt, source: str, out: dict[str, str]) -> None:
     match stmt:
         case ast.AnnAssign():
-            target_name = _plain_name_id(stmt.target)
-            if target_name:
-                rendered = _source_segment_single_line(source, stmt.annotation)
-                if rendered:
-                    out[target_name] = rendered
+            if (target_name := _plain_name_id(stmt.target)) and (rendered := _source_segment_single_line(source, stmt.annotation)):
+                out[target_name] = rendered
     return None
 
 
@@ -230,8 +224,7 @@ def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> Non
         case ast.Name():
             _record_name_access(node.ctx, node.id, collector)
         case ast.AugAssign():
-            target_name = _plain_name_id(node.target)
-            if target_name:
+            if (target_name := _plain_name_id(node.target)):
                 collector._record_read(target_name)
                 collector.scan(node.value)
                 collector._record_store(target_name)
@@ -391,8 +384,7 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
             raise ValueError(f'invalid helper name {self.helper_name!r}')
         if self.start_line < 1 or self.end_line < self.start_line:
             raise ValueError(f'invalid line range {self.start_line}-{self.end_line}: must satisfy 1 <= start <= end')
-        source_path = self.target.file_path
-        if not source_path:
+        if not (source_path := self.target.file_path):
             raise ValueError('extract-method requires a target file_path')
         parsed = snapshot.parsed_module_for_source_path(source_path)
         locator = _FunctionLocator(self.owner_qualname, self.method_name)
@@ -406,17 +398,14 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         selected_indices: list[int] = []
         for idx, stmt in enumerate(fn_node.body):
             s_start = statement_start_line(stmt)
-            s_end = _end_line_of(stmt)
-            if s_end < self.start_line or s_start > self.end_line:
+            if (s_end := _end_line_of(stmt)) < self.start_line or s_start > self.end_line:
                 continue
             if s_start < self.start_line or s_end > self.end_line:
                 raise ValueError(f'line range {self.start_line}-{self.end_line} cuts through statement at lines {s_start}-{s_end}')
             selected_indices.append(idx)
         if not selected_indices:
             raise ValueError(f'no top-level statements in {self.method_name} fall within lines {self.start_line}-{self.end_line}')
-        first_idx = selected_indices[0]
-        last_idx = selected_indices[-1]
-        if selected_indices != list(range(first_idx, last_idx + 1)):
+        if selected_indices != list(range((first_idx := selected_indices[0]), (last_idx := selected_indices[-1]) + 1)):
             raise ValueError('selected statements must form a contiguous span')
         before_stmts = fn_node.body[:first_idx]
         span_stmts = fn_node.body[first_idx:last_idx + 1]
@@ -472,11 +461,8 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
             formatted_params.append(f'{name}: {ann}' if ann else name)
         ret_ann_suffix = ''
         if tail_returns:
-            fn_ret_decls = declared_annotations(fn_node)
-            if fn_ret_decls:
-                ret_src = _source_segment_single_line(parsed.source, fn_ret_decls[0])
-                if ret_src:
-                    ret_ann_suffix = f' -> {ret_src}'
+            if (fn_ret_decls := declared_annotations(fn_node)) and (ret_src := _source_segment_single_line(parsed.source, fn_ret_decls[0])):
+                ret_ann_suffix = f' -> {ret_src}'
         elif not live_outputs:
             ret_ann_suffix = ' -> None'
         lines = parsed.source.splitlines(keepends=True)
@@ -486,8 +472,7 @@ class ExtractMethodOperation(RepositorySourceReprovedOperation):
         fn_indent = ' ' * fn_node.col_offset
         body_indent = f'{fn_indent}    '
         stmt_indent = ' ' * span_stmts[0].col_offset
-        helper_body = _dedent_and_reindent(lines[span_start_line - 1:span_end_line], body_indent)
-        if not helper_body.endswith('\n'):
+        if not (helper_body := _dedent_and_reindent(lines[span_start_line - 1:span_end_line], body_indent)).endswith('\n'):
             helper_body += '\n'
         if not tail_returns and live_outputs:
             ret_targets = ', '.join(live_outputs)

@@ -37,30 +37,18 @@ class CarrierFieldDeclaration:
 
     @property
     def field_name(self) -> str:
-        field_statement = self.parsed_field_statement
-        if not isinstance(field_statement, ast.AnnAssign):
-            raise ValueError(
-                "Carrier collapse requires annotated field declarations; "
-                f"got {self.source!r}"
-            )
-        field_name = ClassDeclarationPromotionStatement(field_statement).name
-        if field_name is None:
-            raise ValueError(
-                f"Carrier field declaration has no field name: {self.source!r}"
-            )
+        if not isinstance((field_statement := self.parsed_field_statement), ast.AnnAssign):
+            raise ValueError(f'Carrier collapse requires annotated field declarations; got {self.source!r}')
+        if (field_name := ClassDeclarationPromotionStatement(field_statement).name) is None:
+            raise ValueError(f'Carrier field declaration has no field name: {self.source!r}')
         return field_name
 
     @property
     def parsed_field_statement(self) -> ast.stmt:
-        module = ast.parse(self.probe_class_source, filename="<carrier-field>")
-        if len(module.body) != 1 or not isinstance(module.body[0], ast.ClassDef):
-            raise ValueError(f"Invalid carrier field declaration: {self.source!r}")
-        body = module.body[0].body
-        if len(body) != 1:
-            raise ValueError(
-                "Carrier field declaration must parse to one class-body statement: "
-                f"{self.source!r}"
-            )
+        if len((module := ast.parse(self.probe_class_source, filename='<carrier-field>')).body) != 1 or not isinstance(module.body[0], ast.ClassDef):
+            raise ValueError(f'Invalid carrier field declaration: {self.source!r}')
+        if len((body := module.body[0].body)) != 1:
+            raise ValueError(f'Carrier field declaration must parse to one class-body statement: {self.source!r}')
         return body[0]
 
     @property
@@ -69,12 +57,9 @@ class CarrierFieldDeclaration:
 
     @property
     def indented_lines(self) -> tuple[str, ...]:
-        source_lines = SourceTargetEditor.source_lines(self.source.strip())
-        if not source_lines:
-            raise ValueError("Carrier field declaration must not be empty")
-        return tuple(
-            f"    {line.lstrip()}" if line.strip() else line for line in source_lines
-        )
+        if not (source_lines := SourceTargetEditor.source_lines(self.source.strip())):
+            raise ValueError('Carrier field declaration must not be empty')
+        return tuple((f'    {line.lstrip()}' if line.strip() else line for line in source_lines))
 
 
 @dataclass(frozen=True)
@@ -112,35 +97,22 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
     @property
     def field_projection_map(self) -> Mapping[str, str]:
         if not self.field_projections:
-            raise ValueError("Field carrier replacement requires field projections")
-        projections = UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle(
-            self.field_projections,
-            lambda projection: projection.source_field,
-        )
-        if projections.ambiguous_handles:
-            raise ValueError(
-                "Carrier source fields have multiple projections: "
-                f"{tuple(sorted(projections.ambiguous_handles))!r}"
-            )
-        return {
-            source_field: projection.carrier_attribute
-            for source_field, projection in (
-                projections.unambiguous_declarations_by_handle.items()
-            )
-        }
+            raise ValueError('Field carrier replacement requires field projections')
+        if (projections := UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle(self.field_projections, lambda projection: projection.source_field)).ambiguous_handles:
+            raise ValueError(f'Carrier source fields have multiple projections: {tuple(sorted(projections.ambiguous_handles))!r}')
+        return {source_field: projection.carrier_attribute for source_field, projection in projections.unambiguous_declarations_by_handle.items()}
 
     def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         """Every construction of the class, in any module, passes the projected
-                    fields off one carrier value and becomes `carrier=value`; every read of a
-                    projected field on a receiver typed to the class becomes a read through
-                    the carrier. A construction or a read this proof cannot rewrite refuses."""
+                        fields off one carrier value and becomes `carrier=value`; every read of a
+                        projected field on a receiver typed to the class becomes a read through
+                        the carrier. A construction or a read this proof cannot rewrite refuses."""
         _target_identifier, target, class_node = self.target_node_from_context(context)
         if not isinstance(class_node, ast.ClassDef):
             raise ValueError('Field carrier replacement requires a class target')
         target_class = ResolvedClassTarget.from_digest(target, class_node)
         target_symbol = target_class.required_symbol(context)
-        descendants = context.required_class_family_index.descendant_symbols(target_symbol)
-        if descendants:
+        if (descendants := context.required_class_family_index.descendant_symbols(target_symbol)):
             projected = frozenset(self.field_projection_map)
             compact_index = context.compact_class_index
             declaring_descendants = tuple((symbol for symbol in descendants if (cls := compact_index.classes_by_symbol.get(symbol)) is not None and projected & cls.direct_declared_member_names))
@@ -148,8 +120,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
                 raise NeedsInput(f'`{target.qualname}` has descendants declaring projected fields: {sorted(declaring_descendants)!r}', NeededInput.SOURCE_CHANGE)
         declarations = {self.field_name_for_statement(statement): statement for statement in class_node.body if self.field_name_for_statement(statement) in self.field_projection_map}
         fields = tuple((AnsweredField(context, target_class, declarations[name]) for name in self.field_projection_map if name in declarations))
-        missing = sorted(frozenset(self.field_projection_map) - frozenset(declarations))
-        if missing:
+        if (missing := sorted(frozenset(self.field_projection_map) - frozenset(declarations))):
             raise NeedsInput(f'`{target.qualname}` does not directly declare projected field(s) {missing!r} (inherited base fields stay required on construction)', NeededInput.SOURCE_CHANGE)
         rationale = self.rationale or f'Replace projected fields on {target.qualname!r} with carrier field {self.carrier_field_name!r}.'
         carrier_symbol, carrier_import_edit = self.resolve_carrier_and_import(context, fields[0], target.file_path, target_symbol, rationale)
@@ -162,8 +133,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         family_file_paths = frozenset((cls.file_path for sym in family_symbols if (cls := context.compact_class_index.classes_by_symbol.get(sym)) is not None))
         family_class_nodes: dict[str, frozenset[int]] = {}
         for sym in family_symbols:
-            cls = context.compact_class_index.classes_by_symbol.get(sym)
-            if cls is None:
+            if (cls := context.compact_class_index.classes_by_symbol.get(sym)) is None:
                 continue
             resolved_cls = ResolvedClassTarget.from_rewrite_target(context, SourceRewriteTarget(file_path=cls.file_path, qualname=cls.qualname))
             family_class_nodes[cls.file_path] = family_class_nodes.get(cls.file_path, frozenset()) | frozenset((id(resolved_cls.node),))
@@ -196,14 +166,9 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
     @staticmethod
-    def _is_own_class_construction(
-        call: ast.Call,
-        parents: Mapping[ast.AST, ast.AST],
-        own_class_ids: frozenset[int],
-    ) -> bool:
+    def _is_own_class_construction(call: ast.Call, parents: Mapping[ast.AST, ast.AST], own_class_ids: frozenset[int]) -> bool:
         """True when `call` constructs an enclosing target/descendant class via `cls(...)`,
-        `type(self)(...)`, or `self.__class__(...)`."""
-
+            `type(self)(...)`, or `self.__class__(...)`."""
         cursor: ast.AST | None = parents.get(call)
         enclosing_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
         while cursor is not None:
@@ -213,30 +178,16 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             if isinstance(cursor, (ast.ClassDef, ast.Lambda, ast.Module)):
                 return False
             cursor = parents.get(cursor)
-        if enclosing_fn is None or not enclosing_fn.args.args:
-            return False
-        fn_parent = parents.get(enclosing_fn)
-        if not isinstance(fn_parent, ast.ClassDef) or id(fn_parent) not in own_class_ids:
+        if enclosing_fn is None or not enclosing_fn.args.args or (not isinstance((fn_parent := parents.get(enclosing_fn)), ast.ClassDef)) or (id(fn_parent) not in own_class_ids):
             return False
         first_param = enclosing_fn.args.args[0].arg
-        is_classmethod = any(
-            isinstance(dec, ast.Name) and dec.id == "classmethod"
-            for dec in enclosing_fn.decorator_list
-        )
-        is_staticmethod = any(
-            isinstance(dec, ast.Name) and dec.id == "staticmethod"
-            for dec in enclosing_fn.decorator_list
-        )
+        is_classmethod = any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in enclosing_fn.decorator_list))
+        is_staticmethod = any((isinstance(dec, ast.Name) and dec.id == 'staticmethod' for dec in enclosing_fn.decorator_list))
         if is_classmethod:
             return isinstance(call.func, ast.Name) and call.func.id == first_param
         if is_staticmethod:
             return False
-        if (
-            isinstance(call.func, ast.Attribute)
-            and call.func.attr == "__class__"
-            and isinstance(call.func.value, ast.Name)
-            and call.func.value.id == first_param
-        ):
+        if isinstance(call.func, ast.Attribute) and call.func.attr == '__class__' and isinstance(call.func.value, ast.Name) and (call.func.value.id == first_param):
             return True
         match BuiltinCall.type_query_subject(call.func):
             case ast.Name(id=queried):
@@ -245,29 +196,20 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
 
     def require_not_stored(self, context: CodemodSourceSnapshot, target: ResolvedClassTarget) -> None:
         """Rows that keep a stored class's values (`StoredRecords`: below a root the
-        repository declares in ``durable-bases``, or held by a stored field) keep
-        their old keys, so holding the carrier is a data migration this move does not
-        carry. A live reply needs no declaration: its typed readers move with it, or
-        the move refuses."""
-
-        symbol = target.required_symbol(context)
-        if symbol in StoredRecords.of(context, target.file_path).records:
-            moved = ", ".join(
-                f"{name} -> {self.carrier_field_name}.{attribute}"
-                for name, attribute in self.field_projection_map.items()
-            )
-            raise NeedsInput(
-                f"`{symbol}`'s values are already stored: holding the carrier moves its "
-                f"keys ({moved}), a migration this move does not carry", NeededInput.OPERATION
-            )
+            repository declares in ``durable-bases``, or held by a stored field) keep
+            their old keys, so holding the carrier is a data migration this move does not
+            carry. A live reply needs no declaration: its typed readers move with it, or
+            the move refuses."""
+        if (symbol := target.required_symbol(context)) in StoredRecords.of(context, target.file_path).records:
+            moved = ', '.join((f'{name} -> {self.carrier_field_name}.{attribute}' for name, attribute in self.field_projection_map.items()))
+            raise NeedsInput(f"`{symbol}`'s values are already stored: holding the carrier moves its keys ({moved}), a migration this move does not carry", NeededInput.OPERATION)
 
     def resolve_carrier_and_import(self, context: CodemodSourceSnapshot, field: AnsweredField, file_path: str, target_symbol: str, rationale: str) -> tuple[str | None, ModuleImportMutation | None]:
         """Resolve the declared carrier annotation in `file_path`, emit a cross-module
-                import when needed and acyclic, and prove the carrier class is concrete."""
+                        import when needed and acyclic, and prove the carrier class is concrete."""
         declaration = self.carrier_field.parsed_field_statement
         assert isinstance(declaration, ast.AnnAssign)
-        annotation = declaration.annotation
-        if not isinstance(annotation, ast.Name):
+        if not isinstance((annotation := declaration.annotation), ast.Name):
             return (None, None)
         carrier_name = annotation.id
         binding = field.named_class(file_path, carrier_name, (context.module_nodes_by_file_path[file_path],))
@@ -277,17 +219,14 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         else:
             if hasattr(builtins, carrier_name):
                 return (None, None)
-            candidates = context.compact_class_index.symbols_by_simple_name.get(carrier_name, ())
-            if len(candidates) != 1:
+            if len((candidates := context.compact_class_index.symbols_by_simple_name.get(carrier_name, ()))) != 1:
                 raise NeedsInput(f'carrier type `{carrier_name}` is not bound in `{file_path}` and does not resolve to one unique scanned class', NeededInput.SOURCE_CHANGE)
             carrier_symbol = candidates[0]
-            carrier_cls = context.compact_class_index.classes_by_symbol[carrier_symbol]
-            if PythonSourcePathPolicy.crosses_test_to_production_boundary(carrier_cls.file_path, file_path):
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary((carrier_cls := context.compact_class_index.classes_by_symbol[carrier_symbol]).file_path, file_path):
                 raise NeedsInput(f'test-module carrier `{carrier_name}` cannot be imported into production module `{file_path}`', NeededInput.SOURCE_CHANGE)
             if context.module_import_graph.import_would_create_cycle(importing_file_path=file_path, imported_file_path=carrier_cls.file_path):
                 raise NeedsInput(f'importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into `{file_path}` would create a module import cycle', NeededInput.SOURCE_CHANGE)
-            introduced = context.module_import_graph.introduced_external_roots(importing_file_path=file_path, imported_file_path=carrier_cls.file_path)
-            if introduced:
+            if (introduced := context.module_import_graph.introduced_external_roots(importing_file_path=file_path, imported_file_path=carrier_cls.file_path)):
                 raise NeedsInput(f'importing carrier `{carrier_name}` from `{carrier_cls.file_path}` into `{file_path}` would introduce third-party dependency {introduced!r}', NeededInput.SOURCE_CHANGE)
             if carrier_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.parsed_module_for_source_path(file_path).module.body):
                 raise NeedsInput(f'carrier name `{carrier_name}` is already bound to another declaration in `{file_path}`', NeededInput.SOURCE_CHANGE)
@@ -304,14 +243,12 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
     @staticmethod
     def require_carrier_receivers_typed(context: CodemodSourceSnapshot, carrier_symbol: str, receivers: list[TypedReceiver]) -> None:
         """Prove every rewritten construction site actually passes an instance of
-            `carrier_symbol` (or a subclass), never an unrelated look-alike record."""
-        carrier_cls = context.compact_class_index.classes_by_symbol.get(carrier_symbol)
-        if carrier_cls is None:
+                `carrier_symbol` (or a subclass), never an unrelated look-alike record."""
+        if (carrier_cls := context.compact_class_index.classes_by_symbol.get(carrier_symbol)) is None:
             raise NeedsInput(f'carrier `{carrier_symbol}` does not resolve to one unique source declaration', NeededInput.PROOF)
         carrier_target = ResolvedClassTarget.from_rewrite_target(context, SourceRewriteTarget(file_path=carrier_cls.file_path, qualname=carrier_cls.qualname))
         carrier_node = carrier_target.node
-        carrier_stmt = next((stmt for stmt in carrier_node.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) or (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)) or (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name))), None)
-        if carrier_stmt is None:
+        if (carrier_stmt := next((stmt for stmt in carrier_node.body if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) or (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)) or (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name))), None)) is None:
             return
         reached = AnsweredMethod(context, carrier_target, carrier_stmt).reaching(receivers)
         reached_anchors = {id(receiver.anchor) for receiver, _binding in reached}
@@ -321,15 +258,13 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
 
     def construction_replacements(self, call: ast.Call, geometry: SourceTextGeometry, file_path: str) -> tuple[tuple[SourceTextSpanReplacement, ...], ast.Attribute]:
         """One construction with its projected keywords replaced by the carrier: line
-            by line when each keyword owns its line, else the argument list in place."""
+                    by line when each keyword owns its line, else the argument list in place."""
         where = f'{file_path}:{call.lineno}'
         if call.args:
             raise NeedsInput(f'{where} constructs the class by position; keyword it first', NeededInput.SOURCE_CHANGE)
-        projected = tuple((keyword for keyword in call.keywords if keyword.arg in self.field_projection_map))
-        if len(projected) != len(self.field_projection_map):
+        if len((projected := tuple((keyword for keyword in call.keywords if keyword.arg in self.field_projection_map)))) != len(self.field_projection_map):
             raise NeedsInput(f'{where} does not pass every projected field', NeededInput.SOURCE_CHANGE)
-        carrier = self.projected_keyword_carrier_source(projected, geometry)
-        if carrier is None:
+        if (carrier := self.projected_keyword_carrier_source(projected, geometry)) is None:
             raise NeedsInput(f'{where} does not read every projected field off one carrier value', NeededInput.SOURCE_CHANGE)
         carrier_attr = projected[0].value
         assert isinstance(carrier_attr, ast.Attribute)
@@ -338,8 +273,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         if all_single_line and len(set(lines)) == len(lines) and (call.lineno not in lines) and all((self._keyword_line_is_self_contained(keyword, geometry) for keyword in projected)):
             first, *rest = projected
             return ((self.line_span_replacement(geometry, first.value, f'{geometry.line_indent(self.node_start_offset(geometry, first.value))}{self.carrier_field_name}={carrier},\n'), *(self.line_span_replacement(geometry, keyword.value, '') for keyword in rest)), carrier_attr)
-        replacement = self.carrier_argument_list(call, projected, carrier, geometry)
-        if replacement is None:
+        if (replacement := self.carrier_argument_list(call, projected, carrier, geometry)) is None:
             raise NeedsInput(f'{where} has an argument whose source this edit cannot keep', NeededInput.OPERATION)
         return ((replacement,), carrier_attr)
 
@@ -422,16 +356,11 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
     def projected_keyword_carrier_source(self, projected_keywords: tuple[ast.keyword, ...], geometry: SourceTextGeometry) -> str | None:
         carrier_sources: set[str] = set()
         projection_map = self.field_projection_map
-        keywords = CallKeywords.of(projected_keywords)
-        if keywords.splats:
+        if (keywords := CallKeywords.of(projected_keywords)).splats:
             return None
         for keyword in keywords.named:
             expected_attribute = projection_map[keyword.name]
-            value = keyword.value
-            if not isinstance(value, ast.Attribute) or value.attr != expected_attribute:
-                return None
-            carrier_source = geometry.segment_for_node(value.value)
-            if carrier_source is None:
+            if not isinstance((value := keyword.value), ast.Attribute) or value.attr != expected_attribute or (carrier_source := geometry.segment_for_node(value.value)) is None:
                 return None
             carrier_sources.add(carrier_source)
         return None if len(carrier_sources) != 1 else next(iter(carrier_sources))
@@ -479,8 +408,5 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
         )
 
     @staticmethod
-    def node_start_offset(
-        geometry: SourceTextGeometry,
-        node: ast.stmt | ast.expr,
-    ) -> int:
+    def node_start_offset(geometry: SourceTextGeometry, node: ast.stmt | ast.expr) -> int:
         return geometry.required_node_offsets(node)[0]

@@ -8,6 +8,7 @@ parametric factories (Paper 1 §2; `BOUND-4`).
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
@@ -27,17 +28,7 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import as_ast
 
-_PARSE_METHOD_NAMES = frozenset(
-    {
-        "parse",
-        "from_str",
-        "from_string",
-        "from_text",
-        "decode_str",
-        "parse_str",
-        "parse_string",
-    }
-)
+_PARSE_METHOD_NAMES = frozenset({'parse', 'from_str', 'from_string', 'from_text', 'decode_str', 'parse_str', 'parse_string'})
 _PARSE_CALL_TOKENS = tuple(f".{name}(" for name in sorted(_PARSE_METHOD_NAMES))
 _PARSE_ARG_KEYWORDS = frozenset({"text", "raw", "spec", "source", "program", "expr"})
 _FACTORY_PREFIXES = ("sample_", "from_", "build_", "create_", "make_", "default_")
@@ -85,11 +76,9 @@ def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
             _result = ''
             attr_probe = CallAttributeProbe()
             attr_probe.visit(node.func)
-            receiver = attr_probe.receiver
-            if not receiver:
+            if not (receiver := attr_probe.receiver):
                 return _result
-            assembly_label = _CALL_ASSEMBLY_LABELS.get(attr_probe.attr)
-            if not assembly_label:
+            if not (assembly_label := _CALL_ASSEMBLY_LABELS.get(attr_probe.attr)):
                 return _result
             if _is_string_literal_probe(receiver):
                 return assembly_label
@@ -100,77 +89,49 @@ def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
             return ''
 
 
-_CALL_ASSEMBLY_LABELS: dict[str, str] = {
-    "join": "str.join",
-    "format": "str.format",
-}
+_CALL_ASSEMBLY_LABELS: dict[str, str] = {'join': 'str.join', 'format': 'str.format'}
 
 
-class _FunctionBodyScanner(NonNestedScopeVisitor):
-    """Scan one function body tracking locals assigned from string-assembly expressions."""
+def _function_body_scanner(_roots, *, parsed_module: ParsedModule, scope_symbol: str, enclosing_class_symbol: str, out: list[FormatThenParseSite]):
+    _module = parsed_module
+    _scope_symbol = scope_symbol
+    _enclosing_class_symbol = enclosing_class_symbol
+    (_assembled_locals): set[str] = set()
+    _out = out
 
-    def __init__(
-        self,
-        *,
-        parsed_module: ParsedModule,
-        scope_symbol: str,
-        enclosing_class_symbol: str,
-        out: list[FormatThenParseSite],
-    ) -> None:
-        self._module = parsed_module
-        self._scope_symbol = scope_symbol
-        self._enclosing_class_symbol = enclosing_class_symbol
-        self._assembled_locals: set[str] = set()
-        self._out = out
-
-    def _track_binding(self, target: ast.expr, value: ast.expr) -> None:
-        ident = ExpressionReference.decoded(target).identifier
-        if not ident:
+    def _track_binding(target: ast.expr, value: ast.expr) -> None:
+        if not (ident := ExpressionReference.decoded(target).identifier):
             return
-        if _string_assembly_probe(value, frozenset(self._assembled_locals)):
-            self._assembled_locals.add(ident)
+        if _string_assembly_probe(value, frozenset(_assembled_locals)):
+            _assembled_locals.add(ident)
         else:
-            self._assembled_locals.discard(ident)
+            _assembled_locals.discard(ident)
 
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self.visit(node.value)
-        if len(node.targets) == 1:
-            self._track_binding(node.targets[0], node.value)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if node.value:
-            self.visit(node.value)
-            self._track_binding(node.target, node.value)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        attr_probe = CallAttributeProbe()
-        attr_probe.visit(node.func)
-        if attr_probe.attr in _PARSE_METHOD_NAMES and attr_probe.receiver:
-            parts = ExpressionReference.decoded(attr_probe.receiver).attribute_chain
-            if parts:
-                arg_expr = self._first_parse_argument(node)
-                if arg_expr:
-                    asm = _string_assembly_probe(arg_expr, frozenset(self._assembled_locals))
-                    if asm:
-                        self._out.append(
-                            FormatThenParseSite(
-                                file_path=self._module.file_path,
-                                lineno=node.lineno,
-                                symbol=self._scope_symbol,
-                                group=".".join((*parts, attr_probe.attr)),
-                                detail=(asm, attr_probe.attr),
-                                module_name=self._module.module_name,
-                                enclosing_class_symbol=self._enclosing_class_symbol,
-                                receiver_parts=parts,
-                                parse_method=attr_probe.attr,
-                                assembly_kind=asm,
-                            )
-                        )
-        self.generic_visit(node)
-
-    @staticmethod
     def _first_parse_argument(node: ast.Call) -> ast.expr | None:
         return node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg and kw.arg in _PARSE_ARG_KEYWORDS), None)
+
+    def _visit(_node):
+        match _node:
+            case ast.Assign() as node:
+                _visit(node.value)
+                if len(node.targets) == 1:
+                    _track_binding(node.targets[0], node.value)
+            case ast.AnnAssign() as node:
+                if node.value:
+                    _visit(node.value)
+                    _track_binding(node.target, node.value)
+            case ast.Call() as node:
+                attr_probe = CallAttributeProbe()
+                attr_probe.visit(node.func)
+                if attr_probe.attr in _PARSE_METHOD_NAMES and attr_probe.receiver and (parts := ExpressionReference.decoded(attr_probe.receiver).attribute_chain) and (arg_expr := _first_parse_argument(node)) and (asm := _string_assembly_probe(arg_expr, frozenset(_assembled_locals))):
+                    _out.append(FormatThenParseSite(file_path=_module.file_path, lineno=node.lineno, symbol=_scope_symbol, group='.'.join((*parts, attr_probe.attr)), detail=(asm, attr_probe.attr), module_name=_module.module_name, enclosing_class_symbol=_enclosing_class_symbol, receiver_parts=parts, parse_method=attr_probe.attr, assembly_kind=asm))
+                visit_children(node, _visit)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+                return
+            case _:
+                visit_children(_node, _visit)
+    for _item in _roots:
+        _visit(_item)
 
 
 class _FormatThenParseCollector(ShallowMethodVisitor):
@@ -198,14 +159,7 @@ class _FormatThenParseCollector(ShallowMethodVisitor):
             else ""
         )
         scope_symbol = ".".join(self._scope_stack)
-        scanner = _FunctionBodyScanner(
-            parsed_module=self._module,
-            scope_symbol=scope_symbol,
-            enclosing_class_symbol=enclosing_class_symbol,
-            out=self.sites,
-        )
-        for stmt in node.body:
-            scanner.visit(stmt)
+        _function_body_scanner(node.body, parsed_module=self._module, scope_symbol=scope_symbol, enclosing_class_symbol=enclosing_class_symbol, out=self.sites)
         for stmt in node.body:
             self.visit(stmt)
         self._scope_stack.pop()
@@ -240,29 +194,15 @@ class FormatThenParseDetector(
         has_target_parse_class = any((indexed.file_path in scope_context.target_file_paths and any((method in _PARSE_METHOD_NAMES for method in indexed.method_names)) for indexed in scope_context.class_index.classes_by_symbol.values()))
         return {} if not has_target_sites and (not has_target_parse_class) else {FormatThenParseProjectionFamily: scope_context.target_module_names} if not has_target_parse_class else {FormatThenParseProjectionFamily: scope_context.target_module_names | frozenset((mod_name for mod_name, src in scope_context.sources_by_mod.items() if any((token in src for token in _PARSE_CALL_TOKENS))))}
 
-    module_projection_families = (
-        FormatThenParseProjectionFamily,
-        CompactModuleClassProjectionFamily,
-    )
-    finding_spec = finding_spec_template(
-        PatternId.FORMAT_THEN_PARSE,
-        "Structured values formatted to string solely to parse back into an owned class (BOUND-4)",
-        "Formatting in-memory values into an f-string, `str.join`, `str.format`, or concatenation "
-        "solely to pass into a same-repository `.parse`/`.from_str` decoder destroys structure "
-        "and bypasses the type's structured constructors or parametric factories (Paper1 §2; BOUND-4).",
-        "call or declare a structured/parametric constructor on the target class directly instead of formatting and re-parsing a DSL string",
-        "call to `.parse`/`.from_str`/`.from_string` on a repository-indexed class with a dynamically assembled string argument",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE),
-        (ObservationTag.ATTRIBUTE_PROBE,),
-    )
+    module_projection_families = (FormatThenParseProjectionFamily, CompactModuleClassProjectionFamily)
+    finding_spec = finding_spec_template(PatternId.FORMAT_THEN_PARSE, 'Structured values formatted to string solely to parse back into an owned class (BOUND-4)', "Formatting in-memory values into an f-string, `str.join`, `str.format`, or concatenation solely to pass into a same-repository `.parse`/`.from_str` decoder destroys structure and bypasses the type's structured constructors or parametric factories (Paper1 §2; BOUND-4).", 'call or declare a structured/parametric constructor on the target class directly instead of formatting and re-parsing a DSL string', 'call to `.parse`/`.from_str`/`.from_string` on a repository-indexed class with a dynamically assembled string argument', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.ATTRIBUTE_PROBE,))
 
     def _findings_from_sites(self, site_modules: Sequence[FormatThenParseModule], headers: Sequence[CompactModuleClassHeader], class_index: CompactClassFamilyIndex) -> list[RefactorFinding]:
         class_resolver = CompactClassReferenceResolver.from_index(headers, class_index)
         findings: list[RefactorFinding] = []
         for mod in site_modules:
             for site in mod.sites:
-                resolved = class_resolver.symbol_for(module_name=site.module_name, reference_parts=site.receiver_parts)
-                if not resolved or resolved not in class_index.classes_by_symbol or (site.enclosing_class_symbol and (resolved == site.enclosing_class_symbol or resolved in class_index.ancestor_symbols(site.enclosing_class_symbol))):
+                if not (resolved := class_resolver.symbol_for(module_name=site.module_name, reference_parts=site.receiver_parts)) or resolved not in class_index.classes_by_symbol or (site.enclosing_class_symbol and (resolved == site.enclosing_class_symbol or resolved in class_index.ancestor_symbols(site.enclosing_class_symbol))):
                     continue
                 target_decl = class_index.classes_by_symbol[resolved]
                 structured_factories = sorted((m for m in target_decl.method_names if not m.startswith('_') and m not in _PARSE_METHOD_NAMES and m.startswith(_FACTORY_PREFIXES)))
@@ -276,9 +216,4 @@ class FormatThenParseDetector(
         return self._findings_from_sites(FormatThenParseProjectionFamily.modules_in(projections_by_family), class_projections, class_index)
 
 
-__all__ = (
-    "FormatThenParseDetector",
-    "FormatThenParseModule",
-    "FormatThenParseProjectionFamily",
-    "FormatThenParseSite",
-)
+__all__ = ('FormatThenParseDetector', 'FormatThenParseModule', 'FormatThenParseProjectionFamily', 'FormatThenParseSite')

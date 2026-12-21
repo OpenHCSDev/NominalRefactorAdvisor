@@ -75,12 +75,10 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
             release_process_heap_pages()
 
     def _enforce_rss_ceiling(self) -> None:
-        rss_kib = NraHostProcesses.current_rss_kib()
-        if rss_kib <= self._POST_JOB_TRIM_RSS_KIB:
+        if (rss_kib := NraHostProcesses.current_rss_kib()) <= self._POST_JOB_TRIM_RSS_KIB:
             return
         self._trim_post_job_caches()
-        rss_kib = NraHostProcesses.current_rss_kib()
-        if rss_kib <= self._SHED_RSS_KIB:
+        if (rss_kib := NraHostProcesses.current_rss_kib()) <= self._SHED_RSS_KIB:
             return
         self._shed_caches()
         if NraHostProcesses.current_rss_kib() > self._RECYCLE_RSS_KIB:
@@ -152,9 +150,7 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
                 except InterruptedError:
                     continue
                 if not isinstance(command, ZygoteCommand):
-                    raise TypeError(
-                        f"Expected a ZygoteCommand, got {type(command).__name__}"
-                    )
+                    raise TypeError(f'Expected a ZygoteCommand, got {type(command).__name__}')
                 if not command.apply(self):
                     return
         except (EOFError, OSError):

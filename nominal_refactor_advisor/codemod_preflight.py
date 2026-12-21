@@ -25,9 +25,8 @@ class CodemodOperationPreflightReport(DataclassJsonReport):
         return f"{self.operation}: {self.message}"
 
     def __post_init__(self) -> None:
-        normalized = self.status.normalize_needs(self.needs)
-        if normalized != self.needs:
-            object.__setattr__(self, "needs", normalized)
+        if (normalized := self.status.normalize_needs(self.needs)) != self.needs:
+            object.__setattr__(self, 'needs', normalized)
 
 
 class CodemodOperationPreflightError(NeedsInput):
@@ -38,15 +37,12 @@ class CodemodOperationPreflightError(NeedsInput):
         super().__init__(report.diagnostic, *report.needs)
         self.report = report
 
-    def __reduce__(
-        self,
-    ) -> tuple[type[CodemodOperationPreflightError], tuple[CodemodOperationPreflightReport]]:
+    def __reduce__(self) -> tuple[type[CodemodOperationPreflightError], tuple[CodemodOperationPreflightReport]]:
         return (type(self), (self.report,))
 
     @property
     def reports(self) -> tuple[CodemodOperationPreflightReport, ...]:
         """Every failed preflight this error carries."""
-
         return (self.report,)
 
     presented = AliasProperty[JsonReport]('report')
@@ -68,9 +64,7 @@ class CodemodPlanPreflightError(CodemodOperationPreflightError):
         self.needs = NeededInput.distinct(need for report in failed for need in report.needs)
         self.plan = plan
 
-    def __reduce__(
-        self,
-    ) -> tuple[type[CodemodPlanPreflightError], tuple[CodemodPlanPreflightReport]]:
+    def __reduce__(self) -> tuple[type[CodemodPlanPreflightError], tuple[CodemodPlanPreflightReport]]:
         return (type(self), (self.plan,))
 
     reports = AliasProperty[tuple[CodemodOperationPreflightReport, ...]]('plan.failed_reports')
@@ -102,6 +96,5 @@ class CodemodPlanPreflightReport(DataclassJsonReport):
 
     def require_clean(self) -> None:
         """Raise with every failed preflight, not the first alone."""
-
         if self.failed_reports:
             raise CodemodPlanPreflightError(self)

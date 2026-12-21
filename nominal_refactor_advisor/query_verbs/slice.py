@@ -20,8 +20,7 @@ def _semantic_extract_filename(symbols: tuple[str, ...], stem: str, scc_id: int,
     snake = re.sub('([A-Z]+)([A-Z][a-z])', '\\1_\\2', snake).lower()
     snake = re.sub('[^a-z0-9_]+', '_', snake).strip('_')
     base = snake or f'{stem}_scc{scc_id}'
-    candidate = f'{base}.py'
-    if candidate in used:
+    if (candidate := f'{base}.py') in used:
         candidate = f'{base}_scc{scc_id}.py'
     used.add(candidate)
     return candidate
@@ -98,8 +97,7 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
 
     @classmethod
     def execute_one(cls, index: RepositoryQueryIndex, target: str, args: argparse.Namespace) -> QueryResult:
-        mod = index.find_module(target)
-        if not mod:
+        if not (mod := index.find_module(target)):
             return QueryResult.not_found('module', target, index.root, suggestions=index.suggest_modules(target))
         graph = ModuleDeclarationGraph.of(mod)
         sym_by_name = graph.symbols
@@ -115,17 +113,14 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
             if other.import_name == mod.import_name:
                 continue
             for target_sym, _line, _scope, _role, _expr in refs_by_path.get(other.source_path, ()):
-                if target_sym.startswith(mod_prefix):
-                    top_sym = target_sym[len(mod_prefix):].split('.', 1)[0]
-                    if top_sym in local_names:
-                        ext_caller_counts[top_sym] += 1
+                if target_sym.startswith(mod_prefix) and (top_sym := target_sym[len(mod_prefix):].split('.', 1)[0]) in local_names:
+                    ext_caller_counts[top_sym] += 1
         rel_file = index.relpath(mod.source_path)
         total_lines = sum((s.stop_line - s.start_line + 1 for s in mod.symbols if s.registered_owner or '.' not in s.local_qualname))
         lines = [f'SLICE {mod.import_name} ({rel_file})', f'  declarations: {len(sym_by_name)} (+{sum((len(v) for v in attached_handlers.values()))} @register handlers), {len(sccs)} SCCs (bottom-up leaf order), ~{total_lines} decl lines']
         scc_records: list[_SliceSccRecord] = []
         for idx, scc in enumerate(sccs):
-            scc_lines = sum((sym_by_name[n].stop_line - sym_by_name[n].start_line + 1 + sum((h.stop_line - h.start_line + 1 for h in attached_handlers.get(n, ()))) for n in scc))
-            if scc_lines < args.min_lines:
+            if (scc_lines := sum((sym_by_name[n].stop_line - sym_by_name[n].start_line + 1 + sum((h.stop_line - h.start_line + 1 for h in attached_handlers.get(n, ()))) for n in scc))) < args.min_lines:
                 continue
             dep_sccs = tuple(sorted({scc_index[d] for n in scc for d in edges[n] if scc_index[d] != idx}))
             ext_refs = sum((ext_caller_counts.get(n, 0) for n in scc))
@@ -137,8 +132,7 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
         extract_example: str | None = None
         if scc_records:
             leaf_sccs = [item for item in scc_records if item.is_leaf]
-            sample_syms = max(leaf_sccs or scc_records, key=lambda item: item.lines).symbols
-            if sample_syms:
+            if (sample_syms := max(leaf_sccs or scc_records, key=lambda item: item.lines).symbols):
                 roots_arg = ','.join(sample_syms[:4])
                 src_path = Path(index.module_source_path(mod.import_name))
                 dst_hint = src_path.with_name(f'{src_path.stem}_slice.py').as_posix()
@@ -154,8 +148,7 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
             for idx_other, scc_other in enumerate(sccs):
                 for n in scc_other:
                     for tgt in edges.get(n, ()):
-                        tgt_idx = scc_index[tgt]
-                        if tgt_idx != idx_other:
+                        if (tgt_idx := scc_index[tgt]) != idx_other:
                             in_dep_counts[tgt_idx] += 1
             leaf_sccs = [rec for rec in scc_records if rec.is_leaf and rec.symbols]
             extractable_sccs = sorted(leaf_sccs or [rec for rec in scc_records if rec.symbols and in_dep_counts.get(rec.scc_id, 0) == 0 and (len(rec.deps) <= 2) and (len(rec.symbols) <= 10)], key=lambda rec: (-rec.lines, rec.scc_id))

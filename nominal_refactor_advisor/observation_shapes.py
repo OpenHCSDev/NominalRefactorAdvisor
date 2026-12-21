@@ -46,11 +46,7 @@ class FieldOriginKind(StrEnum):
     @property
     def declares_record_field(self) -> bool:
         """Whether this origin declares a field of a record class (not an assignment or init)."""
-
-        return self in (
-            FieldOriginKind.DATACLASS_FIELD,
-            FieldOriginKind.CLASS_ANNOTATION,
-        )
+        return self in (FieldOriginKind.DATACLASS_FIELD, FieldOriginKind.CLASS_ANNOTATION)
 
 
 @dataclass(frozen=True)
@@ -96,33 +92,17 @@ class StructuralObservationTemplate(StructuralObservationCarrier):
 
     @property
     def structural_observation(self) -> StructuralObservation:
-        return StructuralObservation(
-            file_path=self.file_path,
-            owner_symbol=self.owner_symbol,
-            nominal_witness=self.nominal_witness,
-            line=self.observation_line,
-            observation_kind=self.observation_kind,
-            execution_level=self.observation_execution_level,
-            observed_name=self.observed_name,
-            fiber_key=self.fiber_key,
-        )
+        return StructuralObservation(file_path=self.file_path, owner_symbol=self.owner_symbol, nominal_witness=self.nominal_witness, line=self.observation_line, observation_kind=self.observation_kind, execution_level=self.observation_execution_level, observed_name=self.observed_name, fiber_key=self.fiber_key)
 
     @property
     def source_location(self) -> SourceLocation:
         """Project this structural observation onto its source coordinate."""
-
-        return SourceLocation(
-            self.file_path,
-            self.observation_line,
-            self.owner_symbol,
-        )
+        return SourceLocation(self.file_path, self.observation_line, self.owner_symbol)
 
 
 class ExecutionLevelObservationMixin(ABC):
     execution_level: StructuralExecutionLevel
-    observation_execution_level = AliasProperty[StructuralExecutionLevel](
-        "execution_level"
-    )
+    observation_execution_level = AliasProperty[StructuralExecutionLevel]('execution_level')
 
 
 class StaticExecutionLevelMixin(ABC):
@@ -258,16 +238,10 @@ class AssertedSubject(_NonRestatingSubject):
     @staticmethod
     def asserts(ancestors: Sequence[ast.AST]) -> bool:
         """Whether the innermost statement holding the test is an `assert` and the test
-        is in its condition, not its message. `ancestors` run from the module down."""
-
+            is in its condition, not its message. `ancestors` run from the module down."""
         for position in range(len(ancestors) - 1, -1, -1):
-            statement = ancestors[position]
-            if isinstance(statement, ast.stmt):
-                return (
-                    isinstance(statement, ast.Assert)
-                    and position + 1 < len(ancestors)
-                    and ancestors[position + 1] is statement.test
-                )
+            if isinstance((statement := ancestors[position]), ast.stmt):
+                return isinstance(statement, ast.Assert) and position + 1 < len(ancestors) and (ancestors[position + 1] is statement.test)
         return False
 
 
@@ -335,23 +309,9 @@ class ForeignSubject(_NonRestatingSubject):
     not, and asks it to answer `NotImplemented` for one it cannot compare.
     """
 
-    COMPARISON_METHODS: ClassVar[frozenset[str]] = frozenset(
-        ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__")
-    )
-    UNION_FORMS: ClassVar[frozenset[str]] = frozenset(
-        ("typing.Union", "typing.Optional", "typing_extensions.Union", "typing_extensions.Optional")
-    )
-    ITERABLE_FORMS: ClassVar[frozenset[str]] = frozenset(
-        f"{module}.{name}"
-        for module, names in (
-            ("typing", ("Iterable", "Iterator", "Collection", "Sequence", "MutableSequence",
-                        "AbstractSet", "Set", "FrozenSet", "List", "Tuple")),
-            ("collections.abc", ("Iterable", "Iterator", "Collection", "Sequence",
-                                 "MutableSequence", "Set")),
-            ("builtins", ("list", "tuple", "set", "frozenset")),
-        )
-        for name in names
-    )
+    COMPARISON_METHODS: ClassVar[frozenset[str]] = frozenset(('__eq__', '__ne__', '__lt__', '__le__', '__gt__', '__ge__'))
+    UNION_FORMS: ClassVar[frozenset[str]] = frozenset(('typing.Union', 'typing.Optional', 'typing_extensions.Union', 'typing_extensions.Optional'))
+    ITERABLE_FORMS: ClassVar[frozenset[str]] = frozenset((f'{module}.{name}' for module, names in (('typing', ('Iterable', 'Iterator', 'Collection', 'Sequence', 'MutableSequence', 'AbstractSet', 'Set', 'FrozenSet', 'List', 'Tuple')), ('collections.abc', ('Iterable', 'Iterator', 'Collection', 'Sequence', 'MutableSequence', 'Set')), ('builtins', ('list', 'tuple', 'set', 'frozenset'))) for name in names))
     """Annotations whose one type argument is the type of each element a `for` reads."""
 
     def or_imported_alias(self, alias_name: str | None) -> SubjectReading:
@@ -438,17 +398,14 @@ class DeclaredClassScope:
 
     def expanded_union_members(self, name: str) -> tuple[str, ...] | None:
         """Resolved union alternatives for a scanned `TypeAlias`, or None if `name` is not one."""
-
         return self._union_type_alias_map.get(name)
 
     def union_has_foreign_member(self, members: tuple[str, ...]) -> bool:
         """Whether any member (after expanding scanned union type aliases) lies outside the scan."""
-
         alias_map = self._union_type_alias_map
         for member in members:
-            expanded = alias_map.get(member)
-            if expanded is not None:
-                if any(not self.declares_module_of(item) for item in expanded):
+            if (expanded := alias_map.get(member)) is not None:
+                if any((not self.declares_module_of(item) for item in expanded)):
                     return True
             elif not self.declares_module_of(member):
                 return True
@@ -486,9 +443,7 @@ class DeclaredClassScope:
 
     @cached_property
     def _declared_class_simple_names(self) -> frozenset[str]:
-        return frozenset(
-            symbol.rpartition(".")[2] for symbol in self.declared_class_symbols
-        )
+        return frozenset((symbol.rpartition('.')[2] for symbol in self.declared_class_symbols))
 
     def declares_class(self, name: str) -> bool:
         """Whether `name` names a class declared in the scan (excluding non-class
@@ -529,97 +484,7 @@ class RegistrationShape:
     registered_class: str
     key_fingerprint: str
     key_expression: str
-    constructors: ClassVar[ConstructorVariantCatalog] = ConstructorVariantCatalog(
-        (
-            ConstructorVariantSpec(
-                "from_registration_call",
-                (
-                    "parsed_module",
-                    "node",
-                    "registry_name",
-                    "registered_class",
-                    "key_fingerprint",
-                ),
-                parameter_fields=(
-                    "registry_name",
-                    "registered_class",
-                    "key_fingerprint",
-                ),
-                derived_fields=(
-                    ConstructorDerivedField(
-                        "file_path", lambda bound: bound["parsed_module"].file_path
-                    ),
-                    ConstructorDerivedField(
-                        "lineno", lambda bound: bound["node"].lineno
-                    ),
-                    ConstructorDerivedField(
-                        "key_expression",
-                        lambda bound: ast.unparse(
-                            bound["node"].args[1]
-                            if len(bound["node"].args) >= 2
-                            else bound["node"].args[0]
-                        ),
-                    ),
-                ),
-            ),
-            ConstructorVariantSpec(
-                "from_decorator",
-                (
-                    "parsed_module",
-                    "node",
-                    "decorator",
-                    "registry_name",
-                    "key_fingerprint",
-                ),
-                parameter_fields=("registry_name", "key_fingerprint"),
-                derived_fields=(
-                    ConstructorDerivedField(
-                        "file_path", lambda bound: bound["parsed_module"].file_path
-                    ),
-                    ConstructorDerivedField(
-                        "lineno", lambda bound: bound["node"].lineno
-                    ),
-                    ConstructorDerivedField(
-                        "registered_class", lambda bound: bound["node"].name
-                    ),
-                    ConstructorDerivedField(
-                        "key_expression",
-                        lambda bound: ast.unparse(
-                            bound["decorator"].args[1]
-                            if len(bound["decorator"].args) >= 2
-                            else ast.Constant(value=bound["node"].name)
-                        ),
-                    ),
-                ),
-            ),
-            ConstructorVariantSpec(
-                "from_factory_decorator",
-                (
-                    "parsed_module",
-                    "node",
-                    "registry_name",
-                    "key_expression",
-                    "key_fingerprint",
-                ),
-                parameter_fields=(
-                    "registry_name",
-                    "key_expression",
-                    "key_fingerprint",
-                ),
-                derived_fields=(
-                    ConstructorDerivedField(
-                        "file_path", lambda bound: bound["parsed_module"].file_path
-                    ),
-                    ConstructorDerivedField(
-                        "lineno", lambda bound: bound["node"].lineno
-                    ),
-                    ConstructorDerivedField(
-                        "registered_class", lambda bound: bound["node"].name
-                    ),
-                ),
-            ),
-        )
-    )
+    constructors: ClassVar[ConstructorVariantCatalog] = ConstructorVariantCatalog((ConstructorVariantSpec('from_registration_call', ('parsed_module', 'node', 'registry_name', 'registered_class', 'key_fingerprint'), parameter_fields=('registry_name', 'registered_class', 'key_fingerprint'), derived_fields=(ConstructorDerivedField('file_path', lambda bound: bound['parsed_module'].file_path), ConstructorDerivedField('lineno', lambda bound: bound['node'].lineno), ConstructorDerivedField('key_expression', lambda bound: ast.unparse(bound['node'].args[1] if len(bound['node'].args) >= 2 else bound['node'].args[0])))), ConstructorVariantSpec('from_decorator', ('parsed_module', 'node', 'decorator', 'registry_name', 'key_fingerprint'), parameter_fields=('registry_name', 'key_fingerprint'), derived_fields=(ConstructorDerivedField('file_path', lambda bound: bound['parsed_module'].file_path), ConstructorDerivedField('lineno', lambda bound: bound['node'].lineno), ConstructorDerivedField('registered_class', lambda bound: bound['node'].name), ConstructorDerivedField('key_expression', lambda bound: ast.unparse(bound['decorator'].args[1] if len(bound['decorator'].args) >= 2 else ast.Constant(value=bound['node'].name))))), ConstructorVariantSpec('from_factory_decorator', ('parsed_module', 'node', 'registry_name', 'key_expression', 'key_fingerprint'), parameter_fields=('registry_name', 'key_expression', 'key_fingerprint'), derived_fields=(ConstructorDerivedField('file_path', lambda bound: bound['parsed_module'].file_path), ConstructorDerivedField('lineno', lambda bound: bound['node'].lineno), ConstructorDerivedField('registered_class', lambda bound: bound['node'].name)))))
 
     @classmethod
     def from_assignment(
@@ -644,21 +509,14 @@ class RegistrationShape:
             ),
         )
 
-    from_registration_call, from_decorator, from_factory_decorator = (
-        constructors.derived_methods()
-    )
+    from_registration_call, from_decorator, from_factory_decorator = constructors.derived_methods()
 
     @property
     def symbol(self) -> str:
         return f"{self.registry_name}[...] = {self.registered_class}"
 
 
-_PUBLIC_EXPORT_POLICY = PublicExportPolicy(
-    module_name=__name__,
-    include_enums=True,
-    exclude_abstract=True,
-    root_types=(StructuralObservationCarrier,),
-)
+_PUBLIC_EXPORT_POLICY = PublicExportPolicy(module_name=__name__, include_enums=True, exclude_abstract=True, root_types=(StructuralObservationCarrier,))
 
 
 __all__ = derive_public_exports(globals(), _PUBLIC_EXPORT_POLICY)

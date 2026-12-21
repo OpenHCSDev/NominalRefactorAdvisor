@@ -73,8 +73,7 @@ def _bound_argument_families_groups(index: RepositoryQueryIndex, min_methods: in
         hierarchy threading one argument is one family."""
     introduced: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
     for func_fqn, (leading, annotation) in index.leading_params.items():
-        cls = func_fqn.rpartition('.')[0]
-        if cls in index.classes_by_fqn and _bound_argument_families_introducer(index, func_fqn) == func_fqn:
+        if (cls := func_fqn.rpartition('.')[0]) in index.classes_by_fqn and _bound_argument_families_introducer(index, func_fqn) == func_fqn:
             introduced[cls, leading][func_fqn.rpartition('.')[2]] = (cls, annotation)
     groups: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
     for (cls, leading), methods in introduced.items():
@@ -99,8 +98,7 @@ def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_m
             if not leading_arg:
                 continue
             func_fqn, _receiver, _bound = index.callee(owner_key, member)
-            key = member_of.get(_bound_argument_families_introducer(_wrapper_index, func_fqn)) if func_fqn else None
-            if key is None:
+            if (key := (member_of.get(_bound_argument_families_introducer(_wrapper_index, func_fqn)) if func_fqn else None)) is None:
                 continue
             caller_key = member_of.get(_bound_argument_families_introducer(_wrapper_index, scope))
             caller_name = scope.rpartition('.')[2]
@@ -121,10 +119,7 @@ def bound_argument_families_families(_wrapper_index: RepositoryQueryIndex, min_m
 
 class BoundArgumentsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = "bound-arguments"
-    help_text = (
-        "Families whose methods share a leading argument callers thread through several of "
-        "them: a missing owner bound to that argument (getter bags)"
-    )
+    help_text = 'Families whose methods share a leading argument callers thread through several of them: a missing owner bound to that argument (getter bags)'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:

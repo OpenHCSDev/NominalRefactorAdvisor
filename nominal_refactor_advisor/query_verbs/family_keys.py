@@ -17,10 +17,7 @@ from nominal_refactor_advisor.query_verbs.family_joins import attach_family_keys
 class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
     verb_name = "family-keys"
     fast_absent_precheck = ABSENT_CLASS_PRECHECK
-    help_text = (
-        "List every dict literal, frozenset/set/tuple roster, and colliding sibling "
-        "DeclaredFamily/Enum/Case whose keys intersect a family's member names"
-    )
+    help_text = "List every dict literal, frozenset/set/tuple roster, and colliding sibling DeclaredFamily/Enum/Case whose keys intersect a family's member names"
     target_help = "Family root class name or dotted qualname"
 
     @classmethod
@@ -37,10 +34,8 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
     def execute_one(cls, index: RepositoryQueryIndex, target_name: str, args: argparse.Namespace) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_classes(target_name)
-        if subtrees and len(matches) > 1:
-            scoped = tuple((item for item in matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))
-            if scoped:
-                matches = scoped
+        if subtrees and len(matches) > 1 and (scoped := tuple((item for item in matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))):
+            matches = scoped
         if not matches:
             return QueryResult.not_found('class', target_name, index.root, suggestions=index.suggest_classes(target_name))
         if len(matches) > 1:
@@ -71,11 +66,8 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
                 for tok in raw_keys:
                     if tok.startswith('@member:'):
                         ref = tok[len('@member:'):]
-                        wire = member_fqn_to_wire.get(ref)
-                        if wire is None:
-                            ref_short = ref.rsplit('.', 1)[-1]
-                            if member_short_counts.get(ref_short, 0) == 1:
-                                wire = member_short_to_wire.get(ref_short)
+                        if (wire := member_fqn_to_wire.get(ref)) is None and member_short_counts.get((ref_short := ref.rsplit('.', 1)[-1]), 0) == 1:
+                            wire = member_short_to_wire.get(ref_short)
                         if wire is not None:
                             matched_wires.add(wire)
                             via_member_attr = True
@@ -94,8 +86,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         for cand_fqn, cand_names in index.family_roots_member_names.items():
             if cand_fqn in excluded_fqns or family_cls.fqn in index.c3_mro(cand_fqn):
                 continue
-            overlap = tuple(sorted(member_name_set & set(cand_names)))
-            if len(overlap) >= min_overlap:
+            if len((overlap := tuple(sorted(member_name_set & set(cand_names))))) >= min_overlap:
                 cand_cls = index.classes_by_fqn[cand_fqn]
                 cand_rel = index.relpath(index.module_source_path(cand_cls.owner_module))
                 if subtrees and (not matches_subtrees(cand_rel, subtrees)):
@@ -121,14 +112,5 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
         return QueryResult.from_lines(lines, {'family': family_cls.fqn, 'file': rel_file, 'line': family_cls.start_line, 'in_subtrees': list(subtrees), 'min_overlap': min_overlap, 'members': dict(sorted(member_names.items())), 'rosters': [{'file': item[0], 'line': item[1], 'scope': item[2], 'kind': item[3], 'via_member_attr': item[7], 'matched_names': list(item[4]), 'total_keys': item[5], 'extra_keys': list(item[6])} for item in roster_hits], 'colliding_families': [{'fqn': item[0], 'file': item[1], 'line': item[2], 'matched_names': list(item[3]), 'total_members': item[4]} for item in colliding_families]})
 
     @classmethod
-    def enrich_result(
-        cls,
-        index: RepositoryQueryIndex,
-        result: QueryResult,
-        args: argparse.Namespace,
-    ) -> QueryResult:
-        return attach_family_keys_companion_joins(
-            index,
-            result,
-            lambda redirected: cls.execute_one(index, redirected, args),
-        )
+    def enrich_result(cls, index: RepositoryQueryIndex, result: QueryResult, args: argparse.Namespace) -> QueryResult:
+        return attach_family_keys_companion_joins(index, result, lambda redirected: cls.execute_one(index, redirected, args))

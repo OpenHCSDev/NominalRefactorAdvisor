@@ -26,30 +26,8 @@ from nominal_refactor_advisor.relocation_escape_observations import FunctionNode
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
-_DECODER_FUNCTION_NAMES = frozenset(
-    {
-        "from_wire",
-        "from_wire_row",
-        "from_dict",
-        "from_mapping",
-        "from_json",
-        "from_row",
-        "from_payload",
-        "decode",
-        "_decode",
-        "parse",
-        "load",
-        "deserialize",
-    }
-)
-_DECODER_PREFIXES = (
-    "from_wire",
-    "from_dict",
-    "from_mapping",
-    "from_row",
-    "from_payload",
-    "decode_",
-)
+_DECODER_FUNCTION_NAMES = frozenset({'from_wire', 'from_wire_row', 'from_dict', 'from_mapping', 'from_json', 'from_row', 'from_payload', 'decode', '_decode', 'parse', 'load', 'deserialize'})
+_DECODER_PREFIXES = ('from_wire', 'from_dict', 'from_mapping', 'from_row', 'from_payload', 'decode_')
 _SENTINEL_NAMES = frozenset({"_MISSING_KEY", "_require_mapping_key"})
 _MIN_RAW_MAPPING_KEYS = 2
 
@@ -57,8 +35,7 @@ _MIN_RAW_MAPPING_KEYS = 2
 
 
 def _callee_class_name(func: ast.expr) -> str:
-    leaf = ExpressionReference.decoded(func).terminal_name
-    if not leaf:
+    if not (leaf := ExpressionReference.decoded(func).terminal_name):
         return ''
     stripped = leaf.lstrip('_')
     return leaf if stripped and stripped[0].isupper() else ''
@@ -99,8 +76,7 @@ def _mapping_source_for_expr(expr: ast.expr) -> tuple[str, bool]:
         if _is_string_literal(expr.slice):
             mapping_src = _fast_expr_source(expr.value)
     elif isinstance(expr, ast.Call):
-        func = expr.func
-        if isinstance(func, ast.Attribute) and func.attr == 'get':
+        if isinstance((func := expr.func), ast.Attribute) and func.attr == 'get':
             mapping_src, uses_sentinel = (_fast_expr_source(expr.func.value), False) if expr.args and _is_string_literal(expr.args[0]) and isinstance(expr.func, ast.Attribute) else ('', False)
         elif isinstance(func, ast.Name) and func.id == '_require_mapping_key':
             mapping_src, uses_sentinel = _extract_require_mapping_key(expr)
@@ -172,10 +148,7 @@ class InlineWireHandMapSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
             if not assigned_items:
                 continue
             for stmt, var_name, call in assigned_items:
-                if call.args or not call.keywords:
-                    continue
-                callee_name = _callee_class_name(call.func)
-                if not callee_name:
+                if call.args or not call.keywords or (not (callee_name := _callee_class_name(call.func))):
                     continue
                 mapping_counts: Counter[str] = Counter()
                 uses_sentinel = False
@@ -199,26 +172,12 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
     """Inline `WireClass(k=d.get('k', ...), ...)` hand-map bypassing a boundary decoder."""
 
     module_projection_family = InlineWireHandMapSiteFamily
-    restated = RestatedFact(
-        fact="The consumer hand-constructs a local wire record from raw mapping `.get(...)`/`['key']` reads (or `_MISSING_KEY`/`_require_mapping_key`) only to unpack its fields immediately, duplicating the record's boundary schema outside its decoder.",
-        owner="The owner is the wire record class itself (`.from_wire(...)` / `.from_mapping(...)` / `FieldCodec.decode(...)`), which should decode once at the ingestion boundary.",
-        factoring="Move raw mapping extraction into a single `@classmethod` decoder (`from_mapping` / `from_wire`) or `FieldCodec.decode` on the record class and call it once at the boundary instead of hand-mapping keys inline.",
-    )
-    finding_spec = restated.spec(
-        PatternId.INLINE_WIRE_HAND_MAP,
-        "Inline raw-mapping hand-map bypasses boundary decoder",
-        "single boundary decoder (`.from_mapping` / `.from_wire` / `FieldCodec.decode`) on the record class",
-        "a non-decoder function constructing a CamelCase record from raw mapping `.get(...)`/`['key']` reads with `_MISSING_KEY`/`_require_mapping_key` or >= 2 keys solely to unpack its attributes locally",
-        (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE),
-        (ObservationTag.BUILDER_CALL, ObservationTag.KEYWORD_MAPPING),
-    )
+    restated = RestatedFact(fact="The consumer hand-constructs a local wire record from raw mapping `.get(...)`/`['key']` reads (or `_MISSING_KEY`/`_require_mapping_key`) only to unpack its fields immediately, duplicating the record's boundary schema outside its decoder.", owner='The owner is the wire record class itself (`.from_wire(...)` / `.from_mapping(...)` / `FieldCodec.decode(...)`), which should decode once at the ingestion boundary.', factoring='Move raw mapping extraction into a single `@classmethod` decoder (`from_mapping` / `from_wire`) or `FieldCodec.decode` on the record class and call it once at the boundary instead of hand-mapping keys inline.')
+    finding_spec = restated.spec(PatternId.INLINE_WIRE_HAND_MAP, 'Inline raw-mapping hand-map bypasses boundary decoder', 'single boundary decoder (`.from_mapping` / `.from_wire` / `FieldCodec.decode`) on the record class', "a non-decoder function constructing a CamelCase record from raw mapping `.get(...)`/`['key']` reads with `_MISSING_KEY`/`_require_mapping_key` or >= 2 keys solely to unpack its attributes locally", (CapabilityTag.AUTHORITATIVE_MAPPING, CapabilityTag.PROVENANCE), (ObservationTag.BUILDER_CALL, ObservationTag.KEYWORD_MAPPING))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         callee_name, var_name, key_count, kind = sites[0].detail
         return f'`{var_name} = {callee_name}(...)` inline-maps {key_count} raw key(s) ({kind}) outside a boundary decoder.'
 
 
-__all__ = (
-    "InlineWireHandMapDetector",
-    "InlineWireHandMapSiteFamily",
-)
+__all__ = ('InlineWireHandMapDetector', 'InlineWireHandMapSiteFamily')

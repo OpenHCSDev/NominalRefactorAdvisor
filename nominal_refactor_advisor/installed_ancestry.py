@@ -26,17 +26,7 @@ from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 from collections.abc import Iterable
 
-_TRIVIAL_EXTERNAL_BASES = frozenset(
-    f"{module.__name__}.{name}"
-    for module, markers in (
-        (builtins, (object,)),
-        (abc, (abc.ABC,)),
-        (typing, (typing.Generic, typing.Protocol, typing.NamedTuple, typing.TypedDict)),
-        (enum, (enum.Enum, enum.IntEnum, enum.StrEnum)),
-    )
-    for name, value in vars(module).items()
-    if any(value is marker for marker in markers)
-)
+_TRIVIAL_EXTERNAL_BASES = frozenset((f'{module.__name__}.{name}' for module, markers in ((builtins, (object,)), (abc, (abc.ABC,)), (typing, (typing.Generic, typing.Protocol, typing.NamedTuple, typing.TypedDict)), (enum, (enum.Enum, enum.IntEnum, enum.StrEnum))) for name, value in vars(module).items() if any((value is marker for marker in markers))))
 
 
 class _StoreContext(ShallowAstNodeProbe):
@@ -95,8 +85,7 @@ InstalledClassSelfAttributesFamily = declare_member('InstalledClassSelfAttribute
 def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]:
     """The attributes an installed class's methods assign on `self`, read from its source.
     A source that cannot be read or parsed contributes none: its other members still count."""
-    cached_items = InstalledModule.family_items(declaration.module_name, InstalledClassSelfAttributesFamily)
-    if cached_items is not None:
+    if (cached_items := InstalledModule.family_items(declaration.module_name, InstalledClassSelfAttributesFamily)) is not None:
         matched: InstalledClassSelfAttributes | None = None
         for item in cached_items:
             if item.simple_name == declaration.simple_name and item.line <= declaration.line <= item.end_line:
@@ -117,21 +106,15 @@ InstalledAncestry = declare_record('InstalledAncestry', [('qualified_names', 'fr
 PartialInstalledAncestry = declare_member('PartialInstalledAncestry', (InstalledAncestry,), proves_member_absence=False, may_declare=lambda self, member: True, self_attribute_contract=lambda self, dynamic_members: None)
 
 
-def installed_external_ancestry(
-    qualified_name: str,
-    unscanned: CompactRepositoryPublicExposureIndex,
-    cache: dict[str, InstalledAncestry | None],
-) -> InstalledAncestry | None:
+def installed_external_ancestry(qualified_name: str, unscanned: CompactRepositoryPublicExposureIndex, cache: dict[str, InstalledAncestry | None]) -> InstalledAncestry | None:
     """Keep known declarations and the evidence for a complete member namespace.
 
     Stubs and unread parents leave absence unproved without erasing members
     already declared. None means even the root declaration could not be read.
     """
-
     if qualified_name in cache:
         return cache[qualified_name]
-    root = installed_class_declarations_declaration(qualified_name, unscanned)
-    if root is None:
+    if (root := installed_class_declarations_declaration(qualified_name, unscanned)) is None:
         cache[qualified_name] = None
         return None
     members: set[str] = set()
@@ -139,18 +122,14 @@ def installed_external_ancestry(
     pending: list[CompactIndexedClass] = [root]
     seen: set[str] = {qualified_name}
     while pending:
-        current = pending.pop()
-        if Path(current.file_path).suffix == ".pyi":
+        if Path((current := pending.pop()).file_path).suffix == '.pyi':
             ancestry_type = PartialInstalledAncestry
         members.update(current.method_names)
         members.update(current.abstract_method_names)
-        members.update(
-            decl.name for decl in current.direct_member_declarations
-        )
+        members.update((decl.name for decl in current.direct_member_declarations))
         members.update(instance_attribute_names(current))
         for base_ref in current.base_references:
-            base_name = base_ref.qualified_name
-            if not base_name:
+            if not (base_name := base_ref.qualified_name):
                 ancestry_type = PartialInstalledAncestry
                 continue
             if base_name in seen:
@@ -158,8 +137,7 @@ def installed_external_ancestry(
             seen.add(base_name)
             if base_name in _TRIVIAL_EXTERNAL_BASES:
                 continue
-            resolved_base = installed_class_declarations_declaration(base_name, unscanned)
-            if resolved_base is None:
+            if (resolved_base := installed_class_declarations_declaration(base_name, unscanned)) is None:
                 ancestry_type = PartialInstalledAncestry
                 continue
             pending.append(resolved_base)
@@ -168,20 +146,7 @@ def installed_external_ancestry(
     return ancestry
 
 
-_PLURAL_COLLECTION_ANNOTATION_NAMES = frozenset(
-    {
-        "Collection",
-        "FrozenSet",
-        "Iterable",
-        "List",
-        "MutableSequence",
-        "Sequence",
-        "Set",
-        "frozenset",
-        "list",
-        "set",
-    }
-)
+_PLURAL_COLLECTION_ANNOTATION_NAMES = frozenset({'Collection', 'FrozenSet', 'Iterable', 'List', 'MutableSequence', 'Sequence', 'Set', 'frozenset', 'list', 'set'})
 
 
 def _annotation_is_plural_collection(node: ast.expr | None) -> bool:
@@ -200,23 +165,16 @@ def _annotation_is_plural_collection(node: ast.expr | None) -> bool:
     return base_name in _PLURAL_COLLECTION_ANNOTATION_NAMES
 
 
-def external_method_declares_plural_return(
-    qualified_name: str,
-    method_name: str,
-    unscanned: CompactRepositoryPublicExposureIndex,
-) -> bool:
+def external_method_declares_plural_return(qualified_name: str, method_name: str, unscanned: CompactRepositoryPublicExposureIndex) -> bool:
     """Whether an installed external class or any of its resolved ancestors declares
     `method_name` with a variable-length plural collection return annotation
     (such as `tuple[T, ...]` or `Sequence[T]`)."""
-
-    root = installed_class_declarations_declaration(qualified_name, unscanned)
-    if root is None:
+    if (root := installed_class_declarations_declaration(qualified_name, unscanned)) is None:
         return False
     pending: list[CompactIndexedClass] = [root]
     seen: set[str] = {qualified_name}
     while pending:
-        current = pending.pop()
-        if method_name in current.method_names or method_name in current.abstract_method_names:
+        if method_name in (current := pending.pop()).method_names or method_name in current.abstract_method_names:
             try:
                 module = _installed_module(current.file_path)
             except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
@@ -226,20 +184,14 @@ def external_method_declares_plural_return(
                 finder.visit(module)
                 for class_node in finder.found:
                     for stmt in class_node.body:
-                        if (
-                            isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
-                            and stmt.name == method_name
-                            and _annotation_is_plural_collection(stmt.returns)
-                        ):
+                        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name and _annotation_is_plural_collection(stmt.returns):
                             return True
         for base_ref in current.base_references:
-            base_name = base_ref.qualified_name
-            if not base_name or base_name in seen:
+            if not (base_name := base_ref.qualified_name) or base_name in seen:
                 continue
             seen.add(base_name)
             if base_name in _TRIVIAL_EXTERNAL_BASES:
                 continue
-            resolved_base = installed_class_declarations_declaration(base_name, unscanned)
-            if resolved_base is not None:
+            if (resolved_base := installed_class_declarations_declaration(base_name, unscanned)) is not None:
                 pending.append(resolved_base)
     return False

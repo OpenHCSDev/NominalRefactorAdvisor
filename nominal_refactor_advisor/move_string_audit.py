@@ -21,23 +21,8 @@ from pathlib import Path
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import PresentFileText, TextFileRewrite
 
-_CONFIG_SUFFIXES: frozenset[str] = frozenset(
-    {".toml", ".yaml", ".yml", ".json", ".ini", ".cfg"}
-)
-_IGNORED_DIR_NAMES: frozenset[str] = frozenset(
-    {
-        ".git",
-        ".venv",
-        "venv",
-        "__pycache__",
-        ".mypy_cache",
-        ".pytest_cache",
-        ".ruff_cache",
-        "node_modules",
-        "build",
-        "dist",
-    }
-)
+_CONFIG_SUFFIXES: frozenset[str] = frozenset({'.toml', '.yaml', '.yml', '.json', '.ini', '.cfg'})
+_IGNORED_DIR_NAMES: frozenset[str] = frozenset({'.git', '.venv', 'venv', '__pycache__', '.mypy_cache', '.pytest_cache', '.ruff_cache', 'node_modules', 'build', 'dist'})
 
 
 StringModuleReference = declare_record('StringModuleReference', [('file_path', 'str'), ('line', 'int'), ('kind', 'str'), ('old_module', 'str'), ('snippet', 'str')], namespace={'to_dict': lambda self: asdict(self)})
@@ -57,42 +42,34 @@ class StringRewriteOutcome:
 
     @property
     def before_sources(self) -> Mapping[str, str]:
-        return {path: text for rewrite in self.rewrites
-                for path, text in rewrite.before.sources(rewrite.file_path).items()}
+        return {path: text for rewrite in self.rewrites for path, text in rewrite.before.sources(rewrite.file_path).items()}
 
     @property
     def rewritten_sources(self) -> Mapping[str, str]:
-        return {path: text for rewrite in self.rewrites
-                for path, text in rewrite.after.sources(rewrite.file_path).items()}
+        return {path: text for rewrite in self.rewrites for path, text in rewrite.after.sources(rewrite.file_path).items()}
 
     def publish(self) -> None:
         """Write this already-collected plan without rescanning the repository."""
         for rewrite in self.rewrites:
-            path = Path(rewrite.file_path)
-            if path.read_text(encoding="utf-8") != rewrite.before.required_text(path):
-                raise ValueError(f"String/config source changed after preview: {path}")
+            if (path := Path(rewrite.file_path)).read_text(encoding='utf-8') != rewrite.before.required_text(path):
+                raise ValueError(f'String/config source changed after preview: {path}')
         for rewrite in self.rewrites:
             path = Path(rewrite.file_path)
-            path.write_text(rewrite.after.required_text(path), encoding="utf-8")
+            path.write_text(rewrite.after.required_text(path), encoding='utf-8')
 
 
 _CollectedStringLiteral = declare_record('_CollectedStringLiteral', [('lineno', 'int'), ('col_offset', 'int'), ('end_lineno', 'int'), ('end_col_offset', 'int'), ('value', 'str'), ('in_joined_str', 'bool')])
 
 
-def moved_module_names_for_result(
-    snapshot: CodemodSourceSnapshot,
-    deleted_file_paths: Sequence[str],
-) -> tuple[str, ...]:
+def moved_module_names_for_result(snapshot: CodemodSourceSnapshot, deleted_file_paths: Sequence[str]) -> tuple[str, ...]:
     """Resolve moved module names for deleted source paths from the pre-move snapshot."""
-
     deleted_resolved = {Path(p).resolve().as_posix() for p in deleted_file_paths}
     names: list[str] = []
     seen: set[str] = set()
     for module in snapshot.parsed_modules:
         if Path(module.file_path).resolve().as_posix() not in deleted_resolved:
             continue
-        mod_name = module.module_name
-        if mod_name and mod_name not in seen:
+        if (mod_name := module.module_name) and mod_name not in seen:
             seen.add(mod_name)
             names.append(mod_name)
     return tuple(sorted(names))
@@ -100,7 +77,6 @@ def moved_module_names_for_result(
 
 def infer_module_name_for_path(file_path: Path, roots: Sequence[str]) -> str:
     """Infer a dotted Python module name for a destination path under the scanned roots."""
-
     resolved = file_path.resolve()
     best_rel: Path | None = None
     for raw_root in roots:
@@ -112,14 +88,13 @@ def infer_module_name_for_path(file_path: Path, roots: Sequence[str]) -> str:
             continue
         if best_rel is None or len(rel.parts) < len(best_rel.parts):
             best_rel = rel
-    rel_parts = list(best_rel.parts) if best_rel is not None else [resolved.name]
-    if len(rel_parts) > 1 and rel_parts[0] == "src":
+    if len((rel_parts := (list(best_rel.parts) if best_rel is not None else [resolved.name]))) > 1 and rel_parts[0] == 'src':
         rel_parts = rel_parts[1:]
-    if rel_parts and rel_parts[-1] == "__init__.py":
+    if rel_parts and rel_parts[-1] == '__init__.py':
         rel_parts = rel_parts[:-1]
-    elif rel_parts and rel_parts[-1].endswith(".py"):
+    elif rel_parts and rel_parts[-1].endswith('.py'):
         rel_parts[-1] = rel_parts[-1][:-3]
-    return ".".join(part for part in rel_parts if part)
+    return '.'.join((part for part in rel_parts if part))
 
 
 def _build_module_pattern(old_modules: Sequence[str]) -> re.Pattern[str]:
@@ -161,10 +136,7 @@ def _string_literal_collector(_root: ast.AST):
                 _visit_children(_node)
                 _in_joined_str = prev
             case ast.Constant():
-                if _node is _docstring_expr:
-                    return
-                raw = _node.value
-                if raw.__class__ is not str:
+                if _node is _docstring_expr or (raw := _node.value).__class__ is not str:
                     return
                 literals.append(_CollectedStringLiteral(lineno=_node.lineno, col_offset=_node.col_offset, end_lineno=_node.end_lineno or _node.lineno, end_col_offset=_node.end_col_offset or _node.col_offset, value=str(raw), in_joined_str=_in_joined_str))
             case ast.Module() | ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef():
@@ -179,8 +151,7 @@ def _iter_project_files(roots: Sequence[str], *, suffixes: frozenset[str]) -> tu
     seen: set[str] = set()
     collected: list[Path] = []
     for raw_root in roots:
-        root_path = Path(raw_root).resolve()
-        if root_path.is_file():
+        if (root_path := Path(raw_root).resolve()).is_file():
             key = root_path.as_posix()
             if root_path.suffix in suffixes and key not in seen:
                 seen.add(key)
@@ -191,34 +162,16 @@ def _iter_project_files(roots: Sequence[str], *, suffixes: frozenset[str]) -> tu
         for candidate in root_path.rglob('*'):
             if any((part in _IGNORED_DIR_NAMES for part in candidate.parts)) or candidate.suffix not in suffixes or (not candidate.is_file()):
                 continue
-            key = candidate.resolve().as_posix()
-            if key not in seen:
+            if (key := candidate.resolve().as_posix()) not in seen:
                 seen.add(key)
                 collected.append(candidate.resolve())
     return tuple(sorted(collected, key=lambda p: p.as_posix()))
 
 
-def _append_reference_if_matched(
-    refs: list[StringModuleReference],
-    *,
-    file_path: str,
-    line: int,
-    kind: str,
-    text: str,
-    pattern: re.Pattern[str],
-) -> None:
-    match = pattern.search(text)
-    if match is None:
+def _append_reference_if_matched(refs: list[StringModuleReference], *, file_path: str, line: int, kind: str, text: str, pattern: re.Pattern[str]) -> None:
+    if (match := pattern.search(text)) is None:
         return
-    refs.append(
-        StringModuleReference(
-            file_path=file_path,
-            line=line,
-            kind=kind,
-            old_module=match.group(1),
-            snippet=text.strip()[:140],
-        )
-    )
+    refs.append(StringModuleReference(file_path=file_path, line=line, kind=kind, old_module=match.group(1), snippet=text.strip()[:140]))
 
 
 def _scan_python_string_literals(
@@ -325,8 +278,7 @@ def audit_remaining_module_string_refs(old_modules: Sequence[str], *, roots: Seq
                 continue
         findings.extend(_scan_python_string_literals(py_path, text, pattern))
     for cfg_path in _iter_project_files(roots, suffixes=_CONFIG_SUFFIXES):
-        key = cfg_path.as_posix()
-        if key in deleted_resolved:
+        if (key := cfg_path.as_posix()) in deleted_resolved:
             continue
         if key in rewritten_resolved:
             text = rewritten_resolved[key]
@@ -342,8 +294,7 @@ def audit_remaining_module_string_refs(old_modules: Sequence[str], *, roots: Seq
 
 def rewrite_and_audit_moved_module_strings(module_map: Mapping[str, str], *, roots: Sequence[str], rewritten_text_by_path: Mapping[str, str], deleted_paths: frozenset[str], rewrite_strings: bool=False, rewrite_configs: bool=False, apply: bool=False, max_results: int=100) -> StringRewriteOutcome:
     """Optionally rewrite moved module string/config references, then audit what remains."""
-    effective_map = {old: new for old, new in module_map.items() if old and new and (old != new)}
-    if not effective_map or not roots:
+    if not (effective_map := {old: new for old, new in module_map.items() if old and new and (old != new)}) or not roots:
         return StringRewriteOutcome()
     pattern = _build_module_pattern(tuple(effective_map))
     deleted_resolved = frozenset((Path(p).resolve().as_posix() for p in deleted_paths))
@@ -369,8 +320,7 @@ def rewrite_and_audit_moved_module_strings(module_map: Mapping[str, str], *, roo
                 rewritten_count += count
     if rewrite_configs:
         for cfg_path in _iter_project_files(roots, suffixes=_CONFIG_SUFFIXES):
-            key = cfg_path.as_posix()
-            if key in deleted_resolved:
+            if (key := cfg_path.as_posix()) in deleted_resolved:
                 continue
             try:
                 text = cfg_path.read_text(encoding='utf-8', errors='ignore')

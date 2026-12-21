@@ -109,22 +109,18 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
         module = snapshot.module_nodes_by_file_path[source_path]
         owner = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name)) if class_name else None
         body = module.body if owner is None else owner.node.body
-        function = next((node for node in body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function_name), None)
-        if function is None:
+        if (function := next((node for node in body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == function_name), None)) is None:
             raise ValueError(f'{qualname!r} is not a function declared in {source_path!r}')
         guard = CapabilityGuard.in_function(function)
         base = ResolvedClassTarget.from_rewrite_target(snapshot, self.base)
         base_answer = AnsweredMethod(snapshot, base, function)
         parents = snapshot.parsed_module_for_source_path(source_path).fact(ModuleNodeIndex).parents
-        capability = base_answer.class_symbol(source_path, guard.capability, parents)
-        if capability is None:
+        if (capability := base_answer.class_symbol(source_path, guard.capability, parents)) is None:
             raise ValueError(f'`{ast.unparse(guard.capability)}` is not a class the scan declares')
         subject = self.subject_family(snapshot, base_answer, owner, function, guard, parents, source_path)
         base_symbol = base.required_symbol(snapshot)
-        if guard.exact:
-            below = subject & frozenset(snapshot.required_class_family_index.descendant_symbols(capability))
-            if below:
-                raise ValueError(f'the guard tests `{ast.unparse(guard.capability)}` itself, and {sorted(below)!r} descend from it: an override would let them pass')
+        if guard.exact and (below := (subject & frozenset(snapshot.required_class_family_index.descendant_symbols(capability)))):
+            raise ValueError(f'the guard tests `{ast.unparse(guard.capability)}` itself, and {sorted(below)!r} descend from it: an override would let them pass')
         self.require_dispatch(snapshot, subject, base_symbol, capability)
         capability_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.class_target(snapshot, capability))
         receiver = 'cls' if guard.on_class else 'self'
@@ -202,26 +198,18 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
     @staticmethod
     def inferred(snapshot: CodemodSourceSnapshot, subject: ast.expr, source_path: str) -> str | None:
         """The class the type checker gives the unannotated subject where it is tested:
-        one class the scan declares, every value an instance and none of them None,
-        since `x.method()` runs on every value the test used to skip."""
-
+            one class the scan declares, every value an instance and none of them None,
+            since `x.method()` runs on every value the test used to skip."""
         span = ReceiverSpan.of(source_path, subject)
-        answer = snapshot.type_checker.receiver_types((span,)).get(span)
-        if not isinstance(answer, InferredReceiverType):
+        if not isinstance((answer := snapshot.type_checker.receiver_types((span,)).get(span)), InferredReceiverType):
             return None
         spelled = ast.unparse(subject)
         match answer.classes:
-            case (symbol,) if symbol in snapshot.required_class_family_index.classes_by_symbol:
-                if re.search(r"\bNone\b", answer.spelled) or not answer.instances:
-                    raise ValueError(
-                        f"the type checker infers `{answer.spelled}` for `{spelled}`, whose values are not all "
-                        "instances with methods: it needs the value decoded into the family where it enters"
-                    )
+            case [symbol] if symbol in snapshot.required_class_family_index.classes_by_symbol:
+                if re.search('\\bNone\\b', answer.spelled) or not answer.instances:
+                    raise ValueError(f'the type checker infers `{answer.spelled}` for `{spelled}`, whose values are not all instances with methods: it needs the value decoded into the family where it enters')
                 return symbol
-        raise ValueError(
-            f"the type checker infers `{answer.spelled}` for `{spelled}`, which is not one class the scan "
-            "declares: it needs the value decoded into the family where it enters"
-        )
+        raise ValueError(f'the type checker infers `{answer.spelled}` for `{spelled}`, which is not one class the scan declares: it needs the value decoded into the family where it enters')
 
     @staticmethod
     def undeclared(
@@ -264,11 +252,9 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
     def require_dispatch(self, snapshot: CodemodSourceSnapshot, subject: frozenset[str], base: str, capability: str) -> None:
         authority = snapshot.compact_class_index.declared_mro_authority
         for symbol in sorted(subject):
-            mro = authority.resolve(symbol).mro_type
-            if mro is None:
+            if (mro := authority.resolve(symbol).mro_type) is None:
                 raise ValueError(f'`{symbol}` has an open MRO')
-            order = [declaration.symbol for declaration in mro.declarations]
-            if base not in order and capability not in order:
+            if base not in (order := [declaration.symbol for declaration in mro.declarations]) and capability not in order:
                 raise ValueError(f'`{symbol}` reaches neither `{base}` nor `{capability}`')
             for declaration in mro.declarations:
                 if declaration.symbol in (base, capability):
@@ -278,8 +264,7 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
                     raise ValueError(f'`{declaration.symbol}` declares {self.method_name!r} ahead of the answer for `{symbol}`')
             else:
                 raise ValueError(f'`{symbol}` reaches no answer')
-            expected = capability if capability in order else base
-            if winner != expected:
+            if winner != (expected := (capability if capability in order else base)):
                 raise ValueError(f'`{symbol}` would dispatch {self.method_name!r} to `{winner}`, not `{expected}`: put the capability ahead of the base in its bases, or name a base below it')
 
     @staticmethod
@@ -297,8 +282,4 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
 
 
 def _docstring(statement: ast.stmt) -> bool:
-    return (
-        isinstance(statement, ast.Expr)
-        and isinstance(statement.value, ast.Constant)
-        and isinstance(statement.value.value, str)
-    )
+    return isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str)

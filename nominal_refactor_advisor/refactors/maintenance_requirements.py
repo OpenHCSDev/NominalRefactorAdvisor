@@ -52,10 +52,7 @@ class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
         return ()
 
     def required_resolution(self, snapshot: CodemodSourceSnapshot) -> JsonReport:
-        return snapshot.retained_operation_derivation(
-            (self, MaintenanceRequirementOperation.required_resolution),
-            lambda: self.requirement_resolution(snapshot),
-        )
+        return snapshot.retained_operation_derivation((self, MaintenanceRequirementOperation.required_resolution), lambda: self.requirement_resolution(snapshot))
 
     def preflight_reports(
         self,
@@ -77,10 +74,8 @@ class MaintenanceRequirementOperation(RepositorySourceReprovedOperation):
         )
 
     @abstractmethod
-    def requirement_resolution(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> JsonReport: ...
+    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> JsonReport:
+        ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -107,8 +102,7 @@ class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
         _scope_id, scope = self.target_digest(snapshot)
         if not scope.node_kind.is_module:
             raise ValueError('Absent-declaration scope must be a module')
-        target = self.forbidden.optional_target_id(snapshot.source_index)
-        if target is not None:
+        if (target := self.forbidden.optional_target_id(snapshot.source_index)) is not None:
             raise ValueError(f'Competing declaration still exists: {snapshot.source_index.target_by_id[target].qualname!r}')
         if self.forbidden.candidate_targets(snapshot.source_index, self.forbidden.optional_file_path(snapshot.source_index)):
             raise ValueError('Competing declaration target is ambiguous')
@@ -131,15 +125,9 @@ class InheritanceRequirementOperation(MaintenanceRequirementOperation):
 class RequireInheritanceOperation(InheritanceRequirementOperation):
     """Require the consumer to inherit the provider through native ancestry."""
 
-    def requirement_resolution(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> InheritanceRequirementResolution:
-        resolution = self.resolved_inheritance(snapshot)
-        if not resolution.inherited:
-            raise ValueError(
-                f"{resolution.consumer!r} does not inherit {resolution.provider!r}"
-            )
+    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> InheritanceRequirementResolution:
+        if not (resolution := self.resolved_inheritance(snapshot)).inherited:
+            raise ValueError(f'{resolution.consumer!r} does not inherit {resolution.provider!r}')
         return resolution
 
 
@@ -147,15 +135,9 @@ class RequireInheritanceOperation(InheritanceRequirementOperation):
 class ForbidInheritanceOperation(InheritanceRequirementOperation):
     """Require the consumer not to inherit the provider."""
 
-    def requirement_resolution(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> InheritanceRequirementResolution:
-        resolution = self.resolved_inheritance(snapshot)
-        if resolution.inherited:
-            raise ValueError(
-                f"{resolution.consumer!r} still inherits {resolution.provider!r}"
-            )
+    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> InheritanceRequirementResolution:
+        if (resolution := self.resolved_inheritance(snapshot)).inherited:
+            raise ValueError(f'{resolution.consumer!r} still inherits {resolution.provider!r}')
         return resolution
 
 
@@ -166,50 +148,20 @@ class RequireCallOutsideIterationOperation(
 ):
     """Require resolved provider calls to execute outside repeated source regions."""
 
-    def requirement_resolution(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> IterationCallRequirementResolution:
+    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> IterationCallRequirementResolution:
         consumer_id, consumer = self.target_digest(snapshot)
         provider_id = self.callee.required_target_id(snapshot.source_index)
         provider = snapshot.source_index.target_by_id[provider_id]
-        calls = DeclaredCallAuthority(snapshot, consumer, provider).calls(
-            self.selection_count
-        )
+        calls = DeclaredCallAuthority(snapshot, consumer, provider).calls(self.selection_count)
         consumer_node = snapshot.ast_target_nodes_by_id[consumer_id]
         parents = AstParentIndex.of(consumer_node).parent_by_node
-        call_nodes = {
-            SourceByteSpan.require_node(node): node
-            for node in ast.walk(consumer_node)
-            if isinstance(node, ast.Call)
-        }
-        repeated_lines = tuple(
-            sorted(
-                {
-                    loop.lineno
-                    for call in calls
-                    for node in (call_nodes[call.call.source_span],)
-                    for loop in self.repeated_ancestors(node, parents)
-                }
-            )
-        )
-        if repeated_lines:
-            raise ValueError(
-                "Provider call executes inside repeated regions at lines "
-                f"{repeated_lines!r}"
-            )
-        return IterationCallRequirementResolution(
-            consumer=consumer.qualname,
-            provider=provider.qualname,
-            call_count=len(calls),
-        )
+        call_nodes = {SourceByteSpan.require_node(node): node for node in ast.walk(consumer_node) if isinstance(node, ast.Call)}
+        if (repeated_lines := tuple(sorted({loop.lineno for call in calls for node in (call_nodes[call.call.source_span],) for loop in self.repeated_ancestors(node, parents)}))):
+            raise ValueError(f'Provider call executes inside repeated regions at lines {repeated_lines!r}')
+        return IterationCallRequirementResolution(consumer=consumer.qualname, provider=provider.qualname, call_count=len(calls))
 
     @classmethod
-    def repeated_ancestors(
-        cls,
-        node: ast.AST,
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> tuple[ast.AST, ...]:
+    def repeated_ancestors(cls, node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.AST, ...]:
         repeated = []
         child = node
         parent = parents.get(child)
@@ -219,13 +171,8 @@ class RequireCallOutsideIterationOperation(
                     repeated.append(parent)
             elif isinstance(parent, ast.While):
                 repeated.append(parent)
-            elif isinstance(
-                parent,
-                ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
-            ):
-                outer_iter = parent.generators[0].iter
-                if node is not outer_iter and node not in ast.walk(outer_iter):
-                    repeated.append(parent)
+            elif isinstance(parent, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) and node is not (outer_iter := parent.generators[0].iter) and (node not in ast.walk(outer_iter)):
+                repeated.append(parent)
             child = parent
             parent = parents.get(parent)
         return tuple(repeated)

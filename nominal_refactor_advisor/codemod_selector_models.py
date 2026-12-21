@@ -27,11 +27,7 @@ class SourceRewriteTarget(
     """Source-index target selector for a planned rewrite."""
 
     target_id: str | None = None
-    qualname: str | None = codemod_payload_field(
-        OptionalStringPayloadValueCodec(),
-        field_name="target_qualname",
-        default=None,
-    )
+    qualname: str | None = codemod_payload_field(OptionalStringPayloadValueCodec(), field_name='target_qualname', default=None)
     file_path: str | None = None
 
     source_inputs: tuple[SourceOperandOrigin, ...] = ()
@@ -43,13 +39,11 @@ class SourceRewriteTarget(
     @classmethod
     def from_semantic_target(cls, target: AstTargetDigest) -> Self:
         """Address a declaration by stable source path and nominal identity."""
-
         return cls(file_path=target.file_path, qualname=target.qualname)
 
     @classmethod
     def for_symbol(cls, file_path: str | os.PathLike[str], qualname: str) -> Self:
         """Address a declaration by resolved source path and qualified name."""
-
         return cls(file_path=os.fspath(file_path), qualname=qualname)
 
     @classmethod
@@ -62,9 +56,8 @@ class SourceRewriteTarget(
         return None if self.file_path is None else SourcePathResolutionAuthority.from_source_index(self.file_path, source_index).required_path()
 
     def required_file_path(self, source_index: SourceIndex) -> str:
-        file_path = self.optional_file_path(source_index)
-        if file_path is None:
-            raise ValueError("Source rewrite target requires file_path")
+        if (file_path := self.optional_file_path(source_index)) is None:
+            raise ValueError('Source rewrite target requires file_path')
         return file_path
 
     def optional_target_id(self, source_index: SourceIndex, *, eligible_target_ids: Iterable[str] | None=None) -> str | None:
@@ -86,22 +79,10 @@ class SourceRewriteTarget(
     def candidate_targets(self, source_index: SourceIndex, file_path: str | None) -> tuple[AstTargetDigest, ...]:
         return () if self.qualname is None else (() if file_path not in source_index.targets_by_file else tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.qualname))) if file_path is not None else source_index.targets_by_qualname.tuple_for_key(self.qualname)
 
-    def required_target_id(
-        self,
-        source_index: SourceIndex,
-        *,
-        eligible_target_ids: Iterable[str] | None = None,
-    ) -> str:
-        target_id = self.optional_target_id(
-            source_index,
-            eligible_target_ids=eligible_target_ids,
-        )
-        if target_id is not None:
+    def required_target_id(self, source_index: SourceIndex, *, eligible_target_ids: Iterable[str] | None=None) -> str:
+        if (target_id := self.optional_target_id(source_index, eligible_target_ids=eligible_target_ids)) is not None:
             return target_id
-        raise ValueError(
-            "Source rewrite target did not resolve to exactly one eligible "
-            "source-index target"
-        )
+        raise ValueError('Source rewrite target did not resolve to exactly one eligible source-index target')
 
     def of(self, snapshot, cls):
         if self.file_path is None or self.qualname is None:
@@ -145,16 +126,8 @@ class SelectionCountExpectation(CodemodPayloadRecord):
 
     omit_none_payload_values: ClassVar[bool] = True
 
-    minimum: int | None = codemod_payload_field(
-        IntegerPayloadValueCodec(),
-        field_name="min",
-        default=None,
-    )
-    maximum: int | None = codemod_payload_field(
-        IntegerPayloadValueCodec(),
-        field_name="max",
-        default=None,
-    )
+    minimum: int | None = codemod_payload_field(IntegerPayloadValueCodec(), field_name='min', default=None)
+    maximum: int | None = codemod_payload_field(IntegerPayloadValueCodec(), field_name='max', default=None)
     exact: int | None = None
 
     @classmethod
@@ -200,14 +173,8 @@ class SelectionCountExpectation(CodemodPayloadRecord):
 class NodeKindArrayPayloadValueCodec(OptionalStringArrayPayloadValueCodec):
     """AST target-node kind array payload semantics."""
 
-    def read(
-        self,
-        payload: Mapping[str, JsonValue],
-        field_name: str,
-    ) -> tuple[AstTargetNodeKind, ...]:
-        return tuple(
-            AstTargetNodeKind(value) for value in super().read(payload, field_name)
-        )
+    def read(self, payload: Mapping[str, JsonValue], field_name: str) -> tuple[AstTargetNodeKind, ...]:
+        return tuple((AstTargetNodeKind(value) for value in super().read(payload, field_name)))
 
     def serialize(self, value: object) -> JsonValue:
         if not isinstance(value, (list, tuple)) or not all(

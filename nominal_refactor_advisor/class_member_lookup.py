@@ -22,41 +22,23 @@ class ClassMemberLookupProof:
 
     @cached_property
     def namespaces(self) -> tuple[ClassNamespaceDelta, ...]:
-        changes = UniqueIdentityIndexAuthority.declarations_by_handle(
-            self.namespace_changes, lambda change: change.declaration.qualified_name
-        )
+        changes = UniqueIdentityIndexAuthority.declarations_by_handle(self.namespace_changes, lambda change: change.declaration.qualified_name)
         namespaces = []
         for owner in self.mro_type.__mro__:
-            declaration = (
-                owner.declaration
-                if isinstance(owner, DeclarationMroType)
-                else NativeClassMroDeclaration(owner)
-            )
-            if not isinstance(declaration, ClassNamespaceDeclaration):
-                raise ValueError("MRO class namespace remains unproved")
-            projection = changes.get(declaration.qualified_name)
-            if projection is None:
+            if not isinstance((declaration := (owner.declaration if isinstance(owner, DeclarationMroType) else NativeClassMroDeclaration(owner))), ClassNamespaceDeclaration):
+                raise ValueError('MRO class namespace remains unproved')
+            if (projection := changes.get(declaration.qualified_name)) is None:
                 projection = ClassNamespaceDelta(declaration)
             if projection.declaration != declaration:
-                raise ValueError(
-                    "Namespace change has a different declaration identity"
-                )
+                raise ValueError('Namespace change has a different declaration identity')
             namespaces.append(projection)
         return tuple(namespaces)
 
     def owner_of(self, member_name: str) -> ClassNamespaceDeclaration | None:
         return next((namespace.declaration for namespace in self.namespaces if member_name in namespace.member_binding_names), None)
 
-    def require_owner(
-        self, member_name: str, expected: ClassNamespaceDeclaration
-    ) -> None:
-        declaration = self.owner_of(member_name)
-        if declaration is None:
-            raise ValueError(
-                f"Replacement member ownership of {member_name!r} remains unproved"
-            )
+    def require_owner(self, member_name: str, expected: ClassNamespaceDeclaration) -> None:
+        if (declaration := self.owner_of(member_name)) is None:
+            raise ValueError(f'Replacement member ownership of {member_name!r} remains unproved')
         if declaration != expected:
-            raise ValueError(
-                f"Replacement selects {declaration.qualified_name!r}, "
-                f"a competing member authority for {member_name!r}"
-            )
+            raise ValueError(f'Replacement selects {declaration.qualified_name!r}, a competing member authority for {member_name!r}')

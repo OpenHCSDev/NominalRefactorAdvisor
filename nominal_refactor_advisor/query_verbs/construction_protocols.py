@@ -58,10 +58,7 @@ class ConstructionProtocol(TextReportRow):
 
     @property
     def remedy(self) -> str:
-        return (
-            f"move the `{self.method}` call into `{self.short}.__init__` (take its argument as a "
-            f"constructor parameter) and delete it from every site"
-        )
+        return f'move the `{self.method}` call into `{self.short}.__init__` (take its argument as a constructor parameter) and delete it from every site'
 
     def lines(self) -> list[str]:
         total = len(self.following) + len(self.skipping)
@@ -128,10 +125,7 @@ def construction_protocols(index: RepositoryQueryIndex) -> list[ConstructionProt
 
 class ConstructionProtocolsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = "construction-protocols"
-    help_text = (
-        "Classes whose callers call one method right after construction at some sites and "
-        "skip it at others: a step the constructor owns"
-    )
+    help_text = 'Classes whose callers call one method right after construction at some sites and skip it at others: a step the constructor owns'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:

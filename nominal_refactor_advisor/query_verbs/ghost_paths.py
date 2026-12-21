@@ -30,14 +30,11 @@ def _default_repo_name(root: Path) -> str:
     """Resolve the canonical repository directory name for `root`, handling worktrees."""
     resolved = root.resolve()
     for candidate in (resolved, *resolved.parents):
-        git_entry = candidate / '.git'
-        if git_entry.is_dir():
+        if (git_entry := (candidate / '.git')).is_dir():
             return candidate.name
         if git_entry.is_file():
-            line = git_entry.read_text(encoding='utf-8', errors='ignore').strip()
-            if line.startswith('gitdir:'):
-                gitdir = Path(line[len('gitdir:'):].strip())
-                if not gitdir.is_absolute():
+            if (line := git_entry.read_text(encoding='utf-8', errors='ignore').strip()).startswith('gitdir:'):
+                if not (gitdir := Path(line[len('gitdir:'):].strip())).is_absolute():
                     gitdir = (candidate / gitdir).resolve()
                 if gitdir.parent.name == 'worktrees' and gitdir.parent.parent.name == '.git':
                     return gitdir.parent.parent.parent.name
@@ -68,10 +65,7 @@ class _GhostPathRow(ABC):
         return (self.sort_rank, 0.0, self.path_id)
 
     def render_line(self) -> str:
-        return (
-            f"  [{self.status_label}] {self.path_id} ({self.kind}) "
-            f"@ {self.location} — {self.age_text()}"
-        )
+        return f'  [{self.status_label}] {self.path_id} ({self.kind}) @ {self.location} — {self.age_text()}'
 
     def to_json(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -107,10 +101,7 @@ def _observed_row(*, path_id: str, kind: str, location: str, hit: GhostHitRecord
 
 class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = "ghost-paths"
-    help_text = (
-        "List entry points, CLI subcommands, and instrumented fallback branches unused "
-        "for >= --unused-days N days (or never hit) from local ghost-path telemetry"
-    )
+    help_text = 'List entry points, CLI subcommands, and instrumented fallback branches unused for >= --unused-days N days (or never hit) from local ghost-path telemetry'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -157,8 +148,7 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
         db_records = store.records(repo=repo_filter)
         hits_by_id: dict[str, GhostHitRecord] = {}
         for rec in db_records:
-            prev = hits_by_id.get(rec.path_id)
-            if prev is None or rec.last_hit_ts >= prev.last_hit_ts:
+            if (prev := hits_by_id.get(rec.path_id)) is None or rec.last_hit_ts >= prev.last_hit_ts:
                 hits_by_id[rec.path_id] = rec
         oldest_ts = min((rec.first_hit_ts for rec in db_records), default=0.0)
         window_days = max(0.0, (now - oldest_ts) / _SECONDS_PER_DAY) if oldest_ts > 0.0 else 0.0
@@ -169,8 +159,7 @@ class GhostPathsQueryVerb(SubtreeScopedQueryVerb):
             if subtrees and (not matches_subtrees(cand.rel_path, subtrees)):
                 continue
             seen_ids.add(cand.entry_id)
-            hit = hits_by_id.get(cand.entry_id)
-            if hit is not None and hit.hit_count > 0:
+            if (hit := hits_by_id.get(cand.entry_id)) is not None and hit.hit_count > 0:
                 rows.append(_observed_row(path_id=cand.entry_id, kind=cand.kind, location=cand.location, hit=hit, now=now, unused_days=unused_days))
             else:
                 rows.append(_NeverHitGhostRow(path_id=cand.entry_id, kind=cand.kind, location=cand.location))

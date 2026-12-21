@@ -98,9 +98,8 @@ class ClassHeaderSourceSpan:
         return self.is_class_statement and not self.contains_comment
 
 
-def read_source_text(path: Path, *, encoding: str = "utf-8") -> str:
+def read_source_text(path: Path, *, encoding: str='utf-8') -> str:
     """Decode exact source bytes without newline translation."""
-
     return path.read_bytes().decode(encoding)
 
 
@@ -156,18 +155,12 @@ class SourceByteSpan(FastSlottedState, CodemodPayloadRecord):
     @classmethod
     def require_node(cls, node: ast.AST) -> SourceByteSpan:
         """Return one complete parser-provided span or fail closed."""
-
-        span = cls.from_node(node)
-        if span is None:
-            raise ValueError("AST node has no complete UTF-8 source span")
+        if (span := cls.from_node(node)) is None:
+            raise ValueError('AST node has no complete UTF-8 source span')
         return span
 
     def fits_lines(self, lines: tuple[str, ...]) -> bool:
-        return (
-            self.start_line_index >= 0
-            and self.end_line_index >= self.start_line_index
-            and self.end_line_index < len(lines)
-        )
+        return self.start_line_index >= 0 and self.end_line_index >= self.start_line_index and (self.end_line_index < len(lines))
 
     @property
     def single_line(self) -> bool:
@@ -176,34 +169,13 @@ class SourceByteSpan(FastSlottedState, CodemodPayloadRecord):
     def segment(self, lines: tuple[str, ...]) -> str:
         return self.line_segment(lines[self.start_line_index], start_byte=self.start_byte, end_byte=self.end_byte) if self.single_line else ''.join((self.line_segment(lines[self.start_line_index], start_byte=self.start_byte, end_byte=None), *lines[self.start_line_index + 1:self.end_line_index], self.line_segment(lines[self.end_line_index], start_byte=0, end_byte=self.end_byte)))
 
-    def character_offsets(
-        self,
-        lines: tuple[str, ...],
-        line_offsets: tuple[int, ...],
-    ) -> tuple[int, int]:
+    def character_offsets(self, lines: tuple[str, ...], line_offsets: tuple[int, ...]) -> tuple[int, int]:
         """Project this AST byte span into Python string character offsets."""
-
-        return (
-            line_offsets[self.start_line_index]
-            + self.character_column(
-                lines[self.start_line_index],
-                self.start_byte,
-            ),
-            line_offsets[self.end_line_index]
-            + self.character_column(
-                lines[self.end_line_index],
-                self.end_byte,
-            ),
-        )
+        return (line_offsets[self.start_line_index] + self.character_column(lines[self.start_line_index], self.start_byte), line_offsets[self.end_line_index] + self.character_column(lines[self.end_line_index], self.end_byte))
 
     @staticmethod
-    def line_segment(
-        line: str,
-        *,
-        start_byte: int,
-        end_byte: int | None,
-    ) -> str:
-        return line.encode("utf-8")[start_byte:end_byte].decode("utf-8")
+    def line_segment(line: str, *, start_byte: int, end_byte: int | None) -> str:
+        return line.encode('utf-8')[start_byte:end_byte].decode('utf-8')
 
     @staticmethod
     def character_column(line: str, byte_offset: int) -> int:
@@ -225,8 +197,7 @@ class SourceTextLayout:
 
     @classmethod
     def of(cls, source: str) -> SourceTextLayout:
-        layout = cls._interned.get(source)
-        if layout is None:
+        if (layout := cls._interned.get(source)) is None:
             layout = cls._interned[source] = cls(source)
         return layout
 
@@ -278,8 +249,7 @@ class SourceLineSegmentAuthority:
         first = node.decorator_list[0]
         position = (first.lineno, SourceByteSpan.character_column(self.lines[first.lineno - 1], first.col_offset))
         for index in range(bisect_left(self.tokens, position, key=attrgetter('start')) - 1, -1, -1):
-            token = self.tokens[index]
-            if token.exact_type == tokenize.AT:
+            if (token := self.tokens[index]).exact_type == tokenize.AT:
                 return token.start[0]
         raise ValueError('Decorated declaration has no source decorator marker')
 
@@ -299,20 +269,16 @@ class SourceLineSegmentAuthority:
     def line_ending(self) -> str:
         """Derive the destination convention from its first terminated line."""
         for line in self.lines:
-            ending = line[len(line.rstrip("\r\n")) :]
-            if ending:
+            if (ending := line[len(line.rstrip('\r\n')):]):
                 return ending
-        return "\n"
+        return '\n'
 
     def generated_lines(self, source: str) -> tuple[str, ...]:
         """Give generated statement lines this destination's physical endings.
 
-        This projects newly rendered syntax, not retained/authored source spans.
-        """
-        return tuple(
-            line.rstrip("\r\n") + self.line_ending
-            for line in source.splitlines(keepends=True)
-        )
+            This projects newly rendered syntax, not retained/authored source spans.
+            """
+        return tuple((line.rstrip('\r\n') + self.line_ending for line in source.splitlines(keepends=True)))
 
     def segment_for_node(self, node: ast.AST) -> str | None:
         span = SourceByteSpan.from_node(node)
@@ -329,14 +295,7 @@ class SourceCommentLineIndex:
     @classmethod
     def from_source(cls, source: str) -> SourceCommentLineIndex:
         try:
-            return cls(
-                comment_lines=frozenset(
-                    token.start[0]
-                    for token in tokenize.generate_tokens(io.StringIO(source).readline)
-                    if token.type == tokenize.COMMENT
-                ),
-                is_complete=True,
-            )
+            return cls(comment_lines=frozenset((token.start[0] for token in tokenize.generate_tokens(io.StringIO(source).readline) if token.type == tokenize.COMMENT)), is_complete=True)
         except (IndentationError, tokenize.TokenError):
             return cls(frozenset(), is_complete=False)
 

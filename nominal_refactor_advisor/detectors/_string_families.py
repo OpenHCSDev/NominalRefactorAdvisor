@@ -63,10 +63,7 @@ class StringKeyedFamilyDetector(
     spells name the family to extend (paper1 Prop 3.1, Thm 3.2).
     """
 
-    source_change_reason = (
-        "declare the cross-module nominal class family for this string axis "
-        "and migrate callers in source"
-    )
+    source_change_reason = 'declare the cross-module nominal class family for this string axis and migrate callers in source'
 
     module_projection_families = (StringKeySiteFamily, DeclaredIdentityFamily)
     supports_focused_report_scope = True
@@ -95,19 +92,9 @@ class StringKeyedFamilyDetector(
             StringKeySiteFamily: matching,
             DeclaredIdentityFamily: None,
         }
-    compact_shared_group_context_builder = staticmethod(
-        DeclaredIdentities.from_projection_groups
-    )
+    compact_shared_group_context_builder = staticmethod(DeclaredIdentities.from_projection_groups)
 
-    finding_spec = finding_spec_template(
-        PatternId.STRING_KEYED_FAMILY,
-        "A string key restates a family at several sites",
-        "Each site that compares the key with string literals restates which strings belong to the family and what each one does; a member added later must be found at every site, and two sites can disagree. The strings no site tells apart are one member spelled several ways; the fewest members that keep every site's answer is the chromatic number of the graph joining literals some site sends to different branches (paper1 Thm 3.2).",
-        "a class family with one member per literal group and one method per selecting site, the strings kept only in the boundary decoder",
-        "a key compared with string literals in two or more functions, two or more literals in all, the sites' literals overlapping",
-        (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.STRING_DISPATCH,),
-    )
+    finding_spec = finding_spec_template(PatternId.STRING_KEYED_FAMILY, 'A string key restates a family at several sites', "Each site that compares the key with string literals restates which strings belong to the family and what each one does; a member added later must be found at every site, and two sites can disagree. The strings no site tells apart are one member spelled several ways; the fewest members that keep every site's answer is the chromatic number of the graph joining literals some site sends to different branches (paper1 Thm 3.2).", 'a class family with one member per literal group and one method per selecting site, the strings kept only in the boundary decoder', "a key compared with string literals in two or more functions, two or more literals in all, the sites' literals overlapping", (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.STRING_DISPATCH,))
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: DeclaredIdentities, config: DetectorConfig) -> list[RefactorFinding]:
         families = StringFamily.joined((site for module in StringKeySiteFamily.modules_in(projections_by_family) for site in module.sites))
@@ -123,15 +110,10 @@ class StringKeyedFamilyDetector(
     @staticmethod
     def admits(family: StringFamily) -> bool:
         """Two literals or more across two functions or more, and not every site a
-        decoder: one function is StringKindDispatchDetector's, one literal is a guard,
-        and a decoder is where strings belong. A family split one test per function is
-        still one family (paper1 Thm 3.2 counts members, not where their arms sit)."""
-
-        return (
-            len(family.literals) >= 2
-            and len({site.symbol for site in family.sites}) >= 2
-            and family.boundary_share < 1.0
-        )
+            decoder: one function is StringKindDispatchDetector's, one literal is a guard,
+            and a decoder is where strings belong. A family split one test per function is
+            still one family (paper1 Thm 3.2 counts members, not where their arms sit)."""
+        return len(family.literals) >= 2 and len({site.symbol for site in family.sites}) >= 2 and (family.boundary_share < 1.0)
 
     def _finding(self, family: StringFamily, extended: tuple[tuple[str, tuple[tuple[str, SourceLocation], ...]], ...], spelled: set[str]) -> RefactorFinding:
         members = family.members

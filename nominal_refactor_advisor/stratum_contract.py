@@ -60,18 +60,8 @@ class StratumGraph:
     forbidden_imports: tuple[ModulePrefixForbiddenEdge, ...] = ()
 
     @classmethod
-    def empty(
-        cls,
-        *,
-        forbidden_imports: Sequence[ModulePrefixForbiddenEdge] = (),
-    ) -> StratumGraph:
-        return cls(
-            strata=(),
-            by_name={},
-            allowed_closure={},
-            rank_by_name={},
-            forbidden_imports=tuple(forbidden_imports),
-        )
+    def empty(cls, *, forbidden_imports: Sequence[ModulePrefixForbiddenEdge]=()) -> StratumGraph:
+        return cls(strata=(), by_name={}, allowed_closure={}, rank_by_name={}, forbidden_imports=tuple(forbidden_imports))
 
     @classmethod
     def build(cls, declarations: Sequence[StratumDeclaration], *, forbidden_imports: Sequence[ModulePrefixForbiddenEdge]=(), source_label: str='strata') -> StratumGraph:
@@ -121,8 +111,7 @@ class StratumGraph:
             return cls.empty(forbidden_imports=forbidden_imports)
         decls: list[StratumDeclaration] = []
         for raw_name, raw_body in strata_table.items():
-            name = str(raw_name).strip()
-            if not name:
+            if not (name := str(raw_name).strip()):
                 raise ValueError(f'{pyproject}: empty stratum name in strata table')
             raw_modules = raw_body.get('modules', ())
             raw_allows = raw_body.get('allows', ())
@@ -152,7 +141,6 @@ class StratumGraph:
 
     def allows(self, upper: str, lower: str) -> bool:
         """Return whether stratum ``upper`` may legally depend on stratum ``lower``."""
-
         return lower in self.allowed_closure.get(upper, frozenset())
 
     def is_external_forbidden(self, stratum_name: str, external_root: str) -> bool:
@@ -161,24 +149,20 @@ class StratumGraph:
 
     def forbidden_externals_for_module(self, module_name: str) -> frozenset[str]:
         roots: set[str] = set()
-        stratum = self.stratum_for_module(module_name)
-        if stratum is not None:
+        if (stratum := self.stratum_for_module(module_name)) is not None:
             roots.update(self.by_name[stratum].forbid_external)
         for edge in self.forbidden_imports:
             if edge.applies_to(module_name):
-                roots.add(edge.target_prefix.split(".", 1)[0])
+                roots.add(edge.target_prefix.split('.', 1)[0])
         return frozenset(roots)
 
     def violation_reason(self, source_module: str, target_module: str) -> str | None:
         """Return a human-readable violation reason if ``source_module -> target_module``
-            breaks either the stratum DAG or ``forbidden-imports``, else ``None``."""
-        source_stratum = self.stratum_for_module(source_module)
-        if source_stratum is not None:
-            target_stratum = self.stratum_for_module(target_module)
-            if target_stratum is not None and (not self.allows(source_stratum, target_stratum)):
+                breaks either the stratum DAG or ``forbidden-imports``, else ``None``."""
+        if (source_stratum := self.stratum_for_module(source_module)) is not None:
+            if (target_stratum := self.stratum_for_module(target_module)) is not None and (not self.allows(source_stratum, target_stratum)):
                 return f'{source_stratum} -> {target_stratum}'
-            target_root = target_module.split('.', 1)[0]
-            if target_root in self.by_name[source_stratum].forbid_external:
+            if (target_root := target_module.split('.', 1)[0]) in self.by_name[source_stratum].forbid_external:
                 return f'{source_stratum} forbids external `{target_root}`'
         return next((f'forbidden-imports `{edge.source_prefix}` -> `{edge.target_prefix}`' for edge in self.forbidden_imports if edge.applies_to(source_module) and edge.forbids(target_module)), None)
 
@@ -205,9 +189,4 @@ class StratumGraph:
         return tuple(sorted(self.legal_strata_for_deps(dep_strata, external_roots) & self.caller_legal_strata(caller_strata), key=lambda name: self.rank_by_name[name]))
 
 
-__all__ = (
-    "ModulePrefixForbiddenEdge",
-    "StratumDeclaration",
-    "StratumGraph",
-    "module_matches_prefix",
-)
+__all__ = ('ModulePrefixForbiddenEdge', 'StratumDeclaration', 'StratumGraph', 'module_matches_prefix')

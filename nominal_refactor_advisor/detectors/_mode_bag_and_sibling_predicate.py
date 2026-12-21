@@ -107,8 +107,7 @@ class _ModeBagSignature:
 
 
 def _single_param_is_none_probe(node: ast.AST):
-    node = as_ast(node, ast.Compare)
-    if node is None:
+    if (node := as_ast(node, ast.Compare)) is None:
         return ''
     _result = ''
     if len(node.ops) != 1:
@@ -173,17 +172,14 @@ def _mode_bag_forward_call_probe(_roots: Iterable[ast.AST], sig: _ModeBagSignatu
     for _node in _roots:
         match _node:
             case ast.Call():
-                callee_name = _terminal_name(_node.func)
-                if callee_name not in _leaf_names:
+                if (callee_name := _terminal_name(_node.func)) not in _leaf_names:
                     continue
                 forwarded: set[str] = set()
                 for arg in _node.args:
-                    name = _NameOnlyProbe.extract(arg)
-                    if name:
+                    if (name := _NameOnlyProbe.extract(arg)):
                         forwarded.add(name)
                 for kw in _node.keywords:
-                    name = _NameOnlyProbe.extract(kw.value)
-                    if name:
+                    if (name := _NameOnlyProbe.extract(kw.value)):
                         forwarded.add(name)
                 fwd_bools = frozenset(forwarded & _sig.bool_params)
                 fwd_opts = frozenset(forwarded & _sig.optional_params)
@@ -198,27 +194,7 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
     """P160: Flag `(bool, X | None, Y | None, ...)` mode bags branched at leaf or forwarded."""
 
     detector_id = "mode_bag_parameters"
-    finding_spec = finding_spec_template(
-        PatternId.MODE_BAG_PARAMETERS,
-        "Boolean mode switch and multiple optional parameters form a mode bag",
-        (
-            "A function or method taking a `bool` mode switch alongside two or more `X | None` "
-            "parameters that select execution branches (even when `is not None` checks are inlined "
-            "at the leaf instead of passed to a helper) restates a polymorphic policy/mode family "
-            "across its signature and callers (Paper1 Thm 4.6; IMPL-7, IMPL-9)."
-        ),
-        (
-            "replace the `(bool, X | None, Y | None, ...)` parameter bag with a single "
-            "polymorphic policy/mode family member"
-        ),
-        (
-            "a non-dunder function or method with >= 1 `bool` parameter and >= 2 `X | None` "
-            "parameters where the body branches on both, or a caller forwarding that mode bag "
-            "into such a callee"
-        ),
-        (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.BRANCH_DISPATCH, ObservationTag.ATTRIBUTE_PROBE),
-    )
+    finding_spec = finding_spec_template(PatternId.MODE_BAG_PARAMETERS, 'Boolean mode switch and multiple optional parameters form a mode bag', 'A function or method taking a `bool` mode switch alongside two or more `X | None` parameters that select execution branches (even when `is not None` checks are inlined at the leaf instead of passed to a helper) restates a polymorphic policy/mode family across its signature and callers (Paper1 Thm 4.6; IMPL-7, IMPL-9).', 'replace the `(bool, X | None, Y | None, ...)` parameter bag with a single polymorphic policy/mode family member', 'a non-dunder function or method with >= 1 `bool` parameter and >= 2 `X | None` parameters where the body branches on both, or a caller forwarding that mode bag into such a callee', (CapabilityTag.CLOSED_FAMILY_DISPATCH, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.BRANCH_DISPATCH, ObservationTag.ATTRIBUTE_PROBE))
 
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if is_test_module_path(module.file_path) or 'def ' not in module.source:
@@ -227,8 +203,7 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
         for definition in scoped_definitions(module):
             if _is_dunder(definition.node.name) or _has_skipped_decorator(definition.node):
                 continue
-            sig = _ModeBagSignature.from_definition(definition)
-            if sig.is_candidate:
+            if (sig := _ModeBagSignature.from_definition(definition)).is_candidate:
                 candidates.append(sig)
         if not candidates:
             return []
@@ -251,10 +226,7 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
             return findings
         frozen_leaf_names = frozenset(leaf_names)
         for sig in candidates:
-            if id(sig.definition.node) in leaf_sigs:
-                continue
-            forwarded = _mode_bag_forward_call_probe(function_nodes(sig.definition.node), sig, frozen_leaf_names)
-            if not forwarded:
+            if id(sig.definition.node) in leaf_sigs or not (forwarded := _mode_bag_forward_call_probe(function_nodes(sig.definition.node), sig, frozen_leaf_names)):
                 continue
             symbol = f'{module.module_name}.{sig.definition.qualname}'
             first_line, callee_name, fwd_bools, fwd_opts = forwarded[0]
@@ -275,23 +247,7 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
     """P161: Flag >= 3 sibling methods on one class repeating the same non-trivial predicate."""
 
     detector_id = "repeated_sibling_predicate"
-    finding_spec = finding_spec_template(
-        PatternId.REPEATED_SIBLING_PREDICATE,
-        "Sibling methods on one class repeat the same non-trivial boolean predicate",
-        (
-            "Three or more sibling methods or staticmethods on the same class duplicate the "
-            "same non-trivial boolean predicate (such as an `all(...)`/`any(...)` comprehension "
-            "or compound comparison), restating a shared invariant at every sibling instead of "
-            "declaring one predicate helper or shared policy method (Paper1 Thm 4.7; IMPL-12)."
-        ),
-        "extract the repeated predicate into one shared helper method on the class or policy base",
-        (
-            "three or more distinct non-dunder methods/staticmethods/classmethods on one class "
-            "evaluating the exact same normalized non-trivial boolean predicate"
-        ),
-        (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.METHOD_ROLE, ObservationTag.BRANCH_DISPATCH),
-    )
+    finding_spec = finding_spec_template(PatternId.REPEATED_SIBLING_PREDICATE, 'Sibling methods on one class repeat the same non-trivial boolean predicate', 'Three or more sibling methods or staticmethods on the same class duplicate the same non-trivial boolean predicate (such as an `all(...)`/`any(...)` comprehension or compound comparison), restating a shared invariant at every sibling instead of declaring one predicate helper or shared policy method (Paper1 Thm 4.7; IMPL-12).', 'extract the repeated predicate into one shared helper method on the class or policy base', 'three or more distinct non-dunder methods/staticmethods/classmethods on one class evaluating the exact same normalized non-trivial boolean predicate', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.METHOD_ROLE, ObservationTag.BRANCH_DISPATCH))
 
     def _findings_for_module(self, module: ParsedModule, config: DetectorConfig) -> list[RefactorFinding]:
         if is_test_module_path(module.file_path) or 'class ' not in module.source:
@@ -308,8 +264,7 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
             seen: set[str] = set()
             while cur not in seen:
                 seen.add(cur)
-                parents = [b for b in collector.class_bases.get(cur, ()) if b in class_names]
-                if not parents:
+                if not (parents := [b for b in collector.class_bases.get(cur, ()) if b in class_names]):
                     return cur
                 cur = parents[0]
             return cur

@@ -130,23 +130,12 @@ def _class_body_insert_line(source: str, class_node: ast.ClassDef) -> tuple[int,
     return ((class_node.end_lineno or class_node.lineno) + 1, header_line[:len(header_line) - len(header_line.lstrip(' \t'))] + '    ')
 
 
-def _class_node_in_module(
-    parsed: ParsedModule,
-    qualname: str,
-) -> ast.ClassDef | None:
-    parts = qualname.split(".")
+def _class_node_in_module(parsed: ParsedModule, qualname: str) -> ast.ClassDef | None:
+    parts = qualname.split('.')
     body: Sequence[ast.stmt] = parsed.module.body
     found: ast.ClassDef | None = None
     for part in parts:
-        found = next(
-            (
-                stmt
-                for stmt in body
-                if isinstance(stmt, ast.ClassDef) and stmt.name == part
-            ),
-            None,
-        )
-        if found is None:
+        if (found := next((stmt for stmt in body if isinstance(stmt, ast.ClassDef) and stmt.name == part), None)) is None:
             return None
         body = found.body
     return found
@@ -167,8 +156,7 @@ class OwnedSingleDispatchProof:
     @classmethod
     def require(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, method_name: str | None=None) -> OwnedSingleDispatchProof:
         parsed = snapshot.parsed_module_for_source_path(target.file_path)
-        dispatcher_name = target.qualname
-        if '.' in dispatcher_name:
+        if '.' in (dispatcher_name := target.qualname):
             raise NeedsInput(f'`{dispatcher_name}` is a nested or class-scoped dispatcher; push it manually', NeededInput.SOURCE_CHANGE)
         dispatcher: ast.FunctionDef | ast.AsyncFunctionDef | None = None
         for stmt in parsed.module.body:
@@ -190,8 +178,7 @@ class OwnedSingleDispatchProof:
         classes_by_symbol = index.classes_by_symbol
         parents = parsed.fact(ModuleNodeIndex).parents
         resolver = AnsweredMethod(snapshot, SharedAncestorBaseSelection().resolver_class(snapshot), dispatcher)
-        base_symbol = resolver.class_symbol(target.file_path, first_ann, cast(dict[ast.AST, ast.AST], parents))
-        if base_symbol is None or base_symbol not in classes_by_symbol:
+        if (base_symbol := resolver.class_symbol(target.file_path, first_ann, cast(dict[ast.AST, ast.AST], parents))) is None or base_symbol not in classes_by_symbol:
             raise NeedsInput(f'`{dispatcher_name}` dispatches on `{ast.unparse(first_ann)}`, which is outside the scanned class families', NeededInput.SOURCE_CHANGE)
         base_class = classes_by_symbol[base_symbol]
         arms: list[RegisteredSingleDispatchArm] = []
@@ -222,8 +209,7 @@ class OwnedSingleDispatchProof:
                 continue
             if len(stmt.decorator_list) != 1 or len(reg_types) != 1:
                 raise NeedsInput(f'registration `{stmt.name}` combines multiple decorators or target types', NeededInput.SOURCE_CHANGE)
-            arm_symbol = resolver.class_symbol(target.file_path, reg_types[0], cast(dict[ast.AST, ast.AST], parents))
-            if arm_symbol is None or arm_symbol not in classes_by_symbol:
+            if (arm_symbol := resolver.class_symbol(target.file_path, reg_types[0], cast(dict[ast.AST, ast.AST], parents))) is None or arm_symbol not in classes_by_symbol:
                 raise NeedsInput(f'registration `{stmt.name}` targets `{ast.unparse(reg_types[0])}` outside the scan', NeededInput.SOURCE_CHANGE)
             if arm_symbol == base_symbol or base_symbol not in index.ancestor_symbols(arm_symbol):
                 raise NeedsInput(f'registered class `{arm_symbol}` does not inherit from `{base_symbol}`', NeededInput.SOURCE_CHANGE)
@@ -233,12 +219,10 @@ class OwnedSingleDispatchProof:
             arms.append(RegisteredSingleDispatchArm(stmt, classes_by_symbol[arm_symbol]))
         if not arms:
             raise NeedsInput(f'`{dispatcher_name}` has no scanned `.register(...)` overrides to push', NeededInput.SOURCE_CHANGE)
-        chosen_method = method_name or dispatcher_name.lstrip('_')
-        if not chosen_method or not chosen_method.isidentifier() or keyword_module.iskeyword(chosen_method):
+        if not (chosen_method := (method_name or dispatcher_name.lstrip('_'))) or not chosen_method.isidentifier() or keyword_module.iskeyword(chosen_method):
             raise NeedsInput(f'derived method name `{chosen_method}` is not a valid Python identifier', NeededInput.SOURCE_CHANGE)
         for sym in (base_symbol, *index.descendant_symbols(base_symbol)):
-            member_cls = classes_by_symbol.get(sym)
-            if member_cls is not None and chosen_method in member_cls.member_binding_names:
+            if (member_cls := classes_by_symbol.get(sym)) is not None and chosen_method in member_cls.member_binding_names:
                 raise NeedsInput(f'`{member_cls.qualname}` already binds `{chosen_method}`', NeededInput.SOURCE_CHANGE)
         calls: list[DirectSingleDispatchCall] = []
         reg_fn_nodes = {arm.function for arm in arms}
@@ -254,15 +238,11 @@ class OwnedSingleDispatchProof:
                 if not (isinstance(node, ast.Name) and node.id == dispatcher_name and isinstance(node.ctx, ast.Load)):
                     continue
                 if mod.file_path != target.file_path:
-                    witness = bindings.reference_or_builtin_witness_at(mod, node, line=node.lineno)
-                    if witness is None or witness.qualified_name != dispatcher_qualified:
+                    if (witness := bindings.reference_or_builtin_witness_at(mod, node, line=node.lineno)) is None or witness.qualified_name != dispatcher_qualified:
                         continue
                     raise NeedsInput(f'`{dispatcher_name}` is referenced outside its defining module at `{mod.file_path}:{node.lineno}`', NeededInput.SOURCE_CHANGE)
-                parent = mod_parents.get(node)
-                if isinstance(parent, ast.Attribute) and parent.attr == 'register' and (parent.value is node):
-                    grandparent = mod_parents.get(parent)
-                    if grandparent in reg_fn_nodes or (isinstance(grandparent, ast.Call) and mod_parents.get(grandparent) in reg_fn_nodes):
-                        continue
+                if isinstance((parent := mod_parents.get(node)), ast.Attribute) and parent.attr == 'register' and (parent.value is node) and ((grandparent := mod_parents.get(parent)) in reg_fn_nodes or (isinstance(grandparent, ast.Call) and mod_parents.get(grandparent) in reg_fn_nodes)):
+                    continue
                 match parent:
                     case ast.Call(func=call_func, args=[first_arg, *_]) if call_func is node and (not isinstance(first_arg, ast.Starred)):
                         calls.append(DirectSingleDispatchCall(mod.file_path, parent))
@@ -275,39 +255,30 @@ class OwnedSingleDispatchProof:
             if owner_cls.file_path == target.file_path:
                 continue
             dest_parsed = snapshot.parsed_module_for_source_path(owner_cls.file_path)
-            dest_class_node = _class_node_in_module(dest_parsed, owner_cls.qualname)
-            if dest_class_node is None:
+            if (dest_class_node := _class_node_in_module(dest_parsed, owner_cls.qualname)) is None:
                 raise NeedsInput(f'could not locate `{owner_cls.qualname}` in `{owner_cls.file_path}`', NeededInput.PROOF)
             for name in sorted(_free_loaded_names_of_function(fn_node)):
                 ref = ast.Name(id=name, ctx=ast.Load())
-                expected = bindings.reference_or_builtin_witness_at(parsed, ref, line=fn_node.lineno)
-                if expected is None or expected.qualified_name.startswith('builtins.'):
+                if (expected := bindings.reference_or_builtin_witness_at(parsed, ref, line=fn_node.lineno)) is None or expected.qualified_name.startswith('builtins.'):
                     continue
-                actual = bindings.reference_or_builtin_witness_at(dest_parsed, ref, line=dest_class_node.lineno)
-                if actual is not None:
+                if (actual := bindings.reference_or_builtin_witness_at(dest_parsed, ref, line=dest_class_node.lineno)) is not None:
                     if actual.qualified_name == expected.qualified_name:
                         continue
                     raise NeedsInput(f'`{owner_cls.file_path}` binds `{name}` to `{actual.qualified_name}` instead of `{expected.qualified_name}`', NeededInput.SOURCE_CHANGE)
                 origin_mod, _, origin_leaf = expected.qualified_name.rpartition('.')
                 if not origin_mod or not origin_leaf:
                     raise NeedsInput(f'cannot import `{expected.qualified_name}` into `{owner_cls.file_path}`', NeededInput.SOURCE_CHANGE)
-                origin_file = graph.unique_source_file_for_module_name(origin_mod)
-                if origin_file is not None and origin_file.file_path == owner_cls.file_path:
+                if (origin_file := graph.unique_source_file_for_module_name(origin_mod)) is not None and origin_file.file_path == owner_cls.file_path:
                     continue
                 if origin_file is not None and graph.import_would_create_cycle(importing_file_path=owner_cls.file_path, imported_file_path=origin_file.file_path):
                     raise NeedsInput(f'importing `{origin_leaf}` from `{origin_mod}` into `{owner_cls.file_path}` would create an import cycle', NeededInput.SOURCE_CHANGE)
-                import_key = (owner_cls.file_path, origin_mod, origin_leaf)
-                if import_key not in seen_import_keys:
+                if (import_key := (owner_cls.file_path, origin_mod, origin_leaf)) not in seen_import_keys:
                     seen_import_keys.add(import_key)
                     required_imports.append(RequiredSingleDispatchImport(file_path=owner_cls.file_path, module_name=origin_mod, imported_name=origin_leaf, local_name=name))
         return cls(source_path=target.file_path, dispatcher=dispatcher, base_class=base_class, arms=tuple(arms), method_name=chosen_method, calls=tuple(calls), required_imports=tuple(required_imports))
 
     def rationale(self) -> str:
-        return (
-            f"Push `@singledispatch` `{self.dispatcher.name}` onto "
-            f"`{self.base_class.qualname}.{self.method_name}` and its "
-            f"{len(self.arms)} registered subclass override(s)."
-        )
+        return f'Push `@singledispatch` `{self.dispatcher.name}` onto `{self.base_class.qualname}.{self.method_name}` and its {len(self.arms)} registered subclass override(s).'
 
     def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         edits: list[NominalSourceEdit] = []
@@ -320,8 +291,7 @@ class OwnedSingleDispatchProof:
         for fn_node, owner_cls in ((self.dispatcher, self.base_class), *((arm.function, arm.target_class) for arm in self.arms)):
             dest_parsed = snapshot.parsed_module_for_source_path(owner_cls.file_path)
             dest_source = snapshot.sources_by_file_path[owner_cls.file_path]
-            class_node = _class_node_in_module(dest_parsed, owner_cls.qualname)
-            if class_node is None:
+            if (class_node := _class_node_in_module(dest_parsed, owner_cls.qualname)) is None:
                 raise NeedsInput(f'could not locate `{owner_cls.qualname}` in `{owner_cls.file_path}`', NeededInput.PROOF)
             insert_line, indent = _class_body_insert_line(dest_source, class_node)
             method_lines = _method_lines_from_function(fn_node, self.method_name, indent)
@@ -353,10 +323,8 @@ class PushOwnedSingleDispatchOperation(RepositorySourceReprovedOperation):
     method_name: str
 
     def __post_init__(self) -> None:
-        if not self.method_name.isidentifier() or keyword_module.iskeyword(
-            self.method_name
-        ):
-            raise ValueError("method_name must be a Python identifier")
+        if not self.method_name.isidentifier() or keyword_module.iskeyword(self.method_name):
+            raise ValueError('method_name must be a Python identifier')
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -401,8 +369,4 @@ class OwnedSingleDispatchFindingRecipeSynthesizer(
         )
 
 
-__all__ = (
-    "OwnedSingleDispatchFindingRecipeSynthesizer",
-    "OwnedSingleDispatchProof",
-    "PushOwnedSingleDispatchOperation",
-)
+__all__ = ('OwnedSingleDispatchFindingRecipeSynthesizer', 'OwnedSingleDispatchProof', 'PushOwnedSingleDispatchOperation')

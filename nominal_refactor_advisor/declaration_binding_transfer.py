@@ -30,14 +30,7 @@ class DeclarationModuleBindingEnvironment:
 
     @cached_property
     def binding_authority(self) -> ModuleNominalBindingAuthority:
-        return ModuleNominalBindingAuthority(
-            self.module,
-            declared_assignment_authority_names=frozenset(
-                name
-                for name in self.declaration_index.declarations_by_name
-                if self.declaration_index.declaration_if_unambiguous(name) is not None
-            ),
-        )
+        return ModuleNominalBindingAuthority(self.module, declared_assignment_authority_names=frozenset((name for name in self.declaration_index.declarations_by_name if self.declaration_index.declaration_if_unambiguous(name) is not None)))
 
     @cached_property
     def snapshots(
@@ -51,8 +44,7 @@ class DeclarationModuleBindingEnvironment:
         return {phase: snapshots[line] for phase, line in lines.items()}
 
     def reference_for(self, surface: ModuleNameReferenceSurface) -> CompactNominalReference:
-        name = surface.required_reference.id
-        if name in self.declaration_index.declarations_by_name and self.declaration_index.declaration_if_unambiguous(name) is None:
+        if (name := surface.required_reference.id) in self.declaration_index.declarations_by_name and self.declaration_index.declaration_if_unambiguous(name) is None:
             raise ValueError(f'module dependency {name!r} has a rebound declaration; binding authority requires declaration-position evidence')
         return self.snapshots[surface.use.binding_phase(surface.binding_phase, eager_annotations=self.annotation_mode.annotations_execute_at_declaration)].reference_for((name,))
 
@@ -65,15 +57,8 @@ class DeclarationModuleBindingTransfer:
     destination: DeclarationModuleBindingEnvironment
 
     def require_preserved(self, declaration: MovableDeclaration) -> None:
-        references = ModuleLexicalDependencyProjection.from_module(
-            ast.Module(body=[declaration], type_ignores=[])
-        )
-        annotation_obstacle = ModuleMoveObstacle.for_annotation_evaluation(
-            source_mode=self.source.annotation_mode,
-            destination_mode=self.destination.annotation_mode,
-            annotation_count=references.annotation_count,
-        )
-        if annotation_obstacle.is_present:
+        references = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[declaration], type_ignores=[]))
+        if (annotation_obstacle := ModuleMoveObstacle.for_annotation_evaluation(source_mode=self.source.annotation_mode, destination_mode=self.destination.annotation_mode, annotation_count=references.annotation_count)).is_present:
             raise ValueError(annotation_obstacle.message)
         for surface in references.name_surfaces:
             self.require_reference_preserved(surface, surface)

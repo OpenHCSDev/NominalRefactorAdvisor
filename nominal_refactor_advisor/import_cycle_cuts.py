@@ -19,95 +19,13 @@ from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
 
-_BUILTIN_TYPE_NAMES: frozenset[str] = frozenset(
-    {
-        "bool",
-        "bytearray",
-        "bytes",
-        "complex",
-        "dict",
-        "float",
-        "frozenset",
-        "int",
-        "list",
-        "memoryview",
-        "object",
-        "set",
-        "str",
-        "tuple",
-        "type",
-    }
-)
+_BUILTIN_TYPE_NAMES: frozenset[str] = frozenset({'bool', 'bytearray', 'bytes', 'complex', 'dict', 'float', 'frozenset', 'int', 'list', 'memoryview', 'object', 'set', 'str', 'tuple', 'type'})
 
-_STDLIB_TYPE_NAMES: frozenset[str] = frozenset(
-    {
-        "AbstractSet",
-        "Annotated",
-        "Any",
-        "AsyncGenerator",
-        "AsyncIterable",
-        "AsyncIterator",
-        "Awaitable",
-        "BinaryIO",
-        "Callable",
-        "ChainMap",
-        "ClassVar",
-        "Collection",
-        "Container",
-        "Coroutine",
-        "Counter",
-        "DefaultDict",
-        "Deque",
-        "Dict",
-        "Final",
-        "FrozenSet",
-        "Generator",
-        "Generic",
-        "Hashable",
-        "IO",
-        "Iterable",
-        "Iterator",
-        "List",
-        "Literal",
-        "LiteralString",
-        "Mapping",
-        "Match",
-        "MutableMapping",
-        "MutableSequence",
-        "MutableSet",
-        "Never",
-        "NoReturn",
-        "NoneType",
-        "Optional",
-        "OrderedDict",
-        "ParamSpec",
-        "Path",
-        "Pattern",
-        "Protocol",
-        "PurePath",
-        "Reversible",
-        "Self",
-        "Sequence",
-        "Set",
-        "Sized",
-        "TextIO",
-        "Tuple",
-        "Type",
-        "TypeGuard",
-        "TypeIs",
-        "TypeVar",
-        "TypeVarTuple",
-        "Union",
-    }
-)
+_STDLIB_TYPE_NAMES: frozenset[str] = frozenset({'AbstractSet', 'Annotated', 'Any', 'AsyncGenerator', 'AsyncIterable', 'AsyncIterator', 'Awaitable', 'BinaryIO', 'Callable', 'ChainMap', 'ClassVar', 'Collection', 'Container', 'Coroutine', 'Counter', 'DefaultDict', 'Deque', 'Dict', 'Final', 'FrozenSet', 'Generator', 'Generic', 'Hashable', 'IO', 'Iterable', 'Iterator', 'List', 'Literal', 'LiteralString', 'Mapping', 'Match', 'MutableMapping', 'MutableSequence', 'MutableSet', 'Never', 'NoReturn', 'NoneType', 'Optional', 'OrderedDict', 'ParamSpec', 'Path', 'Pattern', 'Protocol', 'PurePath', 'Reversible', 'Self', 'Sequence', 'Set', 'Sized', 'TextIO', 'Tuple', 'Type', 'TypeGuard', 'TypeIs', 'TypeVar', 'TypeVarTuple', 'Union'})
 
-_TYPE_PARAM_CONSTRUCTORS: frozenset[str] = frozenset(
-    {"ParamSpec", "TypeVar", "TypeVarTuple"}
-)
+_TYPE_PARAM_CONSTRUCTORS: frozenset[str] = frozenset({'ParamSpec', 'TypeVar', 'TypeVarTuple'})
 
-_STDLIB_TYPE_MODULE_ROOTS: frozenset[str] = frozenset(
-    {"abc", "builtins", "collections", "pathlib", "types", "typing", "typing_extensions"}
-)
+_STDLIB_TYPE_MODULE_ROOTS: frozenset[str] = frozenset({'abc', 'builtins', 'collections', 'pathlib', 'types', 'typing', 'typing_extensions'})
 
 _MARKER_BASE_NAMES: frozenset[str] = frozenset({"ABC", "object"})
 
@@ -161,19 +79,7 @@ class CycleCutEdge(ImportEdgeRecord):
 
     def to_json_dict(self) -> dict[str, object]:
         """Serialize this cut edge for structured CLI JSON responses."""
-
-        return {
-            "source": self.source,
-            "target": self.target,
-            "line": self.lineno,
-            "members": list(self.members),
-            "is_alias_only": self.is_alias_only,
-            "is_marker_only": self.is_marker_only,
-            "is_lightweight_only": self.is_lightweight_only,
-            "is_direct_edge": self.is_direct_edge,
-            "cuts_all_paths": self.cuts_all_paths,
-            "is_bare_or_star": self.is_bare_or_star,
-        }
+        return {'source': self.source, 'target': self.target, 'line': self.lineno, 'members': list(self.members), 'is_alias_only': self.is_alias_only, 'is_marker_only': self.is_marker_only, 'is_lightweight_only': self.is_lightweight_only, 'is_direct_edge': self.is_direct_edge, 'cuts_all_paths': self.cuts_all_paths, 'is_bare_or_star': self.is_bare_or_star}
 
 
 _BitOrOpProbe = declare_member('_BitOrOpProbe', (ShallowAstNodeProbe,), visit_BitOr=lambda self, node: True)
@@ -194,8 +100,7 @@ def _is_standalone_marker_class(node: ast.ClassDef) -> bool:
     if node.decorator_list or node.keywords:
         return False
     for base in node.bases:
-        chain = ExpressionReference.decoded(base).attribute_chain
-        if not chain or chain[-1] not in _MARKER_BASE_NAMES or (len(chain) > 1 and chain[0] not in _STDLIB_TYPE_MODULE_ROOTS):
+        if not (chain := ExpressionReference.decoded(base).attribute_chain) or chain[-1] not in _MARKER_BASE_NAMES or (len(chain) > 1 and chain[0] not in _STDLIB_TYPE_MODULE_ROOTS):
             return False
     remaining = node.body[1:] if ast.get_docstring(node, clean=False) is not None else node.body
     return all((_MARKER_BODY_STMT_PROBE.visit(stmt) for stmt in remaining))
@@ -222,11 +127,7 @@ class _TypeAliasExprProbe(ShallowAstNodeProbe):
         return self._allow_none and node.value is None
 
     def visit_Name(self, node: ast.Name) -> bool:
-        return (
-            node.id in _BUILTIN_TYPE_NAMES
-            or node.id in _STDLIB_TYPE_NAMES
-            or node.id in self._local_aliases
-        )
+        return node.id in _BUILTIN_TYPE_NAMES or node.id in _STDLIB_TYPE_NAMES or node.id in self._local_aliases
 
     def visit_Attribute(self, node: ast.Attribute) -> bool:
         chain = ExpressionReference.decoded(node).attribute_chain
@@ -253,20 +154,15 @@ def _module_lightweight_declaration_collector(_roots: Iterable[ast.AST]):
     for _node in _roots:
         match _node:
             case ast.TypeAlias():
-                name = ExpressionReference.decoded(_node.name).identifier
-                if name:
+                if (name := ExpressionReference.decoded(_node.name).identifier):
                     type_aliases.add(name)
             case ast.AnnAssign():
                 if not optional_values(_node):
                     continue
-                name = ExpressionReference.decoded(_node.target).identifier
-                if name and _is_explicit_type_alias_annotation(_node.annotation):
+                if (name := ExpressionReference.decoded(_node.target).identifier) and _is_explicit_type_alias_annotation(_node.annotation):
                     type_aliases.add(name)
             case ast.Assign():
-                if len(_node.targets) != 1:
-                    continue
-                name = ExpressionReference.decoded(_node.targets[0]).identifier
-                if not name:
+                if len(_node.targets) != 1 or not (name := ExpressionReference.decoded(_node.targets[0]).identifier):
                     continue
                 if _TypeAliasExprProbe(type_aliases, allow_none=False).visit(_node.value):
                     type_aliases.add(name)
@@ -286,8 +182,7 @@ def _top_level_import_edge_collector(_roots, resolve_import_from: Callable[[str 
                 for alias in node.names:
                     edges.append(TopLevelImportEdge(target=alias.name, lineno=node.lineno, members=(), is_import_from=False))
             case ast.ImportFrom() as node:
-                resolved = _resolve_import_from(node.module, node.level)
-                if resolved is None:
+                if (resolved := _resolve_import_from(node.module, node.level)) is None:
                     return
                 edges.append(TopLevelImportEdge(target=resolved, lineno=node.lineno, members=tuple((alias.name for alias in node.names)), is_import_from=True))
     for _item in _roots:
@@ -309,7 +204,6 @@ def collect_module_lightweight_declarations(
 
 def collect_module_type_aliases(module: ast.Module) -> tuple[str, ...]:
     """Return sorted top-level names declared as type aliases or type parameters."""
-
     return collect_module_lightweight_declarations(module).type_aliases
 
 
@@ -356,18 +250,14 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
     """Rank top-level import edges on paths from `source_modules` to `target_modules`."""
     sources = frozenset(source_modules)
     targets = frozenset(target_modules)
-    if not sources or not targets:
-        return ()
-    fwd = frozenset(_bfs_distances(sources, adj, frozenset(adj)))
-    if not fwd & targets:
+    if not sources or not targets or (not (fwd := frozenset(_bfs_distances(sources, adj, frozenset(adj)))) & targets):
         return ()
     rev_adj: dict[str, list[str]] = {}
     for u in fwd:
         for v in adj.get(u, ()):
             if v in fwd:
                 rev_adj.setdefault(v, []).append(u)
-    between = fwd & frozenset(_bfs_distances(targets, rev_adj, fwd))
-    if not between:
+    if not (between := (fwd & frozenset(_bfs_distances(targets, rev_adj, fwd)))):
         return ()
     dist_from_src = _bfs_distances(sources, adj, between)
     dist_to_dst = _bfs_distances(targets, rev_adj, between)
@@ -377,19 +267,16 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
     for u_idx, u in enumerate(between_list):
         mask = 0
         for v in adj.get(u, ()):
-            v_idx = idx_of.get(v)
-            if v_idx is not None:
+            if (v_idx := idx_of.get(v)) is not None:
                 mask |= 1 << v_idx
         adj_mask[u_idx] = mask
     src_mask = 0
     for s in sources:
-        s_idx = idx_of.get(s)
-        if s_idx is not None:
+        if (s_idx := idx_of.get(s)) is not None:
             src_mask |= 1 << s_idx
     target_mask = 0
     for t in targets:
-        t_idx = idx_of.get(t)
-        if t_idx is not None:
+        if (t_idx := idx_of.get(t)) is not None:
             target_mask |= 1 << t_idx
     n_targets = len(targets)
     base_unreachable = n_targets - target_mask.bit_count()
@@ -403,8 +290,7 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
             lsb = rem & -rem
             u_idx = lsb.bit_length() - 1
             rem ^= lsb
-            new_nbrs = adj_mask[u_idx] & ~visited_tree
-            if not new_nbrs:
+            if not (new_nbrs := (adj_mask[u_idx] & ~visited_tree)):
                 continue
             visited_tree |= new_nbrs
             next_frontier |= new_nbrs
@@ -416,8 +302,7 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
         frontier_tree = next_frontier
     ranked: list[tuple[tuple[int, int, int, int, int, str, int, str], CycleCutEdge]] = []
     for u_idx, u in enumerate(between_list):
-        u_mask = adj_mask[u_idx]
-        if not u_mask:
+        if not (u_mask := adj_mask[u_idx]):
             continue
         rem_v = u_mask
         while rem_v:
@@ -425,8 +310,7 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
             v_idx = lsb_v.bit_length() - 1
             rem_v ^= lsb_v
             v = between_list[v_idx]
-            statements = edge_imports.get((u, v), ())
-            if not statements:
+            if not (statements := edge_imports.get((u, v), ())):
                 continue
             first_line, members, is_bare_or_star, is_alias_only, is_marker_only, is_lightweight_only = _summarize_edge(statements, type_aliases_by_module.get(v, frozenset()), marker_classes_by_module.get(v, frozenset()))
             if (u_idx, v_idx) not in tree_edges:
@@ -459,8 +343,7 @@ def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: It
 
 def rank_scc_cut_edges(*, scc_modules: Iterable[str], adj: Mapping[str, frozenset[str]], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=5) -> tuple[CycleCutEdge, ...]:
     """Rank direct edges inside a cycle SCC, placing lightweight edges first."""
-    between = frozenset(scc_modules)
-    if len(between) < 2:
+    if len((between := frozenset(scc_modules))) < 2:
         return ()
     between_list = sorted(between)
     idx_of = {mod: idx for idx, mod in enumerate(between_list)}
@@ -468,14 +351,12 @@ def rank_scc_cut_edges(*, scc_modules: Iterable[str], adj: Mapping[str, frozense
     for u_idx, u in enumerate(between_list):
         mask = 0
         for v in adj.get(u, ()):
-            v_idx = idx_of.get(v)
-            if v_idx is not None:
+            if (v_idx := idx_of.get(v)) is not None:
                 mask |= 1 << v_idx
         adj_mask[u_idx] = mask
     ranked: list[tuple[tuple[int, int, int, str, int, str], CycleCutEdge]] = []
     for u_idx, u in enumerate(between_list):
-        u_mask = adj_mask[u_idx]
-        if not u_mask:
+        if not (u_mask := adj_mask[u_idx]):
             continue
         u_bit = 1 << u_idx
         rem_v = u_mask
@@ -484,8 +365,7 @@ def rank_scc_cut_edges(*, scc_modules: Iterable[str], adj: Mapping[str, frozense
             v_idx = lsb_v.bit_length() - 1
             rem_v ^= lsb_v
             v = between_list[v_idx]
-            statements = edge_imports.get((u, v), ())
-            if not statements:
+            if not (statements := edge_imports.get((u, v), ())):
                 continue
             first_line, members, is_bare_or_star, is_alias_only, is_marker_only, is_lightweight_only = _summarize_edge(statements, type_aliases_by_module.get(v, frozenset()), marker_classes_by_module.get(v, frozenset()))
             visited = u_bit
@@ -518,13 +398,11 @@ def rank_cycle_ring_cut_edges(*, cycle: tuple[str, ...], edge_imports: Mapping[t
     seen_pairs: set[tuple[str, str]] = set()
     ranked: list[tuple[tuple[int, int, str, int, str], CycleCutEdge]] = []
     for idx in range(len(cycle) - 1):
-        pair = (cycle[idx], cycle[idx + 1])
-        if pair in seen_pairs:
+        if (pair := (cycle[idx], cycle[idx + 1])) in seen_pairs:
             continue
         seen_pairs.add(pair)
         u, v = pair
-        statements = edge_imports.get(pair, ())
-        if not statements:
+        if not (statements := edge_imports.get(pair, ())):
             continue
         first_line, members, is_bare_or_star, is_alias_only, is_marker_only, is_lightweight_only = _summarize_edge(statements, type_aliases_by_module.get(v, frozenset()), marker_classes_by_module.get(v, frozenset()))
         edge = CycleCutEdge(source=u, target=v, lineno=first_line, members=members, is_alias_only=is_alias_only, is_marker_only=is_marker_only, is_lightweight_only=is_lightweight_only, cuts_all_paths=True, disconnected_count=1, is_bare_or_star=is_bare_or_star)
@@ -533,15 +411,4 @@ def rank_cycle_ring_cut_edges(*, cycle: tuple[str, ...], edge_imports: Mapping[t
     return tuple((edge for _, edge in ranked[:limit]))
 
 
-__all__ = (
-    "CycleCutEdge",
-    "ImportEdgeRecord",
-    "ModuleLightweightDeclarations",
-    "TopLevelImportEdge",
-    "collect_module_lightweight_declarations",
-    "collect_module_type_aliases",
-    "collect_top_level_import_edges",
-    "rank_backpath_cut_edges",
-    "rank_cycle_ring_cut_edges",
-    "rank_scc_cut_edges",
-)
+__all__ = ('CycleCutEdge', 'ImportEdgeRecord', 'ModuleLightweightDeclarations', 'TopLevelImportEdge', 'collect_module_lightweight_declarations', 'collect_module_type_aliases', 'collect_top_level_import_edges', 'rank_backpath_cut_edges', 'rank_cycle_ring_cut_edges', 'rank_scc_cut_edges')

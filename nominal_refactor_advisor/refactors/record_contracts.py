@@ -24,15 +24,9 @@ from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTH
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.scan_cache import ScanCache
 
-_SCHEMA_FUNCTIONS = frozenset(
-    native_identity(function) for function in (asdict, astuple, fields, vars, repr, type)
-)
-_SCHEMA_ATTRIBUTES = frozenset(
-    {"__dict__", "__class__", "__dataclass_fields__", "__dataclass_params__", "__match_args__", "__slots__"}
-)
-_DATACLASS_DEFAULTS = {
-    name: parameter.default for name, parameter in signature(dataclass).parameters.items()
-}
+_SCHEMA_FUNCTIONS = frozenset((native_identity(function) for function in (asdict, astuple, fields, vars, repr, type)))
+_SCHEMA_ATTRIBUTES = frozenset({'__dict__', '__class__', '__dataclass_fields__', '__dataclass_params__', '__match_args__', '__slots__'})
+_DATACLASS_DEFAULTS = {name: parameter.default for name, parameter in signature(dataclass).parameters.items()}
 
 
 @dataclass(frozen=True)
@@ -42,27 +36,14 @@ class RecordContractObservation(ABC):
     values: tuple[ReceiverPath, ...]
 
     def carried_symbols(self, typing: DeclaredReceiverTyping) -> frozenset[str]:
-        return frozenset(
-            symbol
-            for value in self.values
-            for path in value.carried_paths()
-            for symbol in path.declared(typing).carried_class_symbols()
-        )
+        return frozenset((symbol for value in self.values for path in value.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
 
     def constructor_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
         return ()
 
     def unprojected_symbols(self, typing: DeclaredReceiverTyping) -> frozenset[str]:
         """An unknown collection read cannot erase its known input components."""
-        return frozenset(
-            symbol
-            for value in self.values
-            for branch in value.branch_paths_with()
-            if not branch.declared(typing).declared_items()
-            for component in branch.root.carried_parts()
-            for path in component.carried_paths()
-            for symbol in path.declared(typing).carried_class_symbols()
-        )
+        return frozenset((symbol for value in self.values for branch in value.branch_paths_with() if not branch.declared(typing).declared_items() for component in branch.root.carried_parts() for path in component.carried_paths() for symbol in path.declared(typing).carried_class_symbols()))
 
     @abstractmethod
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None: ...
@@ -82,22 +63,11 @@ class RecordCallObservation(RecordContractObservation):
         return self.callee.path.declared(typing).class_symbols()
 
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
-        qualified = self.callee.qualified_native(typing)
-        # The class-reference rewriter separately proves and rewrites these tests.
-        if qualified == native_identity(isinstance):
+        if (qualified := self.callee.qualified_native(typing)) == native_identity(isinstance):
             return
         if qualified in _SCHEMA_FUNCTIONS:
-            raise NeedsInput(
-                f"`{self.file_path}:{self.line}` observes the original record through "
-                f"`{qualified}`; changing its representation alters layout or nominal identity.",
-                NeededInput.SOURCE_CHANGE,
-            )
-        raise NeedsInput(
-            f"`{self.file_path}:{self.line}` hands an affected record to a callable; "
-            "constructor agreement does not prove its wire or identity observations "
-            "unchanged. Supply the complete value-consumer proof.",
-            NeededInput.PROOF,
-        )
+            raise NeedsInput(f'`{self.file_path}:{self.line}` observes the original record through `{qualified}`; changing its representation alters layout or nominal identity.', NeededInput.SOURCE_CHANGE)
+        raise NeedsInput(f'`{self.file_path}:{self.line}` hands an affected record to a callable; constructor agreement does not prove its wire or identity observations unchanged. Supply the complete value-consumer proof.', NeededInput.PROOF)
 
 
 @dataclass(frozen=True)
@@ -105,12 +75,7 @@ class RecordEscapeObservation(RecordContractObservation):
     boundary: str
 
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
-        raise NeedsInput(
-            f"`{self.file_path}:{self.line}` exposes an affected record through "
-            f"{self.boundary}; supply the complete wire and identity consumer proof "
-            "before replacing its nominal variants with a tagged owner.",
-            NeededInput.PROOF,
-        )
+        raise NeedsInput(f'`{self.file_path}:{self.line}` exposes an affected record through {self.boundary}; supply the complete wire and identity consumer proof before replacing its nominal variants with a tagged owner.', NeededInput.PROOF)
 
 
 @dataclass(frozen=True)
@@ -118,11 +83,7 @@ class RecordLayoutObservation(RecordContractObservation):
     attribute: str
 
     def require_boundary_preserved(self, typing: DeclaredReceiverTyping) -> None:
-        raise NeedsInput(
-            f"`{self.file_path}:{self.line}` reads record protocol `{self.attribute}`; "
-            "a generated tag changes the original record contract.",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'`{self.file_path}:{self.line}` reads record protocol `{self.attribute}`; a generated tag changes the original record contract.', NeededInput.SOURCE_CHANGE)
 
 
 @dataclass(frozen=True)
@@ -169,11 +130,10 @@ class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
     def __init__(self, parsed: ParsedModule) -> None:
         aliases = module_import_aliases(parsed)
         module = parsed.module
-        parents = parsed.syntax_index.parent_index
-        if parents.root is not module:
-            raise NeedsInput("Record observations need one coherent module parse.", NeededInput.PROOF)
+        if (parents := parsed.syntax_index.parent_index).root is not module:
+            raise NeedsInput('Record observations need one coherent module parse.', NeededInput.PROOF)
         non_imports, imports = LEXICAL_SCOPE_BINDING_AUTHORITY.import_only_bindings(module.body)
-        uncertain = frozenset(non_imports) | (frozenset(aliases) - imports.keys())
+        uncertain = frozenset(non_imports) | frozenset(aliases) - imports.keys()
         if parsed.fact(NameBindings).starred:
             uncertain |= frozenset(aliases) | frozenset(vars(builtins))
         super().__init__(parsed.module_name, module, aliases, parents)
@@ -216,9 +176,7 @@ class RecordSyntaxCollector(ReceiverPathBuilder, ast.NodeVisitor):
         self.generic_visit(node)
 
     def observe_escape(self, node: ast.stmt | ast.expr, value: ast.expr, boundary: str) -> None:
-        self.observations.append(RecordEscapeObservation(
-            self.file_path, node.lineno, (self.path_of(value),), boundary,
-        ))
+        self.observations.append(RecordEscapeObservation(self.file_path, node.lineno, (self.path_of(value),), boundary))
 
     def visit_Return(self, node: ast.Return) -> None:
         for value in optional_values(node):
@@ -308,9 +266,7 @@ class RecordContractIndex:
     @classmethod
     @ScanCache.cached
     def from_modules(cls, modules: ParsedModuleSet) -> RecordContractIndex:
-        typing = DeclaredReceiverTyping.from_modules(modules).scanned_instance_typing(
-            allowed_stub_roots=frozenset({"builtins"})
-        )
+        typing = DeclaredReceiverTyping.from_modules(modules).scanned_instance_typing(allowed_stub_roots=frozenset({'builtins'}))
         by_class: dict[str, list[RecordContractObservation]] = defaultdict(list)
         constructors: dict[str, list[RecordContractObservation]] = defaultdict(list)
         for module in modules:
@@ -320,27 +276,15 @@ class RecordContractIndex:
                 known = observation.carried_symbols(typing)
                 for symbol in known:
                     by_class[symbol].append(observation)
-                uncertain = observation.unprojected_symbols(typing) - known
-                if uncertain:
-                    incomplete = RecordEscapeObservation(
-                        observation.file_path, observation.line, (),
-                        "an unprojected collection read",
-                    )
+                if (uncertain := (observation.unprojected_symbols(typing) - known)):
+                    incomplete = RecordEscapeObservation(observation.file_path, observation.line, (), 'an unprojected collection read')
                     for symbol in uncertain:
                         by_class[symbol].append(incomplete)
-        return cls(
-            typing,
-            {symbol: tuple(items) for symbol, items in by_class.items()},
-            {symbol: tuple(items) for symbol, items in constructors.items()},
-        )
+        return cls(typing, {symbol: tuple(items) for symbol, items in by_class.items()}, {symbol: tuple(items) for symbol, items in constructors.items()})
 
     def require_base_constructor_preserved(self, symbol: str) -> None:
         for site in self.constructors_by_class.get(symbol, ()):
-            raise NeedsInput(
-                f"`{site.file_path}:{site.line}` calls the existing base constructor; "
-                "a required tag changes that public signature. Keep the base or "
-                "supply the complete constructor mapping proof.", NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{site.file_path}:{site.line}` calls the existing base constructor; a required tag changes that public signature. Keep the base or supply the complete constructor mapping proof.', NeededInput.PROOF)
 
     def require_consumers_preserved(self, changed_symbols: frozenset[str]) -> None:
         for symbol in sorted(changed_symbols):

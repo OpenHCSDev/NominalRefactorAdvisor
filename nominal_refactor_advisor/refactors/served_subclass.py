@@ -40,27 +40,19 @@ class ServedClass(CodemodPayloadRecord):
 
     target: SourceRewriteTarget
     served_header: str
-    member_names: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec(), default=()
-    )
-    moved_bases: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec(), default=()
-    )
+    member_names: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
+    moved_bases: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     """Bases that leave the declaration's header; the served header must name each."""
-    declaration_keywords: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec(), default=()
-    )
+    declaration_keywords: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
     """Class keywords the declaration gains, such as an intermediate's declared_name=None
     once moving its abstract members makes it instantiable."""
 
     @cached_property
     def header(self) -> ast.ClassDef:
-        module = ast.parse(f"{self.served_header}:\n    pass\n")
-        if len(module.body) != 1 or not isinstance(module.body[0], ast.ClassDef):
-            raise ValueError(f"Served header {self.served_header!r} is not one class header")
-        node = module.body[0]
-        if node.decorator_list:
-            raise ValueError("Served header carries decorators; write them on the class body")
+        if len((module := ast.parse(f'{self.served_header}:\n    pass\n')).body) != 1 or not isinstance(module.body[0], ast.ClassDef):
+            raise ValueError(f'Served header {self.served_header!r} is not one class header')
+        if (node := module.body[0]).decorator_list:
+            raise ValueError('Served header carries decorators; write them on the class body')
         return node
 
     @property
@@ -88,11 +80,7 @@ class ServedClass(CodemodPayloadRecord):
         )
 
     def serves(self, source_class: ResolvedClassTarget) -> bool:
-        return any(
-            isinstance(named := base.value if isinstance(base, ast.Subscript) else base, ast.Name)
-            and named.id == source_class.name
-            for base in self.header.bases
-        )
+        return any((isinstance((named := (base.value if isinstance(base, ast.Subscript) else base)), ast.Name) and named.id == source_class.name for base in self.header.bases))
 
 
 @dataclass(frozen=True)
@@ -105,8 +93,7 @@ class ResolvedServedClass:
 
     @classmethod
     def require(cls, snapshot: CodemodSourceSnapshot, request: ServedClass) -> ResolvedServedClass:
-        source_class = ResolvedClassTarget.from_rewrite_target(snapshot, request.target)
-        if source_class.node not in snapshot.module_nodes_by_file_path[source_class.file_path].body:
+        if (source_class := ResolvedClassTarget.from_rewrite_target(snapshot, request.target)).node not in snapshot.module_nodes_by_file_path[source_class.file_path].body:
             raise ValueError(f'Serving {source_class.qualname!r} requires a module-level class')
         if not request.serves(source_class):
             raise ValueError(f'Served header {request.served_header!r} does not name {source_class.name!r} as a base')
@@ -134,9 +121,7 @@ class ResolvedServedClass:
         return frozenset(member.statement for member in self.members)
 
     def module_names(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]:
-        return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            snapshot.module_nodes_by_file_path[self.file_path].body
-        )
+        return LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(snapshot.module_nodes_by_file_path[self.file_path].body)
 
     def declaration_header_replacements(self, source: str) -> tuple[SourceTextSpanReplacement, ...]:
         if not self.request.moved_bases and not self.request.declaration_keywords:
@@ -207,33 +192,22 @@ class ServedHeaderBindings:
         for served in self.served:
             module_names = served.module_names(self.snapshot)
             if served.request.served_name in module_names:
-                failures.append(f"{served.request.served_name!r} is already bound in {served.file_path}")
+                failures.append(f'{served.request.served_name!r} is already bound in {served.file_path}')
             for name in sorted(served.request.header_reads - module_names):
-                provider = self.served_by_name.get(name)
-                if provider is None:
-                    failures.append(f"{served.request.served_name!r} reads unbound {name!r}")
+                if (provider := self.served_by_name.get(name)) is None:
+                    failures.append(f'{served.request.served_name!r} reads unbound {name!r}')
                 elif provider.file_path == served.file_path:
                     if provider.source_class.node.lineno > served.source_class.node.lineno:
-                        failures.append(
-                            f"{served.request.served_name!r} reads {name!r}, served later in its module"
-                        )
+                        failures.append(f'{served.request.served_name!r} reads {name!r}, served later in its module')
                 else:
                     try:
-                        import_source = graph.required_import_source(
-                            importing_file_path=served.file_path,
-                            imported_file_path=provider.file_path,
-                            imported_name=name,
-                        )
+                        import_source = graph.required_import_source(importing_file_path=served.file_path, imported_file_path=provider.file_path, imported_name=name)
                     except ValueError as refusal:
                         failures.append(str(refusal))
                         continue
-                    imports.append(ModuleImportMutation.from_source(
-                        file_path=served.file_path,
-                        import_source=import_source,
-                        rationale=f"{served.request.served_name!r} is served from {name!r}.",
-                    ))
+                    imports.append(ModuleImportMutation.from_source(file_path=served.file_path, import_source=import_source, rationale=f'{served.request.served_name!r} is served from {name!r}.'))
         if failures:
-            raise ValueError("Served headers cannot bind: " + "; ".join(failures))
+            raise ValueError('Served headers cannot bind: ' + '; '.join(failures))
         return tuple(imports)
 
 
@@ -244,8 +218,7 @@ def subclass_keywords_require_given(snapshot: CodemodSourceSnapshot, _wrapper_se
         symbol = served.source_class.required_symbol(snapshot)
         given = frozenset((keyword.arg for keyword in served.request.header.keywords))
         for member in (symbol, *index.ancestor_symbols(symbol)):
-            declaration = index.classes_by_symbol.get(member)
-            if declaration is None:
+            if (declaration := index.classes_by_symbol.get(member)) is None:
                 continue
             for statement in _class_node(snapshot, declaration.file_path, declaration.qualname).body:
                 if isinstance(statement, ast.FunctionDef) and statement.name == '__init_subclass__':
@@ -260,28 +233,16 @@ def served_member_scope_require_safe(source_class: ResolvedClassTarget, moved: f
     failures: list[str] = []
     for member in members:
         context.require_no_attached_leading_comment(member)
-        name = member.name
-        if name is not None and name.startswith("__") and name.endswith("__"):
-            failures.append(f"{name!r} is looked up implicitly")
-        failures.extend(
-            f"{name!r} uses private name {private!r}, mangled by its owner"
-            for private in sorted(_private_names(member.statement))
-        )
-        failures.extend(
-            f"{name!r} reads class-scope {captured!r}, which stays behind"
-            for captured in sorted(_class_scope_reads(member.statement) & left_behind)
-        )
+        if (name := member.name) is not None and name.startswith('__') and name.endswith('__'):
+            failures.append(f'{name!r} is looked up implicitly')
+        failures.extend((f'{name!r} uses private name {private!r}, mangled by its owner' for private in sorted(_private_names(member.statement))))
+        failures.extend((f'{name!r} reads class-scope {captured!r}, which stays behind' for captured in sorted(_class_scope_reads(member.statement) & left_behind)))
     if failures:
-        raise ValueError("Members cannot change class: " + "; ".join(failures))
+        raise ValueError('Members cannot change class: ' + '; '.join(failures))
 
 
 def _private_names(statement: ast.stmt) -> frozenset[str]:
-    return frozenset(
-        found
-        for node in ast.walk(statement)
-        if (found := node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else "")
-        .startswith("__") and not found.endswith("__")
-    )
+    return frozenset((found for node in ast.walk(statement) if (found := (node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else '')).startswith('__') and (not found.endswith('__'))))
 
 
 def _class_scope_reads(statement: ast.stmt) -> frozenset[str]:
@@ -339,8 +300,7 @@ class FamilyMemberReads:
             ancestors = frozenset(index.ancestor_symbols(symbol)) - departing
             leaving = served.moved | self._bound_names(departing)
             for member in (*ancestors, symbol, *index.descendant_symbols(symbol)):
-                declaration = index.classes_by_symbol.get(member)
-                if declaration is None:
+                if (declaration := index.classes_by_symbol.get(member)) is None:
                     continue
                 node = _class_node(self.snapshot, declaration.file_path, declaration.qualname)
                 where = f'{declaration.file_path}:{{line}} {declaration.qualname}'
@@ -356,30 +316,17 @@ class FamilyMemberReads:
     @cached_property
     def remaining_inheritance(self) -> DirectedGraph[str]:
         """The repository's class graph once every moved base leaves its declaration."""
-
         index = self.snapshot.required_class_family_index
         removed: set[tuple[str, str]] = set()
         for served in self.served:
             symbol = served.source_class.required_symbol(self.snapshot)
             for base in served.request.moved_bases:
-                root = ast.parse(base, mode="eval").body
+                root = ast.parse(base, mode='eval').body
                 root = root.value if isinstance(root, ast.Subscript) else root
-                owners = tuple(
-                    direct for direct in index.inheritance_graph.neighbors.get(symbol, ())
-                    if isinstance(root, ast.Name)
-                    and direct in index.classes_by_symbol
-                    and index.classes_by_symbol[direct].simple_name == root.id
-                )
-                if len(owners) != 1:
-                    raise ValueError(
-                        f"Moved base {base!r} of {served.source_class.qualname!r} resolves to "
-                        f"{len(owners)} repository classes"
-                    )
+                if len((owners := tuple((direct for direct in index.inheritance_graph.neighbors.get(symbol, ()) if isinstance(root, ast.Name) and direct in index.classes_by_symbol and (index.classes_by_symbol[direct].simple_name == root.id))))) != 1:
+                    raise ValueError(f'Moved base {base!r} of {served.source_class.qualname!r} resolves to {len(owners)} repository classes')
                 removed.add((symbol, owners[0]))
-        return DirectedGraph({
-            symbol: tuple(base for base in bases if (symbol, base) not in removed)
-            for symbol, bases in index.inheritance_graph.neighbors.items()
-        })
+        return DirectedGraph({symbol: tuple((base for base in bases if (symbol, base) not in removed)) for symbol, bases in index.inheritance_graph.neighbors.items()})
 
     def ancestors_after(self, symbol: str) -> frozenset[str]:
         return frozenset(self.remaining_inheritance.reachable_from(symbol))
@@ -411,9 +358,7 @@ def _class_node(snapshot: CodemodSourceSnapshot, file_path: str, qualname: str) 
 
 
 def _names_abstractmethod(decorator: ast.expr) -> bool:
-    return (isinstance(decorator, ast.Name) and decorator.id == "abstractmethod") or (
-        isinstance(decorator, ast.Attribute) and decorator.attr == "abstractmethod"
-    )
+    return isinstance(decorator, ast.Name) and decorator.id == 'abstractmethod' or (isinstance(decorator, ast.Attribute) and decorator.attr == 'abstractmethod')
 
 
 

@@ -61,19 +61,10 @@ class SourceMemberImportAuthorityABC(SourceActivationAuthorityABC):
 class NativeImportResolution:
     """Unconditioned imports retain the existing captured-native authority."""
 
-    def resolve_import_member(
-        self,
-        authority: SourceActivationAuthorityABC,
-        native: CapturedReferenceResolution,
-    ) -> CapturedReferenceResolution:
+    def resolve_import_member(self, authority: SourceActivationAuthorityABC, native: CapturedReferenceResolution) -> CapturedReferenceResolution:
         return native
 
-    def require_import_cleanup_registration(
-        self,
-        authority: SourceMemberImportAuthorityABC,
-        prefix: AdmittedExecutionPrefixABC,
-        cut: NativeCaptureSite,
-    ) -> None:
+    def require_import_cleanup_registration(self, authority: SourceMemberImportAuthorityABC, prefix: AdmittedExecutionPrefixABC, cut: NativeCaptureSite) -> None:
         authority.require_initial_registration(prefix)
 
 
@@ -94,39 +85,23 @@ class DeclaredOperationCondition(NativeImportResolution):
     def require_completion(self) -> None:
         raise ValueError("Operation condition has no successful completion premise")
 
-    def require_definition_available(
-        self,
-        authority: SourceActivationAuthorityABC,
-        value: SourceDefinitionAvailabilityABC,
-        prefix: AdmittedExecutionPrefixABC,
-    ) -> None:
+    def require_definition_available(self, authority: SourceActivationAuthorityABC, value: SourceDefinitionAvailabilityABC, prefix: AdmittedExecutionPrefixABC) -> None:
         value.require_available_in(prefix)
 
     def require_native_behavior(self, protocol: type[NativeDeclarationFamily]) -> None:
         raise ValueError("Operation condition has no declared native effect behavior")
 
-    def require_import_namespace(
-        self,
-        authority: SourceActivationAuthorityABC,
-        request: NativeImportValue,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
+    def require_import_namespace(self, authority: SourceActivationAuthorityABC, request: NativeImportValue, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
         """Completion and effects alone establish no returned module namespace."""
-        raise ValueError("Operation condition has no declared import result relation")
+        raise ValueError('Operation condition has no declared import result relation')
 
-    def require_import_registration(
-        self,
-        authority: SourceActivationAuthorityABC,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
+    def require_import_registration(self, authority: SourceActivationAuthorityABC, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
         """Completion, effects and result identity do not establish registration."""
-        raise ValueError("Operation condition has no declared import registration interval")
+        raise ValueError('Operation condition has no declared import registration interval')
 
-    def require_import_member(
-        self, authority: SourceActivationAuthorityABC
-    ) -> CapturedReferenceResolution:
+    def require_import_member(self, authority: SourceActivationAuthorityABC) -> CapturedReferenceResolution:
         """A returned namespace does not determine IMPORT_FROM semantics."""
-        raise ValueError("Operation condition has no declared import member read")
+        raise ValueError('Operation condition has no declared import member read')
 
 
 @dataclass(frozen=True)
@@ -154,10 +129,8 @@ class DeclaredNativeOperationBehavior(DeclaredOperationCompletion):
     protocol: type[NativeDeclarationFamily]
 
     def __post_init__(self) -> None:
-        if not isinstance(self.protocol, type) or not issubclass(
-            self.protocol, NativeDeclarationFamily
-        ):
-            raise TypeError("Native behavior requires its nominal protocol owner")
+        if not isinstance(self.protocol, type) or not issubclass(self.protocol, NativeDeclarationFamily):
+            raise TypeError('Native behavior requires its nominal protocol owner')
 
     def require_native_behavior(self, protocol: type[NativeDeclarationFamily]) -> None:
         if protocol is not self.protocol:
@@ -188,20 +161,14 @@ class SourceExecutionEntryABC(NamespaceEvidenceABC):
 
     def require_context(self, context: CompactFlowContext) -> None:
         if context is not self.context:
-            raise ValueError(
-                "Source activation remains unproved: entry requires its actual flow context"
-            )
+            raise ValueError('Source activation remains unproved: entry requires its actual flow context')
 
     @abstractmethod
-    def prefix(
-        self, position: CompactFlowPosition | None, kernel: CapturedReferenceKernel
-    ) -> AdmittedExecutionPrefixABC:
+    def prefix(self, position: CompactFlowPosition | None, kernel: CapturedReferenceKernel) -> AdmittedExecutionPrefixABC:
         raise NotImplementedError
 
     @abstractmethod
-    def require_external_noninterference(
-        self, prefix: AdmittedExecutionPrefixABC
-    ) -> None:
+    def require_external_noninterference(self, prefix: AdmittedExecutionPrefixABC) -> None:
         raise NotImplementedError
 
     @abstractmethod
@@ -209,60 +176,29 @@ class SourceExecutionEntryABC(NamespaceEvidenceABC):
         raise NotImplementedError
 
     @abstractmethod
-    def require_operation_completion(
-        self, authority: SourceActivationAuthorityABC
-    ) -> None:
+    def require_operation_completion(self, authority: SourceActivationAuthorityABC) -> None:
         raise NotImplementedError
 
-    def require_definition_available(
-        self,
-        authority: SourceActivationAuthorityABC,
-        value: SourceDefinitionAvailabilityABC,
-        prefix: AdmittedExecutionPrefixABC,
-    ) -> None:
+    def require_definition_available(self, authority: SourceActivationAuthorityABC, value: SourceDefinitionAvailabilityABC, prefix: AdmittedExecutionPrefixABC) -> None:
         value.require_available_in(prefix)
 
-    def require_protocol_behavior(
-        self,
-        authority: SourceActivationAuthorityABC,
-        protocol: type[NativeDeclarationFamily],
-    ) -> None:
-        raise ValueError("Source activation has no declared protocol behavior")
+    def require_protocol_behavior(self, authority: SourceActivationAuthorityABC, protocol: type[NativeDeclarationFamily]) -> None:
+        raise ValueError('Source activation has no declared protocol behavior')
 
-    def require_import_namespace(
-        self,
-        authority: SourceActivationAuthorityABC,
-        request: NativeImportValue,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
-        raise ValueError("Source activation has no declared import result relation")
+    def require_import_namespace(self, authority: SourceActivationAuthorityABC, request: NativeImportValue, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
+        raise ValueError('Source activation has no declared import result relation')
 
-    def require_import_registration(
-        self,
-        authority: SourceActivationAuthorityABC,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
-        raise ValueError("Source activation has no declared import registration interval")
+    def require_import_registration(self, authority: SourceActivationAuthorityABC, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
+        raise ValueError('Source activation has no declared import registration interval')
 
-    def require_import_member(
-        self, authority: SourceActivationAuthorityABC
-    ) -> CapturedReferenceResolution:
-        raise ValueError("Source activation has no declared import member read")
+    def require_import_member(self, authority: SourceActivationAuthorityABC) -> CapturedReferenceResolution:
+        raise ValueError('Source activation has no declared import member read')
 
-    def resolve_import_member(
-        self,
-        authority: SourceActivationAuthorityABC,
-        native: CapturedReferenceResolution,
-    ) -> CapturedReferenceResolution:
-        raise ValueError("Source activation has no import resolution authority")
+    def resolve_import_member(self, authority: SourceActivationAuthorityABC, native: CapturedReferenceResolution) -> CapturedReferenceResolution:
+        raise ValueError('Source activation has no import resolution authority')
 
-    def require_import_cleanup_registration(
-        self,
-        authority: SourceMemberImportAuthorityABC,
-        prefix: AdmittedExecutionPrefixABC,
-        cut: NativeCaptureSite,
-    ) -> None:
-        raise ValueError("Source activation has no import cleanup registration authority")
+    def require_import_cleanup_registration(self, authority: SourceMemberImportAuthorityABC, prefix: AdmittedExecutionPrefixABC, cut: NativeCaptureSite) -> None:
+        raise ValueError('Source activation has no import cleanup registration authority')
 
 
 @dataclass(frozen=True, eq=False)
@@ -296,41 +232,27 @@ class SourceModuleEntryPremise(
     native_island: InitialNativeIsland
     bindings: InitVar[dict[NativeDictionaryKey, CapturedReferenceResolution]]
     builtins: NamespaceEvidenceABC | OpenCapturedReference
-    initial_entries: Mapping[NativeDictionaryKey, CapturedReferenceResolution] = field(
-        init=False, repr=False
-    )
+    initial_entries: Mapping[NativeDictionaryKey, CapturedReferenceResolution] = field(init=False, repr=False)
 
     initial = AliasProperty[InitialNativeIsland]("native_island")
 
     context = AliasProperty[CompactFlowContext]("source.module_context")
 
-    declared_operation_conditions: InitVar[Iterable[DeclaredOperationCondition]] = (
-        field(default=(), kw_only=True)
-    )
-    operation_conditions: Mapping[SourceFlowOperation, DeclaredOperationCondition] = (
-        field(init=False, repr=False)
-    )
+    declared_operation_conditions: InitVar[Iterable[DeclaredOperationCondition]] = field(default=(), kw_only=True)
+    operation_conditions: Mapping[SourceFlowOperation, DeclaredOperationCondition] = field(init=False, repr=False)
 
-    def require_external_noninterference(
-        self, prefix: AdmittedExecutionPrefixABC
-    ) -> None:
+    def require_external_noninterference(self, prefix: AdmittedExecutionPrefixABC) -> None:
         """Source effect admission alone does not constrain external instrumentation."""
-        raise ValueError("External source interference remains unproved")
+        raise ValueError('External source interference remains unproved')
 
     def require_native_behavior(self, authority: SourceActivationAuthorityABC) -> None:
         """Consume the actual invocation's explicitly selected native effect contract."""
         self.require_protocol_behavior(authority, type(authority))
 
-    def require_protocol_behavior(
-        self,
-        authority: SourceActivationAuthorityABC,
-        protocol: type[NativeDeclarationFamily],
-    ) -> None:
+    def require_protocol_behavior(self, authority: SourceActivationAuthorityABC, protocol: type[NativeDeclarationFamily]) -> None:
         self._operation_condition(authority).require_native_behavior(protocol)
 
-    def require_operation_completion(
-        self, authority: SourceActivationAuthorityABC
-    ) -> None:
+    def require_operation_completion(self, authority: SourceActivationAuthorityABC) -> None:
         """Require successful completion without upgrading it to an effect contract."""
         self._operation_condition(authority).require_completion()
 
@@ -338,47 +260,21 @@ class SourceModuleEntryPremise(
         authority.require_condition_activation(self)
         self.operation_conditions.get(authority.operation, DeclaredOperationCondition(authority.operation)).require_definition_available(authority, value, prefix)
 
-    def require_import_namespace(
-        self,
-        authority: SourceActivationAuthorityABC,
-        request: NativeImportValue,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
+    def require_import_namespace(self, authority: SourceActivationAuthorityABC, request: NativeImportValue, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
         """Consume a supplied result relation from the one condition association."""
-        return self._operation_condition(authority).require_import_namespace(
-            authority, request, cut
-        )
+        return self._operation_condition(authority).require_import_namespace(authority, request, cut)
 
-    def require_import_registration(
-        self,
-        authority: SourceActivationAuthorityABC,
-        cut: NativeCaptureSite,
-    ) -> NamespaceEvidenceABC:
-        return self._operation_condition(authority).require_import_registration(
-            authority, cut
-        )
+    def require_import_registration(self, authority: SourceActivationAuthorityABC, cut: NativeCaptureSite) -> NamespaceEvidenceABC:
+        return self._operation_condition(authority).require_import_registration(authority, cut)
 
-    def require_import_member(
-        self, authority: SourceActivationAuthorityABC
-    ) -> CapturedReferenceResolution:
+    def require_import_member(self, authority: SourceActivationAuthorityABC) -> CapturedReferenceResolution:
         return self._operation_condition(authority).require_import_member(authority)
 
-    def resolve_import_member(
-        self,
-        authority: SourceActivationAuthorityABC,
-        native: CapturedReferenceResolution,
-    ) -> CapturedReferenceResolution:
+    def resolve_import_member(self, authority: SourceActivationAuthorityABC, native: CapturedReferenceResolution) -> CapturedReferenceResolution:
         return self.import_resolution(authority).resolve_import_member(authority, native)
 
-    def require_import_cleanup_registration(
-        self,
-        authority: SourceMemberImportAuthorityABC,
-        prefix: AdmittedExecutionPrefixABC,
-        cut: NativeCaptureSite,
-    ) -> None:
-        self.import_resolution(authority).require_import_cleanup_registration(
-            authority, prefix, cut
-        )
+    def require_import_cleanup_registration(self, authority: SourceMemberImportAuthorityABC, prefix: AdmittedExecutionPrefixABC, cut: NativeCaptureSite) -> None:
+        self.import_resolution(authority).require_import_cleanup_registration(authority, prefix, cut)
 
     def import_resolution(
         self, authority: SourceActivationAuthorityABC
@@ -419,9 +315,7 @@ class SourceModuleEntryPremise(
     def frame(self) -> InitialNativeFrame:
         return InitialNativeFrame(self, self, self.builtins)
 
-    def prefix(
-        self, position: CompactFlowPosition | None, kernel: CapturedReferenceKernel
-    ) -> AdmittedExecutionPrefixABC:
+    def prefix(self, position: CompactFlowPosition | None, kernel: CapturedReferenceKernel) -> AdmittedExecutionPrefixABC:
         return CapturedFlowPrefix(self.context, self.frame, position, kernel=kernel)
 
     def require_admitted(self, initial: InitialNativeIsland) -> None:
@@ -464,35 +358,21 @@ class ImportedSourceModuleEntryPremise(SourceModuleEntryPremise):
         )
 
     @classmethod
-    def from_standard_source_loader(
-        cls,
-        source: SourceProductFlowProjection,
-        initial: InitialNativeIsland,
-        builtins: NativeNamespace,
-    ) -> ImportedSourceModuleEntryPremise:
+    def from_standard_source_loader(cls, source: SourceProductFlowProjection, initial: InitialNativeIsland, builtins: NativeNamespace) -> ImportedSourceModuleEntryPremise:
         """Declare a fresh standard source-import activation, not observe one.
 
-        Native loader metadata determines initial keys and exact value types.
-        Its sample objects are not target identities; other protocols stay open.
-        The caller supplies the admitted builtin dictionary association. Custom
-        loaders, reloads and prepopulated exec namespaces need another premise.
-        """
+            Native loader metadata determines initial keys and exact value types.
+            Its sample objects are not target identities; other protocols stay open.
+            The caller supplies the admitted builtin dictionary association. Custom
+            loaders, reloads and prepopulated exec namespaces need another premise.
+            """
         module = source.module
         builtins.require_admitted(initial)
         loader = SourceFileLoader(module.module_name, module.file_path)
-        spec = spec_from_file_location(
-            module.module_name,
-            module.file_path,
-            loader=loader,
-            submodule_search_locations=[] if module.is_package_init else None,
-        )
-        if spec is None:
-            raise ValueError("Standard source loader did not establish module entry")
+        if (spec := spec_from_file_location(module.module_name, module.file_path, loader=loader, submodule_search_locations=[] if module.is_package_init else None)) is None:
+            raise ValueError('Standard source loader did not establish module entry')
         template = module_from_spec(spec)
-        bindings: dict[NativeDictionaryKey, CapturedReferenceResolution] = {
-            name: NativeTypePremise(type(value))
-            for name, value in vars(template).items()
-        }
+        bindings: dict[NativeDictionaryKey, CapturedReferenceResolution] = {name: NativeTypePremise(type(value)) for name, value in vars(template).items()}
         bindings[cls.bootstrap_binding_name()] = CapturedNativeObject(builtins.storage)
         return cls(source, initial, bindings, builtins)
 

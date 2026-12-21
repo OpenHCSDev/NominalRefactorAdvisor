@@ -87,28 +87,18 @@ class SdkScriptRequest(CapturedSourceRequest):
 
 
 def run_sdk_argv(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(
-        prog="nra sdk", description="Run a Python SDK script with heavy admission and a retained outcome",
-    )
+    parser = argparse.ArgumentParser(prog='nra sdk', description='Run a Python SDK script with heavy admission and a retained outcome')
     project = current_virtual_env()
-    parser.add_argument(
-        "--python", type=Path,
-        default=Path(project) / "bin" / "python" if project else Path(sys.executable),
-        help="Project Python whose dependencies/import paths the script uses (defaults to the active venv)",
-    )
-    parser.add_argument("--timeout", type=float, default=300.0, help="Execution/environment-probe timeout in seconds")
-    parser.add_argument("--root", action="append", type=Path, default=[], help="Consumer source root to capture before queueing (repeatable; default: current directory)")
-    parser.add_argument("--context-root", action="append", type=Path, default=[], help="External consumer context root to capture before queueing (repeatable)")
-    parser.add_argument("script", type=Path)
-    parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    options = parser.parse_args(argv)
-    if options.timeout <= 0:
-        parser.error("--timeout must be positive")
+    parser.add_argument('--python', type=Path, default=Path(project) / 'bin' / 'python' if project else Path(sys.executable), help='Project Python whose dependencies/import paths the script uses (defaults to the active venv)')
+    parser.add_argument('--timeout', type=float, default=300.0, help='Execution/environment-probe timeout in seconds')
+    parser.add_argument('--root', action='append', type=Path, default=[], help='Consumer source root to capture before queueing (repeatable; default: current directory)')
+    parser.add_argument('--context-root', action='append', type=Path, default=[], help='External consumer context root to capture before queueing (repeatable)')
+    parser.add_argument('script', type=Path)
+    parser.add_argument('arguments', nargs=argparse.REMAINDER)
+    if (options := parser.parse_args(argv)).timeout <= 0:
+        parser.error('--timeout must be positive')
     environment = SdkEnvironment.capture(options.python, timeout=options.timeout)
-    request = SdkScriptRequest.capture(
-        options.script, options.arguments, environment, timeout=options.timeout,
-        reader_roots=(*options.root, *options.context_root) if options.root else (Path.cwd(), *options.context_root),
-    )
+    request = SdkScriptRequest.capture(options.script, options.arguments, environment, timeout=options.timeout, reader_roots=(*options.root, *options.context_root) if options.root else (Path.cwd(), *options.context_root))
     return HeavyRunClient.outcome(request).result(request.invoke)
 
 

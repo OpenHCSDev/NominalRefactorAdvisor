@@ -34,30 +34,12 @@ class RepeatedLeafMixinDetector(
 ):
     """A capability mixin manually repeated on sibling leaf subclasses instead of their shared base."""
 
-    finding_spec = finding_spec_template(
-        PatternId.REPEATED_LEAF_MIXIN,
-        "Leaf subclasses repeat a capability mixin that belongs on their shared base",
-        "Subclasses of a shared base manually repeat the same non-conflicting mixin parent in their base lists instead of inheriting it once on the owning base (Proposition 4.2, Theorem 4.14).",
-        "the shared owning base inheriting the mixin once, with redundant leaf base entries removed",
-        "resolved class-hierarchy graph where sibling leaves under a shared base repeat a non-conflicting mixin (either 100% leaf coverage or a non-discriminating read-only capability mixin)",
-        (
-            CapabilityTag.MRO_ORDERING,
-            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-        ),
-        (
-            ObservationTag.CLASS_FAMILY,
-        ),
-    )
+    finding_spec = finding_spec_template(PatternId.REPEATED_LEAF_MIXIN, 'Leaf subclasses repeat a capability mixin that belongs on their shared base', 'Subclasses of a shared base manually repeat the same non-conflicting mixin parent in their base lists instead of inheriting it once on the owning base (Proposition 4.2, Theorem 4.14).', 'the shared owning base inheriting the mixin once, with redundant leaf base entries removed', 'resolved class-hierarchy graph where sibling leaves under a shared base repeat a non-conflicting mixin (either 100% leaf coverage or a non-discriminating read-only capability mixin)', (CapabilityTag.MRO_ORDERING, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
     supports_focused_report_scope = True
-    finding_renderer = CandidateFindingRenderer(
-        summary=lambda candidate: candidate.summary(),
-        evidence=lambda candidate: candidate.evidence,
-        metrics=lambda candidate: candidate.metrics(),
-    )
+    finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.summary(), evidence=lambda candidate: candidate.evidence, metrics=lambda candidate: candidate.metrics())
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = tuple((m for m in modules if includes_path(m.path)))
-        if not target_modules or all(('class ' not in m.source for m in target_modules)):
+        if not (target_modules := tuple((m for m in modules if includes_path(m.path)))) or all(('class ' not in m.source for m in target_modules)):
             return []
         target_paths = frozenset((m.file_path for m in target_modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))

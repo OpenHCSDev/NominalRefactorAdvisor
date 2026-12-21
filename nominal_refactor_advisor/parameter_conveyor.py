@@ -37,119 +37,32 @@ ConstructedProductCallEdge = declare_record('ConstructedProductCallEdge', [('con
 ForwardedProductCallEdge = declare_record('ForwardedProductCallEdge', [('product_authority', 'CompactProductAuthority'), ('resolved_call', 'CompactResolvedFunctionCall'), ('field_bindings', 'tuple[CarrierCollapseFieldBinding, ...]')], _bases=(ParameterConveyorCallEdge,), namespace={'authority': AliasProperty[CompactProductAuthority]('product_authority'), 'carrier_source_participant_symbols': property(lambda self: (self.caller_symbol,)), 'carrier_value_reference': lambda self, carrier_parameter_names: LexicalValueReference(carrier_parameter_names[self.caller_symbol])})
 
 
-ParameterConveyorAuthorityPredicate: TypeAlias = Callable[
-    ["ClosedParameterConveyorAuthorityProof"],
-    bool,
-]
+ParameterConveyorAuthorityPredicate: TypeAlias = Callable[['ClosedParameterConveyorAuthorityProof'], bool]
 
 
 class ClosedParameterConveyorAuthorityViolation(AttributedStrEnum):
     """One failed proof obligation for an atomic parameter-conveyor rewrite."""
 
-    NO_UNIQUE_NOMINAL_AUTHORITY = (
-        "no_unique_nominal_authority",
-        "the component does not descend from exactly one nominal product authority",
-        lambda proof: len(proof.authority_symbol_set) != 1,
-    )
-    INCOMPLETE_PRODUCT_PROJECTION = (
-        "incomplete_product_projection",
-        "an edge projects only part of the authority product",
-        lambda proof: any(
-            frozenset(projected_fields) != proof.authority_field_name_set
-            for projected_fields in proof.projected_field_names_by_edge
-        ),
-    )
-    NON_INJECTIVE_FIELD_BINDING = (
-        "non_injective_field_binding",
-        "two authority fields map to the same callee parameter",
-        lambda proof: bool(proof.non_injective_edge_ids),
-    )
-    AMBIGUOUS_ROOT_CARRIER = (
-        "ambiguous_root_carrier",
-        "a converted root call is dominated by more than one matching carrier",
-        lambda proof: bool(proof.ambiguous_root_call_ids),
-    )
-    INCOMPLETE_PRODUCT_CONSUMPTION = (
-        "incomplete_product_consumption",
-        "a participant does not consume every authority field",
-        lambda proof: bool(proof.incompletely_consuming_participant_symbols),
-    )
-    UNRESOLVED_CONSUMER = (
-        "unresolved_consumer",
-        "a same-name consumer cannot be resolved to one nominal declaration",
-        lambda proof: bool(proof.callable_component.unresolved_consumer_symbols),
-    )
-    MISSING_PARTICIPANT_DECLARATION = (
-        "missing_participant_declaration",
-        "a component participant lacks one declaration and execution flow",
-        lambda proof: bool(proof.callable_component.missing_declaration_symbols),
-    )
-    OPEN_VALUE_ALIAS_FORWARDING = (
-        "open_value_alias_forwarding",
-        "a complete product may flow through an alias whose origin is not exact",
-        lambda proof: bool(proof.open_value_alias_call_ids),
-    )
-    UNRESOLVED_COMPLETE_PRODUCT_CALL = (
-        "unresolved_complete_product_call",
-        "a complete product reaches a call outside the closed component",
-        lambda proof: bool(proof.unresolved_complete_product_call_ids),
-    )
-    INCOMPLETE_CALL_FAMILY = (
-        "incomplete_call_family",
-        "not every incoming call belongs to the atomic component",
-        lambda proof: bool(proof.callable_component.incomplete_call_family_symbols),
-    )
-    ESCAPING_CALLABLE_REFERENCE = (
-        "escaping_callable_reference",
-        "a participant callable escapes direct nominal invocation",
-        lambda proof: bool(proof.callable_component.escaping_callable_symbols),
-    )
-    CONFLICTING_CALL_MAPPING = (
-        "conflicting_call_mapping",
-        "the same participant is reached through competing product mappings",
-        lambda proof: bool(proof.conflicting_mapping_symbols),
-    )
-    NON_DOMINATING_CARRIER_BINDING = (
-        "non_dominating_carrier_binding",
-        "a root carrier binding does not dominate its converted call",
-        lambda proof: bool(proof.non_dominating_root_symbols),
-    )
-    REBINDING_OR_MUTATION_BETWEEN_BINDING_AND_USE = (
-        "rebinding_or_mutation_between_binding_and_use",
-        "a carrier, source value, or field parameter is mutated across the component",
-        lambda proof: bool(proof.mutated_binding_symbols),
-    )
-    OBSERVED_ROOT_CARRIER = (
-        "observed_root_carrier",
-        "a fresh root carrier is observed outside the converted call",
-        lambda proof: bool(proof.observed_root_carrier_symbols),
-    )
-    REPEATED_SOURCE_EVALUATION = (
-        "repeated_source_evaluation",
-        "a source expression can change when two evaluations collapse to one",
-        lambda proof: bool(proof.reevaluated_source_expression_symbols),
-    )
-    SIGNATURE_SEMANTICS_HAZARD = (
-        "signature_semantics_hazard",
-        "a decorator, parameter declaration, or receiver has non-plain signature semantics",
-        lambda proof: bool(proof.callable_component.signature_hazard_symbols),
-    )
-    PUBLIC_OR_EXTERNAL_BOUNDARY_NOT_CLOSED = (
-        "public_or_external_boundary_not_closed",
-        "a participant is not a repository-private callable boundary",
-        lambda proof: bool(proof.callable_component.open_boundary_symbols),
-    )
-    INCOMPLETE_METHOD_FAMILY = (
-        "incomplete_method_family",
-        "an override-related method declaration lies outside the component",
-        lambda proof: bool(proof.callable_component.incomplete_method_family_symbols),
-    )
-    NON_POSITIVE_BATCH_COMPRESSION = (
-        "non_positive_batch_compression",
-        "the whole atomic batch does not pay positive compression rent",
-        lambda proof: proof.batch_compression_delta <= 0,
-    )
-
+    NO_UNIQUE_NOMINAL_AUTHORITY = ('no_unique_nominal_authority', 'the component does not descend from exactly one nominal product authority', lambda proof: len(proof.authority_symbol_set) != 1)
+    INCOMPLETE_PRODUCT_PROJECTION = ('incomplete_product_projection', 'an edge projects only part of the authority product', lambda proof: any((frozenset(projected_fields) != proof.authority_field_name_set for projected_fields in proof.projected_field_names_by_edge)))
+    NON_INJECTIVE_FIELD_BINDING = ('non_injective_field_binding', 'two authority fields map to the same callee parameter', lambda proof: bool(proof.non_injective_edge_ids))
+    AMBIGUOUS_ROOT_CARRIER = ('ambiguous_root_carrier', 'a converted root call is dominated by more than one matching carrier', lambda proof: bool(proof.ambiguous_root_call_ids))
+    INCOMPLETE_PRODUCT_CONSUMPTION = ('incomplete_product_consumption', 'a participant does not consume every authority field', lambda proof: bool(proof.incompletely_consuming_participant_symbols))
+    UNRESOLVED_CONSUMER = ('unresolved_consumer', 'a same-name consumer cannot be resolved to one nominal declaration', lambda proof: bool(proof.callable_component.unresolved_consumer_symbols))
+    MISSING_PARTICIPANT_DECLARATION = ('missing_participant_declaration', 'a component participant lacks one declaration and execution flow', lambda proof: bool(proof.callable_component.missing_declaration_symbols))
+    OPEN_VALUE_ALIAS_FORWARDING = ('open_value_alias_forwarding', 'a complete product may flow through an alias whose origin is not exact', lambda proof: bool(proof.open_value_alias_call_ids))
+    UNRESOLVED_COMPLETE_PRODUCT_CALL = ('unresolved_complete_product_call', 'a complete product reaches a call outside the closed component', lambda proof: bool(proof.unresolved_complete_product_call_ids))
+    INCOMPLETE_CALL_FAMILY = ('incomplete_call_family', 'not every incoming call belongs to the atomic component', lambda proof: bool(proof.callable_component.incomplete_call_family_symbols))
+    ESCAPING_CALLABLE_REFERENCE = ('escaping_callable_reference', 'a participant callable escapes direct nominal invocation', lambda proof: bool(proof.callable_component.escaping_callable_symbols))
+    CONFLICTING_CALL_MAPPING = ('conflicting_call_mapping', 'the same participant is reached through competing product mappings', lambda proof: bool(proof.conflicting_mapping_symbols))
+    NON_DOMINATING_CARRIER_BINDING = ('non_dominating_carrier_binding', 'a root carrier binding does not dominate its converted call', lambda proof: bool(proof.non_dominating_root_symbols))
+    REBINDING_OR_MUTATION_BETWEEN_BINDING_AND_USE = ('rebinding_or_mutation_between_binding_and_use', 'a carrier, source value, or field parameter is mutated across the component', lambda proof: bool(proof.mutated_binding_symbols))
+    OBSERVED_ROOT_CARRIER = ('observed_root_carrier', 'a fresh root carrier is observed outside the converted call', lambda proof: bool(proof.observed_root_carrier_symbols))
+    REPEATED_SOURCE_EVALUATION = ('repeated_source_evaluation', 'a source expression can change when two evaluations collapse to one', lambda proof: bool(proof.reevaluated_source_expression_symbols))
+    SIGNATURE_SEMANTICS_HAZARD = ('signature_semantics_hazard', 'a decorator, parameter declaration, or receiver has non-plain signature semantics', lambda proof: bool(proof.callable_component.signature_hazard_symbols))
+    PUBLIC_OR_EXTERNAL_BOUNDARY_NOT_CLOSED = ('public_or_external_boundary_not_closed', 'a participant is not a repository-private callable boundary', lambda proof: bool(proof.callable_component.open_boundary_symbols))
+    INCOMPLETE_METHOD_FAMILY = ('incomplete_method_family', 'an override-related method declaration lies outside the component', lambda proof: bool(proof.callable_component.incomplete_method_family_symbols))
+    NON_POSITIVE_BATCH_COMPRESSION = ('non_positive_batch_compression', 'the whole atomic batch does not pay positive compression rent', lambda proof: proof.batch_compression_delta <= 0)
     _explanation: str
     _predicate: ParameterConveyorAuthorityPredicate
 
@@ -208,19 +121,13 @@ class ClosedParameterConveyorComponent(ClosedCarrierCollapseComponent):
 
     def require_rewrite_authority(self) -> None:
         if not self.proof.is_proven:
-            raise ValueError(
-                "parameter-conveyor rewrite requires a proven component"
-            )
+            raise ValueError('parameter-conveyor rewrite requires a proven component')
 
 
 _ParameterConveyorComponentSeed = declare_record('_ParameterConveyorComponentSeed', [('authority', 'CompactProductAuthority'), ('participant_symbols', 'frozenset[str]'), ('root_edges', 'tuple[ConstructedProductCallEdge, ...]'), ('forwarding_edges', 'tuple[ForwardedProductCallEdge, ...]')])
 
 
-_RootEdgeIdentity: TypeAlias = tuple[
-    str,
-    CompactFunctionCallIdentity,
-    CompactFlowPosition,
-]
+_RootEdgeIdentity: TypeAlias = tuple[str, CompactFunctionCallIdentity, CompactFlowPosition]
 _ValueProjectionKey: TypeAlias = tuple[str, LexicalValueReference]
 
 
@@ -267,18 +174,15 @@ class ClosedParameterConveyorComponentBuilder(
         edges: dict[_RootEdgeIdentity, ConstructedProductCallEdge] = {}
         for construction in self.repository.resolved_product_constructions:
             authority_fields = construction.authority.field_names
-            construction_arguments = construction.construction.field_values
-            if frozenset(construction_arguments) != frozenset(authority_fields) or not authority_fields:
+            if frozenset((construction_arguments := construction.construction.field_values)) != frozenset(authority_fields) or not authority_fields:
                 continue
             first_field = authority_fields[0]
-            source_reference = construction_arguments[first_field]
-            if source_reference.lexical_reference is None:
+            if (source_reference := construction_arguments[first_field]).lexical_reference is None:
                 continue
             carrier_reference = LexicalValueReference(construction.construction.result_binding.root_name, (*construction.construction.result_binding.attribute_path, first_field))
             first_field_references = (*source_reference.reference_equivalents_in(construction.context.flow), carrier_reference)
             for identity, call_edge in {self.call_identity(edge): edge for expected_reference in dict.fromkeys(first_field_references) for edge in self.calls_by_value_projection.get((construction.context.owner_symbol, expected_reference), ())}.items():
-                edge = self._constructed_edge(construction, call_edge, construction_arguments)
-                if edge is not None:
+                if (edge := self._constructed_edge(construction, call_edge, construction_arguments)) is not None:
                     edges[edge.authority.class_symbol, identity, construction.call.position] = edge
         return tuple(edges.values())
 
@@ -329,14 +233,12 @@ class ClosedParameterConveyorComponentBuilder(
             incoming_edge = pending.popleft()
             caller_symbol = incoming_edge.callee_symbol
             caller_mapping = incoming_edge.field_mapping
-            mapping_identity = (caller_symbol, caller_mapping)
-            if mapping_identity in visited_mappings:
+            if (mapping_identity := (caller_symbol, caller_mapping)) in visited_mappings:
                 continue
             visited_mappings.add(mapping_identity)
             caller_parameters_by_field = dict(caller_mapping)
             for call_edge in self.calls_by_value_projection.get((caller_symbol, LexicalValueReference(caller_parameters_by_field[authority.field_names[0]])), ()):
-                edge = self._forwarded_edge(authority, call_edge, caller_parameters_by_field)
-                if edge is None:
+                if (edge := self._forwarded_edge(authority, call_edge, caller_parameters_by_field)) is None:
                     continue
                 edges[self.call_identity(call_edge), edge.field_mapping] = edge
                 if edge.callee_symbol not in participants:
@@ -344,83 +246,14 @@ class ClosedParameterConveyorComponentBuilder(
                 pending.append(edge)
         return (frozenset(participants), tuple(edges.values()))
 
-    def _constructed_edge(
-        self,
-        construction: CompactResolvedProductConstruction,
-        call_edge: CompactResolvedFunctionCall,
-        construction_arguments: dict[str, CompactValueUse],
-    ) -> ConstructedProductCallEdge | None:
-        if call_edge.context.owner_symbol != construction.context.owner_symbol:
-            return None
-        field_bindings = self._field_bindings(
-            construction.authority,
-            call_edge,
-            {
-                field_name: frozenset(
-                    (
-                        *(
-                            construction_arguments[field_name].reference_equivalents_in(
-                                construction.context.flow
-                            )
-                        ),
-                        LexicalValueReference(
-                            construction.construction.result_binding.root_name,
-                            (
-                                *construction.construction.result_binding.attribute_path,
-                                field_name,
-                            ),
-                        ),
-                    )
-                )
-                for field_name in construction.authority.field_names
-            },
-        )
-        if field_bindings is None:
+    def _constructed_edge(self, construction: CompactResolvedProductConstruction, call_edge: CompactResolvedFunctionCall, construction_arguments: dict[str, CompactValueUse]) -> ConstructedProductCallEdge | None:
+        if call_edge.context.owner_symbol != construction.context.owner_symbol or (field_bindings := self._field_bindings(construction.authority, call_edge, {field_name: frozenset((*construction_arguments[field_name].reference_equivalents_in(construction.context.flow), LexicalValueReference(construction.construction.result_binding.root_name, (*construction.construction.result_binding.attribute_path, field_name)))) for field_name in construction.authority.field_names})) is None:
             return None
         construction_position = construction.call.position
         call_position = call_edge.call.position
-        protected_roots = {
-            construction.construction.result_binding.root_name,
-            *(
-                reference.root_name
-                for value in construction_arguments.values()
-                if (reference := value.lexical_reference) is not None
-            ),
-        }
-        intervening_mutation_roots = tuple(
-            sorted(
-                {
-                    root
-                    for mutation in construction.context.flow.mutations
-                    if construction_position.dominates(mutation.position)
-                    and not call_position.dominates(mutation.position)
-                    and not (
-                        mutation.kind is CompactMutationKind.ASSIGNMENT
-                        and mutation.reference
-                        == construction.construction.result_binding
-                        and mutation.position.branch_path
-                        == construction_position.branch_path
-                        and mutation.position.statement_index
-                        == construction_position.statement_index
-                    )
-                    for root in mutation.target.affected_roots_within(
-                        construction.context.flow, frozenset(protected_roots)
-                    )
-                }
-            )
-        )
-        return ConstructedProductCallEdge(
-            construction=construction,
-            resolved_call=call_edge,
-            field_bindings=field_bindings,
-            carrier_binding_is_local=(
-                not construction.construction.result_binding.attribute_path
-            ),
-            carrier_binding_dominates_call=construction_position.dominates(
-                call_position
-            ),
-            intervening_mutation_roots=intervening_mutation_roots,
-        )
+        protected_roots = {construction.construction.result_binding.root_name, *(reference.root_name for value in construction_arguments.values() if (reference := value.lexical_reference) is not None)}
+        intervening_mutation_roots = tuple(sorted({root for mutation in construction.context.flow.mutations if construction_position.dominates(mutation.position) and (not call_position.dominates(mutation.position)) and (not (mutation.kind is CompactMutationKind.ASSIGNMENT and mutation.reference == construction.construction.result_binding and (mutation.position.branch_path == construction_position.branch_path) and (mutation.position.statement_index == construction_position.statement_index))) for root in mutation.target.affected_roots_within(construction.context.flow, frozenset(protected_roots))}))
+        return ConstructedProductCallEdge(construction=construction, resolved_call=call_edge, field_bindings=field_bindings, carrier_binding_is_local=not construction.construction.result_binding.attribute_path, carrier_binding_dominates_call=construction_position.dominates(call_position), intervening_mutation_roots=intervening_mutation_roots)
 
     def _forwarded_edge(self, authority: CompactProductAuthority, call_edge: CompactResolvedFunctionCall, caller_parameters_by_field: dict[str, str]) -> ForwardedProductCallEdge | None:
         bindings = self._field_bindings(authority, call_edge, {field_name: frozenset((LexicalValueReference(caller_parameters_by_field[field_name]),)) for field_name in authority.field_names})
@@ -461,9 +294,7 @@ class ClosedParameterConveyorComponentBuilder(
         return tuple(bindings)
 
     @staticmethod
-    def call_identity(
-        edge: CompactResolvedFunctionCall,
-    ) -> CompactFunctionCallIdentity:
+    def call_identity(edge: CompactResolvedFunctionCall) -> CompactFunctionCallIdentity:
         return CompactFunctionCallIdentity.from_resolution(edge)
 
     def _assessed_component(self, seed: _ParameterConveyorComponentSeed, authority_symbols_by_participant: dict[str, set[str]]) -> ClosedParameterConveyorComponent:
@@ -494,8 +325,7 @@ class ClosedParameterConveyorComponentBuilder(
         open_alias_call_ids: set[str] = set()
         unresolved_call_ids: set[str] = set()
         for participant in participants:
-            caller_mapping = field_mapping_by_participant.get(participant.symbol)
-            if caller_mapping is None:
+            if (caller_mapping := field_mapping_by_participant.get(participant.symbol)) is None:
                 continue
             product_projection = ParameterConveyorProductProjection.from_field_mapping(caller_mapping)
             for resolution in self.resolutions_by_owner.get(participant.symbol, ()):
@@ -509,8 +339,7 @@ class ClosedParameterConveyorComponentBuilder(
         open_alias_call_ids: set[str] = set()
         unresolved_call_ids: set[str] = set()
         for construction in self.constructions_by_class.get(authority.class_symbol, ()):
-            construction_arguments = construction.construction.field_values
-            if frozenset(construction_arguments) != frozenset(authority.field_names):
+            if frozenset((construction_arguments := construction.construction.field_values)) != frozenset(authority.field_names):
                 continue
             construction_origin_resolutions = {field_name: value.origin_in(construction.context.flow) for field_name in authority.field_names if (value := construction_arguments[field_name]).lexical_reference is not None}
             if len(construction_origin_resolutions) != len(authority.field_names):
@@ -546,10 +375,8 @@ class ClosedParameterConveyorComponentBuilder(
         unresolved_call_ids.add(display_id)
 
     @staticmethod
-    def _call_resolution_display_id(
-        resolution: CompactFunctionCallResolution,
-    ) -> str:
-        return f"{resolution.context.file_path}:{resolution.call.line}"
+    def _call_resolution_display_id(resolution: CompactFunctionCallResolution) -> str:
+        return f'{resolution.context.file_path}:{resolution.call.line}'
 
     @staticmethod
     def _edge_display_id(edge: ParameterConveyorCallEdge) -> str:
@@ -557,8 +384,5 @@ class ClosedParameterConveyorComponentBuilder(
         return f"{call.context.file_path}:{call.call.line}:{edge.callee_symbol}"
 
     @staticmethod
-    def _raw_call_identity(
-        context: CompactFlowContext,
-        call: CompactFunctionCall,
-    ) -> CompactFunctionCallIdentity:
+    def _raw_call_identity(context: CompactFlowContext, call: CompactFunctionCall) -> CompactFunctionCallIdentity:
         return CompactFunctionCallIdentity(context.owner_symbol, call.position)

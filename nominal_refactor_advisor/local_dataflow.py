@@ -30,7 +30,6 @@ def target_binding_names(node: ast.AST) -> tuple[str, ...]:
 
 def target_store_names(node: ast.AST) -> frozenset[str]:
     """Frozenset of bare local names bound or deleted by `node`."""
-
     return frozenset(target_binding_names(node))
 
 
@@ -72,17 +71,7 @@ def names_loaded_in(nodes: Sequence[ast.AST]) -> frozenset[str]:
     return frozenset((node.id for root in nodes for node in ast.walk(root) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
 
 
-_CLAUSE_HEADER_PREFIXES: tuple[tuple[str, str], ...] = (
-    ("elif ", "if True:\n    pass\n"),
-    ("elif(", "if True:\n    pass\n"),
-    ("else:", "if True:\n    pass\n"),
-    ("else ", "if True:\n    pass\n"),
-    ("except:", "try:\n    pass\n"),
-    ("except ", "try:\n    pass\n"),
-    ("except*", "try:\n    pass\n"),
-    ("finally:", "try:\n    pass\n"),
-    ("finally ", "try:\n    pass\n"),
-)
+_CLAUSE_HEADER_PREFIXES: tuple[tuple[str, str], ...] = (('elif ', 'if True:\n    pass\n'), ('elif(', 'if True:\n    pass\n'), ('else:', 'if True:\n    pass\n'), ('else ', 'if True:\n    pass\n'), ('except:', 'try:\n    pass\n'), ('except ', 'try:\n    pass\n'), ('except*', 'try:\n    pass\n'), ('finally:', 'try:\n    pass\n'), ('finally ', 'try:\n    pass\n'))
 
 
 def _parse_source_fragment(source: str) -> ast.AST | None:
@@ -511,8 +500,7 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
 
 def is_enclosed_in_loop(function: FunctionNode, target_nodes: Sequence[ast.AST]) -> bool:
     """True when any node in `target_nodes` executes inside a loop within `function`."""
-    target_ids = {id(node) for node in target_nodes}
-    if not target_ids:
+    if not (target_ids := {id(node) for node in target_nodes}):
         return False
 
     def _walk(node: ast.AST, in_loop: bool) -> bool:
@@ -638,10 +626,7 @@ def names_referenced_outside(
 def escaping_local_stores(function: FunctionNode, replaced_nodes: Sequence[ast.AST], bodies: Sequence[tuple[ast.stmt, ...]]) -> list[str]:
     """Variables assigned inside `bodies` that escape either after `replaced_nodes` or
     across iterations of an enclosing loop (loop-carried state)."""
-    if not replaced_nodes:
-        return []
-    stored = names_stored_in(tuple((stmt for body in bodies for stmt in body)))
-    if not stored:
+    if not replaced_nodes or not (stored := names_stored_in(tuple((stmt for body in bodies for stmt in body)))):
         return []
     escaping: set[str] = set(stored & names_referenced_outside(function, replaced_nodes))
     if is_enclosed_in_loop(function, replaced_nodes):
@@ -649,19 +634,4 @@ def escaping_local_stores(function: FunctionNode, replaced_nodes: Sequence[ast.A
     return sorted(escaping)
 
 
-__all__ = (
-    "FunctionNode",
-    "body_bound_names",
-    "escaping_local_stores",
-    "is_enclosed_in_loop",
-    "live_in_names",
-    "names_loaded_in",
-    "names_loaded_in_source",
-    "names_referenced_outside",
-    "names_stored_in",
-    "pattern_bound_names",
-    "target_binding_names",
-    "target_store_names",
-    "walk_comprehension_walrus_stores",
-    "walrus_bound_before_loads",
-)
+__all__ = ('FunctionNode', 'body_bound_names', 'escaping_local_stores', 'is_enclosed_in_loop', 'live_in_names', 'names_loaded_in', 'names_loaded_in_source', 'names_referenced_outside', 'names_stored_in', 'pattern_bound_names', 'target_binding_names', 'target_store_names', 'walk_comprehension_walrus_stores', 'walrus_bound_before_loads')

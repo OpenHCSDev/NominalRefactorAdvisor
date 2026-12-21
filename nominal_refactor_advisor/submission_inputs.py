@@ -52,17 +52,9 @@ _GIT_TOPLEVEL_ARGS = ("rev-parse", "--show-toplevel")
 
 
 def _run_git(repo_root: Path, args: Sequence[str]) -> str:
-    completed = subprocess.run(
-        ("git", "-C", str(repo_root), *args),
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        check=False,
-    )
-    if completed.returncode != 0:
+    if (completed := subprocess.run(('git', '-C', str(repo_root), *args), capture_output=True, stdin=subprocess.DEVNULL, check=False)).returncode != 0:
         detail = (completed.stderr.strip() or completed.stdout.strip()).decode('utf-8')
-        raise RuntimeError(
-            f"git {' '.join(args)} failed (exit {completed.returncode}): {detail}"
-        )
+        raise RuntimeError(f"git {' '.join(args)} failed (exit {completed.returncode}): {detail}")
     return completed.stdout.decode('utf-8')
 
 
@@ -147,28 +139,18 @@ class _GitPythonDiffChanges:
         return pairs
 
     @classmethod
-    def _from_diff_output(
-        cls,
-        output: str,
-        renamed: Mapping[str, str],
-    ) -> _GitPythonDiffChanges:
+    def _from_diff_output(cls, output: str, renamed: Mapping[str, str]) -> _GitPythonDiffChanges:
         present: list[str] = []
         restore: list[str] = []
         added: list[str] = []
         for raw_line in output.splitlines():
-            line = raw_line.strip()
-            if not line:
+            if not (line := raw_line.strip()):
                 continue
-            raw_code, _, rel_path = line.partition("\t")
+            raw_code, _, rel_path = line.partition('\t')
             if not raw_code or not rel_path:
                 continue
             _GitDiffStatus.decode(raw_code).record(rel_path, present, restore, added)
-        return cls(
-            present_in_head=tuple(sorted(set(present))),
-            restore_from_base=tuple(sorted(set(restore))),
-            added_since_base=tuple(sorted(set(added))),
-            renamed=renamed,
-        )
+        return cls(present_in_head=tuple(sorted(set(present))), restore_from_base=tuple(sorted(set(restore))), added_since_base=tuple(sorted(set(added))), renamed=renamed)
 
     @classmethod
     def from_repo(cls, repo_root: Path, base_commit: str) -> _GitPythonDiffChanges:
@@ -205,8 +187,7 @@ def _discover_diff_scope(repo_root: Path, base_commit: str, requested_paths: Seq
     explicit_files: list[str] = []
     explicit_dirs: list[Path] = []
     for raw_path in requested_paths:
-        resolved = raw_path.resolve()
-        if resolved.is_file():
+        if (resolved := raw_path.resolve()).is_file():
             if resolved.suffix == '.py':
                 explicit_files.append(resolved.relative_to(resolved_root).as_posix())
         elif resolved.is_dir() and resolved != resolved_root:
@@ -229,24 +210,20 @@ def _git_show_batch(repo_root: Path, base_commit: str, rel_paths: Sequence[str])
     if not rel_paths:
         return {}
     specs = ''.join((f'{base_commit}:{path}\n' for path in rel_paths)).encode('utf-8')
-    completed = subprocess.run(('git', '-C', str(repo_root), 'cat-file', '--batch'), input=specs, capture_output=True, check=False)
-    if completed.returncode != 0:
+    if (completed := subprocess.run(('git', '-C', str(repo_root), 'cat-file', '--batch'), input=specs, capture_output=True, check=False)).returncode != 0:
         detail = (completed.stderr.strip() or completed.stdout.strip()).decode('utf-8', errors='replace')
         raise RuntimeError(f'git cat-file --batch failed (exit {completed.returncode}): {detail}')
     raw = memoryview(completed.stdout)
     offset = 0
     sources: dict[str, str] = {}
     for path in rel_paths:
-        newline = completed.stdout.find(b'\n', offset)
-        if newline < 0:
+        if (newline := completed.stdout.find(b'\n', offset)) < 0:
             raise RuntimeError(f'git cat-file --batch truncated before {base_commit}:{path}')
         header = bytes(raw[offset:newline]).decode('utf-8')
         offset = newline + 1
-        parts = header.split(' ')
-        if len(parts) != 3 or parts[1] != 'blob':
+        if len((parts := header.split(' '))) != 3 or parts[1] != 'blob':
             raise RuntimeError(f'git show {base_commit}:{path} failed: {header}')
-        end = offset + int(parts[2])
-        if end > len(raw):
+        if (end := (offset + int(parts[2]))) > len(raw):
             raise RuntimeError(f'git cat-file --batch truncated body for {base_commit}:{path}')
         sources[path] = bytes(raw[offset:end]).decode('utf-8')
         offset = end + 1
@@ -270,46 +247,29 @@ def _existing_at_ref(
 _DIFF_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
-def _git_changed_lines_by_file(
-    repo_root: Path,
-    base_commit: str,
-    changed_files: Sequence[str],
-    untracked_paths: Sequence[str],
-) -> tuple[dict[str, frozenset[int]], frozenset[str]]:
+def _git_changed_lines_by_file(repo_root: Path, base_commit: str, changed_files: Sequence[str], untracked_paths: Sequence[str]) -> tuple[dict[str, frozenset[int]], frozenset[str]]:
     """Collect modified line numbers in head per changed file plus whole-file additions. Git
     pairs a moved file with its old path (`-M`), so a move writes only the lines it changed."""
-
     whole_files = frozenset(untracked_paths)
-    tracked = tuple(path for path in changed_files if path not in whole_files)
-    if not tracked:
-        return {}, whole_files
-    output = _run_git(
-        repo_root,
-        ("diff", "-M", "-U0", base_commit, "--", *tracked),
-    )
+    if not (tracked := tuple((path for path in changed_files if path not in whole_files))):
+        return ({}, whole_files)
+    output = _run_git(repo_root, ('diff', '-M', '-U0', base_commit, '--', *tracked))
     lines_by_file: dict[str, set[int]] = defaultdict(set)
-    current_file = ""
+    current_file = ''
     for raw_line in output.splitlines():
-        if raw_line.startswith("+++ b/"):
+        if raw_line.startswith('+++ b/'):
             current_file = raw_line[6:].strip()
             continue
-        if not current_file or not raw_line.startswith("@@ "):
-            continue
-        match = _DIFF_HUNK_RE.match(raw_line)
-        if match is None:
+        if not current_file or not raw_line.startswith('@@ ') or (match := _DIFF_HUNK_RE.match(raw_line)) is None:
             continue
         start = int(match.group(1))
         count_text = match.group(2)
-        count = 1 if count_text is None else int(count_text)
-        if count == 0:
+        if (count := (1 if count_text is None else int(count_text))) == 0:
             if start > 0:
                 lines_by_file[current_file].add(start)
         else:
             lines_by_file[current_file].update(range(start, start + count))
-    return (
-        {path: frozenset(nums) for path, nums in lines_by_file.items()},
-        whole_files,
-    )
+    return ({path: frozenset(nums) for path, nums in lines_by_file.items()}, whole_files)
 
 
 class DiffInputSelection(ABC):
@@ -320,9 +280,8 @@ class DiffInputSelection(ABC):
         return _DIFF_INPUT_SELECTION.get()
 
     @abstractmethod
-    def resolve(
-        self, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy,
-    ) -> SubmittedDiffInputs: ...
+    def resolve(self, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy) -> SubmittedDiffInputs:
+        ...
 
 
 LiveDiffInputs = declare_member('LiveDiffInputs', (DiffInputSelection,), resolve=lambda self, invocation, base_ref, policy: SubmittedDiffInputs.capture(invocation, base_ref, policy))
@@ -385,9 +344,7 @@ class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):
             _DIFF_INPUT_SELECTION.reset(token)
 
 
-_DIFF_INPUT_SELECTION: ContextVar[DiffInputSelection] = ContextVar(
-    'diff_input_selection', default=LiveDiffInputs(),
-)
+_DIFF_INPUT_SELECTION: ContextVar[DiffInputSelection] = ContextVar('diff_input_selection', default=LiveDiffInputs())
 
 
 @dataclass(frozen=True)
@@ -440,28 +397,17 @@ class SubmittedSourceRoot(SourceRoot):
         )
 
     @classmethod
-    def capture_from_enclosing(
-        cls,
-        root: Path,
-        *,
-        source_bases: tuple[Path, ...],
-        enclosing: SubmittedSourceRoot,
-    ) -> SubmittedSourceRoot | None:
+    def capture_from_enclosing(cls, root: Path, *, source_bases: tuple[Path, ...], enclosing: SubmittedSourceRoot) -> SubmittedSourceRoot | None:
         """Project a non-hidden, non-symlinked subroot from an already-captured enclosing root."""
         try:
             relative = root.relative_to(enclosing.root)
         except ValueError:
             return None
-        if not relative.parts or any(part.startswith(".") for part in relative.parts):
+        if not relative.parts or any((part.startswith('.') for part in relative.parts)) or (admitted := SourceRoot.admit(root)).resolved_root != enclosing.resolved_root / relative:
             return None
-        admitted = SourceRoot.admit(root)
-        if admitted.resolved_root != enclosing.resolved_root / relative:
-            return None
-        # Nested git repositories/submodules and gitignored subtrees maintain
-        # their own file rosters outside the enclosing repository's git index.
         ancestor = root
         while ancestor != enclosing.root:
-            if (ancestor / ".git").exists():
+            if (ancestor / '.git').exists():
                 return None
             ancestor = ancestor.parent
         raw: tuple[PythonModulePathIdentity, ...]
@@ -476,8 +422,7 @@ class SubmittedSourceRoot(SourceRoot):
         package_dirs: dict[Path, bool] = {}
         for ident in raw:
             parent_dir = ident.path.parent
-            is_pkg = package_dirs.get(parent_dir)
-            if is_pkg is None:
+            if (is_pkg := package_dirs.get(parent_dir)) is None:
                 is_pkg = (parent_dir / PACKAGE_INIT_FILE_NAME).is_file()
                 package_dirs[parent_dir] = is_pkg
             if is_pkg:
@@ -488,13 +433,7 @@ class SubmittedSourceRoot(SourceRoot):
                 recomputed.declared_import_root
                 recomputed.declared_resolved_path
                 identities_list.append(recomputed)
-        return cls(
-            admitted.root,
-            admitted.resolved_root,
-            admitted.mode,
-            tuple(identities_list),
-            source_bases,
-        )
+        return cls(admitted.root, admitted.resolved_root, admitted.mode, tuple(identities_list), source_bases)
 
     @property
     def analysis_root(self) -> Path:
@@ -549,8 +488,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
         for root, source_bases in sorted(bases.items(), key=lambda item: len(item[0].parts)):
             projected: SubmittedSourceRoot | None = None
             for enclosing in directory_roots:
-                projected = SubmittedSourceRoot.capture_from_enclosing(root, source_bases=source_bases, enclosing=enclosing)
-                if projected is not None:
+                if (projected := SubmittedSourceRoot.capture_from_enclosing(root, source_bases=source_bases, enclosing=enclosing)) is not None:
                     break
             captured_root = projected if projected is not None else SubmittedSourceRoot.capture(root, source_bases=source_bases)
             captured_by_root[root] = captured_root
@@ -578,18 +516,17 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
     def for_baseline_providers(self, *, overridden_paths: frozenset[str], excluded_paths: frozenset[str], base_bytes_by_path: Mapping[str, bytes], exclude_tests: bool) -> SubmittedSourceCorpus:
         """Project this corpus onto immutable fork-point providers outside `overridden_paths`.
 
-            Drops files that did not exist at the fork point (added/untracked) and non-scanned
-            test files, restores fork-point bytes for modified in-repo providers, and normalizes
-            `mtime_ns` to 1 so working-tree edits or touches never bust `ForkPointKey`.
-            """
+                Drops files that did not exist at the fork point (added/untracked) and non-scanned
+                test files, restores fork-point bytes for modified in-repo providers, and normalizes
+                `mtime_ns` to 1 so working-tree edits or touches never bust `ForkPointKey`.
+                """
         retained: list[SubmittedModule] = []
         for module in self.files:
             path_str = str(module.identity.path)
             resolved_str = str(module.identity.resolved_path)
             if path_str in overridden_paths or resolved_str in overridden_paths or path_str in excluded_paths or (resolved_str in excluded_paths) or (exclude_tests and PythonSourcePathPolicy.is_test_path(module.identity.path)):
                 continue
-            content = base_bytes_by_path.get(path_str)
-            if content is None:
+            if (content := base_bytes_by_path.get(path_str)) is None:
                 content = base_bytes_by_path.get(resolved_str, module.content)
             retained.append(SubmittedModule(module.identity, content, FileStat(path=module.stat.path, mtime_ns=1, size=len(content))))
         return SubmittedSourceCorpus(self.root_sources, tuple(retained))
@@ -622,12 +559,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
 
     @property
     def receipt(self) -> SubmittedInputReceipt:
-        return SubmittedInputReceipt(
-            self.roots,
-            len(self.files),
-            sum(len(file.content) for file in self.files),
-            self.workload_digest,
-        )
+        return SubmittedInputReceipt(self.roots, len(self.files), sum((len(file.content) for file in self.files)), self.workload_digest)
 
     @cached_property
     def _files_by_resolved_path(self) -> dict[Path, SubmittedModule]:
@@ -651,19 +583,13 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
         return {}
 
     def _parsed_module(self, identity: PythonModulePathIdentity) -> ParsedModule:
-        parsed = self._parsed_by_identity
-        if identity not in parsed:
+        if identity not in (parsed := self._parsed_by_identity):
             parsed[identity] = self._files_by_resolved_path[identity.resolved_path].for_identity(identity).parse()
         return parsed[identity]
 
     def _source_root(self, root: Path) -> SubmittedSourceRoot:
-        source = next(
-            (self._roots_by_path[path] for path in (root, *root.parents)
-             if path in self._roots_by_path),
-            None,
-        )
-        if source is None:
-            raise ValueError(f"Source root was not captured before submission: {root}")
+        if (source := next((self._roots_by_path[path] for path in (root, *root.parents) if path in self._roots_by_path), None)) is None:
+            raise ValueError(f'Source root was not captured before submission: {root}')
         return source
 
     @cached_property
@@ -682,9 +608,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
     @cached_property
     def _query_source_bases(self) -> tuple[Path, ...]:
         """Declared dependency roots across the complete captured reader domain."""
-        return tuple(dict.fromkeys(
-            base for source in self.root_sources for base in source.source_bases
-        ))
+        return tuple(dict.fromkeys((base for source in self.root_sources for base in source.source_bases)))
 
     def query_reader[ReaderT](
         self,
@@ -732,8 +656,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
         return True
 
     def is_dir(self, path: Path) -> bool:
-        path = lexical_absolute_path(path)
-        if path in self._roots_by_path:
+        if (path := lexical_absolute_path(path)) in self._roots_by_path:
             return stat.S_ISDIR(self._roots_by_path[path].mode)
         self._source_root(path).identities_beneath(path)
         return path not in self._identities_by_logical_path
@@ -753,20 +676,10 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
                     seen.add(identity.resolved_path)
                     yield identity
 
-    def selected_source_modules(
-        self, roots: Iterable[Path], policy: PythonSourcePathPolicy
-    ) -> tuple[SourceModule, ...]:
+    def selected_source_modules(self, roots: Iterable[Path], policy: PythonSourcePathPolicy) -> tuple[SourceModule, ...]:
         """Project retained source texts without parsing ASTs."""
-        return tuple(
-            self._files_by_resolved_path[identity.resolved_path].for_identity(identity)
-            for identity in self._selected_identities(roots, policy)
-        )
+        return tuple((self._files_by_resolved_path[identity.resolved_path].for_identity(identity) for identity in self._selected_identities(roots, policy)))
 
-    def selected_modules(
-        self, roots: Iterable[Path], policy: PythonSourcePathPolicy
-    ) -> ParsedModuleSet:
+    def selected_modules(self, roots: Iterable[Path], policy: PythonSourcePathPolicy) -> ParsedModuleSet:
         """Project retained root rosters; an explicitly captured root owns its roster."""
-        return ParsedModuleSet.of(
-            self._parsed_module(identity)
-            for identity in self._selected_identities(roots, policy)
-        )
+        return ParsedModuleSet.of((self._parsed_module(identity) for identity in self._selected_identities(roots, policy)))

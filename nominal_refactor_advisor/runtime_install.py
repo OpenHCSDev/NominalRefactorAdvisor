@@ -75,8 +75,7 @@ class RuntimeBuild(RuntimeBuildSettings):
 
     def build(self) -> RuntimeRef:
         self.layout.runtimes.mkdir(parents=True, exist_ok=True)
-        free = shutil.disk_usage(self.layout.runtimes).free
-        if free < self.minimum_free_bytes:
+        if (free := shutil.disk_usage(self.layout.runtimes).free) < self.minimum_free_bytes:
             raise OSError(f'Runtime build needs {self.minimum_free_bytes} free bytes; {free} available')
         root = self.layout.runtimes / uuid4().hex
         root.mkdir()
@@ -86,10 +85,7 @@ class RuntimeBuild(RuntimeBuildSettings):
         repository = artifacts / 'repository.git'
         self.run(['git', 'clone', '--bare', '--', self.source, repository], cwd=root)
         revision = self.run(['git', '--git-dir', repository, 'rev-parse', '--verify', f'{self.revision}^{{commit}}'], cwd=root).strip()
-        origin = self.source
-        source_path = Path(self.source).expanduser()
-        if source_path.is_dir():
-            origin = self.run(['git', '-C', source_path, 'remote', 'get-url', 'origin'], cwd=root).strip()
+        origin = self.run(['git', '-C', source_path, 'remote', 'get-url', 'origin'], cwd=root).strip() if (source_path := Path(self.source).expanduser()).is_dir() else self.source
         archive = artifacts / 'source.tar'
         self.run(['git', '--git-dir', repository, 'archive', '--format=tar', '--output', archive, revision], cwd=root)
         source = ref.build_source
@@ -124,26 +120,21 @@ class RuntimePublication:
 
     def check(self) -> None:
         if not self.ref.root.is_relative_to(self.layout.runtimes.resolve(strict=True)):
-            raise ValueError(f"{self.ref.root} is outside {self.layout.runtimes}")
-        with self.ref.environment_path.open("rb") as stream:
-            actual_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            raise ValueError(f'{self.ref.root} is outside {self.layout.runtimes}')
+        with self.ref.environment_path.open('rb') as stream:
+            actual_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         if actual_digest != self.ref.manifest.environment_sha256:
-            raise ValueError(f"{self.ref.root}: installed environment receipt changed")
-        self.settings.run([
-            self.ref.python, "-I", "-m", RuntimeDependencySources.__module__,
-        ], cwd=self.ref.root)
+            raise ValueError(f'{self.ref.root}: installed environment receipt changed')
+        self.settings.run([self.ref.python, '-I', '-m', RuntimeDependencySources.__module__], cwd=self.ref.root)
         self.check_skills()
         for name in self.ref.command_names:
             if not self.ref.script(name).is_file():
-                raise ValueError(f"{self.ref.root}: missing declared script {name}")
-        script_checker = find_spec(f"{__package__}.runtime_scripts")
-        if script_checker is None:
-            raise ModuleNotFoundError("NRA runtime script checker has no module spec")
-        self.settings.run([
-            self.ref.python, "-I", "-m", script_checker.name,
-        ], cwd=self.ref.root)
-        for arguments in (("--help",), ("query", "--help"), ("runtime",)):
-            self.settings.run([self.ref.script("nra"), *arguments], cwd=self.ref.root)
+                raise ValueError(f'{self.ref.root}: missing declared script {name}')
+        if (script_checker := find_spec(f'{__package__}.runtime_scripts')) is None:
+            raise ModuleNotFoundError('NRA runtime script checker has no module spec')
+        self.settings.run([self.ref.python, '-I', '-m', script_checker.name], cwd=self.ref.root)
+        for arguments in (('--help',), ('query', '--help'), ('runtime',)):
+            self.settings.run([self.ref.script('nra'), *arguments], cwd=self.ref.root)
 
     def check_skills(self) -> None:
         if self.ref.skills.resolve(strict=True) != self.ref.package_skills.resolve(strict=True):
@@ -160,8 +151,7 @@ class RuntimePublication:
         self.check_skills()
         if self.ref.root != self.layout.current_ref().root:
             raise ValueError('Skill publication needs the currently active runtime')
-        manifests = tuple(self.ref.skills.glob('*/SKILL.md'))
-        if not manifests:
+        if not (manifests := tuple(self.ref.skills.glob('*/SKILL.md'))):
             raise ValueError(f'{self.ref.skills}: no declared skills')
         for directory in directories:
             directory.mkdir(parents=True, exist_ok=True)

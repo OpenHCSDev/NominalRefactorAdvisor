@@ -39,25 +39,7 @@ CompactMethodSuperSite = declare_record('CompactMethodSuperSite', [('class_qualn
 CompactMethodSuperModule = declare_record('CompactMethodSuperModule', [('sites', 'tuple[CompactMethodSuperSite, ...]')], _bases=(RestatingSiteModule,))
 
 
-_SUPER_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset(
-    (
-        ast.Name,
-        ast.Constant,
-        ast.Load,
-        ast.Store,
-        ast.Del,
-        ast.FunctionDef,
-        ast.AsyncFunctionDef,
-        ast.ClassDef,
-        ast.Pass,
-        ast.Break,
-        ast.Continue,
-        ast.Import,
-        ast.ImportFrom,
-        ast.alias,
-        ast.arg,
-    )
-)
+_SUPER_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom, ast.alias, ast.arg))
 
 
 def _extract_method_super_facts(func: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[frozenset[str], tuple[tuple[str, str], ...], frozenset[str]]:
@@ -72,8 +54,7 @@ def _extract_method_super_facts(func: ast.FunctionDef | ast.AsyncFunctionDef) ->
     stack: list[ast.AST] = list(func.body)
     while stack:
         node = stack.pop()
-        node_type = type(node)
-        if node_type in skip_types:
+        if (node_type := type(node)) in skip_types:
             continue
         if node_type is ast.Call:
             match node:
@@ -83,10 +64,8 @@ def _extract_method_super_facts(func: ast.FunctionDef | ast.AsyncFunctionDef) ->
                     direct_calls.add((owner_name, attr_name))
         elif node_type is ast.Attribute:
             assert isinstance(node, ast.Attribute)
-            if receiver and node.attr != func_name:
-                value = node.value
-                if type(value) is ast.Name and value.id == receiver and (type(node.ctx) is ast.Load):
-                    called_own_helpers.add(node.attr)
+            if receiver and node.attr != func_name and (type((value := node.value)) is ast.Name) and (value.id == receiver) and (type(node.ctx) is ast.Load):
+                called_own_helpers.add(node.attr)
         stack.extend(iter_children(node))
     return (frozenset(super_methods), tuple(sorted(direct_calls)), frozenset(called_own_helpers))
 
@@ -139,12 +118,10 @@ def _compact_method_calls_super_or_mixin(methods: dict[str, CompactMethodSuperSi
     visited: set[str] = set()
     stack: list[str] = [start_method]
     while stack:
-        current = stack.pop()
-        if current in visited:
+        if (current := stack.pop()) in visited:
             continue
         visited.add(current)
-        method_site = resolvable.get(current)
-        if not method_site:
+        if not (method_site := resolvable.get(current)):
             continue
         if methods.get(current) is method_site and target_method_name in method_site.super_called_methods or any((owner_name in mixin_names and attr_name == target_method_name for owner_name, attr_name in method_site.direct_class_calls)):
             return True
@@ -159,8 +136,7 @@ def _find_severed_supers_from_compact(class_index: CompactClassFamilyIndex, meth
     multi_parent_by_symbol: dict[str, bool] = {}
     for mod in method_modules:
         for site in mod.sites:
-            sym = class_index.symbol_for(file_path=site.file_path, qualname=site.class_qualname)
-            if sym:
+            if (sym := class_index.symbol_for(file_path=site.file_path, qualname=site.class_qualname)):
                 methods_by_symbol[sym][site.method_name] = site
                 multi_parent_by_symbol[sym] = site.is_multi_parent
     cooperative_methods: dict[tuple[str, str], tuple[CompactMethodSuperSite, bool]] = {}
@@ -178,10 +154,7 @@ def _find_severed_supers_from_compact(class_index: CompactClassFamilyIndex, meth
     coop_method_names = frozenset((name for _, name in cooperative_methods))
     sites: list[SeveredCooperativeSuperSite] = []
     for sym, methods in sorted(methods_by_symbol.items()):
-        if candidate_symbols is not None and sym not in candidate_symbols or not any((name in coop_method_names and (not m.is_abstract) for name, m in methods.items())):
-            continue
-        indexed_sub = class_index.class_for(sym)
-        if not indexed_sub:
+        if candidate_symbols is not None and sym not in candidate_symbols or not any((name in coop_method_names and (not m.is_abstract) for name, m in methods.items())) or (not (indexed_sub := class_index.class_for(sym))):
             continue
         is_multi_parent = multi_parent_by_symbol.get(sym, False)
         ancestors = class_index.ancestor_symbols(sym)
@@ -192,14 +165,12 @@ def _find_severed_supers_from_compact(class_index: CompactClassFamilyIndex, meth
                 continue
             coop_ancestors: list[tuple[CompactIndexedClass, CompactMethodSuperSite]] = []
             for anc_sym in ancestors:
-                entry = cooperative_methods.get((anc_sym, method_name))
-                if not entry:
+                if not (entry := cooperative_methods.get((anc_sym, method_name))):
                     continue
                 mixin_site, is_pure_mixin = entry
                 if not is_pure_mixin and (not is_multi_parent):
                     continue
-                indexed_mixin = class_index.class_for(anc_sym)
-                if indexed_mixin:
+                if (indexed_mixin := class_index.class_for(anc_sym)):
                     coop_ancestors.append((indexed_mixin, mixin_site))
             if not coop_ancestors:
                 continue
@@ -230,8 +201,7 @@ class SeveredCooperativeSuperDetector(
         class_index = scope_context.class_index
         classes = class_index.classes_by_symbol
         target_paths = scope_context.target_file_paths
-        target_symbols = frozenset((sym for sym, indexed in classes.items() if indexed.file_path in target_paths))
-        if not target_symbols:
+        if not (target_symbols := frozenset((sym for sym, indexed in classes.items() if indexed.file_path in target_paths))):
             return {}
         candidate_subs: set[str] = set(target_symbols)
         for sym in target_symbols:
@@ -240,21 +210,8 @@ class SeveredCooperativeSuperDetector(
         for sub in candidate_subs:
             ancestor_symbols.update(class_index.ancestor_symbols(sub))
         return {} if not ancestor_symbols else {SeveredCooperativeSuperProjectionFamily: scope_context.module_names_for_symbols(candidate_subs | ancestor_symbols)}
-    module_projection_families = (
-        SeveredCooperativeSuperProjectionFamily,
-        CompactModuleClassProjectionFamily,
-    )
-    finding_spec = finding_spec_template(
-        PatternId.SEVERED_COOPERATIVE_SUPER,
-        "Subclass override severs inherited cooperative mixin `super()` chain (IMPL-12)",
-        "A class inherits a pure cooperative capability mixin whose method chains through `super()`, "
-        "yet overrides that method without invoking `super()` (directly or through a helper) or "
-        "delegating to the mixin — silently turning the inherited mixin method into dead code in C3 MRO.",
-        "restore cooperative `super()` chaining or move the subclass specialization to a dedicated hook",
-        "concrete subclass overriding a method implemented by an inherited cooperative MI mixin without reaching `super()`",
-        (CapabilityTag.MRO_ORDERING, CapabilityTag.PROVENANCE),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    module_projection_families = (SeveredCooperativeSuperProjectionFamily, CompactModuleClassProjectionFamily)
+    finding_spec = finding_spec_template(PatternId.SEVERED_COOPERATIVE_SUPER, 'Subclass override severs inherited cooperative mixin `super()` chain (IMPL-12)', 'A class inherits a pure cooperative capability mixin whose method chains through `super()`, yet overrides that method without invoking `super()` (directly or through a helper) or delegating to the mixin — silently turning the inherited mixin method into dead code in C3 MRO.', 'restore cooperative `super()` chaining or move the subclass specialization to a dedicated hook', 'concrete subclass overriding a method implemented by an inherited cooperative MI mixin without reaching `super()`', (CapabilityTag.MRO_ORDERING, CapabilityTag.PROVENANCE), (ObservationTag.CLASS_FAMILY,))
 
     def _findings_from_sites(
         self,
@@ -325,9 +282,4 @@ class SeveredCooperativeSuperDetector(
         return self.executable_evaluation(recipe)
 
 
-__all__ = (
-    "CompactMethodSuperModule",
-    "CompactMethodSuperSite",
-    "SeveredCooperativeSuperDetector",
-    "SeveredCooperativeSuperProjectionFamily",
-)
+__all__ = ('CompactMethodSuperModule', 'CompactMethodSuperSite', 'SeveredCooperativeSuperDetector', 'SeveredCooperativeSuperProjectionFamily')

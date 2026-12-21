@@ -63,10 +63,7 @@ class GenericDeclaration:
 
     @property
     def kept_positions(self) -> tuple[int, ...]:
-        return tuple(
-            position for position, parameter in enumerate(self.source_class.node.type_params)
-            if parameter.name not in self.dropped
-        )
+        return tuple((position for position, parameter in enumerate(self.source_class.node.type_params) if parameter.name not in self.dropped))
 
     def prefix_replacement(self, geometry: SourceTextGeometry) -> SourceTextSpanReplacement:
         """The bracketed parameter list after the class name, without the dropped names."""
@@ -150,22 +147,10 @@ class ModuleTypeArguments:
     @property
     def removed_reads(self) -> frozenset[int]:
         """Names the rewrite deletes: those inside a dropped argument."""
-
-        return frozenset(
-            id(name)
-            for argument in self.arguments
-            for removed in argument.removed
-            for name in ast.walk(removed)
-            if isinstance(name, ast.Name)
-        )
+        return frozenset((id(name) for argument in self.arguments for removed in argument.removed for name in ast.walk(removed) if isinstance(name, ast.Name)))
 
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
-        return tuple(
-            argument.replacement(
-                self.geometry, f"{self.file_path}:{argument.subscript.lineno}",
-            )
-            for argument in self.arguments
-        )
+        return tuple((argument.replacement(self.geometry, f'{self.file_path}:{argument.subscript.lineno}') for argument in self.arguments))
 
     def string_spellings(self) -> tuple[str, ...]:
         """String annotations that subscript a class losing parameters: no resolver reads them."""
@@ -197,51 +182,13 @@ class DropTypeParametersOperation(RepositorySourceReprovedOperation):
         )
         return {declaration.symbol: declaration for declaration in resolved}
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         declarations = self.declarations(snapshot)
-        names = tuple(declaration.source_class.name for declaration in declarations.values())
-        modules = tuple(
-            ModuleTypeArguments(snapshot, file_path, declarations)
-            for file_path, source in snapshot.sources_by_file_path.items()
-            if any(name in source for name in names)
-        )
-        spelled = tuple(spelling for module in modules for spelling in module.string_spellings())
-        if spelled:
-            raise ValueError(
-                "String annotations subscript a class losing parameters: " + ", ".join(spelled)
-            )
+        names = tuple((declaration.source_class.name for declaration in declarations.values()))
+        modules = tuple((ModuleTypeArguments(snapshot, file_path, declarations) for file_path, source in snapshot.sources_by_file_path.items() if any((name in source for name in names))))
+        if (spelled := tuple((spelling for module in modules for spelling in module.string_spellings()))):
+            raise ValueError('String annotations subscript a class losing parameters: ' + ', '.join(spelled))
         removed = frozenset().union(*(module.removed_reads for module in modules))
-        failures = tuple(
-            f"{declaration.source_class.file_path}:{name.lineno} "
-            f"{declaration.source_class.qualname} reads {name.id!r}"
-            for declaration in declarations.values()
-            for part in (
-                *declaration.source_class.node.bases,
-                *declaration.source_class.node.keywords,
-                *declaration.source_class.node.body,
-            )
-            for name in ast.walk(part)
-            if isinstance(name, ast.Name) and name.id in declaration.dropped
-            and id(name) not in removed
-        )
-        if failures:
-            raise ValueError("Type parameters are still read: " + "; ".join(failures))
-        edits: list[PhysicalSourceEdit] = []
-        for module in modules:
-            replacements = [
-                *module.replacements(),
-                *(
-                    declaration.prefix_replacement(module.geometry)
-                    for declaration in declarations.values()
-                    if declaration.source_class.file_path == module.file_path
-                ),
-            ]
-            if replacements:
-                edits.extend(module.geometry.physical_edits(
-                    file_path=module.file_path,
-                    replacements=sorted(replacements, key=lambda each: each.start_offset),
-                    rationale=self.rationale or "Drop type parameters the family no longer reads.",
-                ))
-        return tuple(edits)
+        if (failures := tuple((f'{declaration.source_class.file_path}:{name.lineno} {declaration.source_class.qualname} reads {name.id!r}' for declaration in declarations.values() for part in (*declaration.source_class.node.bases, *declaration.source_class.node.keywords, *declaration.source_class.node.body) for name in ast.walk(part) if isinstance(name, ast.Name) and name.id in declaration.dropped and (id(name) not in removed)))):
+            raise ValueError('Type parameters are still read: ' + '; '.join(failures))
+        return tuple((_item for module in modules if (replacements := [*module.replacements(), *(declaration.prefix_replacement(module.geometry) for declaration in declarations.values() if declaration.source_class.file_path == module.file_path)]) for _item in module.geometry.physical_edits(file_path=module.file_path, replacements=sorted(replacements, key=lambda each: each.start_offset), rationale=self.rationale or 'Drop type parameters the family no longer reads.')))

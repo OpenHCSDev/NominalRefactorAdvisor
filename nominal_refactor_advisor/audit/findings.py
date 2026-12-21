@@ -175,10 +175,9 @@ class FunctionFacts(ast.NodeVisitor):
 
     def visit_Compare(self, node: ast.Compare) -> None:
         for op, comparator in zip(node.ops, node.comparators):
-            match op, comparator:
-                case ast.In() | ast.NotIn(), ast.Set(elts=elements) | ast.Tuple(elts=elements) | ast.List(elts=elements):
-                    values = _string_literals(elements)
-                    if values:
+            match (op, comparator):
+                case [ast.In() | ast.NotIn(), ast.Set(elts=elements) | ast.Tuple(elts=elements) | ast.List(elts=elements)]:
+                    if (values := _string_literals(elements)):
                         self.literal_sets.append(values)
         self.generic_visit(node)
 
@@ -259,9 +258,8 @@ class Package:
             for node in ast.walk(module.module):
                 match node:
                     case ast.ClassDef(name=name, body=body):
-                        names = frozenset(ast.unparse(item.target) for item in body if isinstance(item, ast.AnnAssign))
-                        if len(names) >= 2:
-                            index[f"{module.file_path}::{name}"] = names
+                        if len((names := frozenset((ast.unparse(item.target) for item in body if isinstance(item, ast.AnnAssign))))) >= 2:
+                            index[f'{module.file_path}::{name}'] = names
         return index
 
     @cached_property
@@ -554,11 +552,8 @@ class GodObject(PerNodeFinding, Listed):
     @classmethod
     def from_node(cls, node: ast.AST, module: ParsedModule) -> Iterator[Self]:
         match node:
-            case (ast.ClassDef(name=name, lineno=start, end_lineno=int() as end)
-                  | ast.FunctionDef(name=name, lineno=start, end_lineno=int() as end)
-                  | ast.AsyncFunctionDef(name=name, lineno=start, end_lineno=int() as end)
-                  ) if isinstance(node, cls.node_types) and end - start + 1 > cls.threshold():
-                yield cls(f"{module.file_path}::{name}", end - start + 1)
+            case ast.ClassDef(name=name, lineno=start, end_lineno=int() as end) | ast.FunctionDef(name=name, lineno=start, end_lineno=int() as end) | ast.AsyncFunctionDef(name=name, lineno=start, end_lineno=int() as end) if isinstance(node, cls.node_types) and end - start + 1 > cls.threshold():
+                yield cls(f'{module.file_path}::{name}', end - start + 1)
 
     def identity(self) -> tuple:
         return (self.family_name, self.qualname)
@@ -676,12 +671,11 @@ class DeadModule(Finding, Listed):
     @classmethod
     def detect(cls, package: Package) -> Iterator[Self]:
         for module in package.modules:
-            if module.file_path.endswith(("__init__.py", "__main__.py")) or module.module_name in package.imported \
-                    or module.module_name in package.entry_points:
+            if module.file_path.endswith(('__init__.py', '__main__.py')) or module.module_name in package.imported or module.module_name in package.entry_points:
                 continue
-            short = module.module_name.rpartition(".")[2]
-            mention = re.compile(rf"['\"]{re.escape(module.module_name)}['\"]|-m\s+{re.escape(module.module_name)}|['\"]{re.escape(short)}['\"]")
-            yield cls(module.file_path, module.source.count("\n"), bool(mention.search(package.all_text)))
+            short = module.module_name.rpartition('.')[2]
+            mention = re.compile(f"""['\\"]{re.escape(module.module_name)}['\\"]|-m\\s+{re.escape(module.module_name)}|['\\"]{re.escape(short)}['\\"]""")
+            yield cls(module.file_path, module.source.count('\n'), bool(mention.search(package.all_text)))
 
     def identity(self) -> tuple:
         return (self.family_name, self.path)
@@ -705,17 +699,15 @@ class Overlay:
         return Baseline(frozenset(f.identity() for found in self.findings.values() for f in found), self.package.sizes)
 
     def render(self, top: int, baseline: Baseline | None) -> str:
-        lines = [f"WARNING: {len(self.package.unparsed)} files did not parse; re-run with the project's Python."] \
-            if self.package.unparsed else []
-        lines.append("SUMMARY")
+        lines = [f"WARNING: {len(self.package.unparsed)} files did not parse; re-run with the project's Python."] if self.package.unparsed else []
+        lines.append('SUMMARY')
         for kind, found in self.findings.items():
-            lines.append(f"  {kind.family_name:<22}{len(found):>5}  {kind.summary_note(found)}")
+            lines.append(f'  {kind.family_name:<22}{len(found):>5}  {kind.summary_note(found)}')
         for kind in Finding.members_with(Listed):
-            ranked = sorted(self.findings[kind], key=lambda f: -f.rank())[:top]
-            if ranked:
-                lines += ["", kind.title]
-                lines += [f"  {(f.origin(baseline) if baseline else Origin(tag="")).tag()}{f.line()}" for f in ranked]
-        return "\n".join(lines)
+            if (ranked := sorted(self.findings[kind], key=lambda f: -f.rank())[:top]):
+                lines += ['', kind.title]
+                lines += [f"  {(f.origin(baseline) if baseline else Origin(tag='')).tag()}{f.line()}" for f in ranked]
+        return '\n'.join(lines)
 
     def record(self) -> dict[str, list[dict]]:
         return {kind.family_name: [asdict(f) for f in found] for kind, found in self.findings.items()}

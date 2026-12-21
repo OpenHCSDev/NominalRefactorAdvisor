@@ -40,17 +40,4 @@ class DiffGateFinding(ABC):
     def evidence(self) -> tuple[SourceLocation, ...]: ...
 
     def finding(self) -> RefactorFinding:
-        return RefactorFinding(
-            pattern_id=self.pattern_id,
-            detector_id=self.detector_id,
-            title=self.title,
-            why=self.why,
-            capability_gap=self.capability_gap,
-            relation_context=self.relation,
-            confidence=HIGH_CONFIDENCE,
-            certification=CERTIFIED,
-            capability_tags=self.capability_tags,
-            observation_tags=self.observation_tags,
-            summary=self.summary,
-            evidence=self.evidence,
-        )
+        return RefactorFinding(pattern_id=self.pattern_id, detector_id=self.detector_id, title=self.title, why=self.why, capability_gap=self.capability_gap, relation_context=self.relation, confidence=HIGH_CONFIDENCE, certification=CERTIFIED, capability_tags=self.capability_tags, observation_tags=self.observation_tags, summary=self.summary, evidence=self.evidence)

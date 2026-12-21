@@ -172,17 +172,7 @@ def match_patterns(node: ast.MatchAs) -> tuple[ast.pattern, ...]:
     return ()
 
 
-PositionedAstNode = (
-    ast.stmt
-    | ast.expr
-    | ast.Slice
-    | ast.excepthandler
-    | ast.arg
-    | ast.keyword
-    | ast.alias
-    | ast.pattern
-    | ast.type_param
-)
+PositionedAstNode = ast.stmt | ast.expr | ast.Slice | ast.excepthandler | ast.arg | ast.keyword | ast.alias | ast.pattern | ast.type_param
 
 
 def end_line_numbers(node: PositionedAstNode) -> tuple[int, ...]:
@@ -203,9 +193,7 @@ def end_column_offsets(node: PositionedAstNode) -> tuple[int, ...]:
     return ()
 
 
-TypeParameterDefinition = (
-    ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias
-)
+TypeParameterDefinition = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias
 
 
 class TypeParameterSyntax:
@@ -225,12 +213,7 @@ class TypeParameterSyntax:
 
     def expressions(self, node: TypeParameterDefinition) -> tuple[ast.expr, ...]:
         """The bounds, constraints and defaults the type parameters evaluate."""
-        return tuple(
-            expression
-            for parameter in node.type_params
-            for expression in ast.iter_child_nodes(parameter)
-            if isinstance(expression, ast.expr)
-        )
+        return tuple((expression for parameter in node.type_params for expression in ast.iter_child_nodes(parameter) if isinstance(expression, ast.expr)))
 
 
 TYPE_PARAMETERS = TypeParameterSyntax()
@@ -241,25 +224,5 @@ def statement_start_line(statement: ast.stmt) -> int:
     return statement.lineno if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) else min((*tuple((decorator.lineno for decorator in statement.decorator_list if decorator.lineno)), statement.lineno))
 
 
-__all__ = (
-    "TYPE_PARAMETERS",
-    "TypeParameterDefinition",
-    "TypeParameterSyntax",
-    "AnnotatedParameter",
-    "ParameterAnnotations",
-    "alias_names",
-    "capture_names",
-    "declared_annotations",
-    "end_column_offsets",
-    "end_line_numbers",
-    "exception_types",
-    "import_modules",
-    "kwarg_parameters",
-    "match_guards",
-    "match_patterns",
-    "optional_values",
-    "statement_start_line",
-    "vararg_parameters",
-    "variadic_parameters",
-)
+__all__ = ('TYPE_PARAMETERS', 'TypeParameterDefinition', 'TypeParameterSyntax', 'AnnotatedParameter', 'ParameterAnnotations', 'alias_names', 'capture_names', 'declared_annotations', 'end_column_offsets', 'end_line_numbers', 'exception_types', 'import_modules', 'kwarg_parameters', 'match_guards', 'match_patterns', 'optional_values', 'statement_start_line', 'vararg_parameters', 'variadic_parameters')
 

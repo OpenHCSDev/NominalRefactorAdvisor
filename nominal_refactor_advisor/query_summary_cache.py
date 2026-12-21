@@ -70,14 +70,7 @@ _KEEP_RECENT_DBS: int = 2
 
 _PRUNE_MIN_AGE_SECONDS: float = 120.0
 
-_SCHEMA_SQL: str = (
-    "CREATE TABLE IF NOT EXISTS records ("
-    "bucket TEXT NOT NULL, "
-    "cache_key TEXT NOT NULL, "
-    "payload BLOB NOT NULL, "
-    "PRIMARY KEY (bucket, cache_key)"
-    ") WITHOUT ROWID"
-)
+_SCHEMA_SQL: str = 'CREATE TABLE IF NOT EXISTS records (bucket TEXT NOT NULL, cache_key TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY (bucket, cache_key)) WITHOUT ROWID'
 
 _conns: dict[tuple[int, int, Path], sqlite3.Connection] = {}
 
@@ -90,24 +83,21 @@ def _db_filename() -> str:
 
 
 def _decode_blob(payload: bytes | memoryview) -> bytes | None:
-    raw = bytes(payload)
-    if raw.startswith(_COMPRESSED_MAGIC):
+    if (raw := bytes(payload)).startswith(_COMPRESSED_MAGIC):
         try:
-            return zlib.decompress(raw[len(_COMPRESSED_MAGIC) :])
+            return zlib.decompress(raw[len(_COMPRESSED_MAGIC):])
         except zlib.error:
             return None
     return raw
 
 def _prune_stale_dbs(directory: Path, current_name: str) -> None:
-    prune_key = (os.getpid(), directory)
-    if prune_key in _pruned_dirs:
+    if (prune_key := (os.getpid(), directory)) in _pruned_dirs:
         return
     _pruned_dirs.add(prune_key)
     now = time.time()
     try:
         candidates: list[tuple[float, Path]] = []
-        legacy = directory / DB_FILENAME
-        if legacy.is_file() and legacy.name != current_name and (now - legacy.stat().st_mtime >= _PRUNE_MIN_AGE_SECONDS):
+        if (legacy := (directory / DB_FILENAME)).is_file() and legacy.name != current_name and (now - legacy.stat().st_mtime >= _PRUNE_MIN_AGE_SECONDS):
             for suffix in ('', '-wal', '-shm'):
                 Path(f'{legacy}{suffix}').unlink(missing_ok=True)
         for entry in directory.glob('summaries-*.sqlite3'):
@@ -160,62 +150,44 @@ def _quarantine_corrupted_db(directory: Path) -> None:
                 pass
     unlink_sqlite_db_files(directory / _db_filename())
 
-def _evict_keys(
-    directory: Path, bad_keys: Sequence[tuple[str, str]]
-) -> None:
-    if not bad_keys:
-        return
-    conn = _connect(directory, create=False)
-    if conn is None:
+def _evict_keys(directory: Path, bad_keys: Sequence[tuple[str, str]]) -> None:
+    if not bad_keys or (conn := _connect(directory, create=False)) is None:
         return
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        conn.executemany(
-            "DELETE FROM records WHERE bucket = ? AND cache_key = ?",
-            bad_keys,
-        )
-        conn.execute("COMMIT")
+        conn.execute('BEGIN IMMEDIATE')
+        conn.executemany('DELETE FROM records WHERE bucket = ? AND cache_key = ?', bad_keys)
+        conn.execute('COMMIT')
     except sqlite3.Error as exc:
         try:
-            conn.execute("ROLLBACK")
+            conn.execute('ROLLBACK')
         except sqlite3.Error:
             pass
         if is_sqlite_corruption_error(exc):
             _quarantine_corrupted_db(directory)
 
-def _connect(
-    directory: Path, *, create: bool, _retry_on_corruption: bool = True
-) -> sqlite3.Connection | None:
+def _connect(directory: Path, *, create: bool, _retry_on_corruption: bool=True) -> sqlite3.Connection | None:
     key = (os.getpid(), threading.get_ident(), directory)
-    conn = _conns.get(key)
-    if conn is not None:
+    if (conn := _conns.get(key)) is not None:
         if create and key not in _initialized_dbs:
             try:
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute('PRAGMA journal_mode=WAL')
+                conn.execute('PRAGMA synchronous=NORMAL')
                 conn.execute(_SCHEMA_SQL)
                 _initialized_dbs.add(key)
             except sqlite3.Error as exc:
                 if _retry_on_corruption and is_sqlite_corruption_error(exc):
                     _quarantine_corrupted_db(directory)
-                    return _connect(
-                        directory, create=create, _retry_on_corruption=False
-                    )
+                    return _connect(directory, create=create, _retry_on_corruption=False)
                 return None
         return conn
     db_path = directory / _db_filename()
-    if not create and not db_path.is_file():
+    if not create and (not db_path.is_file()):
         return None
     try:
-        conn = open_wal_sqlite(
-            db_path,
-            timeout=30.0,
-            busy_timeout_ms=30_000,
-            ensure_wal=create,
-        )
-        conn.execute("PRAGMA mmap_size=0")
-        conn.execute("PRAGMA cache_size=-65536")
-        conn.execute("PRAGMA temp_store=MEMORY")
+        conn = open_wal_sqlite(db_path, timeout=30.0, busy_timeout_ms=30000, ensure_wal=create)
+        conn.execute('PRAGMA mmap_size=0')
+        conn.execute('PRAGMA cache_size=-65536')
+        conn.execute('PRAGMA temp_store=MEMORY')
         if create:
             conn.execute(_SCHEMA_SQL)
             _initialized_dbs.add(key)
@@ -225,9 +197,7 @@ def _connect(
         if is_sqlite_corruption_error(exc):
             _quarantine_corrupted_db(directory)
             if create and _retry_on_corruption:
-                return _connect(
-                    directory, create=create, _retry_on_corruption=False
-                )
+                return _connect(directory, create=create, _retry_on_corruption=False)
         return None
     except OSError:
         return None
@@ -235,8 +205,7 @@ def _connect(
 def load_many(directory: Path, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], bytes]:
     if not keys:
         return {}
-    conn = _connect(directory, create=False)
-    if conn is None:
+    if (conn := _connect(directory, create=False)) is None:
         return {}
     by_bucket: dict[str, list[str]] = defaultdict(list)
     for bucket, cache_key in keys:
@@ -248,8 +217,7 @@ def load_many(directory: Path, keys: Sequence[tuple[str, str]]) -> dict[tuple[st
             for start in range(0, len(bucket_keys), _CHUNK_SIZE):
                 chunk = bucket_keys[start:start + _CHUNK_SIZE]
                 for cache_key, payload in conn.execute(f"SELECT cache_key, payload FROM records WHERE bucket = ? AND cache_key IN ({','.join('?' * len(chunk))})", (bucket, *chunk)):
-                    decoded = _decode_blob(payload)
-                    if decoded is None:
+                    if (decoded := _decode_blob(payload)) is None:
                         bad_keys.append((bucket, cache_key))
                     else:
                         found[bucket, cache_key] = decoded
@@ -263,22 +231,17 @@ def load_many(directory: Path, keys: Sequence[tuple[str, str]]) -> dict[tuple[st
     return found
 
 def load_one(directory: Path, bucket: str, cache_key: str) -> bytes | None:
-    conn = _connect(directory, create=False)
-    if conn is None:
+    if (conn := _connect(directory, create=False)) is None:
         return None
     try:
-        row = conn.execute(
-            "SELECT payload FROM records WHERE bucket = ? AND cache_key = ?",
-            (bucket, cache_key),
-        ).fetchone()
+        row = conn.execute('SELECT payload FROM records WHERE bucket = ? AND cache_key = ?', (bucket, cache_key)).fetchone()
     except sqlite3.Error as exc:
         if is_sqlite_corruption_error(exc):
             _quarantine_corrupted_db(directory)
         return None
     if row is None:
         return None
-    decoded = _decode_blob(row[0])
-    if decoded is None:
+    if (decoded := _decode_blob(row[0])) is None:
         _evict_keys(directory, ((bucket, cache_key),))
         return None
     return decoded
@@ -288,8 +251,7 @@ def store_many(directory: Path, rows: Sequence[tuple[str, str, bytes]]) -> bool:
         return True
     compressed_rows = [(bucket, cache_key, _COMPRESSED_MAGIC + zlib.compress(payload, level=1)) for bucket, cache_key, payload in rows]
     for attempt in range(2):
-        conn = _connect(directory, create=True)
-        if conn is None:
+        if (conn := _connect(directory, create=True)) is None:
             return False
         try:
             conn.execute('BEGIN IMMEDIATE')
@@ -343,15 +305,8 @@ class _ModuleSummaries:
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
         return source.compile()
 
-    def external_classes_batch(
-        self, sources: Sequence[ExternalModuleSource]
-    ) -> dict[str, ExternalModuleClasses]:
-        results: dict[str, ExternalModuleClasses] = {}
-        for source in sources:
-            compiled = self.external_classes(source)
-            if compiled is not None:
-                results[source.inputs.identity.import_name] = compiled
-        return results
+    def external_classes_batch(self, sources: Sequence[ExternalModuleSource]) -> dict[str, ExternalModuleClasses]:
+        return {source.inputs.identity.import_name: compiled for source in sources if (compiled := self.external_classes(source)) is not None}
 
     def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
         """Recover the original positioned syntax only when context changes."""
@@ -362,8 +317,7 @@ class _ModuleSummaries:
     def tree_for(self, snapshot: QuerySourceSnapshot) -> ast.Module:
         """Retain a bounded LRU window of syntax trees requested for rendering or inspection."""
         key = snapshot.syntax_input.cache_key
-        tree = self._trees.get(key)
-        if tree is not None:
+        if (tree := self._trees.get(key)) is not None:
             self._trees.move_to_end(key)
             return tree
         tree = snapshot.recover_snapshot_tree(self.syntax_for)
@@ -376,22 +330,11 @@ class _ModuleSummaries:
         """Drop cached ASTs so resident summary authorities do not retain bulk parse pools."""
         self._trees.clear()
 
-    def source_inputs_for(
-        self, identity: PythonModulePathIdentity, roots: frozenset[str], *, source_digest: str
-    ) -> SourceSummaryInput:
-        return SourceSummaryInput.from_source(
-            identity, roots, source_digest=source_digest,
-            producer_revision=query_cache_revision(_summarize_module.__module__),
-        )
+    def source_inputs_for(self, identity: PythonModulePathIdentity, roots: frozenset[str], *, source_digest: str) -> SourceSummaryInput:
+        return SourceSummaryInput.from_source(identity, roots, source_digest=source_digest, producer_revision=query_cache_revision(_summarize_module.__module__))
 
-    def inputs_for(
-        self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str],
-        *, source_digest: str,
-    ) -> ModuleSummaryInput:
-        return ModuleSummaryInput.from_digest(
-            identity, syntax_digest, roots, source_digest=source_digest,
-            producer_revision=query_cache_revision(_summarize_module.__module__),
-        )
+    def inputs_for(self, identity: PythonModulePathIdentity, syntax_digest: str, roots: frozenset[str], *, source_digest: str) -> ModuleSummaryInput:
+        return ModuleSummaryInput.from_digest(identity, syntax_digest, roots, source_digest=source_digest, producer_revision=query_cache_revision(_summarize_module.__module__))
 
     def prepare_tree(
         self, identity: PythonModulePathIdentity, tree: ast.Module, roots: frozenset[str],
@@ -406,16 +349,12 @@ class _ModuleSummaries:
             inputs=inputs, syntax=syntax, source_text=source_text
         )
 
-    def iter_prepared(
-        self, sources: Sequence[_QuerySource], roots: frozenset[str]
-    ) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
+    def iter_prepared(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
         for source in sources:
-            yield source, source.prepare_summary(self, roots)
+            yield (source, source.prepare_summary(self, roots))
 
-    def prepare_all(
-        self, sources: Sequence[_QuerySource], roots: frozenset[str]
-    ) -> tuple[ModuleSummaryPreparation, ...]:
-        return tuple(prep for _, prep in self.iter_prepared(sources, roots))
+    def prepare_all(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> tuple[ModuleSummaryPreparation, ...]:
+        return tuple((prep for _, prep in self.iter_prepared(sources, roots)))
 
     def worker_compiler(self) -> Callable[[PendingModuleSummary], ModuleCompilationOutcome]:
         return compile_summary_request
@@ -490,47 +429,34 @@ class _CachedModuleSummaries(_ModuleSummaries):
     def report_reads(self) -> None:
         self.report()
 
-    def _syntax_path(self, inputs: QuerySyntaxInput) -> Path:
-        return _sharded_cache_path(self.directory, "syntax-v2", inputs.cache_key)
 
     def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
-        blob = load_one(self.directory, "syntax-v2", inputs.cache_key)
-        if blob is not None:
+        if (blob := load_one(self.directory, 'syntax-v2', inputs.cache_key)) is not None:
             try:
-                return self._decode_record(blob, bytes, f"sqlite:syntax-v2:{inputs.cache_key}")
+                return self._decode_record(blob, bytes, f'sqlite:syntax-v2:{inputs.cache_key}')
             except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
-                _evict_keys(
-                    self.directory, (("syntax-v2", inputs.cache_key),)
-                )
-        path = self._syntax_path(inputs)
+                _evict_keys(self.directory, (('syntax-v2', inputs.cache_key),))
+        path = _sharded_cache_path(self.directory, 'syntax-v2', inputs.cache_key)
         raw_bytes = path.read_bytes()
         raw = self._decode_record(raw_bytes, bytes, path)
-        store_many(
-            self.directory, (("syntax-v2", inputs.cache_key, raw_bytes),)
-        )
+        store_many(self.directory, (('syntax-v2', inputs.cache_key, raw_bytes),))
         return raw
 
-    def _decode_record[Record](
-        self, raw_bytes: bytes, record_type: type[Record], source_label: object
-    ) -> Record:
+    def _decode_record[Record](self, raw_bytes: bytes, record_type: type[Record], source_label: object) -> Record:
         return decode_pickle_record(raw_bytes, record_type, source_label)
 
-    def _prefetched_blob(self, key: tuple[str, str]) -> tuple[bool, bytes | None]:
-        return (False, None) if self._prefetched_blobs is None or self._prefetched_keys is None else (False, None) if key not in self._prefetched_keys else (True, self._prefetched_blobs.get(key))
 
-    def _read_record[Record](
-        self, bucket: str, cache_key: str, record_type: type[Record]
-    ) -> Record | None:
+    def _read_record[Record](self, bucket: str, cache_key: str, record_type: type[Record]) -> Record | None:
         started = time.perf_counter()
         key = (bucket, cache_key)
         path = _sharded_cache_path(self.directory, bucket, cache_key)
         try:
-            prefetched, blob = self._prefetched_blob(key)
+            prefetched, blob = (False, None) if self._prefetched_blobs is None or self._prefetched_keys is None else (False, None) if key not in self._prefetched_keys else (True, self._prefetched_blobs.get(key))
             if not prefetched:
                 blob = load_one(self.directory, bucket, cache_key)
             if blob is not None:
                 try:
-                    return self._decode_record(blob, record_type, f"sqlite:{bucket}:{cache_key}")
+                    return self._decode_record(blob, record_type, f'sqlite:{bucket}:{cache_key}')
                 except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
                     _evict_keys(self.directory, (key,))
             try:
@@ -544,59 +470,32 @@ class _CachedModuleSummaries(_ModuleSummaries):
             self.observe(path, started)
 
     def get(self, inputs: SummaryInput) -> ModuleSummary | None:
-        if ResidentRepoStore.is_enabled():
-            resident: ModuleSummary | None = ResidentRepoStore.get_query_record(
-                inputs.cache_bucket_name,
-                inputs.cache_key,
-                inputs,
-                inputs.source_digest,
-            )
-            if resident is not None:
-                return resident
-        raw = self._read_record(inputs.cache_bucket_name, inputs.cache_key, ModuleSummary)
-        if raw is None:
+        if ResidentRepoStore.is_enabled() and (resident := ResidentRepoStore.get_query_record(inputs.cache_bucket_name, inputs.cache_key, inputs, inputs.source_digest)) is not None:
+            return resident
+        if (raw := self._read_record(inputs.cache_bucket_name, inputs.cache_key, ModuleSummary)) is None:
             return None
         if raw.inputs != inputs:
-            raise ValueError(f"Module summary input mismatch for {inputs.cache_key}")
+            raise ValueError(f'Module summary input mismatch for {inputs.cache_key}')
         if raw.source_text.digest != inputs.source_digest:
-            raise ValueError(f"Module summary source mismatch for {inputs.cache_key}")
+            raise ValueError(f'Module summary source mismatch for {inputs.cache_key}')
         if ResidentRepoStore.is_enabled():
-            ResidentRepoStore.put_query_record(
-                inputs.cache_bucket_name,
-                inputs.cache_key,
-                inputs,
-                inputs.source_digest,
-                raw,
-            )
+            ResidentRepoStore.put_query_record(inputs.cache_bucket_name, inputs.cache_key, inputs, inputs.source_digest, raw)
         return raw
 
-    def iter_prepared(
-        self, sources: Sequence[_QuerySource], roots: frozenset[str]
-    ) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
+    def iter_prepared(self, sources: Sequence[_QuerySource], roots: frozenset[str]) -> Iterator[tuple[_QuerySource, ModuleSummaryPreparation]]:
         prefetch_keys: list[tuple[str, str]] = []
         seen_keys: set[tuple[str, str]] = set()
         resident_enabled = ResidentRepoStore.is_enabled()
         for source in sources:
-            prefetched_input = source.prefetched_inputs(self, roots)
-            if prefetched_input is None:
+            if (prefetched_input := source.prefetched_inputs(self, roots)) is None:
                 continue
             key = (prefetched_input.cache_bucket_name, prefetched_input.cache_key)
-            if (
-                resident_enabled
-                and ResidentRepoStore.get_query_record(
-                    key[0], key[1], prefetched_input, prefetched_input.source_digest
-                )
-                is not None
-            ):
+            if resident_enabled and ResidentRepoStore.get_query_record(key[0], key[1], prefetched_input, prefetched_input.source_digest) is not None:
                 continue
             if key not in seen_keys:
                 seen_keys.add(key)
                 prefetch_keys.append(key)
-        self._prefetched_blobs = (
-            load_many(self.directory, prefetch_keys)
-            if prefetch_keys
-            else {}
-        )
+        self._prefetched_blobs = load_many(self.directory, prefetch_keys) if prefetch_keys else {}
         self._prefetched_keys = frozenset(seen_keys)
         self._backfill_rows = []
         try:
@@ -630,53 +529,43 @@ class _CachedModuleSummaries(_ModuleSummaries):
     def external_classes(self, source: ExternalModuleSource) -> ExternalModuleClasses | None:
         return self.external_classes_batch((source,)).get(source.inputs.identity.import_name)
 
-    def external_classes_batch(
-        self, sources: Sequence[ExternalModuleSource]
-    ) -> dict[str, ExternalModuleClasses]:
+    def external_classes_batch(self, sources: Sequence[ExternalModuleSource]) -> dict[str, ExternalModuleClasses]:
         if not sources:
             return {}
         unique_sources: dict[str, ExternalModuleSource] = {}
         for source in sources:
             unique_sources.setdefault(source.inputs.cache_token, source)
-        keys = tuple(("external-v2", token) for token in unique_sources)
+        keys = tuple((('external-v2', token) for token in unique_sources))
         blobs = load_many(self.directory, keys)
         results: dict[str, ExternalModuleClasses] = {}
         pending_store: list[tuple[str, str, bytes]] = []
         evict_keys: list[tuple[str, str]] = []
         for token, source in unique_sources.items():
-            key = ("external-v2", token)
+            key = ('external-v2', token)
             raw: ExternalModuleClasses | None = None
-            blob = blobs.get(key)
-            if blob is not None:
+            if (blob := blobs.get(key)) is not None:
                 try:
-                    raw = self._decode_record(blob, ExternalModuleClasses, f"sqlite:external-v2:{token}")
+                    raw = self._decode_record(blob, ExternalModuleClasses, f'sqlite:external-v2:{token}')
                 except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
                     evict_keys.append(key)
             if raw is None:
-                path = _sharded_cache_path(self.directory, "external-v2", token)
+                path = _sharded_cache_path(self.directory, 'external-v2', token)
                 try:
                     raw_bytes = path.read_bytes()
                 except FileNotFoundError:
                     raw_bytes = None
                 if raw_bytes is not None:
                     raw = self._decode_record(raw_bytes, ExternalModuleClasses, path)
-                    pending_store.append(("external-v2", token, raw_bytes))
+                    pending_store.append(('external-v2', token, raw_bytes))
             if raw is not None:
                 if raw.inputs != source.inputs:
-                    raise ValueError(f"External module input mismatch for {token}")
+                    raise ValueError(f'External module input mismatch for {token}')
                 if raw.source_text.digest != source.inputs.source_digest:
-                    raise ValueError(f"External module source mismatch for {token}")
+                    raise ValueError(f'External module source mismatch for {token}')
                 results[source.inputs.identity.import_name] = raw
                 continue
-            compiled = super().external_classes(source)
-            if compiled is not None:
-                pending_store.append(
-                    (
-                        "external-v2",
-                        token,
-                        pickle.dumps(compiled, protocol=pickle.HIGHEST_PROTOCOL),
-                    )
-                )
+            if (compiled := super().external_classes(source)) is not None:
+                pending_store.append(('external-v2', token, pickle.dumps(compiled, protocol=pickle.HIGHEST_PROTOCOL)))
                 results[source.inputs.identity.import_name] = compiled
         if evict_keys:
             _evict_keys(self.directory, evict_keys)
@@ -752,10 +641,7 @@ class _QuerySource(ABC):
         return summary if summary is not None else SourceModuleSummaryRequest(inputs=inputs, source_text=source_text, source_path=self.source_path)
 
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
-        return _BoundQuerySummary(
-            summary.at_source(self.source_path, mtime_ns=self.mtime_ns, byte_size=self.byte_size),
-            summary,
-        )
+        return _BoundQuerySummary(summary.at_source(self.source_path, mtime_ns=self.mtime_ns, byte_size=self.byte_size), summary)
 
 
 class _DiskQuerySource(_QuerySource):
@@ -784,28 +670,17 @@ class _DiskQuerySource(_QuerySource):
         self._prefetched_cache = (roots, inputs)
         return inputs
 
-    def prepare_summary(
-        self, summaries: _ModuleSummaries, roots: frozenset[str],
-    ) -> ModuleSummaryPreparation:
-        cached = self._prefetched_cache
-        if cached is not None and cached[0] == roots:
+    def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
+        if (cached := self._prefetched_cache) is not None and cached[0] == roots:
             inputs = cached[1]
-            summary = summaries.get(inputs)
-            if summary is not None:
+            if (summary := summaries.get(inputs)) is not None:
                 return summary
-            source_text = self._disk_source_text
-            if source_text.digest == inputs.source_digest:
-                return SourceModuleSummaryRequest(
-                    inputs=inputs, source_text=source_text, source_path=self.source_path,
-                )
+            if (source_text := self._disk_source_text).digest == inputs.source_digest:
+                return SourceModuleSummaryRequest(inputs=inputs, source_text=source_text, source_path=self.source_path)
         stat = self.source_stat
-        stamp = self.stamps.sources.get(self.source_path)
-        if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
-            inputs = summaries.source_inputs_for(
-                self.identity, roots, source_digest=stamp.source_digest
-            )
-            summary = summaries.get(inputs)
-            if summary is not None:
+        if (stamp := self.stamps.sources.get(self.source_path)) is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
+            inputs = summaries.source_inputs_for(self.identity, roots, source_digest=stamp.source_digest)
+            if (summary := summaries.get(inputs)) is not None:
                 return summary
         return self._prepare_source_text(summaries, roots, self._disk_source_text)
 
@@ -870,8 +745,7 @@ class CapturedSourceQuerySource(_CapturedSourceTextBase):
         return inputs
 
     def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
-        cached = self._prefetched_cache
-        if cached is not None and cached[0] == roots:
+        if (cached := self._prefetched_cache) is not None and cached[0] == roots:
             inputs = cached[1]
             summary = summaries.get(inputs)
             return summary if summary is not None else SourceModuleSummaryRequest(inputs=inputs, source_text=self._query_source_text, source_path=self.source_path)

@@ -56,19 +56,12 @@ class RuffInvocation:
     root: Path
 
     def run(self, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            (sys.executable, "-I", "-m", "ruff", *arguments),
-            cwd=self.root,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        return subprocess.run((sys.executable, '-I', '-m', 'ruff', *arguments), cwd=self.root, capture_output=True, text=True, check=True)
 
     def target_version(self, relative_path: str) -> RuffTargetVersion:
         """Let Ruff interpret the source project's requires-python in an isolated project."""
         requirement: str | None = None
-        project = DeclaredRoot.nearest_pyproject(self.root / relative_path)
-        if project is not None:
+        if (project := DeclaredRoot.nearest_pyproject(self.root / relative_path)) is not None:
             match tomllib.loads(project.read_text()):
                 case {'project': {'requires-python': str(value)}}:
                     requirement = value
@@ -84,8 +77,7 @@ class RuffInvocation:
             (policy_root / 'pyproject.toml').write_text(policy)
             settings = RuffInvocation(policy_root).run('check', '--show-settings', 'pyproject.toml')
         prefix = 'linter.unresolved_target_version = '
-        versions = tuple((line.removeprefix(prefix).strip() for line in settings.stdout.splitlines() if line.startswith(prefix)))
-        if len(versions) != 1:
+        if len((versions := tuple((line.removeprefix(prefix).strip() for line in settings.stdout.splitlines() if line.startswith(prefix))))) != 1:
             raise ValueError(f'{self.root}: Ruff did not report one project Python target')
         return RuffTargetVersion() if versions[0] == 'none' else ExplicitRuffTargetVersion('py' + versions[0].replace('.', ''))
 

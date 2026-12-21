@@ -36,14 +36,12 @@ class RestatedBaseDrop:
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, overlap: OverlapClass) -> RestatedBaseDrop:
         """The class's restated bases, each proved: its order closes statically,
-            its creation and every `__bases__` reader see nothing of the drop."""
+                    its creation and every `__bases__` reader see nothing of the drop."""
         node = overlap.node
-        referenced = tuple(referenced_bases(node))
-        if len(referenced) != len(node.bases):
+        if len((referenced := tuple(referenced_bases(node)))) != len(node.bases):
             raise NeedsInput(f'`{overlap.qualname}` has a computed base', NeededInput.SOURCE_CHANGE)
         verdicts = snapshot.class_overlap_verdicts
-        restated = verdicts.restated_bases(overlap.symbol, tuple((isinstance(base, (ast.Name, ast.Attribute)) for base, _parts in referenced)))
-        if not restated:
+        if not (restated := verdicts.restated_bases(overlap.symbol, tuple((isinstance(base, (ast.Name, ast.Attribute)) for base, _parts in referenced)))):
             raise NeedsInput(f'`{overlap.qualname}` lists no base another base supplies', NeededInput.SOURCE_CHANGE)
         ancestry = require_static_c3(snapshot, overlap.facts)
         listed = verdicts.bases(overlap.symbol)
@@ -68,11 +66,7 @@ class RestatedBaseDrop:
         )
 
     def rationale(self) -> str:
-        return " ".join(
-            f"Drops `{ast.unparse(base)}` from `{self.overlap.qualname}`'s bases: "
-            f"`{supplier.rpartition('.')[2]}` already supplies it."
-            for base, supplier in self.dropped
-        )
+        return ' '.join((f"Drops `{ast.unparse(base)}` from `{self.overlap.qualname}`'s bases: `{supplier.rpartition('.')[2]}` already supplies it." for base, supplier in self.dropped))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -107,8 +101,4 @@ class DropRestatedBasesOperation(RepositorySourceReprovedOperation):
 
 
 
-__all__ = (
-    "DropRestatedBasesOperation",
-    "RestatedBaseDrop",
-    "RestatedBaseFindingRecipeSynthesizer",
-)
+__all__ = ('DropRestatedBasesOperation', 'RestatedBaseDrop', 'RestatedBaseFindingRecipeSynthesizer')

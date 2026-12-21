@@ -81,8 +81,7 @@ class FixAnchor:
 
 def findings_matching_stable_id(findings: Iterable[RefactorFinding], stable_id: str) -> tuple[RefactorFinding, ...]:
     """Match findings by exact ``stable_id``, or by unambiguous prefix (length >= 8)."""
-    token = stable_id.strip()
-    if not token:
+    if not (token := stable_id.strip()):
         return ()
     candidates = tuple(findings)
     exact = tuple((finding for finding in candidates if finding.stable_id == token))
@@ -109,9 +108,7 @@ class FindingNeedPrompt:
 
     @property
     def needs_label(self) -> str:
-        return ", ".join(
-            f"{need.value} (from {need.supplied_by})" for need in self.needs
-        )
+        return ', '.join((f'{need.value} (from {need.supplied_by})' for need in self.needs))
 
     @property
     def next_step(self) -> str:

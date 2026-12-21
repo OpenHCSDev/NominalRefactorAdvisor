@@ -24,32 +24,11 @@ from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 class DetectorContributionRole(AttributedStrEnum):
     """Closed detector contributions derived from nominal execution contracts."""
 
-    REQUIRED_RELATION_OBSERVATION = (
-        "required_relation_observation",
-        IssueDetector,
-        "Executes one declaration-owned required-relation observation.",
-    )
-    AUTHORITY_BOUNDARY_EVIDENCE = (
-        "authority_boundary_evidence",
-        SsotAuthorityBoundaryDetector,
-        "Requires projection evidence at an SSOT boundary; authority may remain unknown.",
-    )
-    SEMANTIC_MIRROR_EVIDENCE = (
-        "semantic_mirror_evidence",
-        SemanticMirrorIssueDetector,
-        "Identifies a semantic mirror while preserving unknown authority.",
-    )
-    RECIPE_EVALUATION_CAPABILITY = (
-        "recipe_evaluation_capability",
-        FindingRecipeEvaluator,
-        "Can prove or reject a finding-backed recipe from current evidence.",
-    )
-    RECIPE_SYNTHESIS_CAPABILITY = (
-        "recipe_synthesis_capability",
-        FindingRecipeSynthesizer,
-        "Can produce an executable recipe after runtime proof succeeds; membership alone is not success evidence.",
-    )
-
+    REQUIRED_RELATION_OBSERVATION = ('required_relation_observation', IssueDetector, 'Executes one declaration-owned required-relation observation.')
+    AUTHORITY_BOUNDARY_EVIDENCE = ('authority_boundary_evidence', SsotAuthorityBoundaryDetector, 'Requires projection evidence at an SSOT boundary; authority may remain unknown.')
+    SEMANTIC_MIRROR_EVIDENCE = ('semantic_mirror_evidence', SemanticMirrorIssueDetector, 'Identifies a semantic mirror while preserving unknown authority.')
+    RECIPE_EVALUATION_CAPABILITY = ('recipe_evaluation_capability', FindingRecipeEvaluator, 'Can prove or reject a finding-backed recipe from current evidence.')
+    RECIPE_SYNTHESIS_CAPABILITY = ('recipe_synthesis_capability', FindingRecipeSynthesizer, 'Can produce an executable recipe after runtime proof succeeds; membership alone is not success evidence.')
     _contract_type: type[ABC]
     _description: str
 
@@ -141,26 +120,14 @@ class NominalContractMemberEvidence(DataclassJsonReport):
 
 
 @cache
-def _declaration_member_source(
-    declaration_type: type[ABC],
-    member_name: str,
-) -> SourceLocation:
+def _declaration_member_source(declaration_type: type[ABC], member_name: str) -> SourceLocation:
     """Recover one physical member source once for every composed leaf."""
-
-    member = vars(declaration_type)[member_name]
-    if isinstance(member, (classmethod, staticmethod)):
+    if isinstance((member := vars(declaration_type)[member_name]), (classmethod, staticmethod)):
         member = member.__func__
-    source_path = inspect.getsourcefile(member)
-    if source_path is None:
-        raise TypeError(
-            f"Cannot recover source for {declaration_type.__qualname__}.{member_name}"
-        )
+    if (source_path := inspect.getsourcefile(member)) is None:
+        raise TypeError(f'Cannot recover source for {declaration_type.__qualname__}.{member_name}')
     _source_lines, first_line = inspect.getsourcelines(member)
-    return SourceLocation(
-        source_path,
-        first_line,
-        f"{declaration_type.__qualname__}.{member_name}",
-    )
+    return SourceLocation(source_path, first_line, f'{declaration_type.__qualname__}.{member_name}')
 
 
 DetectorContributionEvidence = declare_record('DetectorContributionEvidence', [('role', 'DetectorContributionRole'), ('contract', 'NominalDeclarationIdentity'), ('mro_resolution_path', 'tuple[NominalDeclarationIdentity, ...]'), ('member_evidence', 'tuple[NominalContractMemberEvidence, ...]')], _bases=(DataclassJsonReport,))
@@ -181,11 +148,8 @@ class DetectorRefactorCapability(DataclassJsonReport):
 
     @json_report_property()
     def detector_id(self) -> str:
-        detector_id = self.detector_type.effective_detector_id()
-        if detector_id is None:
-            raise TypeError(
-                f"{self.detector_type.__name__} is not a concrete detector declaration"
-            )
+        if (detector_id := self.detector_type.effective_detector_id()) is None:
+            raise TypeError(f'{self.detector_type.__name__} is not a concrete detector declaration')
         return detector_id
 
     @json_report_property()
@@ -202,25 +166,10 @@ class DetectorRefactorCapability(DataclassJsonReport):
 
     @json_report_cached_property()
     def contributions(self) -> tuple[DetectorContributionEvidence, ...]:
-        return tuple(
-            evidence
-            for role in DetectorContributionRole
-            for evidence in (role.evidence_for(self.detector_type),)
-            if evidence is not None
-        )
+        return tuple((evidence for role in DetectorContributionRole for evidence in (role.evidence_for(self.detector_type),) if evidence is not None))
 
-    def contribution_for(
-        self,
-        role: DetectorContributionRole,
-    ) -> DetectorContributionEvidence | None:
-        return next(
-            (
-                contribution
-                for contribution in self.contributions
-                if contribution.role is role
-            ),
-            None,
-        )
+    def contribution_for(self, role: DetectorContributionRole) -> DetectorContributionEvidence | None:
+        return next((contribution for contribution in self.contributions if contribution.role is role), None)
 
     @json_report_property(omit_none=True)
     def recipe_synthesis_concept(self) -> NominalDeclarationIdentity | None:

@@ -120,93 +120,44 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         """Writes outside the allowed roots or inside an explicitly protected path."""
         return () if not self.writable_roots and (not self.read_only_paths) else tuple(sorted({file_path for file_path in file_paths if not path_within_writable_roots(file_path, self.writable_roots) or (self.read_only_paths and path_within_writable_roots(file_path, self.read_only_paths))}))
 
-    def read_only_write_report(
-        self,
-        file_paths: Iterable[str],
-        recipe_ids: tuple[str, ...] = (),
-    ) -> CodemodOperationPreflightReport | None:
+    def read_only_write_report(self, file_paths: Iterable[str], recipe_ids: tuple[str, ...]=()) -> CodemodOperationPreflightReport | None:
         """Fail the whole operation when any planned write crosses its declared boundaries."""
-        violations = self.read_only_violation_paths(file_paths)
-        if not violations:
+        if not (violations := self.read_only_violation_paths(file_paths)):
             return None
-        recipe_label = ", ".join(recipe_ids) if recipe_ids else "codemod"
-        shown = ", ".join(violations[:5])
-        extra = len(violations) - 5
-        if extra > 0:
-            shown = f"{shown} (+{extra} more)"
-        message = (
-            f"applying {recipe_label} would modify read-only source path(s): "
-            f"{shown}. Choose an operation whose complete write set stays writable."
-        )
-        return CodemodOperationPreflightReport(
-            operation="read_only_write_guard",
-            status=CodemodPreflightStatus.FAILED,
-            message=message,
-            detail=RecipeEditConflictPreflightDetail(
-                recipe_id=recipe_label,
-                conflict_reason=message,
-            ),
-            needs=(NeededInput.WRITE_SCOPE,),
-        )
+        recipe_label = ', '.join(recipe_ids) if recipe_ids else 'codemod'
+        shown = ', '.join(violations[:5])
+        if (extra := (len(violations) - 5)) > 0:
+            shown = f'{shown} (+{extra} more)'
+        message = f'applying {recipe_label} would modify read-only source path(s): {shown}. Choose an operation whose complete write set stays writable.'
+        return CodemodOperationPreflightReport(operation='read_only_write_guard', status=CodemodPreflightStatus.FAILED, message=message, detail=RecipeEditConflictPreflightDetail(recipe_id=recipe_label, conflict_reason=message), needs=(NeededInput.WRITE_SCOPE,))
 
-    def with_writable_roots(
-        self,
-        writable_roots: tuple[Path, ...],
-        *,
-        read_only_paths: tuple[Path, ...] | None = None,
-    ) -> CodemodSourceSnapshot:
+    def with_writable_roots(self, writable_roots: tuple[Path, ...], *, read_only_paths: tuple[Path, ...] | None=None) -> CodemodSourceSnapshot:
         """This state with allowed roots and protected paths bounding every source change."""
         protected = self.read_only_paths if read_only_paths is None else read_only_paths
         if writable_roots == self.writable_roots and protected == self.read_only_paths:
             return self
         cls = type(self)
-        product_flow_attr = cast(
-            cached_property[object], cls.product_flow_repository
-        ).attrname
-        existing_product_flow = (
-            self.__dict__.get(product_flow_attr)
-            if product_flow_attr is not None
-            else None
-        ) or self._retained_product_flow_repository
-        snapshot = cls._from_modules_with_indexes(
-            self.parsed_modules,
-            self._existing_class_family_index(),
-            self._source_index_build_artifacts,
-            retained_product_flow_repository=existing_product_flow,
-            text_files=self.text_files,
-            previous_compact_class_state=self._compact_class_predecessor(),
-            parent_snapshot=self._parent_snapshot,
-            changed_from_parent=self._changed_from_parent,
-            writable_roots=writable_roots,
-            read_only_paths=protected,
-        )
-        for cached_prop in (
-            cast(cached_property[object], cls.compact_class_projections),
-            cast(cached_property[object], cls.compact_class_index),
-            cast(cached_property[object], cls._import_from_names_by_target_module),
-        ):
-            attr_name = cached_prop.attrname
-            if attr_name is not None and attr_name in self.__dict__:
+        product_flow_attr = cast(cached_property[object], cls.product_flow_repository).attrname
+        existing_product_flow = (self.__dict__.get(product_flow_attr) if product_flow_attr is not None else None) or self._retained_product_flow_repository
+        snapshot = cls._from_modules_with_indexes(self.parsed_modules, self._existing_class_family_index(), self._source_index_build_artifacts, retained_product_flow_repository=existing_product_flow, text_files=self.text_files, previous_compact_class_state=self._compact_class_predecessor(), parent_snapshot=self._parent_snapshot, changed_from_parent=self._changed_from_parent, writable_roots=writable_roots, read_only_paths=protected)
+        for cached_prop in (cast(cached_property[object], cls.compact_class_projections), cast(cached_property[object], cls.compact_class_index), cast(cached_property[object], cls._import_from_names_by_target_module)):
+            if (attr_name := cached_prop.attrname) is not None and attr_name in self.__dict__:
                 snapshot.__dict__[attr_name] = self.__dict__[attr_name]
         return snapshot
 
     @cached_property
     def type_checker(self) -> DeferredTypeChecker:
         """One type-checker build of this state's sources, started by the first
-        receiver an operation proved against this state asks about."""
-
+            receiver an operation proved against this state asks about."""
         return DeferredTypeChecker(SourceTexts(self.parsed_modules))
 
     @cached_property
     def type_errors(self) -> TypeErrors:
         """This state's whole-tree type errors: a change is type-safe when its
-        result's build reports none this one does not."""
-
+            result's build reports none this one does not."""
         return TypeErrors.of(SourceTexts(self.parsed_modules))
 
-    _projected_states: weakref.WeakValueDictionary[
-        tuple[tuple[str, str], ...], CodemodSourceSnapshot
-    ] = field(default_factory=weakref.WeakValueDictionary, init=False, repr=False, compare=False)
+    _projected_states: weakref.WeakValueDictionary[tuple[tuple[str, str], ...], CodemodSourceSnapshot] = field(default_factory=weakref.WeakValueDictionary, init=False, repr=False, compare=False)
     """The states this one becomes under each source overlay. A projection is a
     function of this state and its overlay, so every phase that projects the
     same overlay (plan evaluation, preflight, edits) reads one state and
@@ -215,9 +166,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     and holding every branch it ever projected grew memory per explored state
     until the host ran out (exit 137 on agent-comms)."""
 
-    _derived: dict[Hashable, object] = field(
-        default_factory=dict, init=False, repr=False, compare=False
-    )
+    _derived: dict[Hashable, object] = field(default_factory=dict, init=False, repr=False, compare=False)
     """Values a later layer derives from this state, held by the state, so they
     live exactly as long as it does."""
 
@@ -235,49 +184,19 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         carried = self.text_files.get(path.as_posix())
         return carried if carried is not None else PresentFileText(path.read_text(encoding='utf-8')) if path.is_file() else AbsentFileText()
 
-    def with_text_file_rewrites(
-        self,
-        rewrites: Iterable[TextFileRewrite],
-    ) -> CodemodSourceSnapshot:
+    def with_text_file_rewrites(self, rewrites: Iterable[TextFileRewrite]) -> CodemodSourceSnapshot:
         """This state after `rewrites`, its Python sources and indexes unchanged."""
-
         return self.with_text_files(TextFileRewrite.carried(self.text_files, rewrites))
 
     def with_findings(self, findings: Iterable[RefactorFinding]) -> CodemodSourceSnapshot:
         """This state with `findings` as the findings its index names; its
-        parses, class index, product flow and text files are this one's."""
-
+            parses, class index, product flow and text files are this one's."""
         cls = type(self)
-        product_flow_attr = cast(
-            cached_property[object], cls.product_flow_repository
-        ).attrname
-        existing_product_flow = (
-            self.__dict__.get(product_flow_attr)
-            if product_flow_attr is not None
-            else None
-        ) or self._retained_product_flow_repository
-        snapshot = cls._from_modules_with_indexes(
-            self.parsed_modules,
-            self._existing_class_family_index(),
-            SourceIndexBuildArtifacts(
-                source_index=self.source_index.with_findings(findings),
-                node_index=self._source_index_build_artifacts.node_index,
-            ),
-            retained_product_flow_repository=existing_product_flow,
-            text_files=self.text_files,
-            previous_compact_class_state=self._compact_class_predecessor(),
-            parent_snapshot=self._parent_snapshot,
-            changed_from_parent=self._changed_from_parent,
-            writable_roots=self.writable_roots,
-            read_only_paths=self.read_only_paths,
-        )
-        for cached_prop in (
-            cast(cached_property[object], cls.compact_class_projections),
-            cast(cached_property[object], cls.compact_class_index),
-            cast(cached_property[object], cls._import_from_names_by_target_module),
-        ):
-            attr_name = cached_prop.attrname
-            if attr_name is not None and attr_name in self.__dict__:
+        product_flow_attr = cast(cached_property[object], cls.product_flow_repository).attrname
+        existing_product_flow = (self.__dict__.get(product_flow_attr) if product_flow_attr is not None else None) or self._retained_product_flow_repository
+        snapshot = cls._from_modules_with_indexes(self.parsed_modules, self._existing_class_family_index(), SourceIndexBuildArtifacts(source_index=self.source_index.with_findings(findings), node_index=self._source_index_build_artifacts.node_index), retained_product_flow_repository=existing_product_flow, text_files=self.text_files, previous_compact_class_state=self._compact_class_predecessor(), parent_snapshot=self._parent_snapshot, changed_from_parent=self._changed_from_parent, writable_roots=self.writable_roots, read_only_paths=self.read_only_paths)
+        for cached_prop in (cast(cached_property[object], cls.compact_class_projections), cast(cached_property[object], cls.compact_class_index), cast(cached_property[object], cls._import_from_names_by_target_module)):
+            if (attr_name := cached_prop.attrname) is not None and attr_name in self.__dict__:
                 snapshot.__dict__[attr_name] = self.__dict__[attr_name]
         return snapshot
 
@@ -285,28 +204,10 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         """This state with `text_files` as the plan's rewritten files outside the index."""
         return self if text_files == self.text_files else type(self)._from_modules_with_indexes(self.parsed_modules, self._existing_class_family_index(), self._source_index_build_artifacts, retained_product_flow_repository=self._retained_product_flow_repository, text_files=text_files, previous_compact_class_state=self._compact_class_predecessor(), writable_roots=self.writable_roots, read_only_paths=self.read_only_paths)
 
-    _retained_product_flow_repository: SourceProductFlowRepository | None = field(
-        default=None,
-        repr=False,
-        compare=False,
-    )
-    _previous_compact_class_state: (
-        tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex] | None
-    ) = field(
-        default=None,
-        repr=False,
-        compare=False,
-    )
-    _parent_snapshot: CodemodSourceSnapshot | None = field(
-        default=None,
-        repr=False,
-        compare=False,
-    )
-    _changed_from_parent: frozenset[str] = field(
-        default=frozenset(),
-        repr=False,
-        compare=False,
-    )
+    _retained_product_flow_repository: SourceProductFlowRepository | None = field(default=None, repr=False, compare=False)
+    _previous_compact_class_state: tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex] | None = field(default=None, repr=False, compare=False)
+    _parent_snapshot: CodemodSourceSnapshot | None = field(default=None, repr=False, compare=False)
+    _changed_from_parent: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
 
     def _compact_class_predecessor(self) -> tuple[tuple[CompactModuleClassProjection, ...], CompactClassFamilyIndex] | None:
         return (self.compact_class_projections, self.compact_class_index) if 'compact_class_index' in self.__dict__ else (self.overlap_class_projections, self.overlap_class_index) if 'overlap_class_index' in self.__dict__ else self._previous_compact_class_state
@@ -326,10 +227,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
     def has_heavy_product_flow(self) -> bool:
         """True when this snapshot holds a materialized product-flow repository."""
-        return (
-            "product_flow_repository" in self.__dict__
-            or self._retained_product_flow_repository is not None
-        )
+        return 'product_flow_repository' in self.__dict__ or self._retained_product_flow_repository is not None
 
     def release_product_flow_repository(self) -> None:
         """Drop any retained product-flow repository on this snapshot."""
@@ -340,10 +238,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         """Snapshot the currently cached operation-derivation keys for rollback."""
         return frozenset(self._operation_derivations.keys())
 
-    def evict_operation_derivations_since(
-        self,
-        checkpoint: frozenset[Hashable],
-    ) -> None:
+    def evict_operation_derivations_since(self, checkpoint: frozenset[Hashable]) -> None:
         """Drop operation derivations cached after `checkpoint` (e.g. a skipped or deferred preflight)."""
         for key in tuple(self._operation_derivations):
             if key not in checkpoint:
@@ -408,32 +303,23 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
     @cached_property
     def product_flow_repository(self) -> SourceProductFlowRepository:
-        repository = self._retained_product_flow_repository
-        if repository is None:
+        if (repository := self._retained_product_flow_repository) is None:
             return SourceProductFlowRepository.from_modules(self.parsed_modules)
         repository.require_module_owners(self.parsed_modules)
         return repository
 
     @cached_property
-    def exact_dataclass_field_authority_component_builder(
-        self,
-    ) -> ExactDataclassFieldAuthorityComponentBuilder:
+    def exact_dataclass_field_authority_component_builder(self) -> ExactDataclassFieldAuthorityComponentBuilder:
         """Derive repeated dataclass state from this source state's class graph."""
-
-        return ExactDataclassFieldAuthorityComponentBuilder.from_modules(
-            self.parsed_modules,
-            class_index=self.required_class_family_index,
-        )
+        return ExactDataclassFieldAuthorityComponentBuilder.from_modules(self.parsed_modules, class_index=self.required_class_family_index)
 
     def _incremental_class_projections(self, *, parent_cache_keys: tuple[str, ...], collect: Callable[[tuple[ParsedModule, ...]], Iterable[CompactModuleClassProjection]]) -> tuple[CompactModuleClassProjection, ...] | None:
         """Overlay changed modules onto a cached parent projection tuple when available."""
-        parent = self._parent_snapshot
-        if parent is None:
+        if (parent := self._parent_snapshot) is None:
             return None
         parent_projs: tuple[CompactModuleClassProjection, ...] | None = None
         for key in parent_cache_keys:
-            cached = parent.__dict__.get(key)
-            if cached is not None:
+            if (cached := parent.__dict__.get(key)) is not None:
                 parent_projs = cached
                 break
         if parent_projs is None:
@@ -452,12 +338,9 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
     @cached_property
     def compact_class_index(self) -> CompactClassFamilyIndex:
-        previous = self._previous_compact_class_state
-        if previous is not None:
+        if (previous := self._previous_compact_class_state) is not None:
             previous_projections, previous_index = previous
-            return previous_index.projected(
-                previous_projections, self.compact_class_projections
-            )
+            return previous_index.projected(previous_projections, self.compact_class_projections)
         return build_compact_class_family_index(self.compact_class_projections)
 
     @cached_property
@@ -474,58 +357,31 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
                 )
         return {module_name: tuple(entries) for module_name, entries in grouped.items()}
 
-    def names_imported_from_module(
-        self, source_file_path: str, source_module_name: str
-    ) -> frozenset[str]:
+    def names_imported_from_module(self, source_file_path: str, source_module_name: str) -> frozenset[str]:
         """Every name another module imports from `source_module_name` via `from ... import`."""
-
-        if "_import_from_names_by_target_module" in self.__dict__:
-            return frozenset(
-                name
-                for importer_file_path, names in self._import_from_names_by_target_module.get(
-                    source_module_name, ()
-                )
-                if importer_file_path != source_file_path
-                for name in names
-            )
-        cache_key = ("names_imported_from_module", source_module_name)
-        entries = cast(
-            tuple[tuple[str, tuple[str, ...]], ...] | None,
-            self._derived.get(cache_key),
-        )
-        if entries is None:
-            if "_preloaded_module_reference_family" not in self._derived:
-                CollectedFamilyCacheContext.preload_family_batches(
-                    self.parsed_modules, ModuleReferenceFamily
-                )
-                self._derived["_preloaded_module_reference_family"] = True
-            stem = source_module_name.rsplit(".", 1)[-1]
-            pkg_prefix = f"{source_module_name}."
+        if '_import_from_names_by_target_module' in self.__dict__:
+            return frozenset((name for importer_file_path, names in self._import_from_names_by_target_module.get(source_module_name, ()) if importer_file_path != source_file_path for name in names))
+        cache_key = ('names_imported_from_module', source_module_name)
+        if (entries := cast(tuple[tuple[str, tuple[str, ...]], ...] | None, self._derived.get(cache_key))) is None:
+            if '_preloaded_module_reference_family' not in self._derived:
+                CollectedFamilyCacheContext.preload_family_batches(self.parsed_modules, ModuleReferenceFamily)
+                self._derived['_preloaded_module_reference_family'] = True
+            stem = source_module_name.rsplit('.', 1)[-1]
+            pkg_prefix = f'{source_module_name}.'
             found: list[tuple[str, tuple[str, ...]]] = []
             for other in self.parsed_modules:
                 if other.existing_fact(ModuleImportFromTargets) is None:
-                    ref_batch = other.cached_family_batch(ModuleReferenceFamily)
-                    if ref_batch is not None and ref_batch.items:
+                    if (ref_batch := other.cached_family_batch(ModuleReferenceFamily)) is not None and ref_batch.items:
                         if source_module_name not in ref_batch.items[0].imported:
                             continue
-                    elif (
-                        stem not in other.source
-                        and not other.module_name.startswith(pkg_prefix)
-                    ):
+                    elif stem not in other.source and (not other.module_name.startswith(pkg_prefix)):
                         continue
                 for statement, resolved in other.fact(ModuleImportFromTargets).entries:
                     if resolved == source_module_name:
-                        found.append(
-                            (other.file_path, tuple(alias.name for alias in statement.names))
-                        )
+                        found.append((other.file_path, tuple((alias.name for alias in statement.names))))
             entries = tuple(found)
             self._derived[cache_key] = entries
-        return frozenset(
-            name
-            for importer_file_path, names in entries
-            if importer_file_path != source_file_path
-            for name in names
-        )
+        return frozenset((name for importer_file_path, names in entries if importer_file_path != source_file_path for name in names))
 
     @cached_property
     def module_import_graph(self) -> SourceModuleImportGraph:
@@ -536,8 +392,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         specs_by_path: dict[str, tuple[_TopLevelRuntimeImportSpec, ...]] | None = None
         parent_graph = parent.module_import_graph if parent is not None and 'module_import_graph' in parent.__dict__ else parent.module_import_graph if parent is not None and self._changed_from_parent else None
         if parsed is not None:
-            parent_specs = None if parent_graph is None else parent_graph.runtime_import_specs_by_file_path
-            if parent_specs is not None:
+            if (parent_specs := (None if parent_graph is None else parent_graph.runtime_import_specs_by_file_path)) is not None:
                 changed = self._changed_from_parent
                 specs_by_path = {}
                 for module in parsed:
@@ -555,12 +410,9 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             sf_by_path = graph.source_file_by_path
             edges_changed = False
             for changed_path in self._changed_from_parent:
-                sf = sf_by_path.get(changed_path)
-                if sf is not None:
-                    updated = graph.import_edges_for_source_file(sf)
-                    if updated != parent_edges.get(sf.module_name):
-                        edges[sf.module_name] = updated
-                        edges_changed = True
+                if (sf := sf_by_path.get(changed_path)) is not None and (updated := graph.import_edges_for_source_file(sf)) != parent_edges.get(sf.module_name):
+                    edges[sf.module_name] = updated
+                    edges_changed = True
             graph.__dict__['import_edges_by_module'] = edges
             if not edges_changed and '_reachable_by_module' in parent_graph.__dict__:
                 graph.__dict__['_reachable_by_module'] = dict(parent_graph._reachable_by_module)
@@ -569,11 +421,9 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
                 rt_edges = dict(parent_rt_edges)
                 rt_lines = {edge: line for edge, line in parent_rt_lines.items() if edge[0] not in {sf_by_path[p].module_name for p in self._changed_from_parent if p in sf_by_path}}
                 for changed_path in self._changed_from_parent:
-                    sf = sf_by_path.get(changed_path)
-                    if sf is None:
+                    if (sf := sf_by_path.get(changed_path)) is None:
                         continue
-                    changed_specs = specs_by_path.get(changed_path)
-                    if changed_specs is None:
+                    if (changed_specs := specs_by_path.get(changed_path)) is None:
                         rt_edges[sf.module_name] = frozenset()
                     else:
                         rt_edges[sf.module_name] = graph._edges_from_specs(sf, changed_specs, rt_lines)
@@ -583,14 +433,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     @cached_property
     def reference_index(self) -> ReferenceIndex:
         """Every scanned module's identifier references, indexed once per snapshot."""
-
-        return ReferenceIndex.from_facts(
-            tuple(
-                fact
-                for module in self.parsed_modules
-                for fact in collect_family_items(module, ModuleReferenceFamily)
-            )
-        )
+        return ReferenceIndex.from_facts(tuple((fact for module in self.parsed_modules for fact in collect_family_items(module, ModuleReferenceFamily))))
 
     @cached_property
     def overlap_class_projections(self) -> tuple[CompactModuleClassProjection, ...]:
@@ -603,55 +446,37 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
     @cached_property
     def overlap_class_index(self) -> CompactClassFamilyIndex:
-        if "compact_class_index" in self.__dict__:
+        if 'compact_class_index' in self.__dict__:
             return self.compact_class_index
-        previous = self._previous_compact_class_state
-        if previous is not None:
+        if (previous := self._previous_compact_class_state) is not None:
             previous_projections, previous_index = previous
-            return previous_index.projected(
-                previous_projections, self.overlap_class_projections
-            )
+            return previous_index.projected(previous_projections, self.overlap_class_projections)
         return build_compact_class_family_index(self.overlap_class_projections)
 
     @cached_property
     def class_overlap_verdicts(self) -> ClassOverlapVerdicts:
         """The scan's class-overlap verdicts, re-derived from this source state."""
-
         return ClassOverlapVerdicts(self.overlap_class_projections, self.overlap_class_index)
 
     @cached_property
     def declared_receiver_typing(self) -> DeclaredReceiverTyping:
         """Receiver paths typed by this source state's declarations and declared returns."""
-
-        return DeclaredReceiverTyping.from_projections(
-            self.compact_class_projections, self.compact_class_index
-        )
+        return DeclaredReceiverTyping.from_projections(self.compact_class_projections, self.compact_class_index)
 
     @cached_property
-    def exact_leaf_method_component_builder(
-        self,
-    ) -> ExactLeafMethodAncestorPromotionComponentBuilder:
+    def exact_leaf_method_component_builder(self) -> ExactLeafMethodAncestorPromotionComponentBuilder:
         """Own exact-method proof construction for this source state."""
-
-        return ExactLeafMethodAncestorPromotionComponentBuilder.from_modules(
-            self.parsed_modules
-        )
+        return ExactLeafMethodAncestorPromotionComponentBuilder.from_modules(self.parsed_modules)
 
     @cached_property
     def exact_method_role_component_builder(self) -> ExactMethodRoleComponentBuilder:
         """Derive ownerless exact roles from this source state's method proof."""
-
         return ExactMethodRoleComponentBuilder(self.exact_leaf_method_component_builder)
 
     @cached_property
-    def parallel_mirrored_leaf_family_component_builder(
-        self,
-    ) -> ParallelMirroredLeafFamilyComponentBuilder:
+    def parallel_mirrored_leaf_family_component_builder(self) -> ParallelMirroredLeafFamilyComponentBuilder:
         """Derive role products from this source state's exact-method proof."""
-
-        return ParallelMirroredLeafFamilyComponentBuilder(
-            self.exact_leaf_method_component_builder
-        )
+        return ParallelMirroredLeafFamilyComponentBuilder(self.exact_leaf_method_component_builder)
 
     @cached_property
     def source_state_id(self) -> str:
@@ -732,23 +557,9 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
 
     @classmethod
     @ScanCache.scope()
-    def from_modules(
-        cls,
-        modules: ParsedModuleSet,
-        findings: Iterable[RefactorFinding] = (),
-        *,
-        writable_roots: tuple[Path, ...] = (),
-        read_only_paths: tuple[Path, ...] = (),
-    ) -> CodemodSourceSnapshot:
+    def from_modules(cls, modules: ParsedModuleSet, findings: Iterable[RefactorFinding]=(), *, writable_roots: tuple[Path, ...]=(), read_only_paths: tuple[Path, ...]=()) -> CodemodSourceSnapshot:
         """A snapshot of one module set; `ClassFamilyIndex` is reused if already derived or built lazily on demand."""
-
-        return cls._from_modules_with_indexes(
-            modules.modules,
-            modules.existing_fact(ClassFamilyIndex),
-            build_lazy_source_index_artifacts(modules.modules, tuple(findings)),
-            writable_roots=writable_roots,
-            read_only_paths=read_only_paths,
-        )
+        return cls._from_modules_with_indexes(modules.modules, modules.existing_fact(ClassFamilyIndex), build_lazy_source_index_artifacts(modules.modules, tuple(findings)), writable_roots=writable_roots, read_only_paths=read_only_paths)
 
     @classmethod
     def _from_modules_with_indexes(
@@ -802,58 +613,21 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             )
         return snapshot
 
-    def with_virtual_sources(
-        self,
-        source_overlay: Mapping[str, str],
-    ) -> CodemodSourceSnapshot:
+    def with_virtual_sources(self, source_overlay: Mapping[str, str]) -> CodemodSourceSnapshot:
         if not source_overlay:
             return self
         overlay = tuple(sorted(source_overlay.items()))
-        projected = self._projected_states.get(overlay)
-        if projected is None:
+        if (projected := self._projected_states.get(overlay)) is None:
             projected = self._projected_state(source_overlay)
             self._projected_states[overlay] = projected
         return projected
 
-    def _projected_state(
-        self,
-        source_overlay: Mapping[str, str],
-    ) -> CodemodSourceSnapshot:
-        projection = self.source_projection(source_overlay)
-        if not projection.changed_modules:
+    def _projected_state(self, source_overlay: Mapping[str, str]) -> CodemodSourceSnapshot:
+        if not (projection := self.source_projection(source_overlay)).changed_modules:
             return self
-        existing_product_flow = (
-            self.__dict__.get("product_flow_repository")
-            or self._retained_product_flow_repository
-        )
+        existing_product_flow = self.__dict__.get('product_flow_repository') or self._retained_product_flow_repository
         existing_class_index = self._existing_class_family_index()
-        return type(self)._from_modules_with_indexes(
-            projection.projected_modules,
-            (
-                None
-                if existing_class_index is None
-                else existing_class_index.projected(
-                    self.parsed_modules, projection.projected_modules
-                )
-            ),
-            self._source_index_build_artifacts.projected_with_module_overlay(
-                projection.projected_modules,
-                projection.changed_modules,
-            ),
-            retained_product_flow_repository=(
-                None
-                if existing_product_flow is None
-                else existing_product_flow.projected_with_source_projection(projection)
-            ),
-            text_files=self.text_files,
-            previous_compact_class_state=self._compact_class_predecessor(),
-            parent_snapshot=self,
-            changed_from_parent=frozenset(
-                module.file_path for module in projection.changed_modules
-            ),
-            writable_roots=self.writable_roots,
-            read_only_paths=self.read_only_paths,
-        )
+        return type(self)._from_modules_with_indexes(projection.projected_modules, None if existing_class_index is None else existing_class_index.projected(self.parsed_modules, projection.projected_modules), self._source_index_build_artifacts.projected_with_module_overlay(projection.projected_modules, projection.changed_modules), retained_product_flow_repository=None if existing_product_flow is None else existing_product_flow.projected_with_source_projection(projection), text_files=self.text_files, previous_compact_class_state=self._compact_class_predecessor(), parent_snapshot=self, changed_from_parent=frozenset((module.file_path for module in projection.changed_modules)), writable_roots=self.writable_roots, read_only_paths=self.read_only_paths)
 
     @cached_property
     def _source_index_build_artifacts(self) -> SourceIndexBuildArtifacts:
@@ -871,85 +645,36 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             raise CodemodOperationPreflightError(CodemodOperationPreflightReport(operation=next((creation for creation in reversed(creation_tuple) if creation.file_path == conflicting_path)).operation_key, status=CodemodPreflightStatus.FAILED, message='Source creation requires one authority per new path', detail=SourceCreationConflictPreflightDetail(duplicate_source_paths=duplicate_paths, existing_source_paths=existing_paths), needs=(NeededInput.OPERATION,)))
         return self.with_virtual_sources({creation.file_path: creation.source for creation in creation_tuple})
 
-    def without_source_paths(
-        self,
-        file_paths: Iterable[str],
-    ) -> CodemodSourceSnapshot:
+    def without_source_paths(self, file_paths: Iterable[str]) -> CodemodSourceSnapshot:
         """This source state with the given files removed from it."""
-
-        removed = frozenset(file_paths)
-        if not removed:
+        if not (removed := frozenset(file_paths)):
             return self
-        missing = removed.difference(self.sources_by_file_path)
-        if missing:
-            raise ValueError(
-                f"Cannot delete unindexed sources: {tuple(sorted(missing))!r}"
-            )
-        remaining = tuple(
-            module for module in self.parsed_modules if module.file_path not in removed
-        )
+        if (missing := removed.difference(self.sources_by_file_path)):
+            raise ValueError(f'Cannot delete unindexed sources: {tuple(sorted(missing))!r}')
+        remaining = tuple((module for module in self.parsed_modules if module.file_path not in removed))
         existing_class_index = self._existing_class_family_index()
-        parent_snapshot = (
-            self
-            if (
-                "compact_class_projections" in self.__dict__
-                or "overlap_class_projections" in self.__dict__
-                or self._parent_snapshot is None
-            )
-            else self._parent_snapshot
-        )
-        changed_from_parent = (
-            frozenset() if parent_snapshot is self else self._changed_from_parent
-        )
-        return type(self)._from_modules_with_indexes(
-            remaining,
-            (
-                None
-                if existing_class_index is None
-                else existing_class_index.projected(self.parsed_modules, remaining)
-            ),
-            self._source_index_build_artifacts.projected_with_module_overlay(
-                remaining, ()
-            ),
-            text_files=self.text_files,
-            previous_compact_class_state=self._compact_class_predecessor(),
-            parent_snapshot=parent_snapshot,
-            changed_from_parent=changed_from_parent,
-            writable_roots=self.writable_roots,
-            read_only_paths=self.read_only_paths,
-        )
+        parent_snapshot = self if 'compact_class_projections' in self.__dict__ or 'overlap_class_projections' in self.__dict__ or self._parent_snapshot is None else self._parent_snapshot
+        changed_from_parent = frozenset() if parent_snapshot is self else self._changed_from_parent
+        return type(self)._from_modules_with_indexes(remaining, None if existing_class_index is None else existing_class_index.projected(self.parsed_modules, remaining), self._source_index_build_artifacts.projected_with_module_overlay(remaining, ()), text_files=self.text_files, previous_compact_class_state=self._compact_class_predecessor(), parent_snapshot=parent_snapshot, changed_from_parent=changed_from_parent, writable_roots=self.writable_roots, read_only_paths=self.read_only_paths)
 
-    def modules_with_source_overlay(
-        self,
-        source_overlay: Mapping[str, str],
-    ) -> tuple[ParsedModule, ...]:
+    def modules_with_source_overlay(self, source_overlay: Mapping[str, str]) -> tuple[ParsedModule, ...]:
         return self.source_projection(source_overlay).projected_modules
 
-    def source_projection(
-        self,
-        source_overlay: Mapping[str, str],
-    ) -> ParsedModuleSourceProjection:
-        return ParsedModuleSourceProjection(
-            modules=self.parsed_modules,
-            source_overlay_by_file_path=source_overlay,
-        )
+    def source_projection(self, source_overlay: Mapping[str, str]) -> ParsedModuleSourceProjection:
+        return ParsedModuleSourceProjection(modules=self.parsed_modules, source_overlay_by_file_path=source_overlay)
 
     @cached_property
     def parsed_modules(self) -> tuple[ParsedModule, ...]:
-        return tuple(
-            self.parsed_module_for_source_path(source_file.file_path)
-            for source_file in self.source_index.files
-        )
+        return tuple((self.parsed_module_for_source_path(source_file.file_path) for source_file in self.source_index.files))
 
     @cached_property
     def module_set(self) -> ParsedModuleSet:
         """This state's parses as one set, so its set facts are derived once
-        for every operation and proof over this state. Its class-family index is
-        the one this snapshot was proved with, so a state projected from its
-        parent hands its projected index on rather than deriving it again."""
+            for every operation and proof over this state. Its class-family index is
+            the one this snapshot was proved with, so a state projected from its
+            parent hands its projected index on rather than deriving it again."""
         modules = ParsedModuleSet(self.parsed_modules)
-        existing_class_index = self._existing_class_family_index()
-        if existing_class_index is not None:
+        if (existing_class_index := self._existing_class_family_index()) is not None:
             modules.with_fact(existing_class_index)
         return modules
 
@@ -967,97 +692,35 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             for file_path, source in self.sources_by_file_path.items()
         }
 
-    def simulate_rewrites(
-        self,
-        rewrites: Iterable[PlannedSourceRewrite],
-        *,
-        backend: CodemodBackend | None = None,
-    ) -> CodemodSimulationReport:
-        return simulate_planned_rewrites(
-            self.source_index,
-            rewrites,
-            self.sources_by_file_path,
-            backend=backend,
-            known_hashes=self.source_signatures_by_file_path,
-        )
+    def simulate_rewrites(self, rewrites: Iterable[PlannedSourceRewrite], *, backend: CodemodBackend | None=None) -> CodemodSimulationReport:
+        return simulate_planned_rewrites(self.source_index, rewrites, self.sources_by_file_path, backend=backend, known_hashes=self.source_signatures_by_file_path)
 
-    def validate_rewrites(
-        self,
-        rewrites: Iterable[PlannedSourceRewrite],
-        *,
-        backend: CodemodBackend | None = None,
-    ) -> dict[str, str]:
-        return validate_planned_rewrites(
-            self.source_index,
-            rewrites,
-            self.sources_by_file_path,
-            backend=backend,
-        )
+    def validate_rewrites(self, rewrites: Iterable[PlannedSourceRewrite], *, backend: CodemodBackend | None=None) -> dict[str, str]:
+        return validate_planned_rewrites(self.source_index, rewrites, self.sources_by_file_path, backend=backend)
 
-    def preflight_document(
-        self,
-        document: CodemodPlanDocument,
-    ) -> CodemodPlanPreflightReport:
+    def preflight_document(self, document: CodemodPlanDocument) -> CodemodPlanPreflightReport:
         return document.preflight_snapshot(self)
 
-    def evaluate_guard_suite(
-        self,
-        guard_suite: ArchitectureGuardSuite,
-    ) -> ArchitectureGuardReport:
-        return guard_suite.evaluate(
-            self.source_index,
-            self.sources_by_file_path,
-            module_nodes_by_file_path=self.module_nodes_by_file_path,
-        )
+    def evaluate_guard_suite(self, guard_suite: ArchitectureGuardSuite) -> ArchitectureGuardReport:
+        return guard_suite.evaluate(self.source_index, self.sources_by_file_path, module_nodes_by_file_path=self.module_nodes_by_file_path)
 
-    def plan_from_findings(
-        self,
-        findings: Iterable[RefactorFinding],
-        *,
-        detector_ids: Iterable[str] = (),
-        frontier_budget: FindingRecipeFrontierBudget | None = None,
-    ) -> FindingRecipePlan:
-        return codemod_plan_from_findings(
-            findings,
-            detector_ids=detector_ids,
-            frontier_budget=frontier_budget,
-            selector_context=self,
-        )
+    def plan_from_findings(self, findings: Iterable[RefactorFinding], *, detector_ids: Iterable[str]=(), frontier_budget: FindingRecipeFrontierBudget | None=None) -> FindingRecipePlan:
+        return codemod_plan_from_findings(findings, detector_ids=detector_ids, frontier_budget=frontier_budget, selector_context=self)
 
     def source_index_report(self) -> CodemodSourceIndexReport:
         return CodemodSourceIndexReport(self.source_index)
 
-    def resolve_selector(
-        self,
-        selector: CodemodTargetSelector,
-    ) -> CodemodSelectorResolutionReport:
+    def resolve_selector(self, selector: CodemodTargetSelector) -> CodemodSelectorResolutionReport:
         return CodemodSelectorResolutionReport.from_selector_context(selector, self)
 
-    def target_source_report(
-        self,
-        selector: CodemodTargetSelector,
-    ) -> CodemodTargetSourceReport:
+    def target_source_report(self, selector: CodemodTargetSelector) -> CodemodTargetSourceReport:
         return CodemodTargetSourceReport.from_selector_context(selector, self)
 
-    def with_simulation(
-        self,
-        simulation: CodemodSimulationReport,
-    ) -> CodemodSourceSnapshot:
+    def with_simulation(self, simulation: CodemodSimulationReport) -> CodemodSourceSnapshot:
         return self.with_virtual_sources(simulation.rewritten_sources)
 
-    def unified_diff(
-        self,
-        simulation: CodemodSimulationReport,
-        *,
-        fromfile_prefix: str = "a/",
-        tofile_prefix: str = "b/",
-    ) -> str:
-        return format_codemod_unified_diff(
-            simulation,
-            self.sources_by_file_path,
-            fromfile_prefix=fromfile_prefix,
-            tofile_prefix=tofile_prefix,
-        )
+    def unified_diff(self, simulation: CodemodSimulationReport, *, fromfile_prefix: str='a/', tofile_prefix: str='b/') -> str:
+        return format_codemod_unified_diff(simulation, self.sources_by_file_path, fromfile_prefix=fromfile_prefix, tofile_prefix=tofile_prefix)
 
 
     @staticmethod
@@ -1067,42 +730,33 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         for statement in parsed.fact(ModuleImportStatements).imports:
             if isinstance(statement, ast.Import):
                 for alias in statement.names:
-                    parts = alias.name.split(".")
+                    parts = alias.name.split('.')
                     for length in range(1, len(parts) + 1):
-                        referenced.add(".".join(parts[:length]))
+                        referenced.add('.'.join(parts[:length]))
             elif isinstance(statement, ast.ImportFrom):
-                resolved = identity.resolve_import_from_module(
-                    imported_module=statement.module,
-                    level=statement.level,
-                )
-                if resolved is None:
+                if (resolved := identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)) is None:
                     continue
                 referenced.add(resolved)
                 for alias in statement.names:
-                    if alias.name != "*":
-                        referenced.add(f"{resolved}.{alias.name}")
+                    if alias.name != '*':
+                        referenced.add(f'{resolved}.{alias.name}')
         return frozenset(referenced)
 
     @cached_property
     def _referenced_import_modules_by_path(self) -> dict[str, frozenset[str]]:
-        parent = self._parent_snapshot
-        if parent is not None:
+        if (parent := self._parent_snapshot) is not None:
             parent_map = parent._referenced_import_modules_by_path
             updated = dict(parent_map)
             current_paths = self._parsed_modules_by_file_path
             for removed in parent_map.keys() - current_paths.keys():
                 updated.pop(removed, None)
             for path in self._changed_from_parent:
-                parsed = current_paths.get(path)
-                if parsed is None:
+                if (parsed := current_paths.get(path)) is None:
                     updated.pop(path, None)
                 else:
                     updated[path] = self._referenced_import_modules_for_parsed(parsed)
             return updated
-        return {
-            parsed.file_path: self._referenced_import_modules_for_parsed(parsed)
-            for parsed in self.parsed_modules
-        }
+        return {parsed.file_path: self._referenced_import_modules_for_parsed(parsed) for parsed in self.parsed_modules}
 
     @cached_property
     def _all_referenced_import_modules(self) -> frozenset[str]:
@@ -1116,13 +770,13 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     @cached_property
     def _isolated_prelude_creation_paths(self) -> frozenset[str]:
         """Paths newly created over `_parent_snapshot` when every change from the
-            parent is an unimported shell-prelude file (empty, docstring, and/or
-            `from __future__ import ...` only).
+                parent is an unimported shell-prelude file (empty, docstring, and/or
+                `from __future__ import ...` only).
 
-            Any recipe that neither creates nor references another recipe's isolated
-            prelude file cannot observe its presence, so its cached derivations on its
-            own `rewrite_context(parent)` are provably identical to re-deriving them on
-            this combined rewrite snapshot."""
+                Any recipe that neither creates nor references another recipe's isolated
+                prelude file cannot observe its presence, so its cached derivations on its
+                own `rewrite_context(parent)` are provably identical to re-deriving them on
+                this combined rewrite snapshot."""
         parent = self._parent_snapshot
         changed = self._changed_from_parent
         if parent is None or not changed:
@@ -1133,33 +787,30 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         for file_path in changed:
             if file_path in parent_sources:
                 return frozenset()
-            module_node = self.module_nodes_by_file_path.get(file_path)
-            if module_node is None:
+            if (module_node := self.module_nodes_by_file_path.get(file_path)) is None:
                 return frozenset()
             for index, statement in enumerate(module_node.body):
                 if index == 0 and isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str) or (isinstance(statement, ast.ImportFrom) and statement.level == 0 and (statement.module == '__future__')):
                     continue
                 return frozenset()
-            module_name = graph.module_name_for_file_path(file_path)
-            if module_name is None or module_name in parent_referenced:
+            if (module_name := graph.module_name_for_file_path(file_path)) is None or module_name in parent_referenced:
                 return frozenset()
         return changed
 
     def recipe_derivation_context(self, recipe: RefactorRecipe) -> CodemodSourceSnapshot:
         """The exact source context on which `recipe` derives its preflight, guards,
-                edits, deletions, and text changes.
+                    edits, deletions, and text changes.
 
-                When this snapshot differs from its parent solely by isolated prelude files
-                created by multiple recipes in a batch, reuse `recipe.rewrite_context(parent)`
-                (already cached from individual recipe synthesis/simulation) whenever the
-                extra files are disjoint from `recipe`'s creations and referenced targets and
-                `recipe` preflights cleanly on its own context."""
+                    When this snapshot differs from its parent solely by isolated prelude files
+                    created by multiple recipes in a batch, reuse `recipe.rewrite_context(parent)`
+                    (already cached from individual recipe synthesis/simulation) whenever the
+                    extra files are disjoint from `recipe`'s creations and referenced targets and
+                    `recipe` preflights cleanly on its own context."""
         isolated = self._isolated_prelude_creation_paths
         parent = self._parent_snapshot
         if not isolated or parent is None:
             return self
-        other_paths = isolated - frozenset((creation.file_path for creation in recipe.source_file_creations(parent)))
-        if not other_paths:
+        if not (other_paths := (isolated - frozenset((creation.file_path for creation in recipe.source_file_creations(parent))))):
             return self
         referenced_paths = tuple((target.file_path for target in recipe.referenced_source_targets() if target.file_path is not None))
         if any((ref in other_paths or any((other.endswith(f'/{ref}') for other in other_paths)) for ref in referenced_paths)):
@@ -1193,10 +844,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         CodemodPlanPreflightReport(tuple(refused)).require_clean()
         return NominalEditBatch(self, tuple(edits))
 
-    def planned_rewrites_for_recipes(
-        self,
-        recipes: Iterable[RefactorRecipe],
-    ) -> tuple[PlannedSourceRewrite, ...]:
+    def planned_rewrites_for_recipes(self, recipes: Iterable[RefactorRecipe]) -> tuple[PlannedSourceRewrite, ...]:
         return self.edit_batch_for_recipes(recipes).planned_rewrites
 
     def _planned_rewrites_from_physical_edits(
@@ -1206,39 +854,14 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
         groups = self._merged_replacement_groups(replacements)
         return tuple(self._planned_rewrite(group) for group in groups)
 
-    def physical_edits_for_recipes(
-        self,
-        recipes: Iterable[RefactorRecipe],
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def physical_edits_for_recipes(self, recipes: Iterable[RefactorRecipe]) -> tuple[PhysicalSourceEdit, ...]:
         return self.edit_batch_for_recipes(recipes).physical_edits
 
-    def _materialized_contributors(
-        self,
-        edit: PhysicalSourceEdit,
-    ) -> PhysicalSourceEdit:
-        return replace(
-            edit,
-            contributors=SourceRewriteContributor.merge(
-                edit.contributors,
-                (
-                    origin.contributor_for(edit, self.sources_by_file_path)
-                    for origin in edit.origins
-                ),
-            ),
-            origins=(),
-        )
+    def _materialized_contributors(self, edit: PhysicalSourceEdit) -> PhysicalSourceEdit:
+        return replace(edit, contributors=SourceRewriteContributor.merge(edit.contributors, (origin.contributor_for(edit, self.sources_by_file_path) for origin in edit.origins)), origins=())
 
-    def _merged_replacement_groups(
-        self,
-        replacements: tuple[PhysicalSourceEdit, ...],
-    ) -> tuple[_RecipeReplacementGroup, ...]:
-        groups = [
-            _RecipeReplacementGroup(
-                target=self._smallest_enclosing_target((replacement,)),
-                replacements=(replacement,),
-            )
-            for replacement in replacements
-        ]
+    def _merged_replacement_groups(self, replacements: tuple[PhysicalSourceEdit, ...]) -> tuple[_RecipeReplacementGroup, ...]:
+        groups = [_RecipeReplacementGroup(target=self._smallest_enclosing_target((replacement,)), replacements=(replacement,)) for replacement in replacements]
         changed = True
         while changed:
             changed = False
@@ -1247,11 +870,7 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
                 if not merged_groups:
                     merged_groups.append(group)
                     continue
-                previous = merged_groups[-1]
-                if not PlannedRewriteSelectionAuthority.overlaps(
-                    previous.target,
-                    group.target,
-                ):
+                if not PlannedRewriteSelectionAuthority.overlaps((previous := merged_groups[-1]).target, group.target):
                     merged_groups.append(group)
                     continue
                 merged_groups[-1] = self._merge_groups(previous, group)
@@ -1274,26 +893,14 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
             replacements=replacements,
         )
 
-    def _smallest_enclosing_target(
-        self,
-        replacements: tuple[PhysicalSourceEdit, ...],
-    ) -> AstTargetDigest:
-        file_paths = {replacement.file_path for replacement in replacements}
-        if len(file_paths) != 1:
-            raise ValueError("Recipe operation groups must not cross source files")
+    def _smallest_enclosing_target(self, replacements: tuple[PhysicalSourceEdit, ...]) -> AstTargetDigest:
+        if len((file_paths := {replacement.file_path for replacement in replacements})) != 1:
+            raise ValueError('Recipe operation groups must not cross source files')
         file_path = next(iter(file_paths))
-        start_line = min(replacement.start_line for replacement in replacements)
-        end_line = max(replacement.end_line for replacement in replacements)
-        target = self.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            start_line,
-            end_line,
-        )
-        if target is None:
-            raise ValueError(
-                f"No source-index target encloses {file_path!r} "
-                f"lines {start_line}:{end_line}"
-            )
+        start_line = min((replacement.start_line for replacement in replacements))
+        end_line = max((replacement.end_line for replacement in replacements))
+        if (target := self.source_index.targets_by_file.smallest_enclosing_target(file_path, start_line, end_line)) is None:
+            raise ValueError(f'No source-index target encloses {file_path!r} lines {start_line}:{end_line}')
         return target
 
     def _group_sort_key(
@@ -1345,12 +952,7 @@ class NominalEditBatch:
 
     @cached_property
     def physical_edits(self) -> tuple[PhysicalSourceEdit, ...]:
-        return PhysicalSourceEdit.require_compatible(
-            tuple(
-                self.compiler._materialized_contributors(window.physical_edit)
-                for window in self.windows
-            )
-        )
+        return PhysicalSourceEdit.require_compatible(tuple((self.compiler._materialized_contributors(window.physical_edit) for window in self.windows)))
 
     @cached_property
     def planned_rewrites(self) -> tuple[PlannedSourceRewrite, ...]:
@@ -1374,10 +976,7 @@ class SourceRewriteBatchContainer(SourceRewriteReferences):
     """Payload container that resolves its rewrite batch against one source snapshot."""
 
     @abstractmethod
-    def source_rewrite_batch(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[PlannedSourceRewrite, ...]:
+    def source_rewrite_batch(self, snapshot: CodemodSourceSnapshot) -> tuple[PlannedSourceRewrite, ...]:
         raise NotImplementedError
 
 
@@ -1387,21 +986,14 @@ class RefactorRecipe(SourceRewriteBatchContainer):
 
     recipe_id: str
     operations: tuple[RefactorRecipeOperation, ...] = ()
-    guard_suite: ArchitectureGuardSuite = codemod_payload_field(
-        ArchitectureGuardSuitePayloadValueCodec(),
-        field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD,
-        default_factory=ArchitectureGuardSuite,
-    )
+    guard_suite: ArchitectureGuardSuite = codemod_payload_field(ArchitectureGuardSuitePayloadValueCodec(), field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD, default_factory=ArchitectureGuardSuite)
     reason: str = ""
     authority_claims: tuple[AuthorityClaim, ...] = ()
 
     def has_effective_rewrites(self, selector_context: CodemodSelectorContext | None) -> bool:
         return bool(self.operations) if selector_context is None else True if self.created_source_paths(selector_context) or self.source_file_deletions(selector_context) or self.text_file_changes(selector_context) else bool(self.source_rewrite_batch(selector_context.execution_snapshot()))
 
-    def with_architecture_guard(
-        self,
-        rule: ArchitectureGuardRule,
-    ) -> RefactorRecipe:
+    def with_architecture_guard(self, rule: ArchitectureGuardRule) -> RefactorRecipe:
         return replace(self, guard_suite=self.guard_suite.with_rule(rule))
 
     def with_authority_claim(self, claim: AuthorityClaim) -> RefactorRecipe:
@@ -1426,75 +1018,31 @@ class RefactorRecipe(SourceRewriteBatchContainer):
         recipe.operations[-1].resolve_for_context(context).source_edits(context)
         return recipe
 
-    def source_rewrite_batch(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[PlannedSourceRewrite, ...]:
-        return CodemodPlanDocument(recipes=(self,)).source_rewrite_batch(
-            snapshot,
-        )
+    def source_rewrite_batch(self, snapshot: CodemodSourceSnapshot) -> tuple[PlannedSourceRewrite, ...]:
+        return CodemodPlanDocument(recipes=(self,)).source_rewrite_batch(snapshot)
 
-    def created_source_paths(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[str, ...]:
-        return tuple(
-            creation.file_path for creation in self.source_file_creations(context)
-        )
+    def created_source_paths(self, context: CodemodSelectorContext) -> tuple[str, ...]:
+        return tuple((creation.file_path for creation in self.source_file_creations(context)))
 
-    def source_file_creations(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[SourceFileCreation, ...]:
-        return tuple(
-            creation
-            for operation in self.operations
-            for creation in operation.source_file_creations(context)
-        )
+    def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
+        return tuple((creation for operation in self.operations for creation in operation.source_file_creations(context)))
 
-    def source_file_deletions(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[SourceFileDeletion, ...]:
-        return tuple(
-            deletion
-            for operation in self.operations
-            for deletion in operation.source_file_deletions(context)
-        )
+    def source_file_deletions(self, context: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
+        return tuple((deletion for operation in self.operations for deletion in operation.source_file_deletions(context)))
 
-    def text_file_changes(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[TextFileChange, ...]:
-        return tuple(
-            edit
-            for operation in self.operations
-            for edit in operation.text_file_changes(context)
-        )
+    def text_file_changes(self, context: CodemodSelectorContext) -> tuple[TextFileChange, ...]:
+        return tuple((edit for operation in self.operations for edit in operation.text_file_changes(context)))
 
     def rewrite_context(self, context: CodemodSelectorContext) -> CodemodSelectorContext:
         """Current source plus the files this recipe creates, as its edits see it."""
         creations = self.source_file_creations(context)
         return context if not creations else context.execution_snapshot().with_source_file_creations(creations)
 
-    def preflight_reports(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
+    def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
         """This recipe's preflight over one state. Synthesis and the document's
-        preflight both ask it of the same projected state, so the state keeps
-        the answer."""
-        return context.retained_operation_derivation(
-            (self, RefactorRecipe.preflight_reports),
-            lambda: (
-                *self.authority_claim_preflight_reports(context),
-                *(
-                    report
-                    for operation in self.operations
-                    for report in operation.preflight_reports(context)
-                ),
-            ),
-        )
+            preflight both ask it of the same projected state, so the state keeps
+            the answer."""
+        return context.retained_operation_derivation((self, RefactorRecipe.preflight_reports), lambda: (*self.authority_claim_preflight_reports(context), *(report for operation in self.operations for report in operation.preflight_reports(context))))
 
     def authority_claim_preflight_reports(
         self,
@@ -1503,103 +1051,28 @@ class RefactorRecipe(SourceRewriteBatchContainer):
         report = self.authority_claim_preflight_report(context)
         return (report,) if report is not None else ()
 
-    def authority_claim_preflight_report(
-        self,
-        context: CodemodSelectorContext | None,
-    ) -> CodemodOperationPreflightReport | None:
+    def authority_claim_preflight_report(self, context: CodemodSelectorContext | None) -> CodemodOperationPreflightReport | None:
         try:
-            declared_claims = (
-                self.declared_authority_claims(context) if context is not None else ()
-            )
+            declared_claims = self.declared_authority_claims(context) if context is not None else ()
         except CodemodOperationPreflightError as error:
-            return CodemodOperationPreflightReport(
-                operation=AuthorityClaimPayload.field_name,
-                status=CodemodPreflightStatus.FAILED,
-                message=error.report.message,
-                detail=AuthorityClaimDeclarationPreflightDetail(
-                    recipe_id=self.recipe_id,
-                    declaration_preflight=error.report,
-                ),
-                needs=error.needs,
-            )
-        claims = tuple(dict.fromkeys((*self.authority_claims, *declared_claims)))
-        if not claims:
+            return CodemodOperationPreflightReport(operation=AuthorityClaimPayload.field_name, status=CodemodPreflightStatus.FAILED, message=error.report.message, detail=AuthorityClaimDeclarationPreflightDetail(recipe_id=self.recipe_id, declaration_preflight=error.report), needs=error.needs)
+        if not (claims := tuple(dict.fromkeys((*self.authority_claims, *declared_claims)))):
             return None
         if context is None:
-            return CodemodOperationPreflightReport(
-                operation=AuthorityClaimPayload.field_name,
-                status=CodemodPreflightStatus.FAILED,
-                message=(
-                    "generated recipe authority claims require source-index "
-                    "preflight context"
-                ),
-                detail=AuthorityClaimContextPreflightDetail(self.recipe_id),
-                needs=(NeededInput.OPERATION,),
-            )
-        resolver = AuthorityClaimSourceIndexResolver(
-            context.source_index,
-            declared_claims=declared_claims,
-        )
-        resolutions = tuple(resolver.resolve(claim) for claim in claims)
-        failed_resolutions = tuple(
-            resolution for resolution in resolutions if not resolution.is_actionable
-        )
-        return CodemodOperationPreflightReport(
-            operation=AuthorityClaimPayload.field_name,
-            status=(
-                CodemodPreflightStatus.FAILED
-                if failed_resolutions
-                else CodemodPreflightStatus.PASSED
-            ),
-            message=(
-                "authority claims unresolved or ambiguous"
-                if failed_resolutions
-                else "authority claims resolved"
-            ),
-            detail=AuthorityClaimResolutionPreflightDetail(
-                recipe_id=self.recipe_id,
-                resolutions=resolutions,
-                findings=tuple(
-                    unresolved_resolution(
-                        self.recipe_id,
-                        resolution,
-                    )
-                    for resolution in failed_resolutions
-                ),
-            ),
-            needs=(NeededInput.OPERATION,) if failed_resolutions else (),
-        )
+            return CodemodOperationPreflightReport(operation=AuthorityClaimPayload.field_name, status=CodemodPreflightStatus.FAILED, message='generated recipe authority claims require source-index preflight context', detail=AuthorityClaimContextPreflightDetail(self.recipe_id), needs=(NeededInput.OPERATION,))
+        resolver = AuthorityClaimSourceIndexResolver(context.source_index, declared_claims=declared_claims)
+        resolutions = tuple((resolver.resolve(claim) for claim in claims))
+        failed_resolutions = tuple((resolution for resolution in resolutions if not resolution.is_actionable))
+        return CodemodOperationPreflightReport(operation=AuthorityClaimPayload.field_name, status=CodemodPreflightStatus.FAILED if failed_resolutions else CodemodPreflightStatus.PASSED, message='authority claims unresolved or ambiguous' if failed_resolutions else 'authority claims resolved', detail=AuthorityClaimResolutionPreflightDetail(recipe_id=self.recipe_id, resolutions=resolutions, findings=tuple((unresolved_resolution(self.recipe_id, resolution) for resolution in failed_resolutions))), needs=(NeededInput.OPERATION,) if failed_resolutions else ())
 
-    def declared_authority_claims(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[AuthorityClaim, ...]:
-        return tuple(
-            claim
-            for operation in self.operations
-            for claim in operation.declared_authority_claims(context)
-        )
+    def declared_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
+        return tuple((claim for operation in self.operations for claim in operation.declared_authority_claims(context)))
 
-    def declared_architecture_guard_rules(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[ArchitectureGuardRule, ...]:
-        return tuple(
-            rule
-            for operation in self.operations
-            for rule in operation.declared_architecture_guard_rules(context)
-        )
+    def declared_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
+        return tuple((rule for operation in self.operations for rule in operation.declared_architecture_guard_rules(context)))
 
-    def with_declared_architecture_guards(
-        self,
-        context: CodemodSelectorContext,
-    ) -> RefactorRecipe:
-        return replace(
-            self,
-            guard_suite=self.guard_suite.merge(
-                ArchitectureGuardSuite(self.declared_architecture_guard_rules(context))
-            ),
-        )
+    def with_declared_architecture_guards(self, context: CodemodSelectorContext) -> RefactorRecipe:
+        return replace(self, guard_suite=self.guard_suite.merge(ArchitectureGuardSuite(self.declared_architecture_guard_rules(context))))
 
     def effective_authority_claims(self, context: CodemodSelectorContext | None) -> tuple[AuthorityClaim, ...]:
         return tuple(dict.fromkeys((*self.authority_claims, *(self.declared_authority_claims(context) if context is not None else ()))))
@@ -1634,26 +1107,18 @@ class CodemodPlanRoot(JsonReport):
         if isinstance(value, Mapping):
             if CodemodPlanSequence.payload_bindings().has_field_in(value):
                 return CodemodPlanSequence.from_json_value(value)
-            synthesized = None if CodemodPlanDocument.payload_bindings().has_field_in(value) or not _SynthesizedClassPlanEnvelope.payload_bindings().has_field_in(value) else _SynthesizedClassPlanEnvelope.from_json_value(cast(JsonObject, value)).resolved_document()
-            if synthesized is not None:
+            if (synthesized := (None if CodemodPlanDocument.payload_bindings().has_field_in(value) or not _SynthesizedClassPlanEnvelope.payload_bindings().has_field_in(value) else _SynthesizedClassPlanEnvelope.from_json_value(cast(JsonObject, value)).resolved_document())) is not None:
                 return synthesized
         return CodemodPlanDocument.from_json_value(value)
 
     @abstractmethod
     def as_sequence(self) -> CodemodPlanSequence:
         """Return the execution-sequence projection of this exact root variant."""
-
         raise NotImplementedError
 
     @abstractmethod
-    def simulate(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        *,
-        backend: CodemodBackend | None = None,
-    ) -> CodemodPlanDocumentSimulation | CodemodPlanSequenceSimulation:
+    def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> CodemodPlanDocumentSimulation | CodemodPlanSequenceSimulation:
         """Simulate this plan against one complete source-state authority."""
-
         raise NotImplementedError
 
 
@@ -1663,11 +1128,7 @@ class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     """Caller-supplied codemod plan plus post-refactor guard invariants."""
 
     recipes: tuple[RefactorRecipe, ...] = ()
-    guard_suite: ArchitectureGuardSuite = codemod_payload_field(
-        ArchitectureGuardSuitePayloadValueCodec(),
-        field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD,
-        default_factory=ArchitectureGuardSuite,
-    )
+    guard_suite: ArchitectureGuardSuite = codemod_payload_field(ArchitectureGuardSuitePayloadValueCodec(), field_name=ARCHITECTURE_GUARDS_PAYLOAD_FIELD, default_factory=ArchitectureGuardSuite)
 
     @classmethod
     def compose(
@@ -1690,23 +1151,18 @@ class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     def has_recipes(self) -> bool:
         return bool(self.recipes)
 
-    def declared_target_file_paths(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> frozenset[str]:
+    def declared_target_file_paths(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]:
         """File paths statically declared on this document's recipe operations."""
         known = snapshot.sources_by_file_path
         resolved: set[str] = set()
         for recipe in self.recipes:
             for operation in recipe.operations:
-                raw = operation.target.file_path
-                if not raw:
+                if not (raw := operation.target.file_path):
                     continue
                 if raw in known:
                     resolved.add(raw)
                     continue
-                candidate = str(Path(raw).resolve())
-                if candidate in known:
+                if (candidate := str(Path(raw).resolve())) in known:
                     resolved.add(candidate)
         return frozenset(resolved)
 
@@ -1721,19 +1177,8 @@ class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
     def combined_guard_suite(self) -> ArchitectureGuardSuite:
         return self.guard_suite.merge(*(recipe.guard_suite for recipe in self.recipes))
 
-    def with_declared_architecture_guards(
-        self,
-        context: CodemodSelectorContext,
-    ) -> CodemodPlanDocument:
-        return replace(
-            self,
-            recipes=tuple(
-                recipe.with_declared_architecture_guards(
-                    context.context_for_recipe(recipe)
-                )
-                for recipe in self.recipes
-            ),
-        )
+    def with_declared_architecture_guards(self, context: CodemodSelectorContext) -> CodemodPlanDocument:
+        return replace(self, recipes=tuple((recipe.with_declared_architecture_guards(context.context_for_recipe(recipe)) for recipe in self.recipes)))
 
     def source_rewrite_batch(
         self,
@@ -1743,79 +1188,29 @@ class CodemodPlanDocument(SourceRewriteBatchContainer, CodemodPlanRoot):
         preflight.report.require_clean()
         return preflight.rewrites
 
-    def preflight_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> CodemodPlanPreflightReport:
+    def preflight_snapshot(self, snapshot: CodemodSourceSnapshot) -> CodemodPlanPreflightReport:
         return self.as_sequence().preflight_snapshot(snapshot)
 
-    def preflight(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> CodemodPlanDocumentPreflight:
+    def preflight(self, snapshot: CodemodSourceSnapshot) -> CodemodPlanDocumentPreflight:
         return CodemodPlanDocumentPreflight.from_snapshot(self, snapshot)
 
-    def preflight_rewrite_snapshot(
-        self,
-        rewrite_snapshot: CodemodSourceSnapshot,
-    ) -> CodemodPlanPreflightReport:
-        return CodemodPlanPreflightReport(
-            tuple(
-                report
-                for recipe in self.recipes
-                for report in recipe.preflight_reports(
-                    rewrite_snapshot.recipe_derivation_context(recipe)
-                )
-            )
-        )
+    def preflight_rewrite_snapshot(self, rewrite_snapshot: CodemodSourceSnapshot) -> CodemodPlanPreflightReport:
+        return CodemodPlanPreflightReport(tuple((report for recipe in self.recipes for report in recipe.preflight_reports(rewrite_snapshot.recipe_derivation_context(recipe)))))
 
-    def rewrite_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> CodemodSourceSnapshot:
+    def rewrite_snapshot(self, snapshot: CodemodSourceSnapshot) -> CodemodSourceSnapshot:
         return snapshot.with_source_file_creations(self.source_file_creations(snapshot))
 
-    def source_file_creations(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[SourceFileCreation, ...]:
-        return tuple(
-            creation
-            for recipe in self.recipes
-            for creation in recipe.source_file_creations(snapshot)
-        )
+    def source_file_creations(self, snapshot: CodemodSourceSnapshot) -> tuple[SourceFileCreation, ...]:
+        return tuple((creation for recipe in self.recipes for creation in recipe.source_file_creations(snapshot)))
 
-    def source_file_deletions(
-        self,
-        snapshot: CodemodSelectorContext,
-    ) -> tuple[SourceFileDeletion, ...]:
-        return tuple(
-            deletion
-            for recipe in self.recipes
-            for deletion in recipe.source_file_deletions(
-                snapshot.context_for_recipe(recipe)
-            )
-        )
+    def source_file_deletions(self, snapshot: CodemodSelectorContext) -> tuple[SourceFileDeletion, ...]:
+        return tuple((deletion for recipe in self.recipes for deletion in recipe.source_file_deletions(snapshot.context_for_recipe(recipe))))
 
-    def text_file_changes(
-        self,
-        snapshot: CodemodSelectorContext,
-    ) -> tuple[TextFileChange, ...]:
-        return tuple(
-            edit
-            for recipe in self.recipes
-            for edit in recipe.text_file_changes(
-                snapshot.context_for_recipe(recipe)
-            )
-        )
+    def text_file_changes(self, snapshot: CodemodSelectorContext) -> tuple[TextFileChange, ...]:
+        return tuple((edit for recipe in self.recipes for edit in recipe.text_file_changes(snapshot.context_for_recipe(recipe))))
 
     @ScanCache.scope()
-    def simulate(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        *,
-        backend: CodemodBackend | None = None,
-    ) -> CodemodPlanDocumentSimulation:
+    def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> CodemodPlanDocumentSimulation:
         return self.preflight(snapshot).simulate(backend=backend)
 
 
@@ -1843,23 +1238,7 @@ class CodemodPlanDocumentPreflight:
     @property
     def touched_file_paths(self) -> frozenset[str]:
         """Every file path this clean preflight rewrites, creates, deletes, or edits as text."""
-        return frozenset(
-            (
-                *(edit.file_path for edit in self.required_edit_batch.physical_edits),
-                *(
-                    creation.file_path
-                    for creation in self.document.source_file_creations(self.base_snapshot)
-                ),
-                *(
-                    deletion.file_path
-                    for deletion in self.document.source_file_deletions(self.rewrite_snapshot)
-                ),
-                *(
-                    change.file_path
-                    for change in self.document.text_file_changes(self.rewrite_snapshot)
-                ),
-            )
-        )
+        return frozenset((*(edit.file_path for edit in self.required_edit_batch.physical_edits), *(creation.file_path for creation in self.document.source_file_creations(self.base_snapshot)), *(deletion.file_path for deletion in self.document.source_file_deletions(self.rewrite_snapshot)), *(change.file_path for change in self.document.text_file_changes(self.rewrite_snapshot))))
 
     def validate_rewrites(
         self,
@@ -1889,8 +1268,7 @@ class CodemodPlanDocumentPreflight:
     @classmethod
     def compose_disjoint(cls, preflights: Iterable[CodemodPlanDocumentPreflight]) -> CodemodPlanDocumentPreflight:
         """Combine clean, disjoint-file preflights over one shared snapshot into one wave."""
-        preflight_tuple = tuple(preflights)
-        if not preflight_tuple:
+        if not (preflight_tuple := tuple(preflights)):
             raise ValueError('compose_disjoint requires at least one preflight')
         if len(preflight_tuple) == 1:
             return preflight_tuple[0]
@@ -1917,8 +1295,7 @@ class CodemodPlanDocumentPreflight:
         document = replace(document, recipes=tuple((replace(recipe, operations=tuple((operation.resolve_for_context(snapshot) for operation in recipe.operations))) for recipe in document.recipes)))
         recipe_ids = tuple((recipe.recipe_id for recipe in document.recipes))
         creations = document.source_file_creations(snapshot)
-        creation_write_report = snapshot.read_only_write_report((creation.file_path for creation in creations), recipe_ids)
-        if creation_write_report is not None:
+        if (creation_write_report := snapshot.read_only_write_report((creation.file_path for creation in creations), recipe_ids)) is not None:
             return cls(document=document, base_snapshot=snapshot, rewrite_snapshot=snapshot, report=CodemodPlanPreflightReport((creation_write_report,)), edit_batch=None)
         rewrite_snapshot = document.rewrite_snapshot(snapshot)
         report = document.preflight_rewrite_snapshot(rewrite_snapshot)
@@ -1928,8 +1305,7 @@ class CodemodPlanDocumentPreflight:
                 document = document.with_declared_architecture_guards(rewrite_snapshot)
                 candidate = rewrite_snapshot.edit_batch_for_recipes(document.recipes)
                 candidate.planned_rewrites
-                read_only_report = snapshot.read_only_write_report((*(edit.file_path for edit in candidate.physical_edits), *(creation.file_path for creation in creations), *(deletion.file_path for deletion in document.source_file_deletions(rewrite_snapshot)), *(change.file_path for change in document.text_file_changes(rewrite_snapshot))), recipe_ids)
-                if read_only_report is not None:
+                if (read_only_report := snapshot.read_only_write_report((*(edit.file_path for edit in candidate.physical_edits), *(creation.file_path for creation in creations), *(deletion.file_path for deletion in document.source_file_deletions(rewrite_snapshot)), *(change.file_path for change in document.text_file_changes(rewrite_snapshot))), recipe_ids)) is not None:
                     report = CodemodPlanPreflightReport((*report.reports, read_only_report))
                 else:
                     edit_batch = candidate
@@ -1955,16 +1331,12 @@ class CodemodPlanDocumentPreflight:
         before_parsed_modules = tuple(self.rewrite_snapshot.parsed_modules)
         after_parsed_modules = tuple(after_snapshot_projection.snapshot.parsed_modules)
         recipe_ids = tuple((recipe.recipe_id for recipe in self.document.recipes))
-        composed = composed_import_report(before_parsed_modules, after_parsed_modules, frozenset((*simulation.rewritten_sources, *simulation.deleted_file_paths)), recipe_ids)
-        if composed is not None:
+        if (composed := composed_import_report(before_parsed_modules, after_parsed_modules, frozenset((*simulation.rewritten_sources, *simulation.deleted_file_paths)), recipe_ids)) is not None:
             reports.append(composed)
-        cross_repo = cross_repo_consumer_report(before_parsed_modules, simulation.rewritten_sources, frozenset(simulation.deleted_file_paths), recipe_ids, writable_roots=self.base_snapshot.writable_roots)
-        if cross_repo is not None:
+        if (cross_repo := cross_repo_consumer_report(before_parsed_modules, simulation.rewritten_sources, frozenset(simulation.deleted_file_paths), recipe_ids, writable_roots=self.base_snapshot.writable_roots)) is not None:
             reports.append(cross_repo)
-        if ChangedCallBindingProof.has_candidate_signature_changes(before_parsed_modules, after_parsed_modules):
-            binding = ChangedCallBindingProof(self.rewrite_snapshot.product_flow_repository, after_snapshot_projection.snapshot.product_flow_repository, after_parsed_modules, before_parsed_modules).report()
-            if binding is not None:
-                reports.append(binding)
+        if ChangedCallBindingProof.has_candidate_signature_changes(before_parsed_modules, after_parsed_modules) and (binding := ChangedCallBindingProof(self.rewrite_snapshot.product_flow_repository, after_snapshot_projection.snapshot.product_flow_repository, after_parsed_modules, before_parsed_modules).report()) is not None:
+            reports.append(binding)
         return candidate if not reports else replace(candidate, preflight_report=CodemodPlanPreflightReport((*self.report.reports, *reports)))
 
 
@@ -1983,25 +1355,12 @@ _SynthesizedClassPlanEnvelope = declare_record('_SynthesizedClassPlanEnvelope', 
 class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
     """Ordered codemod documents resolved against each prior simulated stage."""
 
-    documents: tuple[CodemodPlanDocument, ...] = codemod_payload_field(
-        PayloadRecordArrayValueCodec(CodemodPlanDocument),
-        field_name="stages",
-        default=(),
-    )
+    documents: tuple[CodemodPlanDocument, ...] = codemod_payload_field(PayloadRecordArrayValueCodec(CodemodPlanDocument), field_name='stages', default=())
 
     @classmethod
-    def from_operations(
-        cls, operations: Iterable[RefactorRecipeOperation],
-    ) -> CodemodPlanSequence:
+    def from_operations(cls, operations: Iterable[RefactorRecipeOperation]) -> CodemodPlanSequence:
         """Re-prove each operation against the preceding operation's output."""
-
-        return cls(documents=tuple(
-            CodemodPlanDocument(recipes=(RefactorRecipe(
-                recipe_id=f"stage-{index}-{operation.operation_key()}",
-                operations=(operation,),
-            ),))
-            for index, operation in enumerate(operations, start=1)
-        ))
+        return cls(documents=tuple((CodemodPlanDocument(recipes=(RefactorRecipe(recipe_id=f'stage-{index}-{operation.operation_key()}', operations=(operation,)),)) for index, operation in enumerate(operations, start=1))))
 
     @classmethod
     def compose(
@@ -2028,9 +1387,7 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
 
     @property
     def guard_suite(self) -> ArchitectureGuardSuite:
-        return ArchitectureGuardSuite().merge(
-            *(document.combined_guard_suite for document in self.documents)
-        )
+        return ArchitectureGuardSuite().merge(*(document.combined_guard_suite for document in self.documents))
 
     @property
     def has_recipes(self) -> bool:
@@ -2049,69 +1406,30 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
         return len(self.documents) > 1
 
     def referenced_authority_claims(self) -> tuple[AuthorityClaim, ...]:
-        return tuple(
-            dict.fromkeys(
-                claim
-                for document in self.documents
-                for recipe in document.recipes
-                for claim in recipe.authority_claims
-            )
-        )
+        return tuple(dict.fromkeys((claim for document in self.documents for recipe in document.recipes for claim in recipe.authority_claims)))
 
     def explicit_source_paths(self) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(
-                (
-                    *(
-                        target.file_path
-                        for target in self.referenced_source_targets()
-                        if target.file_path is not None
-                    ),
-                    *(
-                        claim.file_path
-                        for claim in self.referenced_authority_claims()
-                        if claim.file_path
-                    ),
-                )
-            )
-        )
+        return tuple(dict.fromkeys((*(target.file_path for target in self.referenced_source_targets() if target.file_path is not None), *(claim.file_path for claim in self.referenced_authority_claims() if claim.file_path))))
 
     @property
     def source_dependency_scope(self) -> CodemodSourceDependencyScope:
         """Derive aggregate proof coverage from operation declarations."""
-
-        return CodemodSourceDependencyScope.compose(
-            operation.source_dependency_scope
-            for document in self.documents
-            for recipe in document.recipes
-            for operation in recipe.operations
-        )
+        return CodemodSourceDependencyScope.compose((operation.source_dependency_scope for document in self.documents for recipe in document.recipes for operation in recipe.operations))
 
     @property
     def requires_complete_source_snapshot(self) -> bool:
-        return (
-            self.has_architecture_guards
-            or not self.source_dependency_scope.permits_fast_snapshot
-            or any(
-                target.file_path is None for target in self.referenced_source_targets()
-            )
-            or any(not claim.file_path for claim in self.referenced_authority_claims())
-        )
+        return self.has_architecture_guards or not self.source_dependency_scope.permits_fast_snapshot or any((target.file_path is None for target in self.referenced_source_targets())) or any((not claim.file_path for claim in self.referenced_authority_claims()))
 
     def source_rewrite_batch(self, snapshot: CodemodSourceSnapshot) -> tuple[PlannedSourceRewrite, ...]:
         if self.has_multiple_stages:
             raise ValueError('multi-stage codemod plans must be simulated as a sequence')
         return () if not self.documents else self.documents[0].source_rewrite_batch(snapshot)
 
-    def preflight_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> CodemodPlanPreflightReport:
+    def preflight_snapshot(self, snapshot: CodemodSourceSnapshot) -> CodemodPlanPreflightReport:
         active_snapshot = snapshot
         reports: list[CodemodOperationPreflightReport] = []
         for document in self.documents:
-            preflight = document.preflight(active_snapshot)
-            if preflight.report.preflight_failed:
+            if (preflight := document.preflight(active_snapshot)).report.preflight_failed:
                 reports.extend(preflight.report.reports)
                 break
             stage = preflight.simulate()
@@ -2137,90 +1455,21 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
         return self._materialize_sequence_simulation(stage_reports=tuple(stage_reports), base_snapshot=snapshot, final_snapshot=active_snapshot, check_cycles=True, transactional_summary=None)
 
     @staticmethod
-    def _stage_report(
-        stage: CodemodPlanDocumentSimulation,
-        before_snapshot: CodemodSourceSnapshot,
-        after_snapshot: CodemodSourceSnapshot,
-    ) -> CodemodPlanSequenceStageReport:
-        return CodemodPlanSequenceStageReport(
-            document_simulation=stage,
-            before_source_index=before_snapshot.source_index,
-            after_source_index=after_snapshot.source_index,
-        )
+    def _stage_report(stage: CodemodPlanDocumentSimulation, before_snapshot: CodemodSourceSnapshot, after_snapshot: CodemodSourceSnapshot) -> CodemodPlanSequenceStageReport:
+        return CodemodPlanSequenceStageReport(document_simulation=stage, before_source_index=before_snapshot.source_index, after_source_index=after_snapshot.source_index)
 
-    def materialize_proved_stages(
-        self,
-        *,
-        stage_reports: tuple[CodemodPlanSequenceStageReport, ...],
-        base_snapshot: CodemodSourceSnapshot,
-        final_snapshot: CodemodSourceSnapshot,
-        check_cycles: bool = True,
-    ) -> CodemodPlanSequenceSimulation:
+    def materialize_proved_stages(self, *, stage_reports: tuple[CodemodPlanSequenceStageReport, ...], base_snapshot: CodemodSourceSnapshot, final_snapshot: CodemodSourceSnapshot, check_cycles: bool=True) -> CodemodPlanSequenceSimulation:
         """Combine already-proved sequential stage reports into one sequence simulation."""
-        return self._materialize_sequence_simulation(
-            stage_reports=stage_reports,
-            base_snapshot=base_snapshot,
-            final_snapshot=final_snapshot,
-            check_cycles=check_cycles,
-            transactional_summary=None,
-        )
+        return self._materialize_sequence_simulation(stage_reports=stage_reports, base_snapshot=base_snapshot, final_snapshot=final_snapshot, check_cycles=check_cycles, transactional_summary=None)
 
-    def _materialize_sequence_simulation(
-        self,
-        *,
-        stage_reports: tuple[CodemodPlanSequenceStageReport, ...],
-        base_snapshot: CodemodSourceSnapshot,
-        final_snapshot: CodemodSourceSnapshot,
-        check_cycles: bool,
-        transactional_summary: TransactionalApplySummary | None,
-    ) -> CodemodPlanSequenceSimulation:
-        materialized_sequence = replace(
-            self,
-            documents=tuple(
-                stage.document_simulation.document for stage in stage_reports
-            ),
-        )
-        simulation = CodemodSimulationReport.from_sequential_reports(
-            tuple(stage.document_simulation.simulation for stage in stage_reports),
-        )
+    def _materialize_sequence_simulation(self, *, stage_reports: tuple[CodemodPlanSequenceStageReport, ...], base_snapshot: CodemodSourceSnapshot, final_snapshot: CodemodSourceSnapshot, check_cycles: bool, transactional_summary: TransactionalApplySummary | None) -> CodemodPlanSequenceSimulation:
+        materialized_sequence = replace(self, documents=tuple((stage.document_simulation.document for stage in stage_reports)))
+        simulation = CodemodSimulationReport.from_sequential_reports(tuple((stage.document_simulation.simulation for stage in stage_reports)))
         if check_cycles:
-            final_snapshot.module_import_graph.require_no_newly_introduced_cycles(
-                base_snapshot.module_import_graph,
-                changed_file_paths=simulation.rewritten_sources,
-            )
-            if len(stage_reports) > 1:
-                composed = composed_import_report(
-                    tuple(base_snapshot.parsed_modules),
-                    tuple(final_snapshot.parsed_modules),
-                    frozenset(
-                        (*simulation.rewritten_sources, *simulation.deleted_file_paths)
-                    ),
-                    tuple(
-                        recipe.recipe_id
-                        for document in materialized_sequence.documents
-                        for recipe in document.recipes
-                    ),
-                )
-                if composed is not None:
-                    CodemodPlanPreflightReport((composed,)).require_clean()
-        return CodemodPlanSequenceSimulation(
-            sequence=materialized_sequence,
-            preflight_report=CodemodPlanPreflightReport(
-                tuple(
-                    report
-                    for stage in stage_reports
-                    for report in stage.document_simulation.preflight_report.reports
-                )
-            ),
-            stage_reports=stage_reports,
-            final_snapshot=final_snapshot,
-            simulation=simulation,
-            architecture_guard_report=materialized_sequence.guard_suite.evaluate(
-                final_snapshot.source_index,
-                final_snapshot.sources_by_file_path,
-            ),
-            transactional_summary=transactional_summary,
-        )
+            final_snapshot.module_import_graph.require_no_newly_introduced_cycles(base_snapshot.module_import_graph, changed_file_paths=simulation.rewritten_sources)
+            if len(stage_reports) > 1 and (composed := composed_import_report(tuple(base_snapshot.parsed_modules), tuple(final_snapshot.parsed_modules), frozenset((*simulation.rewritten_sources, *simulation.deleted_file_paths)), tuple((recipe.recipe_id for document in materialized_sequence.documents for recipe in document.recipes)))) is not None:
+                CodemodPlanPreflightReport((composed,)).require_clean()
+        return CodemodPlanSequenceSimulation(sequence=materialized_sequence, preflight_report=CodemodPlanPreflightReport(tuple((report for stage in stage_reports for report in stage.document_simulation.preflight_report.reports))), stage_reports=stage_reports, final_snapshot=final_snapshot, simulation=simulation, architecture_guard_report=materialized_sequence.guard_suite.evaluate(final_snapshot.source_index, final_snapshot.sources_by_file_path), transactional_summary=transactional_summary)
 
     @ScanCache.scope()
     def simulate_transactional(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> CodemodPlanSequenceSimulation:
@@ -2229,8 +1478,7 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
         total_recipes = len(all_recipes)
         total_ops = sum((len(recipe.operations) for _, recipe in all_recipes))
         try:
-            full = self.simulate(snapshot, backend=backend)
-            if full.is_clean:
+            if (full := self.simulate(snapshot, backend=backend)).is_clean:
                 return replace(full, transactional_summary=TransactionalApplySummary.from_outcome(kept_ops=total_ops, total_ops=total_ops, kept_recipes=total_recipes, total_recipes=total_recipes, dropped=()))
         except (CodemodOperationPreflightError, ValueError, SyntaxError) as error:
             CodemodProgress.phase(f'transactional full-plan rejected ({type(error).__name__}); isolating recipes')
@@ -2257,8 +1505,7 @@ class CodemodPlanSequence(SourceRewriteBatchContainer, CodemodPlanRoot):
                 kept_ops += len(recipe.operations)
                 kept_recipes += 1
             except (CodemodOperationPreflightError, ValueError, SyntaxError) as error:
-                reason = ' '.join(str(error).split())
-                if len(reason) > 220:
+                if len((reason := ' '.join(str(error).split()))) > 220:
                     reason = reason[:217] + '...'
                 dropped.append(DroppedCodemodRecipe(recipe_id=recipe.recipe_id, operation_count=len(recipe.operations), reason=reason or 'failed verification'))
         summary = TransactionalApplySummary.from_outcome(kept_ops=kept_ops, total_ops=total_ops, kept_recipes=kept_recipes, total_recipes=total_recipes, dropped=tuple(dropped))
@@ -2273,46 +1520,26 @@ class CodemodSimulationReport(DataclassJsonReport):
     """Result of simulating planned rewrites without writing files."""
 
     rewrites: tuple[SimulatedSourceRewrite, ...]
-    rewritten_sources: dict[str, str] = field(
-        metadata=json_report_field_metadata(included=False)
-    )
+    rewritten_sources: dict[str, str] = field(metadata=json_report_field_metadata(included=False))
     parse_validation: CodemodParseValidationReport
     base_revisions: tuple[CodemodSourceRevision, ...]
     deleted_file_paths: tuple[str, ...] = ()
-    text_file_rewrites: tuple[TextFileRewrite, ...] = json_report_field(
-        included=False, default=()
-    )
+    text_file_rewrites: tuple[TextFileRewrite, ...] = json_report_field(included=False, default=())
 
     def __post_init__(self) -> None:
-        rewritten_deletions = frozenset(self.deleted_file_paths).intersection(
-            self.rewritten_sources
-        )
-        if rewritten_deletions:
-            raise PhysicalSourceEditConflictError(
-                "A deleted source cannot also be rewritten: "
-                f"{tuple(sorted(rewritten_deletions))!r}"
-            )
-        indexed_text_paths = frozenset(self.text_file_rewrite_by_path).intersection(
-            {*self.rewritten_sources, *self.deleted_file_paths}
-        )
-        if indexed_text_paths:
-            raise ValueError(
-                "A Python source cannot also be a text file edit: "
-                f"{tuple(sorted(indexed_text_paths))!r}"
-            )
-        revision_paths = tuple(revision.file_path for revision in self.base_revisions)
-        if len(revision_paths) != len(frozenset(revision_paths)):
-            raise ValueError("Codemod source revisions require unique file paths")
+        if (rewritten_deletions := frozenset(self.deleted_file_paths).intersection(self.rewritten_sources)):
+            raise PhysicalSourceEditConflictError(f'A deleted source cannot also be rewritten: {tuple(sorted(rewritten_deletions))!r}')
+        if (indexed_text_paths := frozenset(self.text_file_rewrite_by_path).intersection({*self.rewritten_sources, *self.deleted_file_paths})):
+            raise ValueError(f'A Python source cannot also be a text file edit: {tuple(sorted(indexed_text_paths))!r}')
+        if len((revision_paths := tuple((revision.file_path for revision in self.base_revisions)))) != len(frozenset(revision_paths)):
+            raise ValueError('Codemod source revisions require unique file paths')
         if not frozenset(self.changed_file_paths).issubset(revision_paths):
-            raise ValueError(
-                "Codemod source revisions must cover every changed file"
-            )
+            raise ValueError('Codemod source revisions must cover every changed file')
 
     @classmethod
     def from_sequential_reports(cls, reports: Iterable[CodemodSimulationReport]) -> CodemodSimulationReport:
         """Compose reports only when every source revision proves the sequence."""
-        report_tuple = tuple(reports)
-        if not report_tuple:
+        if not (report_tuple := tuple(reports)):
             return cls(rewrites=(), rewritten_sources={}, parse_validation=CodemodParseValidationReport(backend=CodemodBackend.AST_SPAN, validated_file_paths=(), parse_valid=True), base_revisions=())
         if len(frozenset((report.parse_validation.backend for report in report_tuple))) != 1:
             raise ValueError('Sequential codemod reports require one backend')
@@ -2359,26 +1586,8 @@ class CodemodSimulationReport(DataclassJsonReport):
         rewrite_tuple = tuple(rewrites)
         return self if not rewrite_tuple else replace(self, text_file_rewrites=(*self.text_file_rewrites, *rewrite_tuple), base_revisions=(*self.base_revisions, *CodemodSourceRevision.capture({file_path: text for rewrite in rewrite_tuple for file_path, text in rewrite.before.sources(rewrite.file_path).items()}, required_paths=(rewrite.file_path for rewrite in rewrite_tuple))))
 
-    def with_base_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> CodemodSimulationReport:
-        return replace(
-            self,
-            base_revisions=CodemodSourceRevision.capture(
-                {**snapshot.sources_by_file_path, **self.text_file_sources_before},
-                required_paths=self.changed_file_paths,
-                known_hashes=(
-                    snapshot.source_signatures_by_file_path
-                    if not self.text_file_sources_before
-                    else {
-                        path: sig
-                        for path, sig in snapshot.source_signatures_by_file_path.items()
-                        if path not in self.text_file_sources_before
-                    }
-                ),
-            ),
-        )
+    def with_base_snapshot(self, snapshot: CodemodSourceSnapshot) -> CodemodSimulationReport:
+        return replace(self, base_revisions=CodemodSourceRevision.capture({**snapshot.sources_by_file_path, **self.text_file_sources_before}, required_paths=self.changed_file_paths, known_hashes=snapshot.source_signatures_by_file_path if not self.text_file_sources_before else {path: sig for path, sig in snapshot.source_signatures_by_file_path.items() if path not in self.text_file_sources_before}))
 
     @cached_property
     def text_file_rewrite_by_path(self) -> Mapping[str, TextFileRewrite]:
@@ -2386,35 +1595,18 @@ class CodemodSimulationReport(DataclassJsonReport):
 
     @property
     def text_file_sources_before(self) -> Mapping[str, str]:
-        return {
-            file_path: text
-            for rewrite in self.text_file_rewrites
-            for file_path, text in rewrite.before.sources(rewrite.file_path).items()
-        }
+        return {file_path: text for rewrite in self.text_file_rewrites for file_path, text in rewrite.before.sources(rewrite.file_path).items()}
 
     @property
     def removed_file_paths(self) -> frozenset[str]:
         """Every file the writer deletes: dissolved Python sources and carried data
-        leaving its source."""
-
-        return frozenset(self.deleted_file_paths).union(
-            rewrite.file_path
-            for rewrite in self.text_file_rewrites
-            if not rewrite.after.sources(rewrite.file_path)
-        )
+            leaving its source."""
+        return frozenset(self.deleted_file_paths).union((rewrite.file_path for rewrite in self.text_file_rewrites if not rewrite.after.sources(rewrite.file_path)))
 
     @property
     def written_sources(self) -> Mapping[str, str]:
         """Every file the writer installs: Python sources and text file edits."""
-
-        return {
-            **self.rewritten_sources,
-            **{
-                file_path: text
-                for rewrite in self.text_file_rewrites
-                for file_path, text in rewrite.after.sources(rewrite.file_path).items()
-            },
-        }
+        return {**self.rewritten_sources, **{file_path: text for rewrite in self.text_file_rewrites for file_path, text in rewrite.after.sources(rewrite.file_path).items()}}
 
     @cached_property
     def base_revision_by_file_path(self) -> Mapping[str, CodemodSourceRevision]:
@@ -2430,15 +1622,7 @@ class CodemodSimulationReport(DataclassJsonReport):
 
     @json_report_property()
     def changed_file_paths(self) -> tuple[str, ...]:
-        return tuple(
-            sorted(
-                {
-                    *self.rewritten_sources,
-                    *self.deleted_file_paths,
-                    *self.text_file_rewrite_by_path,
-                }
-            )
-        )
+        return tuple(sorted({*self.rewritten_sources, *self.deleted_file_paths, *self.text_file_rewrite_by_path}))
 
     def rewritten_source(self, file_path: str) -> str | None:
         """The file's source after the rewrite; None when the rewrite deletes it."""
@@ -2446,13 +1630,7 @@ class CodemodSimulationReport(DataclassJsonReport):
 
     @cached_property
     def rewritten_source_digest(self) -> str:
-        return hashlib.blake2s(
-            "\0".join(
-                f"{file_path}\0{self.rewritten_source(file_path)}"
-                for file_path in self.changed_file_paths
-            ).encode("utf-8"),
-            digest_size=16,
-        ).hexdigest()
+        return hashlib.blake2s('\x00'.join((f'{file_path}\x00{self.rewritten_source(file_path)}' for file_path in self.changed_file_paths)).encode('utf-8'), digest_size=16).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -2543,19 +1721,8 @@ class SourceRewriteSimulationResult(DataclassJsonReport):
     def is_clean(self) -> bool:
         return self.preflight_report.is_clean and self.architecture_guard_report.is_clean
 
-    def unified_diff(
-        self,
-        source_by_path: Mapping[str, str],
-        *,
-        fromfile_prefix: str = "a/",
-        tofile_prefix: str = "b/",
-    ) -> str:
-        return format_codemod_unified_diff(
-            self.simulation,
-            source_by_path,
-            fromfile_prefix=fromfile_prefix,
-            tofile_prefix=tofile_prefix,
-        )
+    def unified_diff(self, source_by_path: Mapping[str, str], *, fromfile_prefix: str='a/', tofile_prefix: str='b/') -> str:
+        return format_codemod_unified_diff(self.simulation, source_by_path, fromfile_prefix=fromfile_prefix, tofile_prefix=tofile_prefix)
 
     def apply(self, *, require_clean: bool = True) -> tuple[str, ...]:
         self.preflight_report.require_clean()
@@ -2579,33 +1746,19 @@ class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
     """Simulation result for an entire codemod plan document."""
 
     document: CodemodPlanDocument
-    after_snapshot_projection: CodemodAfterSnapshotProjection = json_report_field(
-        included=False
-    )
+    after_snapshot_projection: CodemodAfterSnapshotProjection = json_report_field(included=False)
 
     edit_batch: NominalEditBatch = json_report_field(included=False)
 
     def __post_init__(self) -> None:
-        if self.architecture_guard_report.rules != (
-            self.document.combined_guard_suite.rules
-        ):
-            raise ValueError("document simulation guard evidence has different rules")
+        if self.architecture_guard_report.rules != self.document.combined_guard_suite.rules:
+            raise ValueError('document simulation guard evidence has different rules')
 
     required_after_snapshot = AliasProperty[CodemodSourceSnapshot]('after_snapshot_projection.snapshot')
 
-    def without_retained_snapshot(
-        self,
-        *,
-        anchor_snapshot: CodemodSourceSnapshot,
-    ) -> CodemodPlanDocumentSimulation:
+    def without_retained_snapshot(self, *, anchor_snapshot: CodemodSourceSnapshot) -> CodemodPlanDocumentSimulation:
         """Return a copy that drops the retained intermediate before/after snapshot references."""
-        return replace(
-            self,
-            edit_batch=self.edit_batch.released(anchor_snapshot=anchor_snapshot),
-            after_snapshot_projection=self.after_snapshot_projection.released(
-                anchor_snapshot=anchor_snapshot
-            ),
-        )
+        return replace(self, edit_batch=self.edit_batch.released(anchor_snapshot=anchor_snapshot), after_snapshot_projection=self.after_snapshot_projection.released(anchor_snapshot=anchor_snapshot))
 
     def with_additional_clean_guard_report(
         self,
@@ -2650,22 +1803,8 @@ class TransactionalApplySummary(DataclassJsonReport):
     dropped: tuple[DroppedCodemodRecipe, ...] = ()
 
     @classmethod
-    def from_outcome(
-        cls,
-        *,
-        kept_ops: int,
-        total_ops: int,
-        kept_recipes: int,
-        total_recipes: int,
-        dropped: tuple[DroppedCodemodRecipe, ...],
-    ) -> TransactionalApplySummary:
-        return cls(
-            kept_ops=kept_ops,
-            total_ops=total_ops,
-            kept_recipes=kept_recipes,
-            total_recipes=total_recipes,
-            dropped=dropped,
-        )
+    def from_outcome(cls, *, kept_ops: int, total_ops: int, kept_recipes: int, total_recipes: int, dropped: tuple[DroppedCodemodRecipe, ...]) -> TransactionalApplySummary:
+        return cls(kept_ops=kept_ops, total_ops=total_ops, kept_recipes=kept_recipes, total_recipes=total_recipes, dropped=dropped)
 
     def summary_line(self) -> str:
         return f'Transactional apply: Kept {self.kept_ops}/{self.total_ops} ops ({self.kept_recipes}/{self.total_recipes} recipes), dropped {self.total_ops - self.kept_ops}'
@@ -2689,10 +1828,7 @@ class CodemodPlanSequenceSimulation(SourceRewriteSimulationResult):
 
     sequence: CodemodPlanSequence
     final_snapshot: CodemodSourceSnapshot = json_report_field(included=False)
-    stage_reports: tuple[CodemodPlanSequenceStageReport, ...] = json_report_field(
-        field_name="stages",
-        default=(),
-    )
+    stage_reports: tuple[CodemodPlanSequenceStageReport, ...] = json_report_field(field_name='stages', default=())
     transactional_summary: TransactionalApplySummary | None = None
 
     def __post_init__(self) -> None:
@@ -2717,25 +1853,13 @@ class CodemodPlanSequenceSimulation(SourceRewriteSimulationResult):
 
     def execution_payload(self) -> JsonObject:
         """Project execution evidence without serializing internal source indexes."""
-
-        return {
-            "sequence": json_report_object(self.sequence),
-            "stage_count": len(self.stage_reports),
-            "stages": tuple(
-                json_report_object(stage.document_simulation) for stage in self.stage_reports
-            ),
-            **self.simulation_payload(),
-        }
+        return {'sequence': json_report_object(self.sequence), 'stage_count': len(self.stage_reports), 'stages': tuple((json_report_object(stage.document_simulation) for stage in self.stage_reports)), **self.simulation_payload()}
 
     def transactional_detail_lines(self) -> tuple[str, ...]:
         return () if self.transactional_summary is None else tuple(self.transactional_summary.format_detail_lines())
 
     def is_empty_transactional_drop(self) -> bool:
-        return (
-            self.transactional_summary is not None
-            and self.transactional_summary.total_ops > 0
-            and self.transactional_summary.kept_ops == 0
-        )
+        return self.transactional_summary is not None and self.transactional_summary.total_ops > 0 and (self.transactional_summary.kept_ops == 0)
 
     def project_finding_plan_document(self, plan: FindingRecipePlan) -> tuple[FindingRecipePlan, CodemodPlanDocumentSimulation]:
         """Project one executed sequence back onto the finding plan and document simulation."""
@@ -2846,11 +1970,7 @@ class FindingRecipeSetSimulation:
     """Internal source result paired with its public proof assessment."""
 
     assessment: FindingRecipeSetAssessment
-    document_simulation: CodemodPlanDocumentSimulation | None = field(
-        default=None,
-        compare=False,
-        repr=False,
-    )
+    document_simulation: CodemodPlanDocumentSimulation | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.document_simulation is None:
@@ -2948,7 +2068,6 @@ class FindingRecipeSynthesisRecord(DataclassJsonReport):
     @json_report_property()
     def needs(self) -> tuple[NeededInput, ...]:
         """The kinds of input this finding's fix needs before NRA can apply it."""
-
         return self.evaluation.needs
 
     @json_report_property()
@@ -3035,9 +2154,7 @@ class FindingRecipeTrajectoryBranch(
 ):
     """One clean current-state transition without recommendation semantics."""
 
-    document_simulation: CodemodPlanDocumentSimulation = field(
-        metadata=json_report_field_metadata(included=False)
-    )
+    document_simulation: CodemodPlanDocumentSimulation = field(metadata=json_report_field_metadata(included=False))
     finding_ids: tuple[str, ...]
     assessment: FindingRecipeSetAssessment
 
@@ -3106,8 +2223,7 @@ class SynthesisActionFrontier(DataclassJsonReport):
                 finding_ids_by_need[need].append(record.finding_id)
             if record.status.covered:
                 covered_total += 1
-                carrier: FindingRecipeSynthesisRecord | None = record_by_id.get(record.evaluation.covering_finding_id) if record.evaluation.covering_finding_id else None
-                if carrier is None:
+                if (carrier := (record_by_id.get(record.evaluation.covering_finding_id) if record.evaluation.covering_finding_id else None)) is None:
                     for token in record.reason.replace('(', ' ').replace(')', ' ').split():
                         if token in record_by_id:
                             carrier = record_by_id[token]
@@ -3182,13 +2298,11 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
     @json_report_property()
     def action_frontier(self) -> SynthesisActionFrontier:
         """Group remaining work by owner (apply now, owner picks, NRA backlog, source overhaul)."""
-
         return SynthesisActionFrontier.from_report(self)
 
     @json_report_property()
     def refusal_histogram(self) -> tuple[RefusalReasonBucket, ...]:
         """Aggregate non-ready refusal reasons ranked by lost estimated LOC."""
-
         grouped_counts: Counter[str] = Counter()
         grouped_loc: Counter[str] = Counter()
         grouped_detectors: dict[str, set[str]] = {}
@@ -3202,19 +2316,9 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
             grouped_counts[pattern] += 1
             grouped_loc[pattern] += loc
             grouped_detectors.setdefault(pattern, set()).add(record.detector_id)
-            prev = grouped_sample.get(pattern)
-            if prev is None or loc > prev[0]:
+            if (prev := grouped_sample.get(pattern)) is None or loc > prev[0]:
                 grouped_sample[pattern] = (loc, reason)
-        buckets = [
-            RefusalReasonBucket(
-                reason_pattern=pattern,
-                count=grouped_counts[pattern],
-                lost_loc=grouped_loc[pattern],
-                detectors=tuple(sorted(grouped_detectors[pattern])),
-                sample_reason=grouped_sample[pattern][1],
-            )
-            for pattern in grouped_counts
-        ]
+        buckets = [RefusalReasonBucket(reason_pattern=pattern, count=grouped_counts[pattern], lost_loc=grouped_loc[pattern], detectors=tuple(sorted(grouped_detectors[pattern])), sample_reason=grouped_sample[pattern][1]) for pattern in grouped_counts]
         buckets.sort(key=lambda b: (-b.lost_loc, -b.count, b.reason_pattern))
         return tuple(buckets)
 
@@ -3223,20 +2327,16 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
     @json_report_property()
     def application_blocked(self) -> bool:
         """Whether current evidence is insufficient to apply the candidate batch."""
-
         return self.requires_trajectory_proof
 
     @json_report_property()
     def application_block_reason(self) -> str:
         """Return the declaration-owned reason application remains unavailable."""
-
         return self.planning_horizon.application_block_reason
 
     @json_report_property()
     def planning_horizon(self) -> FindingRecipePlanningHorizon:
-        return FindingRecipePlanningHorizon.join(
-            record.planning_horizon for record in self.records
-        )
+        return FindingRecipePlanningHorizon.join((record.planning_horizon for record in self.records))
 
     @json_report_property()
     def status_counts(self) -> dict[FindingRecipeSynthesisStatus, int]:
@@ -3265,12 +2365,8 @@ class FindingRecipeEvaluation(ABC):
     proof_obstacles = ConstantProperty[tuple[FindingRecipeProofObstacle, ...]](())
     refactor_concept_type = ConstantProperty[type[RefactorConcept] | None](None)
     evaluation_declaration_name = ConstantProperty[str]("")
-    conflict_evidence = ConstantProperty[CurrentSnapshotRecipeConflictEvidence | None](
-        None
-    )
-    planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](
-        FindingRecipePlanningHorizon.NONE
-    )
+    conflict_evidence = ConstantProperty[CurrentSnapshotRecipeConflictEvidence | None](None)
+    planning_horizon = ConstantProperty[FindingRecipePlanningHorizon](FindingRecipePlanningHorizon.NONE)
     covering_finding_id = ConstantProperty[str]("")
 
     def reconciled_against_plan(self, records_by_id: Mapping[str, FindingRecipeSynthesisRecord]) -> FindingRecipeEvaluation:
@@ -3280,7 +2376,6 @@ class FindingRecipeEvaluation(ABC):
     @cached_property
     def needs(self) -> tuple[NeededInput, ...]:
         """The kinds of input this outcome needs before NRA can apply a fix."""
-
         return self.status.default_needs
 
     @property
@@ -3361,20 +2456,11 @@ class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
 
     @property
     def rejection_reason(self) -> str:
-        return next(
-            report.message
-            for report in self.preflight.reports
-            if report.status.is_failed
-        )
+        return next((report.message for report in self.preflight.reports if report.status.is_failed))
 
     @property
     def needs(self) -> tuple[NeededInput, ...]:
-        return NeededInput.distinct(
-            need
-            for report in self.preflight.reports
-            if report.status.is_failed
-            for need in report.needs
-        )
+        return NeededInput.distinct((need for report in self.preflight.reports if report.status.is_failed for need in report.needs))
 
 
 RecipeEditConflictPreflightDetail = declare_record('RecipeEditConflictPreflightDetail', [('recipe_id', 'str'), ('conflict_reason', 'str')], _bases=(DataclassJsonReport,))
@@ -3387,15 +2473,9 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
     status = FindingRecipeSynthesisStatus.EXECUTABLE_CANDIDATE
     executable_recipe: RefactorRecipe
 
-    def rejected_by_preflight(
-        self, preflight: CodemodPlanPreflightReport
-    ) -> RejectedRecipeProposalEvaluation:
+    def rejected_by_preflight(self, preflight: CodemodPlanPreflightReport) -> RejectedRecipeProposalEvaluation:
         """Retain this proposal and its actual evidence without planning it."""
-        return RejectedRecipeProposalEvaluation(
-            evaluation_declaration_type=self.evaluation_declaration_type,
-            proposed_recipe=self.executable_recipe,
-            preflight=preflight,
-        )
+        return RejectedRecipeProposalEvaluation(evaluation_declaration_type=self.evaluation_declaration_type, proposed_recipe=self.executable_recipe, preflight=preflight)
 
     required_recipe = AliasProperty[RefactorRecipe]('executable_recipe')
 
@@ -3436,8 +2516,6 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
         preflight = CodemodPlanPreflightReport(reports)
         return self if preflight.is_clean else self.rejected_by_preflight(preflight)
 
-    def _rejected_by_lexical_scope_error(self, error: CodemodLexicalScopeError | SyntaxError) -> RejectedRecipeProposalEvaluation:
-        return self.rejected_by_preflight(CodemodPlanPreflightReport((CodemodOperationPreflightReport(operation=self.executable_recipe.operations[0].operation_key() if self.executable_recipe.operations else self.executable_recipe.recipe_id, status=CodemodPreflightStatus.FAILED, message=f'Recipe failed post-edit lexical-scope proof: {error}', detail=RecipeEditConflictPreflightDetail(recipe_id=self.executable_recipe.recipe_id, conflict_reason=str(error)), needs=(NeededInput.OPERATION,)),)))
 
     def terminal_evaluation(self, context: CodemodSelectorContext | None) -> FindingRecipeEvaluation:
         try:
@@ -3454,7 +2532,7 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
         except (PhysicalSourceEditConflictError, PlannedRewriteConflictError) as error:
             return self._rejected_by_edit_conflict(error)
         except (CodemodLexicalScopeError, SyntaxError) as error:
-            return self._rejected_by_lexical_scope_error(error)
+            return self.rejected_by_preflight(CodemodPlanPreflightReport((CodemodOperationPreflightReport(operation=self.executable_recipe.operations[0].operation_key() if self.executable_recipe.operations else self.executable_recipe.recipe_id, status=CodemodPreflightStatus.FAILED, message=f'Recipe failed post-edit lexical-scope proof: {error}', detail=RecipeEditConflictPreflightDetail(recipe_id=self.executable_recipe.recipe_id, conflict_reason=str(error)), needs=(NeededInput.OPERATION,)),)))
         return self if has_effective_rewrites else IneffectiveRecipeEvaluation(executable_recipe=self.executable_recipe, evaluation_declaration_type=self.evaluation_declaration_type)
 
 
@@ -3496,10 +2574,7 @@ UnprovedRecipePlanEvaluation = declare_record('UnprovedRecipePlanEvaluation', _b
 IneffectiveRecipeEvaluation = declare_record('IneffectiveRecipeEvaluation', _bases=(NonPlanningExecutableRecipeEvaluation,), kw_only=True, namespace={'status': FindingRecipeSynthesisStatus.NO_EFFECTIVE_REWRITES})
 
 
-def authority_report_for_recipe(
-    recipe: RefactorRecipe,
-    context: CodemodSelectorContext | None,
-) -> CodemodOperationPreflightReport | None:
+def authority_report_for_recipe(recipe: RefactorRecipe, context: CodemodSelectorContext | None) -> CodemodOperationPreflightReport | None:
     return recipe.authority_claim_preflight_report(context)
 
 def finding_recipe_authority_claim_gate_rejection_reason(report: CodemodOperationPreflightReport) -> str:
@@ -3516,55 +2591,20 @@ class FindingRecipeSynthesisAttempt:
     def evaluate(self) -> FindingRecipeSynthesisRecord:
         evaluator: FindingRecipeEvaluator | None = None
         try:
-            evaluator = FindingRecipeEvaluator.for_finding(self.finding)
-            if evaluator is None:
+            if (evaluator := FindingRecipeEvaluator.for_finding(self.finding)) is None:
                 evaluation: FindingRecipeEvaluation = MissingRecipeEvaluatorEvaluation()
                 action_keys: tuple[FindingRecipeActionKey, ...] = ()
             else:
-                evaluation = evaluator.evaluate_recipe_for_finding(
-                    self.finding,
-                    self.selector_context,
-                )
-                action_keys = evaluator.action_keys_for_evaluation(
-                    self.finding,
-                    evaluation,
-                )
-            evaluation = (
-                evaluation.gated_by_action_keys(action_keys)
-                .gated_by_authority_claim(
-                    self.selector_context,
-                    self.finding,
-                )
-                .terminal_evaluation(self.selector_context)
-            )
+                evaluation = evaluator.evaluate_recipe_for_finding(self.finding, self.selector_context)
+                action_keys = evaluator.action_keys_for_evaluation(self.finding, evaluation)
+            evaluation = evaluation.gated_by_action_keys(action_keys).gated_by_authority_claim(self.selector_context, self.finding).terminal_evaluation(self.selector_context)
         except Exception as error:
             first_loc = self.finding.evidence[0] if self.finding.evidence else None
-            location = (
-                f"{first_loc.file_path}:{first_loc.line}"
-                if first_loc is not None
-                else self.finding.title
-            )
-            print(
-                f"[NRA synthesis error] {self.finding.detector_id} at {location} "
-                f"({type(error).__name__}: {error})",
-                file=sys.stderr,
-            )
+            location = f'{first_loc.file_path}:{first_loc.line}' if first_loc is not None else self.finding.title
+            print(f'[NRA synthesis error] {self.finding.detector_id} at {location} ({type(error).__name__}: {error})', file=sys.stderr)
             action_keys = ()
-            evaluation = RejectedRecipeEvaluation(
-                evaluation_declaration_type=(
-                    type(evaluator) if evaluator is not None else type(self)
-                ),
-                reason=(
-                    f"INTERNAL SYNTHESIS ERROR ({type(error).__name__} at {location}): "
-                    f"{error}"
-                ),
-                needs=(NeededInput.OPERATION,),
-            )
-        return FindingRecipeSynthesisRecord(
-            finding=self.finding,
-            action_keys=action_keys,
-            evaluation=evaluation,
-        )
+            evaluation = RejectedRecipeEvaluation(evaluation_declaration_type=type(evaluator) if evaluator is not None else type(self), reason=f'INTERNAL SYNTHESIS ERROR ({type(error).__name__} at {location}): {error}', needs=(NeededInput.OPERATION,))
+        return FindingRecipeSynthesisRecord(finding=self.finding, action_keys=action_keys, evaluation=evaluation)
 
 
 @dataclass(frozen=True)
@@ -3606,28 +2646,11 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
             """
         return self.document if not self.application_blocked else self.trajectory_frontier.branches[0].document if len(self.trajectory_frontier.branches) == 1 and self.trajectory_frontier.branches[0].document.has_recipes else self.document if self.document.has_recipes else None
 
-    def simulate(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        *,
-        backend: CodemodBackend | None = None,
-    ) -> FindingRecipePlanSimulation:
-        return FindingRecipePlanSimulation.from_document_simulation(
-            plan=self,
-            document_simulation=self.document.simulate(
-                snapshot,
-                backend=backend,
-            ),
-        )
+    def simulate(self, snapshot: CodemodSourceSnapshot, *, backend: CodemodBackend | None=None) -> FindingRecipePlanSimulation:
+        return FindingRecipePlanSimulation.from_document_simulation(plan=self, document_simulation=self.document.simulate(snapshot, backend=backend))
 
-    def preflight_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> FindingRecipePlanPreflight:
-        return FindingRecipePlanPreflight(
-            plan=self,
-            preflight_report=self.document.preflight_snapshot(snapshot),
-        )
+    def preflight_snapshot(self, snapshot: CodemodSourceSnapshot) -> FindingRecipePlanPreflight:
+        return FindingRecipePlanPreflight(plan=self, preflight_report=self.document.preflight_snapshot(snapshot))
 
     def resilient_json_payload(self) -> JsonObject:
         """Serialize this plan to JSON, preserving valid operations if one step fails."""
@@ -3639,16 +2662,14 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
         seen_errors: set[tuple[str, int | None, str]] = set()
 
         def _record_error(err: CodemodPlanSerializationError) -> None:
-            key = (err.recipe_id, err.step_index, err.error)
-            if key not in seen_errors:
+            if (key := (err.recipe_id, err.step_index, err.error)) not in seen_errors:
                 seen_errors.add(key)
                 errors.append(err)
 
         def _filter_document(doc: CodemodPlanDocument) -> CodemodPlanDocument:
             valid: list[RefactorRecipe] = []
             for recipe in doc.recipes:
-                recipe_errors = _diagnose_recipe_serialization_errors(recipe)
-                if not recipe_errors:
+                if not (recipe_errors := _diagnose_recipe_serialization_errors(recipe)):
                     valid.append(recipe)
                 else:
                     for err in recipe_errors:
@@ -3690,9 +2711,7 @@ class FindingRecipePlan(FindingRecipeSynthesisBoundary):
 CodemodPlanSerializationError = declare_record('CodemodPlanSerializationError', [('recipe_id', 'str'), ('step_index', 'int | None'), ('operation_type', 'str'), ('error', 'str')], _bases=(DataclassJsonReport,), namespace={'format_summary': lambda self: f'{self.operation_type}[{self.step_index}]: {self.error}' if self.step_index is not None else f'{self.operation_type}: {self.error}'})
 
 
-def _diagnose_recipe_serialization_errors(
-    recipe: RefactorRecipe,
-) -> tuple[CodemodPlanSerializationError, ...]:
+def _diagnose_recipe_serialization_errors(recipe: RefactorRecipe) -> tuple[CodemodPlanSerializationError, ...]:
     """Return serialization errors for a recipe, or an empty tuple if valid."""
     try:
         json_report_object(recipe)
@@ -3706,15 +2725,7 @@ def _diagnose_recipe_serialization_errors(
                 raw_failures.append((step_index, type(operation).__name__, str(op_exc)))
         if not raw_failures:
             raw_failures.append((None, type(recipe).__name__, str(recipe_exc)))
-        return tuple(
-            CodemodPlanSerializationError(
-                recipe_id=recipe.recipe_id,
-                step_index=step_idx,
-                operation_type=op_type,
-                error=err_text,
-            )
-            for step_idx, op_type, err_text in raw_failures
-        )
+        return tuple((CodemodPlanSerializationError(recipe_id=recipe.recipe_id, step_index=step_idx, operation_type=op_type, error=err_text) for step_idx, op_type, err_text in raw_failures))
 
 
 FindingRecipePlanPreflight = declare_record('FindingRecipePlanPreflight', [('plan', 'FindingRecipePlan', json_report_field(flattened=True)), ('preflight_report', 'CodemodPlanPreflightReport', json_report_field(flattened=True))], _bases=(DataclassJsonReport,), namespace={'nested_preflight_report': json_report_property(field_name='preflight_report')(lambda self: self.preflight_report), 'applied': json_report_property()(lambda self: False)})
@@ -3727,24 +2738,12 @@ class FindingRecipePlanSimulation(
 ):
     """Simulation result plus expected finding removals from a finding bridge."""
 
-    document_simulation: CodemodPlanDocumentSimulation = json_report_field(
-        included=False
-    )
+    document_simulation: CodemodPlanDocumentSimulation = json_report_field(included=False)
     plan: FindingRecipePlan = json_report_field(flattened=True)
 
     @classmethod
-    def from_document_simulation(
-        cls,
-        plan: FindingRecipePlan,
-        document_simulation: CodemodPlanDocumentSimulation,
-    ) -> FindingRecipePlanSimulation:
-        return cls(
-            simulation=document_simulation.simulation,
-            architecture_guard_report=document_simulation.architecture_guard_report,
-            preflight_report=document_simulation.preflight_report,
-            document_simulation=document_simulation,
-            plan=plan,
-        )
+    def from_document_simulation(cls, plan: FindingRecipePlan, document_simulation: CodemodPlanDocumentSimulation) -> FindingRecipePlanSimulation:
+        return cls(simulation=document_simulation.simulation, architecture_guard_report=document_simulation.architecture_guard_report, preflight_report=document_simulation.preflight_report, document_simulation=document_simulation, plan=plan)
 
     @classmethod
     def from_sequence_simulation(
@@ -3798,17 +2797,8 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
     @classmethod
     def detector_declaration_type(cls) -> type[IssueDetector]:
         """Return the unique detector declaration inheriting this behavior."""
-
-        detector_types = tuple(
-            detector_type
-            for detector_type in IssueDetector.registered_detector_types()
-            if issubclass(detector_type, cls)
-        )
-        if len(detector_types) != 1:
-            raise TypeError(
-                f"{cls.__name__} must belong to exactly one detector declaration; "
-                f"found {tuple(item.__name__ for item in detector_types)!r}"
-            )
+        if len((detector_types := tuple((detector_type for detector_type in IssueDetector.registered_detector_types() if issubclass(detector_type, cls))))) != 1:
+            raise TypeError(f'{cls.__name__} must belong to exactly one detector declaration; found {tuple((item.__name__ for item in detector_types))!r}')
         return detector_types[0]
 
     @classmethod
@@ -3817,22 +2807,17 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
         return ()
 
     @classmethod
-    def _standalone_evaluator_type(
-        cls,
-        detector_type: type[IssueDetector],
-    ) -> type[Self] | None:
+    def _standalone_evaluator_type(cls, detector_type: type[IssueDetector]) -> type[Self] | None:
         stack: list[type[FindingRecipeEvaluator]] = list(cls.__subclasses__())
         while stack:
-            sub = stack.pop()
-            if detector_type in sub.target_detector_types():
+            if detector_type in (sub := stack.pop()).target_detector_types():
                 return cast(type[Self], sub)
             stack.extend(sub.__subclasses__())
         return None
 
     @classmethod
     def for_finding(cls, finding: RefactorFinding) -> Self | None:
-        detector_type = IssueDetector.registered_detector_type_for_id(finding.detector_id)
-        if detector_type is None:
+        if (detector_type := IssueDetector.registered_detector_type_for_id(finding.detector_id)) is None:
             return None
         if issubclass(detector_type, cls):
             return cast(Self, detector_type())
@@ -3840,11 +2825,7 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
         return standalone() if standalone is not None else None
 
     @abstractmethod
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         raise NotImplementedError
 
     def evaluation_declaration_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> type[object]:
@@ -3853,42 +2834,20 @@ class FindingRecipeEvaluator(AnswerFreeDeclaration, ABC):
             inherits DelegatedRecipeDeclaration and answers by evaluating."""
         return type(self)
 
-    def rejected_evaluation(
-        self,
-        reason: str,
-        needs: tuple[NeededInput, ...],
-    ) -> RejectedRecipeEvaluation:
+    def rejected_evaluation(self, reason: str, needs: tuple[NeededInput, ...]) -> RejectedRecipeEvaluation:
         """The outcome of a check that stops this fix, with the input it needs."""
-
-        return RejectedRecipeEvaluation(
-            reason=reason,
-            evaluation_declaration_type=type(self),
-            needs=NeededInput.distinct(needs),
-        )
+        return RejectedRecipeEvaluation(reason=reason, evaluation_declaration_type=type(self), needs=NeededInput.distinct(needs))
 
     def stopped_evaluation(self, error: BaseException) -> RejectedRecipeEvaluation:
         """The outcome of a check that raised: its message, and the kinds every
-        `NeedsInput` along its cause chain names."""
-
+            `NeedsInput` along its cause chain names."""
         return self.rejected_evaluation(str(error), NeedsInput.needs_of(error))
 
 
-    def covered_evaluation(
-        self,
-        covering: str,
-        *,
-        covering_finding_id: str = "",
-    ) -> CoveredRecipeEvaluation:
-        return CoveredRecipeEvaluation(
-            rejection_reason=f"covered by {covering}",
-            evaluation_declaration_type=type(self),
-            covering_finding_id=covering_finding_id,
-        )
+    def covered_evaluation(self, covering: str, *, covering_finding_id: str='') -> CoveredRecipeEvaluation:
+        return CoveredRecipeEvaluation(rejection_reason=f'covered by {covering}', evaluation_declaration_type=type(self), covering_finding_id=covering_finding_id)
 
-    def action_keys_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> tuple[FindingRecipeActionKey, ...]:
+    def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         return ()
 
     def action_keys_for_evaluation(self, finding: RefactorFinding, evaluation: FindingRecipeEvaluation) -> tuple[FindingRecipeActionKey, ...]:
@@ -3903,14 +2862,8 @@ class DelegatedRecipeDeclaration(FindingRecipeEvaluator):
     """An evaluator whose findings each go to one of several derivations; only
     evaluating a finding says which declaration owns it."""
 
-    def evaluation_declaration_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-    ) -> type[object]:
-        return self.evaluate_recipe_for_finding(
-            finding, context
-        ).required_evaluation_declaration_type
+    def evaluation_declaration_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext) -> type[object]:
+        return self.evaluate_recipe_for_finding(finding, context).required_evaluation_declaration_type
 
     @classmethod
     def possible_declaration_types(cls, finding: RefactorFinding) -> tuple[type[object], ...] | None:
@@ -3918,8 +2871,7 @@ class DelegatedRecipeDeclaration(FindingRecipeEvaluator):
         return None
 
     def matches_concept(self, finding, concept_type, selector_context):
-        possible = self.possible_declaration_types(finding)
-        if possible is not None:
+        if (possible := self.possible_declaration_types(finding)) is not None:
             if not any((issubclass(cand, concept_type) for cand in possible)):
                 return False
             if all((issubclass(cand, concept_type) for cand in possible)):
@@ -3933,27 +2885,9 @@ class FindingRecipePlanBuilder:
 
     findings: tuple[RefactorFinding, ...]
     detector_ids: frozenset[str] = frozenset()
-    frontier_budget: FindingRecipeFrontierBudget = field(
-        default_factory=FindingRecipeFrontierBudget
-    )
-    edit_batch_cache: dict[
-        RefactorRecipe,
-        NominalEditBatch,
-    ] = field(
-        default_factory=dict,
-        init=False,
-        repr=False,
-        compare=False,
-    )
-    physical_edit_cache: dict[
-        RefactorRecipe,
-        tuple[PhysicalSourceEdit, ...],
-    ] = field(
-        default_factory=dict,
-        init=False,
-        repr=False,
-        compare=False,
-    )
+    frontier_budget: FindingRecipeFrontierBudget = field(default_factory=FindingRecipeFrontierBudget)
+    edit_batch_cache: dict[RefactorRecipe, NominalEditBatch] = field(default_factory=dict, init=False, repr=False, compare=False)
+    physical_edit_cache: dict[RefactorRecipe, tuple[PhysicalSourceEdit, ...]] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def _evaluate_scoped_findings(self, scoped: tuple[RefactorFinding, ...], selector_context: CodemodSelectorContext | None) -> tuple[FindingRecipeSynthesisRecord, ...]:
         if not sys.platform.startswith('linux') or selector_context is None or len(scoped) < 4:
@@ -3964,15 +2898,13 @@ class FindingRecipePlanBuilder:
         parallel_indices: list[int] = []
         parallel_detectors: dict[str, type[FindingRecipeEvaluator]] = {}
         for idx, finding in enumerate(scoped):
-            evaluator = detector_by_id.get(finding.detector_id)
-            if evaluator is not None:
+            if (evaluator := detector_by_id.get(finding.detector_id)) is not None:
                 evaluator.register_parallel_synthesis(finding.detector_id, idx, parallel_indices=parallel_indices, serial_indices=serial_indices, parallel_detectors=parallel_detectors)
             else:
                 parallel_indices.append(idx)
         if not (len(parallel_indices) >= 4 and any((evaluator.prefers_parallel_synthesis for evaluator in parallel_detectors.values()))):
             return tuple((FindingRecipeSynthesisAttempt(finding=finding, selector_context=selector_context).evaluate() for finding in scoped))
-        snapshot = selector_context.execution_snapshot()
-        if snapshot._parent_snapshot is not None:
+        if (snapshot := selector_context.execution_snapshot())._parent_snapshot is not None:
             return tuple((FindingRecipeSynthesisAttempt(finding=finding, selector_context=selector_context).evaluate() for finding in scoped))
         if RecipeSynthesisWorkerPlan.for_synthesis_batch(len(parallel_indices)).effective_worker_count <= 1:
             return tuple((FindingRecipeSynthesisAttempt(finding=finding, selector_context=snapshot).evaluate() for finding in scoped))
@@ -3980,17 +2912,14 @@ class FindingRecipePlanBuilder:
         StructuralProgress(f'Prewarming codemod synthesis ({len(parallel_scoped)} findings)').publish()
         seen_prewarms: set[object] = set()
         for evaluator in parallel_detectors.values():
-            prewarm = evaluator.prewarm_parallel_synthesis
-            if not isinstance(prewarm, MethodType):
+            if not isinstance((prewarm := evaluator.prewarm_parallel_synthesis), MethodType):
                 raise TypeError('parallel synthesis prewarm must be a classmethod')
-            prewarm_fn = prewarm.__func__
-            if prewarm_fn in seen_prewarms:
+            if (prewarm_fn := prewarm.__func__) in seen_prewarms:
                 continue
             seen_prewarms.add(prewarm_fn)
             evaluator.prewarm_parallel_synthesis(snapshot, parallel_scoped)
         synthesis_plan = RecipeSynthesisWorkerPlan.for_synthesis_batch(len(parallel_indices))
-        num_workers = synthesis_plan.effective_worker_count
-        if num_workers <= 1:
+        if (num_workers := synthesis_plan.effective_worker_count) <= 1:
             return tuple((FindingRecipeSynthesisAttempt(finding=finding, selector_context=snapshot).evaluate() for finding in scoped))
         initial_keys = frozenset(snapshot._operation_derivations.keys())
 
@@ -4037,21 +2966,12 @@ class FindingRecipePlanBuilder:
             synthesis_records = tuple((replace(record, evaluation=reconciled) if (reconciled := record.evaluation.reconciled_against_plan(records_by_id)) is not record.evaluation else record for record in synthesis_records))
             return FindingRecipePlan(document=CodemodPlanDocument(recipes=batch_result.candidate_recipes), trajectory_frontier=batch_result.trajectory_frontier, report=FindingRecipeSynthesisReport(synthesis_records))
 
-    def edit_batch_for_recipe(
-        self,
-        recipe: RefactorRecipe,
-        selector_context: CodemodSelectorContext | None,
-    ) -> NominalEditBatch | None:
+    def edit_batch_for_recipe(self, recipe: RefactorRecipe, selector_context: CodemodSelectorContext | None) -> NominalEditBatch | None:
         if selector_context is None:
             return None
-        cached_batch = self.edit_batch_cache.get(recipe)
-        if cached_batch is not None:
+        if (cached_batch := self.edit_batch_cache.get(recipe)) is not None:
             return cached_batch
-        batch = (
-            recipe.rewrite_context(selector_context)
-            .execution_snapshot()
-            .edit_batch_for_recipes((recipe,))
-        )
+        batch = recipe.rewrite_context(selector_context).execution_snapshot().edit_batch_for_recipes((recipe,))
         self.edit_batch_cache[recipe] = batch
         return batch
 
@@ -4063,15 +2983,10 @@ class FindingRecipePlanBuilder:
         batch = self.edit_batch_for_recipe(recipe, selector_context)
         return () if batch is None else batch.edits
 
-    def physical_edits_for_recipe(
-        self,
-        recipe: RefactorRecipe,
-        selector_context: CodemodSelectorContext | None,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def physical_edits_for_recipe(self, recipe: RefactorRecipe, selector_context: CodemodSelectorContext | None) -> tuple[PhysicalSourceEdit, ...]:
         if selector_context is None:
             return ()
-        cached_edits = self.physical_edit_cache.get(recipe)
-        if cached_edits is not None:
+        if (cached_edits := self.physical_edit_cache.get(recipe)) is not None:
             return cached_edits
         batch = self.edit_batch_for_recipe(recipe, selector_context)
         physical_edits = () if batch is None else batch.physical_edits
@@ -4079,9 +2994,7 @@ class FindingRecipePlanBuilder:
         return physical_edits
 
     def scoped_findings(self) -> tuple[RefactorFinding, ...]:
-        return tuple(
-            finding for finding in self.findings if self.includes_finding(finding)
-        )
+        return tuple((finding for finding in self.findings if self.includes_finding(finding)))
 
     def includes_finding(self, finding: RefactorFinding) -> bool:
         return not self.detector_ids or finding.detector_id in self.detector_ids
@@ -4101,25 +3014,11 @@ class CurrentSnapshotRecipeBatchResult:
 
     @property
     def records(self) -> tuple[FindingRecipeSynthesisRecord, ...]:
-        return tuple(
-            replace(candidate.record, evaluation=evaluation)
-            for candidate, evaluation in zip(
-                self.candidates,
-                self.evaluations,
-                strict=True,
-            )
-        )
+        return tuple((replace(candidate.record, evaluation=evaluation) for candidate, evaluation in zip(self.candidates, self.evaluations, strict=True)))
 
     @property
     def candidate_recipes(self) -> tuple[RefactorRecipe, ...]:
-        return tuple(
-            evaluation.required_recipe
-            for candidate, evaluation in sorted(
-                zip(self.candidates, self.evaluations, strict=True),
-                key=lambda row: row[0].stable_identity_key,
-            )
-            if evaluation.candidate_recipes
-        )
+        return tuple((evaluation.required_recipe for candidate, evaluation in sorted(zip(self.candidates, self.evaluations, strict=True), key=lambda row: row[0].stable_identity_key) if evaluation.candidate_recipes))
 
 
 @dataclass(frozen=True)
@@ -4129,25 +3028,15 @@ class CurrentSnapshotRecipeBatchEvaluation:
     candidates: tuple[FindingRecipePlanCandidate, ...]
     source_snapshot: CodemodSourceSnapshot | None
     batch_projection: FindingRecipePlanBuilder = field(compare=False, repr=False)
-    frontier_budget: FindingRecipeFrontierBudget = field(
-        default_factory=FindingRecipeFrontierBudget
-    )
-    recipe_set_simulation_cache: dict[
-        tuple[int, ...],
-        FindingRecipeSetSimulation,
-    ] = field(default_factory=dict, init=False, repr=False, compare=False)
+    frontier_budget: FindingRecipeFrontierBudget = field(default_factory=FindingRecipeFrontierBudget)
+    recipe_set_simulation_cache: dict[tuple[int, ...], FindingRecipeSetSimulation] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def _budget_exhausted_simulation(self, index: int) -> FindingRecipeSetSimulation:
         budget_s = self.frontier_budget.max_simulation_seconds
         return FindingRecipeSetSimulation(FindingRecipeSetAssessment(candidate_indices=(index,), disposition=FindingRecipeSetDisposition.UNPROVED, reason=f"simulation wall-clock budget ({(f'{budget_s:.1f}s' if budget_s is not None else '0s')}) exhausted before simulating candidate"))
 
     def _prioritized_candidate_indices(self) -> tuple[int, ...]:
-        return tuple(
-            sorted(
-                range(len(self.candidates)),
-                key=lambda idx: (-_finding_estimated_loc(self.candidates[idx].record.finding), idx),
-            )
-        )
+        return tuple(sorted(range(len(self.candidates)), key=lambda idx: (-_finding_estimated_loc(self.candidates[idx].record.finding), idx)))
 
     def _simulate_candidates_serial(self) -> tuple[FindingRecipeSetSimulation, ...]:
         ordered: list[FindingRecipeSetSimulation | None] = [None] * len(self.candidates)
@@ -4162,8 +3051,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
 
     @cached_property
     def candidate_simulations(self) -> tuple[FindingRecipeSetSimulation, ...]:
-        count = len(self.candidates)
-        if count < 4 or self.source_snapshot is None:
+        if (count := len(self.candidates)) < 4 or self.source_snapshot is None:
             return self._simulate_candidates_serial()
         if not hasattr(os, 'fork') or multiprocessing.current_process().daemon:
             return self._simulate_candidates_serial()
@@ -4172,8 +3060,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
 
     def _simulate_candidates_parallel(self, worker_count: int) -> tuple[FindingRecipeSetSimulation, ...]:
         count = len(self.candidates)
-        snapshot = self.source_snapshot
-        if snapshot is None:
+        if (snapshot := self.source_snapshot) is None:
             return self._simulate_candidates_serial()
         prioritized = self._prioritized_candidate_indices()
         buckets: list[list[int]] = [[] for _ in range(worker_count)]
@@ -4188,8 +3075,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
             payload_items: list[tuple[int, FindingRecipeSetAssessment, tuple[CodemodPlanDocument, CodemodPlanPreflightReport, CodemodSimulationReport, ArchitectureGuardReport, tuple[NominalSourceEdit, ...], dict[str, str]] | None]] = []
             for idx in bucket:
                 sim = self._budget_exhausted_simulation(idx) if deadline is not None and time.monotonic() >= deadline else self._simulate_recipe_set((idx,))
-                doc_sim = sim.document_simulation
-                if doc_sim is None:
+                if (doc_sim := sim.document_simulation) is None:
                     payload_items.append((idx, sim.assessment, None))
                 else:
                     payload_items.append((idx, sim.assessment, (doc_sim.document, doc_sim.preflight_report, doc_sim.simulation, doc_sim.architecture_guard_report, doc_sim.edit_batch.edits, dict(doc_sim.after_snapshot_projection.source_overlay_by_file_path))))
@@ -4208,10 +3094,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
 
     @cached_property
     def pair_assessments(self) -> tuple[FindingRecipeCandidatePairAssessment, ...]:
-        return tuple(
-            self.assess_pair(left_index, right_index)
-            for left_index, right_index in self.interacting_candidate_pairs
-        )
+        return tuple((self.assess_pair(left_index, right_index) for left_index, right_index in self.interacting_candidate_pairs))
 
     @cached_property
     def preliminary_evaluations(self) -> tuple[FindingRecipeEvaluation, ...]:
@@ -4223,28 +3106,15 @@ class CurrentSnapshotRecipeBatchEvaluation:
 
     @cached_property
     def eligible_candidate_indices(self) -> tuple[int, ...]:
-        return tuple(
-            index
-            for index, evaluation in enumerate(self.preliminary_evaluations)
-            if evaluation.candidate_recipes
-        )
+        return tuple((index for index, evaluation in enumerate(self.preliminary_evaluations) if evaluation.candidate_recipes))
 
     @cached_property
     def participating_candidate_indices(self) -> tuple[int, ...]:
-        return tuple(
-            index
-            for index, simulation in enumerate(self.candidate_simulations)
-            if simulation.assessment.proved
-        )
+        return tuple((index for index, simulation in enumerate(self.candidate_simulations) if simulation.assessment.proved))
 
     @cached_property
     def stable_participating_candidate_indices(self) -> tuple[int, ...]:
-        return tuple(
-            sorted(
-                self.participating_candidate_indices,
-                key=lambda index: self.candidates[index].stable_identity_key,
-            )
-        )
+        return tuple(sorted(self.participating_candidate_indices, key=lambda index: self.candidates[index].stable_identity_key))
 
     @cached_property
     def nominal_edits_by_candidate_index(self) -> dict[int, tuple[NominalSourceEdit, ...]]:
@@ -4280,47 +3150,21 @@ class CurrentSnapshotRecipeBatchEvaluation:
             )
         )
 
-    def candidates_have_coalescence_conflict(
-        self,
-        left_index: int,
-        right_index: int,
-    ) -> bool:
-        return any(
-            type(left_edit) is type(right_edit)
-            and type(left_edit).peer_coalescence_conflicts(left_edit, right_edit)
-            for left_edit in self.nominal_edits_by_candidate_index[left_index]
-            for right_edit in self.nominal_edits_by_candidate_index[right_index]
-        )
+    def candidates_have_coalescence_conflict(self, left_index: int, right_index: int) -> bool:
+        return any((type(left_edit) is type(right_edit) and type(left_edit).peer_coalescence_conflicts(left_edit, right_edit) for left_edit in self.nominal_edits_by_candidate_index[left_index] for right_edit in self.nominal_edits_by_candidate_index[right_index]))
 
-    def candidates_have_nominal_conflict(
-        self,
-        left_index: int,
-        right_index: int,
-    ) -> bool:
-        return any(
-            left_key.conflicts_with(right_key)
-            for left_key in self.candidates[left_index].record.action_keys
-            for right_key in self.candidates[right_index].record.action_keys
-        )
+    def candidates_have_nominal_conflict(self, left_index: int, right_index: int) -> bool:
+        return any((left_key.conflicts_with(right_key) for left_key in self.candidates[left_index].record.action_keys for right_key in self.candidates[right_index].record.action_keys))
 
-    def candidates_have_physical_interaction(
-        self,
-        left_index: int,
-        right_index: int,
-    ) -> bool:
-        return any(
-            self.physical_edits_interact(left_edit, right_edit)
-            for left_edit in self.physical_edits_by_candidate_index[left_index]
-            for right_edit in self.physical_edits_by_candidate_index[right_index]
-        )
+    def candidates_have_physical_interaction(self, left_index: int, right_index: int) -> bool:
+        return any((self.physical_edits_interact(left_edit, right_edit) for left_edit in self.physical_edits_by_candidate_index[left_index] for right_edit in self.physical_edits_by_candidate_index[right_index]))
 
     @staticmethod
     def physical_edits_interact(left: PhysicalSourceEdit, right: PhysicalSourceEdit) -> bool:
         return False if left.file_path != right.file_path else True if left.conflicts_with(right) or right.conflicts_with(left) else isinstance(left, SourceInsertion) and right.inserts_at_same_line(left)
 
     def assess_pair(self, left_index: int, right_index: int) -> FindingRecipeCandidatePairAssessment:
-        unproved_candidates = tuple((simulation.assessment for simulation in (self.candidate_simulations[left_index], self.candidate_simulations[right_index]) if not simulation.assessment.proved))
-        if unproved_candidates:
+        if (unproved_candidates := tuple((simulation.assessment for simulation in (self.candidate_simulations[left_index], self.candidate_simulations[right_index]) if not simulation.assessment.proved))):
             return FindingRecipeCandidatePairAssessment(left_index, right_index, FindingRecipeCandidatePairDisposition.UNPROVED, 'individual recipe simulation is unproved: ' + '; '.join((assessment.reason for assessment in unproved_candidates)))
         if self.candidates_have_nominal_conflict(left_index, right_index):
             return FindingRecipeCandidatePairAssessment(left_index, right_index, FindingRecipeCandidatePairDisposition.CONFLICTING, 'nominal source action identities conflict')
@@ -4484,128 +3328,41 @@ class CurrentSnapshotRecipeBatchEvaluation:
 
     @cached_property
     def trajectory_frontier(self) -> FindingRecipeTrajectoryFrontier:
-        obstacles = [
-            FindingRecipeTrajectoryObstacle(
-                kind=FindingRecipeTrajectoryObstacleKind.CANDIDATE_SIMULATION,
-                finding_ids=(self.candidates[index].finding_id,),
-                reason=simulation.assessment.reason,
-            )
-            for index, simulation in enumerate(self.candidate_simulations)
-            if not simulation.assessment.proved
-        ]
-        obstacles.extend(
-            FindingRecipeTrajectoryObstacle(
-                kind=FindingRecipeTrajectoryObstacleKind.PAIR_COMPOSITION,
-                finding_ids=tuple(
-                    sorted(
-                        self.candidates[index].finding_id for index in assessment.edge
-                    )
-                ),
-                reason=assessment.reason,
-            )
-            for assessment in self.pair_assessments
-            if assessment.disposition.unproved
-        )
+        obstacles = [FindingRecipeTrajectoryObstacle(kind=FindingRecipeTrajectoryObstacleKind.CANDIDATE_SIMULATION, finding_ids=(self.candidates[index].finding_id,), reason=simulation.assessment.reason) for index, simulation in enumerate(self.candidate_simulations) if not simulation.assessment.proved]
+        obstacles.extend((FindingRecipeTrajectoryObstacle(kind=FindingRecipeTrajectoryObstacleKind.PAIR_COMPOSITION, finding_ids=tuple(sorted((self.candidates[index].finding_id for index in assessment.edge))), reason=assessment.reason) for assessment in self.pair_assessments if assessment.disposition.unproved))
         maximal = self.maximal_batch_enumeration
         branches: list[FindingRecipeTrajectoryBranch] = []
         branch_keys: set[tuple[str, ...]] = set()
 
-        def record_clean_batch(
-            candidate_indices: tuple[int, ...],
-            simulation: FindingRecipeSetSimulation | None = None,
-        ) -> FindingRecipeSetSimulation:
-            sim = (
-                simulation
-                if simulation is not None
-                else self.simulate_recipe_set(candidate_indices)
-            )
-            if sim.assessment.disposition.clean:
-                finding_ids = tuple(
-                    self.candidates[index].finding_id for index in candidate_indices
-                )
-                if finding_ids not in branch_keys:
-                    branch_keys.add(finding_ids)
-                    branches.append(
-                        FindingRecipeTrajectoryBranch(
-                            document_simulation=sim.required_document_simulation,
-                            finding_ids=finding_ids,
-                            assessment=sim.assessment,
-                        )
-                    )
+        def record_clean_batch(candidate_indices: tuple[int, ...], simulation: FindingRecipeSetSimulation | None=None) -> FindingRecipeSetSimulation:
+            if (sim := (simulation if simulation is not None else self.simulate_recipe_set(candidate_indices))).assessment.disposition.clean and (finding_ids := tuple((self.candidates[index].finding_id for index in candidate_indices))) not in branch_keys:
+                branch_keys.add(finding_ids)
+                branches.append(FindingRecipeTrajectoryBranch(document_simulation=sim.required_document_simulation, finding_ids=finding_ids, assessment=sim.assessment))
             return sim
-
         if maximal.truncated:
             enumeration = maximal
-            admitted = self._admitted_batch_indices
-            if admitted:
+            if (admitted := self._admitted_batch_indices):
                 record_clean_batch(admitted)
-            singleton_batch = tuple(
-                sorted(
-                    (
-                        component[0]
-                        for component in self.components_for(
-                            self.stable_participating_candidate_indices
-                        )
-                        if len(component) == 1
-                    ),
-                    key=lambda index: self.candidates[index].stable_identity_key,
-                )
-            )
-            if singleton_batch and singleton_batch != admitted:
+            if (singleton_batch := tuple(sorted((component[0] for component in self.components_for(self.stable_participating_candidate_indices) if len(component) == 1), key=lambda index: self.candidates[index].stable_identity_key))) and singleton_batch != admitted:
                 record_clean_batch(singleton_batch)
         else:
-            maximal_simulations = tuple(
-                (candidate_indices, self.simulate_recipe_set(candidate_indices))
-                for candidate_indices in maximal.candidate_index_batches
-            )
-            if all(
-                simulation.assessment.disposition.clean
-                for _indices, simulation in maximal_simulations
-            ):
+            maximal_simulations = tuple(((candidate_indices, self.simulate_recipe_set(candidate_indices)) for candidate_indices in maximal.candidate_index_batches))
+            if all((simulation.assessment.disposition.clean for _indices, simulation in maximal_simulations)):
                 enumeration = maximal
                 for candidate_indices, simulation in maximal_simulations:
                     record_clean_batch(candidate_indices, simulation)
+            elif not (enumeration := self.trajectory_batch_enumeration).truncated:
+                for candidate_indices in enumeration.candidate_index_batches:
+                    if not (simulation := record_clean_batch(candidate_indices)).assessment.disposition.clean:
+                        obstacles.append(FindingRecipeTrajectoryObstacle(kind=FindingRecipeTrajectoryObstacleKind.BATCH_SIMULATION, finding_ids=tuple((self.candidates[index].finding_id for index in candidate_indices)), reason=simulation.assessment.reason))
             else:
-                enumeration = self.trajectory_batch_enumeration
-                if not enumeration.truncated:
-                    for candidate_indices in enumeration.candidate_index_batches:
-                        simulation = record_clean_batch(candidate_indices)
-                        if not simulation.assessment.disposition.clean:
-                            obstacles.append(
-                                FindingRecipeTrajectoryObstacle(
-                                    kind=FindingRecipeTrajectoryObstacleKind.BATCH_SIMULATION,
-                                    finding_ids=tuple(
-                                        self.candidates[index].finding_id
-                                        for index in candidate_indices
-                                    ),
-                                    reason=simulation.assessment.reason,
-                                )
-                            )
-                else:
-                    for candidate_indices, simulation in maximal_simulations:
-                        record_clean_batch(candidate_indices, simulation)
-                    admitted = self._admitted_batch_indices
-                    if admitted:
-                        record_clean_batch(admitted)
+                for candidate_indices, simulation in maximal_simulations:
+                    record_clean_batch(candidate_indices, simulation)
+                if (admitted := self._admitted_batch_indices):
+                    record_clean_batch(admitted)
         if enumeration.truncated:
-            obstacles.append(
-                FindingRecipeTrajectoryObstacle(
-                    kind=FindingRecipeTrajectoryObstacleKind.ENUMERATION_BUDGET,
-                    finding_ids=tuple(
-                        self.candidates[index].finding_id
-                        for index in self.stable_participating_candidate_indices
-                    ),
-                    reason=(
-                        "compatible candidate batches exceed the declared "
-                        f"limit of {self.frontier_budget.max_candidate_batches}"
-                    ),
-                )
-            )
-        return FindingRecipeTrajectoryFrontier(
-            budget=self.frontier_budget,
-            branches=tuple(branches),
-            obstacles=tuple(obstacles),
-        )
+            obstacles.append(FindingRecipeTrajectoryObstacle(kind=FindingRecipeTrajectoryObstacleKind.ENUMERATION_BUDGET, finding_ids=tuple((self.candidates[index].finding_id for index in self.stable_participating_candidate_indices)), reason=f'compatible candidate batches exceed the declared limit of {self.frontier_budget.max_candidate_batches}'))
+        return FindingRecipeTrajectoryFrontier(budget=self.frontier_budget, branches=tuple(branches), obstacles=tuple(obstacles))
 
     def _ordered_component_subsets(self, component: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
         """Compatible subsets of one proved conflict component in deterministic
@@ -4615,56 +3372,35 @@ class CurrentSnapshotRecipeBatchEvaluation:
         maximal = self.maximal_compatible_sets(ordered)
         return () if not maximal else tuple(sorted(maximal, key=lambda subset: (-len(subset), tuple((rank[index] for index in subset)))))
 
-    def _batch_assessment(
-        self,
-        candidate_indices: tuple[int, ...],
-    ) -> FindingRecipeSetAssessment:
-        return (
-            self.candidate_simulations[candidate_indices[0]].assessment
-            if len(candidate_indices) == 1
-            else self.simulate_recipe_set(candidate_indices).assessment
-        )
+    def _batch_assessment(self, candidate_indices: tuple[int, ...]) -> FindingRecipeSetAssessment:
+        return self.candidate_simulations[candidate_indices[0]].assessment if len(candidate_indices) == 1 else self.simulate_recipe_set(candidate_indices).assessment
 
-    def _admit_conflict_free_prefix(
-        self,
-        base: tuple[int, ...],
-        base_assessment: FindingRecipeSetAssessment | None,
-        additions: tuple[int, ...],
-        key_of: Callable[[int], tuple[str, ...]],
-    ) -> tuple[tuple[int, ...], FindingRecipeSetAssessment | None]:
+    def _admit_conflict_free_prefix(self, base: tuple[int, ...], base_assessment: FindingRecipeSetAssessment | None, additions: tuple[int, ...], key_of: Callable[[int], tuple[str, ...]]) -> tuple[tuple[int, ...], FindingRecipeSetAssessment | None]:
         """Admit the largest conflict-free subset of `additions` onto `base` via binary split.
 
-        Fast path: 1 simulation when all `additions` compose cleanly. When `k` recipes
-        close a multi-op conflict (such as a combined top-level import cycle), isolates
-        and drops only those `k` recipes in O(k log n) simulations instead of rejecting
-        the entire batch.
-        """
-
+            Fast path: 1 simulation when all `additions` compose cleanly. When `k` recipes
+            close a multi-op conflict (such as a combined top-level import cycle), isolates
+            and drops only those `k` recipes in O(k log n) simulations instead of rejecting
+            the entire batch.
+            """
         if not additions:
-            return base, base_assessment
+            return (base, base_assessment)
         trial = tuple(sorted((*base, *additions), key=key_of))
-        assessment = self._batch_assessment(trial)
-        if assessment.proved:
-            return trial, assessment
+        if (assessment := self._batch_assessment(trial)).proved:
+            return (trial, assessment)
         if len(additions) == 1:
-            return base, base_assessment
+            return (base, base_assessment)
         mid = len(additions) // 2
-        left_batch, left_assessment = self._admit_conflict_free_prefix(
-            base, base_assessment, additions[:mid], key_of
-        )
-        return self._admit_conflict_free_prefix(
-            left_batch, left_assessment, additions[mid:], key_of
-        )
+        left_batch, left_assessment = self._admit_conflict_free_prefix(base, base_assessment, additions[:mid], key_of)
+        return self._admit_conflict_free_prefix(left_batch, left_assessment, additions[mid:], key_of)
 
     def _admit_components(self, singleton_indices: set[int], proved_components: tuple[tuple[int, ...], ...]) -> tuple[tuple[int, ...], FindingRecipeSetAssessment | None]:
         """Admit conflict-free singletons plus the largest jointly-proved
-                compatible subset from each proved conflict component."""
+                        compatible subset from each proved conflict component."""
         key_of = lambda index: self.candidates[index].stable_identity_key
-        combined_indices = tuple(sorted(singleton_indices.union(*tuple((subsets[0] for component in proved_components for subsets in (self._ordered_component_subsets(component),) if subsets))), key=key_of))
-        if not combined_indices:
+        if not (combined_indices := tuple(sorted(singleton_indices.union(*tuple((subsets[0] for component in proved_components for subsets in (self._ordered_component_subsets(component),) if subsets))), key=key_of))):
             return ((), None)
-        combined_assessment = self._batch_assessment(combined_indices)
-        if combined_assessment.proved:
+        if (combined_assessment := self._batch_assessment(combined_indices)).proved:
             return (combined_indices, combined_assessment)
         accepted, accepted_assessment = self._admit_conflict_free_prefix((), None, tuple(sorted(singleton_indices, key=key_of)), key_of)
         for component in proved_components:
@@ -4676,8 +3412,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 if len(subset) <= len(best_addition):
                     break
                 trial = tuple(sorted((*accepted, *subset), key=key_of))
-                trial_assessment = self._batch_assessment(trial)
-                if trial_assessment.proved:
+                if (trial_assessment := self._batch_assessment(trial)).proved:
                     best_addition = subset
                     best_batch = trial
                     best_assessment = trial_assessment
@@ -4689,8 +3424,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 grown_assessment = accepted_assessment
                 for index in subset:
                     step_batch = tuple(sorted((*accepted, *grown, index), key=key_of))
-                    step_assessment = self._batch_assessment(step_batch)
-                    if step_assessment.proved:
+                    if (step_assessment := self._batch_assessment(step_batch)).proved:
                         grown.append(index)
                         grown_batch = step_batch
                         grown_assessment = step_assessment
@@ -4725,8 +3459,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
                 singleton_indices.update(component)
                 continue
             component_assessments = tuple((assessment for assessment in self.pair_assessments if assessment.left_index in component and assessment.right_index in component))
-            unproved_assessments = tuple((assessment for assessment in component_assessments if assessment.disposition.unproved))
-            if unproved_assessments:
+            if (unproved_assessments := tuple((assessment for assessment in component_assessments if assessment.disposition.unproved))):
                 reason = self.unproved_reason(unproved_assessments)
                 for index in component:
                     evaluations[index] = self.unproved_evaluation(index, reason)
@@ -4754,25 +3487,15 @@ class CurrentSnapshotRecipeBatchEvaluation:
         for index, evaluation in enumerate(evaluations):
             if index in admitted_index_set or not isinstance(evaluation, ConflictingTrajectoryBranchEvaluation):
                 continue
-            covering_recipe = admitted_by_operations.get(evaluation.required_recipe.operations)
-            if covering_recipe is not None:
+            if (covering_recipe := admitted_by_operations.get(evaluation.required_recipe.operations)) is not None:
                 evaluations[index] = CoveredRecipeEvaluation(rejection_reason=f'covered by identical recipe {covering_recipe.recipe_id}', evaluation_declaration_type=evaluation.required_executable_declaration_type)
         return CurrentSnapshotRecipeBatchResult(candidates=self.candidates, evaluations=tuple(evaluations), trajectory_frontier=self.trajectory_frontier)
 
-    def unproved_reason(
-        self,
-        assessments: tuple[FindingRecipeCandidatePairAssessment, ...],
-    ) -> str:
-        return "unproved pair compatibility: " + "; ".join(
-            assessment.reason for assessment in assessments
-        )
+    def unproved_reason(self, assessments: tuple[FindingRecipeCandidatePairAssessment, ...]) -> str:
+        return 'unproved pair compatibility: ' + '; '.join((assessment.reason for assessment in assessments))
 
-    def simulate_recipe_set(
-        self,
-        candidate_indices: tuple[int, ...],
-    ) -> FindingRecipeSetSimulation:
-        cached_simulation = self.recipe_set_simulation_cache.get(candidate_indices)
-        if cached_simulation is not None:
+    def simulate_recipe_set(self, candidate_indices: tuple[int, ...]) -> FindingRecipeSetSimulation:
+        if (cached_simulation := self.recipe_set_simulation_cache.get(candidate_indices)) is not None:
             return cached_simulation
         simulation = self._simulate_recipe_set(candidate_indices)
         self.recipe_set_simulation_cache[candidate_indices] = simulation
@@ -4934,42 +3657,14 @@ class CurrentSnapshotRecipeBatchEvaluation:
             ),
         )
 
-    def conflict_evidence(
-        self,
-        component: tuple[int, ...],
-        assessments: tuple[FindingRecipeCandidatePairAssessment, ...],
-    ) -> CurrentSnapshotRecipeConflictEvidence:
-        return CurrentSnapshotRecipeConflictEvidence(
-            component_candidate_indices=component,
-            component_finding_ids=tuple(
-                self.candidates[index].finding_id for index in component
-            ),
-            candidate_assessments=tuple(
-                self.candidate_simulations[index].assessment for index in component
-            ),
-            pair_assessments=assessments,
-        )
+    def conflict_evidence(self, component: tuple[int, ...], assessments: tuple[FindingRecipeCandidatePairAssessment, ...]) -> CurrentSnapshotRecipeConflictEvidence:
+        return CurrentSnapshotRecipeConflictEvidence(component_candidate_indices=component, component_finding_ids=tuple((self.candidates[index].finding_id for index in component)), candidate_assessments=tuple((self.candidate_simulations[index].assessment for index in component)), pair_assessments=assessments)
 
 
 @ScanCache.scope()
-def codemod_plan_from_findings(
-    findings: Iterable[RefactorFinding],
-    *,
-    detector_ids: Iterable[str] = (),
-    frontier_budget: FindingRecipeFrontierBudget | None = None,
-    selector_context: CodemodSelectorContext | None = None,
-) -> FindingRecipePlan:
+def codemod_plan_from_findings(findings: Iterable[RefactorFinding], *, detector_ids: Iterable[str]=(), frontier_budget: FindingRecipeFrontierBudget | None=None, selector_context: CodemodSelectorContext | None=None) -> FindingRecipePlan:
     """Build executable recipes for supported high-confidence findings."""
-
-    return FindingRecipePlanBuilder(
-        findings=tuple(findings),
-        detector_ids=frozenset(detector_ids),
-        frontier_budget=(
-            frontier_budget
-            if frontier_budget is not None
-            else FindingRecipeFrontierBudget()
-        ),
-    ).plan(selector_context=selector_context)
+    return FindingRecipePlanBuilder(findings=tuple(findings), detector_ids=frozenset(detector_ids), frontier_budget=frontier_budget if frontier_budget is not None else FindingRecipeFrontierBudget()).plan(selector_context=selector_context)
 
 
 def format_codemod_unified_diff(
@@ -5001,13 +3696,8 @@ def format_codemod_unified_diff(
     return "".join(diff_lines)
 
 
-def apply_codemod_simulation(
-    simulation: CodemodSimulationReport,
-    *,
-    encoding: str = "utf-8",
-) -> tuple[str, ...]:
+def apply_codemod_simulation(simulation: CodemodSimulationReport, *, encoding: str='utf-8') -> tuple[str, ...]:
     """Commit a revision-checked codemod transaction."""
-
     return CodemodSimulationWriter(simulation, encoding=encoding).apply()
 
 
@@ -5176,18 +3866,12 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
     backend: CodemodBackend
     known_hashes: Mapping[str, str] | None = None
 
-    def _resolve_and_group_rewrites(
-        self,
-        rewrites: Iterable[PlannedSourceRewrite],
-    ) -> dict[str, list[ResolvedSourceRewrite]]:
-        resolved = PlannedRewriteSelectionAuthority(
-            self.source_index
-        ).resolved_rewrites(rewrites)
+    def _resolve_and_group_rewrites(self, rewrites: Iterable[PlannedSourceRewrite]) -> dict[str, list[ResolvedSourceRewrite]]:
+        resolved = PlannedRewriteSelectionAuthority(self.source_index).resolved_rewrites(rewrites)
         grouped: dict[str, list[ResolvedSourceRewrite]] = {}
         for item in resolved:
-            file_path = item.target.file_path
-            if file_path not in self.sources_by_file_path:
-                raise KeyError(f"Missing source text for {file_path!r}")
+            if (file_path := item.target.file_path) not in self.sources_by_file_path:
+                raise KeyError(f'Missing source text for {file_path!r}')
             for contributor in item.rewrite.contributors:
                 contributor.require_source(self.sources_by_file_path)
             grouped.setdefault(file_path, []).append(item)
@@ -5304,35 +3988,11 @@ class SourceRewriteSimulationAuthority(IndexedSourceAuthority):
             contributors=rewrite.contributors,
         )
 
-def simulate_planned_rewrites(
-    source_index: SourceIndex,
-    rewrites: Iterable[PlannedSourceRewrite],
-    source_by_path: Mapping[str, str],
-    *,
-    backend: CodemodBackend | None = None,
-    known_hashes: Mapping[str, str] | None = None,
-) -> CodemodSimulationReport:
+def simulate_planned_rewrites(source_index: SourceIndex, rewrites: Iterable[PlannedSourceRewrite], source_by_path: Mapping[str, str], *, backend: CodemodBackend | None=None, known_hashes: Mapping[str, str] | None=None) -> CodemodSimulationReport:
     """Simulate source-index target replacements over in-memory source text."""
-
-    return SourceRewriteSimulationAuthority(
-        source_index=source_index,
-        sources_by_file_path=source_by_path,
-        backend=backend or CodemodBackend.AST_SPAN,
-        known_hashes=known_hashes,
-    ).simulate(rewrites)
+    return SourceRewriteSimulationAuthority(source_index=source_index, sources_by_file_path=source_by_path, backend=backend or CodemodBackend.AST_SPAN, known_hashes=known_hashes).simulate(rewrites)
 
 
-def validate_planned_rewrites(
-    source_index: SourceIndex,
-    rewrites: Iterable[PlannedSourceRewrite],
-    source_by_path: Mapping[str, str],
-    *,
-    backend: CodemodBackend | None = None,
-) -> dict[str, str]:
+def validate_planned_rewrites(source_index: SourceIndex, rewrites: Iterable[PlannedSourceRewrite], source_by_path: Mapping[str, str], *, backend: CodemodBackend | None=None) -> dict[str, str]:
     """Validate source-index target replacements and return rewritten file sources."""
-
-    return SourceRewriteSimulationAuthority(
-        source_index=source_index,
-        sources_by_file_path=source_by_path,
-        backend=backend or CodemodBackend.AST_SPAN,
-    ).validate_rewrites(rewrites)
+    return SourceRewriteSimulationAuthority(source_index=source_index, sources_by_file_path=source_by_path, backend=backend or CodemodBackend.AST_SPAN).validate_rewrites(rewrites)

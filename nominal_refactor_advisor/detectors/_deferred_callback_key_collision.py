@@ -70,12 +70,10 @@ def _subscript_parts(node: ast.AST) -> tuple[str, str] | None:
 def _collect_store_assign(node: ast.AST, param_indices: dict[str, int], out: list[tuple[str, str, str]]) -> None:
     match node:
         case ast.Assign():
-            cb_name = _name_id(node.value)
-            if cb_name is None or cb_name not in param_indices:
+            if (cb_name := _name_id(node.value)) is None or cb_name not in param_indices:
                 return
             for target in node.targets:
-                parts = _subscript_parts(target)
-                if parts is None:
+                if (parts := _subscript_parts(target)) is None:
                     continue
                 dict_attr, key_name = parts
                 if key_name in param_indices and key_name != cb_name:
@@ -111,8 +109,7 @@ def _collect_loop_target_names(node: ast.AST, out: set[str]) -> None:
 def _collect_called_ident(node: ast.AST, out: set[str]) -> None:
     match node:
         case ast.Call():
-            ident = _name_id(node.func)
-            if ident is not None:
+            if (ident := _name_id(node.func)) is not None:
                 out.add(ident)
 
 
@@ -135,8 +132,7 @@ def _method_drains_dict_attr(func: ast.FunctionDef | ast.AsyncFunctionDef) -> li
     drained_attrs: dict[str, int] = {}
     has_invoking_loop = False
     for child in ast.walk(func):
-        found = _dict_values_attr_and_line(child)
-        if found is not None and found[0] not in drained_attrs:
+        if (found := _dict_values_attr_and_line(child)) is not None and found[0] not in drained_attrs:
             drained_attrs[found[0]] = found[1]
         if _for_loop_invokes_target(child):
             has_invoking_loop = True
@@ -158,8 +154,7 @@ def _collect_class_method_drains(stmt: ast.AST, class_name: str, file_path: str,
 def _collect_class_method_stores(stmt: ast.AST, stores: list[_StoreSpec]) -> None:
     match stmt:
         case ast.FunctionDef() | ast.AsyncFunctionDef():
-            param_indices = _method_param_indices(stmt)
-            if not param_indices:
+            if not (param_indices := _method_param_indices(stmt)):
                 return
             found_assigns: list[tuple[str, str, str]] = []
             for child in ast.walk(stmt):
@@ -169,10 +164,7 @@ def _collect_class_method_stores(stmt: ast.AST, stores: list[_StoreSpec]) -> Non
 
 
 @singledispatch
-def _collect_class_defs_from_stmt(
-    _node: ast.AST,
-    _out: list[ast.ClassDef],
-) -> None:
+def _collect_class_defs_from_stmt(_node: ast.AST, _out: list[ast.ClassDef]) -> None:
     return
 
 
@@ -190,10 +182,7 @@ def _collect_class_defs_from_class(
 @_collect_class_defs_from_stmt.register(ast.AsyncFunctionDef)
 @_collect_class_defs_from_stmt.register(ast.With)
 @_collect_class_defs_from_stmt.register(ast.AsyncWith)
-def _collect_class_defs_from_body(
-    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.With | ast.AsyncWith,
-    out: list[ast.ClassDef],
-) -> None:
+def _collect_class_defs_from_body(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.With | ast.AsyncWith, out: list[ast.ClassDef]) -> None:
     for stmt in node.body:
         _collect_class_defs_from_stmt(stmt, out)
 
@@ -243,27 +232,17 @@ def _arg_for_param(call: ast.Call, arg_idx: int, param_name: str) -> ast.expr | 
 def _collect_producer_calls(node: ast.AST, enclosing: str, file_path: str, stores_by_method: dict[str, tuple[_StoreSpec, ...]], out: list[_ProducerSite]) -> None:
     match node:
         case ast.Call():
-            method_name = _attr_name(node.func)
-            if method_name is None or method_name not in stores_by_method:
+            if (method_name := _attr_name(node.func)) is None or method_name not in stores_by_method:
                 return
             _, _, key_idx, key_name, cb_idx, cb_name = stores_by_method[method_name][0]
             key_expr = _arg_for_param(node, key_idx, key_name)
             cb_expr = _arg_for_param(node, cb_idx, cb_name)
-            if key_expr is None or cb_expr is None:
-                return
-            key_literal = _str_literal_value(key_expr)
-            if key_literal is None:
+            if key_expr is None or cb_expr is None or (key_literal := _str_literal_value(key_expr)) is None:
                 return
             out.append((method_name, key_literal, SourceLocation(file_path=file_path, line=node.lineno, symbol=enclosing or method_name)))
 
 
-def _walk_producers_in_block(
-    stmts: Sequence[ast.stmt],
-    enclosing: str,
-    file_path: str,
-    stores_by_method: dict[str, tuple[_StoreSpec, ...]],
-    out: list[_ProducerSite],
-) -> None:
+def _walk_producers_in_block(stmts: Sequence[ast.stmt], enclosing: str, file_path: str, stores_by_method: dict[str, tuple[_StoreSpec, ...]], out: list[_ProducerSite]) -> None:
     for stmt in stmts:
         _visit_producer_stmt(stmt, enclosing, file_path, stores_by_method, out)
 
@@ -298,8 +277,7 @@ class DeferredCallbackKeyCollisionModuleFamily(
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[DeferredCallbackModuleSummary]:
-        source = parsed_module.source
-        if 'class ' not in source:
+        if 'class ' not in (source := parsed_module.source):
             return []
         has_drain = _DRAIN_CALL_RE.search(source) is not None
         has_store = _STORE_SUBSCRIPT_RE.search(source) is not None
@@ -320,103 +298,51 @@ class DeferredCallbackKeyCollisionModuleFamily(
         return [] if not drains and (not stores) else [DeferredCallbackModuleSummary(drains=tuple(((attr, loc.line, loc.symbol) for attr, loc in drains)), stores=tuple(stores))]
 
 
-def _collect_collisions(
-    modules: ParsedModuleSet,
-) -> list[tuple[str, str, str, tuple[SourceLocation, ...], tuple[SourceLocation, ...]]]:
-    CollectedFamilyCacheContext.preload_family_batches(
-        modules, DeferredCallbackKeyCollisionModuleFamily
-    )
+def _collect_collisions(modules: ParsedModuleSet) -> list[tuple[str, str, str, tuple[SourceLocation, ...], tuple[SourceLocation, ...]]]:
+    CollectedFamilyCacheContext.preload_family_batches(modules, DeferredCallbackKeyCollisionModuleFamily)
     drains_by_attr: dict[str, list[SourceLocation]] = defaultdict(list)
     candidate_stores: list[_StoreSpec] = []
     for mod in modules:
         file_path = str(mod.path)
-        for summary in collect_family_items(
-            mod, DeferredCallbackKeyCollisionModuleFamily
-        ):
+        for summary in collect_family_items(mod, DeferredCallbackKeyCollisionModuleFamily):
             for dict_attr, line, symbol in summary.drains:
-                drains_by_attr[dict_attr].append(
-                    SourceLocation(file_path=file_path, line=line, symbol=symbol)
-                )
+                drains_by_attr[dict_attr].append(SourceLocation(file_path=file_path, line=line, symbol=symbol))
             candidate_stores.extend(summary.stores)
-
     if not drains_by_attr:
         return []
-
     drained_attrs = frozenset(drains_by_attr)
     stores = [store for store in candidate_stores if store[1] in drained_attrs]
-
     stores_by_method: dict[str, list[_StoreSpec]] = defaultdict(list)
     for store in stores:
         stores_by_method[store[0]].append(store)
-
     if not stores_by_method:
         return []
-
-    frozen_stores = {
-        method: tuple(items) for method, items in stores_by_method.items()
-    }
-    producer_call_re = re.compile(
-        r"\b(?:"
-        + "|".join(re.escape(name) for name in sorted(frozen_stores))
-        + r")\s*\("
-    )
+    frozen_stores = {method: tuple(items) for method, items in stores_by_method.items()}
+    producer_call_re = re.compile('\\b(?:' + '|'.join((re.escape(name) for name in sorted(frozen_stores))) + ')\\s*\\(')
     producers: list[_ProducerSite] = []
     for mod in modules:
         if producer_call_re.search(mod.source) is None:
             continue
-        was_parsed = "module" in mod.__dict__
-        _walk_producers_in_block(
-            mod.module.body, "", str(mod.path), frozen_stores, producers
-        )
+        was_parsed = 'module' in mod.__dict__
+        _walk_producers_in_block(mod.module.body, '', str(mod.path), frozen_stores, producers)
         if not was_parsed:
             mod.release_transient_ast_caches()
-
     by_key: dict[tuple[str, str], list[SourceLocation]] = defaultdict(list)
     for method_name, key_literal, loc in producers:
-        by_key[(method_name, key_literal)].append(loc)
-
-    results: list[
-        tuple[str, str, str, tuple[SourceLocation, ...], tuple[SourceLocation, ...]]
-    ] = []
+        by_key[method_name, key_literal].append(loc)
+    results: list[tuple[str, str, str, tuple[SourceLocation, ...], tuple[SourceLocation, ...]]] = []
     for (method_name, key_literal), locs in sorted(by_key.items()):
-        unique_locs = tuple(
-            dict.fromkeys(sorted(locs, key=lambda loc: (loc.file_path, loc.line)))
-        )
-        if len(unique_locs) < 2:
+        if len((unique_locs := tuple(dict.fromkeys(sorted(locs, key=lambda loc: (loc.file_path, loc.line)))))) < 2:
             continue
         dict_attr = frozen_stores[method_name][0][1]
-        results.append(
-            (
-                method_name,
-                key_literal,
-                dict_attr,
-                unique_locs,
-                tuple(drains_by_attr[dict_attr]),
-            )
-        )
+        results.append((method_name, key_literal, dict_attr, unique_locs, tuple(drains_by_attr[dict_attr])))
     return results
 
 
 class ConstantKeyDeferredCallbackOverwriteDetector(IssueDetector):
     """Flag multiple distinct producers writing deferred callbacks under one constant key."""
 
-    finding_spec = finding_spec_template(
-        PatternId.CONSTANT_KEY_DEFERRED_CALLBACK_OVERWRITE,
-        "Multiple producers register deferred callbacks under the same constant key",
-        (
-            "Multiple distinct call sites write deferred callbacks under the same constant "
-            "string key into a single-slot dict store. If each write represents a separate "
-            "occurrence rather than an idempotent latest-state snapshot, a second write "
-            "before drain silently overwrites the first."
-        ),
-        (
-            "a unique per-occurrence token (such as a fresh token instance) for occurrence "
-            "callbacks, keeping constant string keys only for latest-state snapshots"
-        ),
-        "cross-module store, drain, and constant-key producer call sites",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    finding_spec = finding_spec_template(PatternId.CONSTANT_KEY_DEFERRED_CALLBACK_OVERWRITE, 'Multiple producers register deferred callbacks under the same constant key', 'Multiple distinct call sites write deferred callbacks under the same constant string key into a single-slot dict store. If each write represents a separate occurrence rather than an idempotent latest-state snapshot, a second write before drain silently overwrites the first.', 'a unique per-occurrence token (such as a fresh token instance) for occurrence callbacks, keeping constant string keys only for latest-state snapshots', 'cross-module store, drain, and constant-key producer call sites', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW,))
 
     def _build_collision_finding(self, method_name: str, key_literal: str, dict_attr: str, producer_locs: tuple[SourceLocation, ...], drain_locs: tuple[SourceLocation, ...]) -> RefactorFinding:
         drain = drain_locs[0]

@@ -26,31 +26,13 @@ REGISTRY_ATTRIBUTE_NAME = "__registry__"
 REGISTRY_KEY_ATTRIBUTE_NAME = "__registry_key__"
 KEY_EXTRACTOR_ATTRIBUTE_NAME = "__key_extractor__"
 SKIP_IF_NO_KEY_ATTRIBUTE_NAME = "__skip_if_no_key__"
-INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES = (
-    KEY_EXTRACTOR_ATTRIBUTE_NAME,
-    REGISTRY_KEY_ATTRIBUTE_NAME,
-    SKIP_IF_NO_KEY_ATTRIBUTE_NAME,
-)
-AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES = frozenset(
-    {
-        REGISTRY_ATTRIBUTE_NAME,
-        REGISTRY_KEY_ATTRIBUTE_NAME,
-        KEY_EXTRACTOR_ATTRIBUTE_NAME,
-        SKIP_IF_NO_KEY_ATTRIBUTE_NAME,
-    }
-)
+INHERITABLE_AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES = (KEY_EXTRACTOR_ATTRIBUTE_NAME, REGISTRY_KEY_ATTRIBUTE_NAME, SKIP_IF_NO_KEY_ATTRIBUTE_NAME)
+AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES = frozenset({REGISTRY_ATTRIBUTE_NAME, REGISTRY_KEY_ATTRIBUTE_NAME, KEY_EXTRACTOR_ATTRIBUTE_NAME, SKIP_IF_NO_KEY_ATTRIBUTE_NAME})
 
 
-def mro_registry_value(
-    registry: Mapping[type[RegisteredDeclarationT], RegisteredValueT],
-    declaration_type: type[RegisteredDeclarationT],
-) -> RegisteredValueT | None:
+def mro_registry_value(registry: Mapping[type[RegisteredDeclarationT], RegisteredValueT], declaration_type: type[RegisteredDeclarationT]) -> RegisteredValueT | None:
     """Resolve the nearest registered declaration from nominal MRO priority."""
-
-    return next(
-        (registry[owner] for owner in declaration_type.__mro__ if owner in registry),
-        None,
-    )
+    return next((registry[owner] for owner in declaration_type.__mro__ if owner in registry), None)
 
 
 def class_name_registry_key(name: str, cls: type[object]) -> str:
@@ -61,7 +43,6 @@ def class_name_registry_key(name: str, cls: type[object]) -> str:
 
 def suffix_trimmed_class_name_registry_key(name: str, cls: type[object]) -> str:
     """Derive a class-family key after removing its declared role suffix."""
-
     return class_name_registry_key(name.removesuffix(cls.registry_key_suffix), cls)
 
 
@@ -93,58 +74,28 @@ class AutoRegisterClassAuthority:
         """Authenticate the original metaclass operand; its name is only discovery."""
         environment.require_native(self.metaclass_operand, (self.native_metaclass,))
 
-    def require_requested_key_compatibility(
-        self, entries: tuple[tuple[str, Hashable], ...]
-    ) -> None:
+    def require_requested_key_compatibility(self, entries: tuple[tuple[str, Hashable], ...]) -> None:
         """Check the requested installed policy on inert classes, not target execution.
 
-        This necessary compatibility condition does not authenticate the source's
-        metaclass binding, configuration inheritance, hooks or class bodies.
-        Only literal configuration and keys enter analyzer-owned native classes.
-        """
-        key_attribute = self.registry_key_attribute
-        if key_attribute is None:
-            raise ValueError("Requested registration has no declared key attribute")
+            This necessary compatibility condition does not authenticate the source's
+            metaclass binding, configuration inheritance, hooks or class bodies.
+            Only literal configuration and keys enter analyzer-owned native classes.
+            """
+        if (key_attribute := self.registry_key_attribute) is None:
+            raise ValueError('Requested registration has no declared key attribute')
         storage: dict[Hashable, type] = {}
         try:
-            attributes = {
-                name: LiteralExpressionEffects(value).value
-                for name, value in self.assignment_pairs
-                if name in AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES
-                and name != REGISTRY_ATTRIBUTE_NAME
-            }
+            attributes = {name: LiteralExpressionEffects(value).value for name, value in self.assignment_pairs if name in AUTOREGISTER_CONFIGURATION_ATTRIBUTE_NAMES and name != REGISTRY_ATTRIBUTE_NAME}
             attributes[REGISTRY_ATTRIBUTE_NAME] = storage
             native_entries = entries
             base = self.native_metaclass.declaration(self.node.name, (), attributes)
-            classes = tuple(
-                self.native_metaclass.declaration(name, (base,), {key_attribute: key})
-                for name, key in native_entries
-            )
+            classes = tuple((self.native_metaclass.declaration(name, (base,), {key_attribute: key}) for name, key in native_entries))
         except DuplicateRegistryKeyError as error:
-            raise ValueError(
-                "Requested native registration does not preserve source entries"
-            ) from error
-        except (
-            ValueError,
-            TypeError,
-            SyntaxError,
-            MemoryError,
-            RecursionError,
-        ) as error:
-            raise ValueError(
-                "Requested native registration policy is incompatible"
-            ) from error
-        if (
-            base.__registry__ is not storage
-            or tuple(storage) != tuple(key for _name, key in native_entries)
-            or any(
-                actual is not expected
-                for actual, expected in zip(storage.values(), classes, strict=True)
-            )
-        ):
-            raise ValueError(
-                "Requested native registration does not preserve source entries"
-            )
+            raise ValueError('Requested native registration does not preserve source entries') from error
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as error:
+            raise ValueError('Requested native registration policy is incompatible') from error
+        if base.__registry__ is not storage or tuple(storage) != tuple((key for _name, key in native_entries)) or any((actual is not expected for actual, expected in zip(storage.values(), classes, strict=True))):
+            raise ValueError('Requested native registration does not preserve source entries')
 
     @classmethod
     def for_registration(
@@ -183,12 +134,7 @@ class AutoRegisterClassAuthority:
 
     @cached_property
     def assignment_pairs(self) -> tuple[tuple[str, ast.AST], ...]:
-        return tuple(
-            assignment
-            for statement in self.node.body
-            for assignment in (SingleAssignmentAndValueNameProjection(statement).pair,)
-            if assignment is not None
-        )
+        return tuple((assignment for statement in self.node.body for assignment in (SingleAssignmentAndValueNameProjection(statement).pair,) if assignment is not None))
 
     @property
     def declared_registry_shape(self) -> bool:
@@ -204,10 +150,7 @@ class AutoRegisterClassAuthority:
 
     def keyed_family(self) -> KeyedMetaclassFamily:
         """This class as a keyed metaclass family, which a declared shape is not."""
-
-        raise ValueError(
-            f"{self.node.name!r} declares no metaclass and registry key"
-        )
+        raise ValueError(f'{self.node.name!r} declares no metaclass and registry key')
 
     @property
     def registry_key_attribute(self) -> str | None:
@@ -221,21 +164,14 @@ class AutoRegisterClassAuthority:
 
     @property
     def declares_key_extractor(self) -> bool:
-        return any(
-            name == KEY_EXTRACTOR_ATTRIBUTE_NAME
-            for name, _value in self.assignment_pairs
-        )
+        return any((name == KEY_EXTRACTOR_ATTRIBUTE_NAME for name, _value in self.assignment_pairs))
 
     @property
     def declares_registry(self) -> bool:
         return any(name == REGISTRY_ATTRIBUTE_NAME for name, _ in self.assignment_pairs)
 
     def declares_method(self, method_name: str) -> bool:
-        return any(
-            isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
-            and statement.name == method_name
-            for statement in self.node.body
-        )
+        return any((isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name == method_name for statement in self.node.body))
 
     def assignment_value(self, assignment_name: str) -> ast.AST | None:
         values = tuple(

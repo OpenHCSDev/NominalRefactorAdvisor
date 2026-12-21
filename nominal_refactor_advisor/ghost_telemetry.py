@@ -20,24 +20,8 @@ from nominal_refactor_advisor.cache_paths import open_wal_sqlite
 
 _DEFAULT_DB_FILENAME = "hits.sqlite3"
 _BUSY_TIMEOUT_MS = 50
-_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS ghost_hits (
-    path_id TEXT NOT NULL,
-    repo TEXT NOT NULL,
-    first_hit_ts REAL NOT NULL,
-    last_hit_ts REAL NOT NULL,
-    hit_count INTEGER NOT NULL,
-    PRIMARY KEY (path_id, repo)
-) WITHOUT ROWID;
-"""
-_UPSERT_SQL = """
-INSERT INTO ghost_hits (path_id, repo, first_hit_ts, last_hit_ts, hit_count)
-VALUES (?, ?, ?, ?, 1)
-ON CONFLICT(path_id, repo) DO UPDATE SET
-    first_hit_ts = MIN(ghost_hits.first_hit_ts, excluded.first_hit_ts),
-    last_hit_ts = MAX(ghost_hits.last_hit_ts, excluded.last_hit_ts),
-    hit_count = ghost_hits.hit_count + 1;
-"""
+_SCHEMA_SQL = '\nCREATE TABLE IF NOT EXISTS ghost_hits (\n    path_id TEXT NOT NULL,\n    repo TEXT NOT NULL,\n    first_hit_ts REAL NOT NULL,\n    last_hit_ts REAL NOT NULL,\n    hit_count INTEGER NOT NULL,\n    PRIMARY KEY (path_id, repo)\n) WITHOUT ROWID;\n'
+_UPSERT_SQL = '\nINSERT INTO ghost_hits (path_id, repo, first_hit_ts, last_hit_ts, hit_count)\nVALUES (?, ?, ?, ?, 1)\nON CONFLICT(path_id, repo) DO UPDATE SET\n    first_hit_ts = MIN(ghost_hits.first_hit_ts, excluded.first_hit_ts),\n    last_hit_ts = MAX(ghost_hits.last_hit_ts, excluded.last_hit_ts),\n    hit_count = ghost_hits.hit_count + 1;\n'
 
 
 GhostHitRecord = declare_record('GhostHitRecord', [('path_id', 'str'), ('repo', 'str'), ('first_hit_ts', 'float'), ('last_hit_ts', 'float'), ('hit_count', 'int')], slots=True)
@@ -67,19 +51,12 @@ class GhostTelemetryStore:
             conn.execute(_SCHEMA_SQL)
         return conn
 
-    def record(
-        self,
-        path_id: str,
-        *,
-        repo: str = "",
-        timestamp: float | None = None,
-    ) -> None:
+    def record(self, path_id: str, *, repo: str='', timestamp: float | None=None) -> None:
         """Record one live hit for `(path_id, repo)` atomically."""
         if not path_id:
             return
         now = time.time() if timestamp is None else float(timestamp)
-        conn = self._connect(create=True)
-        if conn is None:
+        if (conn := self._connect(create=True)) is None:
             return
         try:
             conn.execute(_UPSERT_SQL, (path_id, repo, now, now))
@@ -88,8 +65,7 @@ class GhostTelemetryStore:
 
     def records(self, *, repo: str='') -> tuple[GhostHitRecord, ...]:
         """Return all persisted hit records, optionally filtered by `repo`."""
-        conn = self._connect(create=False)
-        if conn is None:
+        if (conn := self._connect(create=False)) is None:
             return ()
         try:
             rows = conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits WHERE repo = ? ORDER BY last_hit_ts ASC, path_id ASC', (repo,)).fetchall() if repo else conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits ORDER BY last_hit_ts ASC, path_id ASC').fetchall()

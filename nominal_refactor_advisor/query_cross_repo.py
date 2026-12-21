@@ -37,9 +37,7 @@ class ForeignTarget:
     declaration_fqn: str
     member: str
     family_fqns: frozenset[str] = field(default_factory=frozenset)
-    _family_pkg_names: frozenset[tuple[str, str]] = field(
-        init=False, repr=False, compare=False, hash=False
-    )
+    _family_pkg_names: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
         all_fqns = self.family_fqns or frozenset((self.declaration_fqn,))
@@ -58,16 +56,12 @@ class ForeignTarget:
 
     @classmethod
     def resolve(cls, index: RepositoryQueryIndex, token: str) -> ForeignTarget | None:
-        classes = index.find_classes(token)
-        if len(classes) == 1:
+        if len((classes := index.find_classes(token))) == 1:
             return cls.for_class(index, classes[0].fqn)
         head, sep, member = token.rpartition('.')
-        if sep and head:
-            owners = index.find_classes(head)
-            if len(owners) == 1:
-                return cls.for_class(index, owners[0].fqn, member)
-        symbols = index.find_symbols(token)
-        if len(symbols) == 1:
+        if sep and head and (len((owners := index.find_classes(head))) == 1):
+            return cls.for_class(index, owners[0].fqn, member)
+        if len((symbols := index.find_symbols(token))) == 1:
             sym_fqn = symbols[0].fqn
             owner_fqn, sym_sep, sym_member = sym_fqn.rpartition('.')
             return cls.for_class(index, owner_fqn, sym_member) if sym_sep and owner_fqn in index.classes_by_fqn else cls(sym_fqn, '')
@@ -116,14 +110,7 @@ def sibling_uses_untyped_rows(sibling: RepositoryQueryIndex, targets: tuple[Fore
 
 
 def _sibling_uses_row(sibling: RepositoryQueryIndex, *, location: str, target: ForeignTarget, kind: str, scope: str, expr: str) -> SiblingUse:
-    return SiblingUse(
-        location=location,
-        repo=sibling_uses_repo(sibling),
-        target=target.label,
-        kind=kind,
-        scope=scope,
-        expr=expr,
-    )
+    return SiblingUse(location=location, repo=sibling_uses_repo(sibling), target=target.label, kind=kind, scope=scope, expr=expr)
 
 
 def _sibling_uses_subclass_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
@@ -131,59 +118,35 @@ def _sibling_uses_subclass_rows(sibling: RepositoryQueryIndex, targets: tuple[Fo
         if target.member:
             continue
         for cls_rec in sibling.classes_by_fqn.values():
-            if any(target.names_family_member(base) for base in cls_rec.resolved_bases):
+            if any((target.names_family_member(base) for base in cls_rec.resolved_bases)):
                 path = sibling.module_source_path(cls_rec.owner_module)
-                yield _sibling_uses_row(sibling, 
-                    location=f"{sibling.relpath(path)}:{cls_rec.start_line}",
-                    target=target,
-                    kind="subclass",
-                    scope=cls_rec.owner_module,
-                    expr=cls_rec.local_qualname,
-                )
+                yield _sibling_uses_row(sibling, location=f'{sibling.relpath(path)}:{cls_rec.start_line}', target=target, kind='subclass', scope=cls_rec.owner_module, expr=cls_rec.local_qualname)
 
 
 def _sibling_uses_reference_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
     for src_path, refs in sibling.references_by_path.items():
         rel_path = sibling.relpath(src_path)
         for ref_target, line, scope, role, expr in refs:
-            if role == "base":
+            if role == 'base':
                 continue
             for target in targets:
                 if target.names_target(ref_target):
-                    yield _sibling_uses_row(sibling, 
-                        location=f"{rel_path}:{line}",
-                        target=target,
-                        kind=role,
-                        scope=scope,
-                        expr=expr,
-                    )
+                    yield _sibling_uses_row(sibling, location=f'{rel_path}:{line}', target=target, kind=role, scope=scope, expr=expr)
 
 
 def _sibling_uses_typed_receiver_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
     for target in targets:
         if not target.member:
             continue
-        for src_path, line, scope, mode, owner_hint, _depth, receiver in (
-            sibling.accesses_by_name(UseAccess).get(target.member, ())
-        ):
+        for src_path, line, scope, mode, owner_hint, _depth, receiver in sibling.accesses_by_name(UseAccess).get(target.member, ()):
             if not receiver:
                 continue
-            if any(
-                target.names_family_member(fqn)
-                for fqn in (receiver, *sibling.c3_mro(receiver))
-            ):
-                yield _sibling_uses_row(sibling, 
-                    location=f"{sibling.relpath(src_path)}:{line}",
-                    target=target,
-                    kind=f"typed {mode}",
-                    scope=scope,
-                    expr=f"{owner_hint}.{target.member}",
-                )
+            if any((target.names_family_member(fqn) for fqn in (receiver, *sibling.c3_mro(receiver)))):
+                yield _sibling_uses_row(sibling, location=f'{sibling.relpath(src_path)}:{line}', target=target, kind=f'typed {mode}', scope=scope, expr=f'{owner_hint}.{target.member}')
 
 
 def _sibling_uses_super_call_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
-    member_targets = tuple(target for target in targets if target.member)
-    if not member_targets:
+    if not (member_targets := tuple((target for target in targets if target.member))):
         return
     targets_by_member: dict[str, list[ForeignTarget]] = {}
     for target in member_targets:
@@ -193,44 +156,28 @@ def _sibling_uses_super_call_rows(sibling: RepositoryQueryIndex, targets: tuple[
             continue
         rel_path = sibling.relpath(mod.source_path)
         for scope, line, enclosing_cls_fqn, member in mod.super_calls:
-            matching_targets = targets_by_member.get(member)
-            if not matching_targets:
+            if not (matching_targets := targets_by_member.get(member)):
                 continue
             mro = sibling.c3_mro(enclosing_cls_fqn)
             for target in matching_targets:
-                if any(target.names_family_member(fqn) for fqn in mro):
-                    yield _sibling_uses_row(sibling, 
-                        location=f"{rel_path}:{line}",
-                        target=target,
-                        kind="super call",
-                        scope=scope,
-                        expr=f"super().{member}(...)",
-                    )
+                if any((target.names_family_member(fqn) for fqn in mro)):
+                    yield _sibling_uses_row(sibling, location=f'{rel_path}:{line}', target=target, kind='super call', scope=scope, expr=f'super().{member}(...)')
 
 
 def _sibling_uses_untyped_receiver_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
     for target in targets:
         if not target.member:
             continue
-        for src_path, line, scope, mode, owner_hint, _depth, receiver in (
-            sibling.accesses_by_name(UseAccess).get(target.member, ())
-        ):
+        for src_path, line, scope, mode, owner_hint, _depth, receiver in sibling.accesses_by_name(UseAccess).get(target.member, ()):
             if receiver:
                 continue
-            yield _sibling_uses_row(sibling, 
-                location=f"{sibling.relpath(src_path)}:{line}",
-                target=target,
-                kind=f"untyped {mode}",
-                scope=scope,
-                expr=f"{owner_hint}.{target.member}",
-            )
+            yield _sibling_uses_row(sibling, location=f'{sibling.relpath(src_path)}:{line}', target=target, kind=f'untyped {mode}', scope=scope, expr=f'{owner_hint}.{target.member}')
 
 
 def _sibling_uses_keyword_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
     """`Declaration(member=...)` constructions: the call index keeps no keywords, so only
         the sibling lines that construct the declaration are parsed to read them."""
-    member_targets = tuple((target for target in targets if target.member))
-    if not member_targets:
+    if not (member_targets := tuple((target for target in targets if target.member))):
         return
     calls_by_file: dict[str, dict[int, list[ast.Call]]] = {}
     for src_path, refs in sibling.references_by_path.items():
@@ -339,19 +286,5 @@ def with_sibling_field_uses(result: QueryResult, index: RepositoryQueryIndex, si
     return result.extended(lines, **extra_payload)
 
 
-def load_sibling_indexes(
-    roots: Sequence[str],
-    *,
-    include_tests: bool,
-    use_cache: bool,
-    cache_dir: Path | None,
-) -> tuple[RepositoryQueryIndex, ...]:
-    return tuple(
-        RepositoryQueryIndex.load(
-            Path(root),
-            include_tests=include_tests,
-            use_cache=use_cache,
-            cache_dir=cache_dir,
-        )
-        for root in roots
-    )
+def load_sibling_indexes(roots: Sequence[str], *, include_tests: bool, use_cache: bool, cache_dir: Path | None) -> tuple[RepositoryQueryIndex, ...]:
+    return tuple((RepositoryQueryIndex.load(Path(root), include_tests=include_tests, use_cache=use_cache, cache_dir=cache_dir) for root in roots))

@@ -26,9 +26,7 @@ from typing import ClassVar, Self, TextIO, TypeVar
 class ExecutionCancelled(Exception):
     """Raised cooperatively inside a worker when a client cancels or exits."""
 
-    _caller_liveness: ClassVar[ContextVar[Callable[[], bool | None] | None]] = ContextVar(
-        "nra_active_caller_liveness", default=None
-    )
+    _caller_liveness: ClassVar[ContextVar[Callable[[], bool | None] | None]] = ContextVar('nra_active_caller_liveness', default=None)
 
     @classmethod
     @contextmanager
@@ -40,18 +38,15 @@ class ExecutionCancelled(Exception):
             cls._caller_liveness.reset(token)
 
     @classmethod
-    def require_live_caller(cls, *, action: str = "writeback") -> None:
-        probe = cls._caller_liveness.get()
-        if probe is not None and probe() is False:
-            raise cls(f"submitting client exited before {action}")
+    def require_live_caller(cls, *, action: str='writeback') -> None:
+        if (probe := cls._caller_liveness.get()) is not None and probe() is False:
+            raise cls(f'submitting client exited before {action}')
 
 
 class ExecutionWorkingDirectory:
     """ContextVar-backed working directory replacing process-global `os.chdir`."""
 
-    _current: ClassVar[ContextVar[Path | None]] = ContextVar(
-        "nra_execution_cwd", default=None
-    )
+    _current: ClassVar[ContextVar[Path | None]] = ContextVar('nra_execution_cwd', default=None)
 
     @classmethod
     def current(cls) -> Path:
@@ -76,9 +71,7 @@ class ExecutionWorkingDirectory:
 class ExecutionArgv:
     """ContextVar-backed argument vector replacing process-global `sys.argv` mutation."""
 
-    _current: ClassVar[ContextVar[tuple[str, ...] | None]] = ContextVar(
-        "nra_execution_argv", default=None
-    )
+    _current: ClassVar[ContextVar[tuple[str, ...] | None]] = ContextVar('nra_execution_argv', default=None)
 
     @classmethod
     def current(cls) -> tuple[str, ...]:
@@ -103,14 +96,11 @@ class ExecutionArgv:
 class ExecutionCancelToken:
     """Per-request cooperative cancellation signal checked across long phases."""
 
-    _current: ClassVar[ContextVar[threading.Event | None]] = ContextVar(
-        "nra_execution_cancel_event", default=None
-    )
+    _current: ClassVar[ContextVar[threading.Event | None]] = ContextVar('nra_execution_cancel_event', default=None)
 
     @classmethod
     def check(cls, stage: str='') -> None:
-        event = cls._current.get()
-        if event is not None and event.is_set():
+        if (event := cls._current.get()) is not None and event.is_set():
             raise ExecutionCancelled(f"execution cancelled{(f' during {stage}' if stage else '')}")
 
     @classmethod
@@ -160,12 +150,8 @@ class _ContextTextStream(io.TextIOBase):
 class ContextStreamCapture:
     """Install once in a multi-threaded resident process to capture per-thread stdio."""
 
-    _stdout_var: ClassVar[ContextVar[io.StringIO | None]] = ContextVar(
-        "nra_context_stdout", default=None
-    )
-    _stderr_var: ClassVar[ContextVar[io.StringIO | None]] = ContextVar(
-        "nra_context_stderr", default=None
-    )
+    _stdout_var: ClassVar[ContextVar[io.StringIO | None]] = ContextVar('nra_context_stdout', default=None)
+    _stderr_var: ClassVar[ContextVar[io.StringIO | None]] = ContextVar('nra_context_stderr', default=None)
     _installed: ClassVar[bool] = False
     _install_lock: ClassVar[threading.Lock] = threading.Lock()
 
@@ -224,26 +210,20 @@ class _BoundedLRU[K, V]:
             return self._entries.get(key)
         with self._lock:
             entries = self._entries
-            value = entries.get(key)
-            if value is not None and self._is_full_locked():
+            if (value := entries.get(key)) is not None and self._is_full_locked():
                 entries.move_to_end(key)
             return value
 
     def get_many(self, keys: Sequence[K]) -> dict[K, V]:
         if self._fork_readonly:
             entries = self._entries
-            return {
-                key: value
-                for key in keys
-                if (value := entries.get(key)) is not None
-            }
+            return {key: value for key in keys if (value := entries.get(key)) is not None}
         found: dict[K, V] = {}
         with self._lock:
             entries = self._entries
             touch = self._is_full_locked()
             for key in keys:
-                value = entries.get(key)
-                if value is not None:
+                if (value := entries.get(key)) is not None:
                     if touch:
                         entries.move_to_end(key)
                     found[key] = value
@@ -313,15 +293,12 @@ class _WeightedBoundedLRU[K, WeightedV: ResidentWeightedValue](_BoundedLRU[K, We
             self._total_weight -= weights.pop(evicted_key, 0)
 
     def _insert_weighted_locked(self, key: K, value: WeightedV) -> None:
-        weight = value.resident_weight_bytes()
-        if weight > self._max_entry_weight:
-            old_weight = self._weights.pop(key, None)
-            if old_weight is not None:
+        if (weight := value.resident_weight_bytes()) > self._max_entry_weight:
+            if (old_weight := self._weights.pop(key, None)) is not None:
                 self._entries.pop(key, None)
                 self._total_weight -= old_weight
             return
-        old_weight = self._weights.get(key)
-        if old_weight is not None:
+        if (old_weight := self._weights.get(key)) is not None:
             self._total_weight -= old_weight
         self._entries[key] = value
         self._entries.move_to_end(key)
@@ -329,10 +306,7 @@ class _WeightedBoundedLRU[K, WeightedV: ResidentWeightedValue](_BoundedLRU[K, We
         self._total_weight += weight
 
     def _is_full_locked(self) -> bool:
-        return (
-            len(self._entries) >= self._capacity
-            or self._total_weight >= self._max_weight
-        )
+        return len(self._entries) >= self._capacity or self._total_weight >= self._max_weight
 
     def put(self, key: K, value: WeightedV) -> None:
         if self._fork_readonly:
@@ -375,24 +349,14 @@ class ResidentRepoStore:
     _query_records: ClassVar[_BoundedLRU[tuple[str, str, object, str], object]] = _BoundedLRU(8192)
     _unification: ClassVar[_BoundedLRU[tuple[str, str, str, int], object]] = _BoundedLRU(32)
     _external_members: ClassVar[_BoundedLRU[tuple[str, int, int], frozenset[str]]] = _BoundedLRU(512)
-    _family_batches: ClassVar[_WeightedBoundedLRU[tuple[str, str], ResidentWeightedValue]] = (
-        _WeightedBoundedLRU(
-            32_768,
-            max_weight=16 * 1024 * 1024,
-            max_entry_weight=128 * 1024,
-        )
-    )
+    _family_batches: ClassVar[_WeightedBoundedLRU[tuple[str, str], ResidentWeightedValue]] = _WeightedBoundedLRU(32768, max_weight=16 * 1024 * 1024, max_entry_weight=128 * 1024)
     _family_signatures: ClassVar[_BoundedLRU[str, str]] = _BoundedLRU(200_000)
     _family_tokens: ClassVar[_BoundedLRU[tuple[str, str, str, object, str], str]] = _BoundedLRU(200_000)
     _module_family_sigs: ClassVar[_BoundedLRU[tuple[str, str, str], dict[object, str]]] = _BoundedLRU(8192)
-    _class_family_indexes: ClassVar[
-        _BoundedLRU[tuple[int, ...], tuple[tuple[object, ...], frozenset[int], object]]
-    ] = _BoundedLRU(1)
+    _class_family_indexes: ClassVar[_BoundedLRU[tuple[int, ...], tuple[tuple[object, ...], frozenset[int], object]]] = _BoundedLRU(1)
     _module_class_headers: ClassVar[_BoundedLRU[tuple[str, str], object]] = _BoundedLRU(4)
     _query_shard_digests: ClassVar[_BoundedLRU[tuple[str, str, str], bytes]] = _BoundedLRU(16384)
-    _unification_stages: ClassVar[
-        _BoundedLRU[tuple[str, str, str, tuple[str, ...], str], object]
-    ] = _BoundedLRU(64)
+    _unification_stages: ClassVar[_BoundedLRU[tuple[str, str, str, tuple[str, ...], str], object]] = _BoundedLRU(64)
     _type_comparisons: ClassVar[_BoundedLRU[tuple[object, str, str, object], tuple[object, object]]] = _BoundedLRU(32)
     _clearable_caches: ClassVar[list[Callable[[], int]]] = []
 
@@ -514,15 +478,11 @@ class ResidentRepoStore:
         cls._unification.put((root_text, prod_digest, code, limit), value)
 
     @classmethod
-    def get_external_members(
-        cls, module_name: str, mtime_ns: int, size: int
-    ) -> frozenset[str] | None:
+    def get_external_members(cls, module_name: str, mtime_ns: int, size: int) -> frozenset[str] | None:
         return cls._external_members.get((module_name, mtime_ns, size))
 
     @classmethod
-    def put_external_members(
-        cls, module_name: str, mtime_ns: int, size: int, members: frozenset[str]
-    ) -> None:
+    def put_external_members(cls, module_name: str, mtime_ns: int, size: int, members: frozenset[str]) -> None:
         cls._external_members.put((module_name, mtime_ns, size), members)
 
     @classmethod
@@ -604,10 +564,7 @@ class ResidentRepoStore:
             return [entries.get(key) for key in mod_keys]
 
     @classmethod
-    def put_module_family_sigs_many(
-        cls,
-        updates: Sequence[tuple[tuple[str, str, str], object, str]],
-    ) -> None:
+    def put_module_family_sigs_many(cls, updates: Sequence[tuple[tuple[str, str, str], object, str]]) -> None:
         if not cls.can_write() or not updates:
             return
         cache = cls._module_family_sigs
@@ -615,8 +572,7 @@ class ResidentRepoStore:
             entries = cache._entries
             cap = cache._capacity
             for mod_key, family, sig in updates:
-                bucket = entries.get(mod_key)
-                if bucket is None:
+                if (bucket := entries.get(mod_key)) is None:
                     bucket = {}
                     entries[mod_key] = bucket
                 bucket[family] = sig
@@ -732,31 +688,18 @@ class ResidentRepoStore:
 
     @classmethod
     def _clear_side_specific_heavy_caches(cls) -> int:
-        return (
-            cls._query_records.clear()
-            + cls._class_family_indexes.clear()
-            + cls._module_class_headers.clear()
-            + cls._unification_stages.clear()
-            + sum(clear_fn() for clear_fn in cls._clearable_caches)
-        )
+        return cls._query_records.clear() + cls._class_family_indexes.clear() + cls._module_class_headers.clear() + cls._unification_stages.clear() + sum((clear_fn() for clear_fn in cls._clearable_caches))
 
     @classmethod
     def _clear_heavy_caches(cls) -> int:
-        return (
-            cls._clear_side_specific_heavy_caches()
-            + cls._family_batches.clear()
-            + cls._family_signatures.clear()
-            + cls._family_tokens.clear()
-            + cls._module_family_sigs.clear()
-        )
+        return cls._clear_side_specific_heavy_caches() + cls._family_batches.clear() + cls._family_signatures.clear() + cls._family_tokens.clear() + cls._module_family_sigs.clear()
 
     @classmethod
     def trim_between_sides(cls) -> int:
         """Release side-specific heavy caches between head and base analysis while
-        preserving content-addressed compact projection caches shared across unchanged
-        modules."""
-        evicted = cls._clear_side_specific_heavy_caches()
-        if evicted > 0:
+            preserving content-addressed compact projection caches shared across unchanged
+            modules."""
+        if (evicted := cls._clear_side_specific_heavy_caches()) > 0:
             gc.collect(1)
         return evicted
 
@@ -772,15 +715,7 @@ class ResidentRepoStore:
     @classmethod
     def shed(cls) -> int:
         """Drop all resident cached entries under host memory pressure."""
-        evicted = (
-            cls._clear_heavy_caches()
-            + cls._semantic_hashes.clear()
-            + cls._unification.clear()
-            + cls._external_members.clear()
-            + cls._query_shard_digests.clear()
-            + cls._type_comparisons.clear()
-        )
-        if evicted > 0:
+        if (evicted := (cls._clear_heavy_caches() + cls._semantic_hashes.clear() + cls._unification.clear() + cls._external_members.clear() + cls._query_shard_digests.clear() + cls._type_comparisons.clear())) > 0:
             gc.collect()
         return evicted
 
@@ -788,31 +723,22 @@ class ResidentRepoStore:
 _CachedReturnT = TypeVar("_CachedReturnT")
 
 
-def sheddable_lru_cache(
-    maxsize: int | None = 128,
-) -> Callable[[Callable[..., _CachedReturnT]], _lru_cache_wrapper[_CachedReturnT]]:
+def sheddable_lru_cache(maxsize: int | None=128) -> Callable[[Callable[..., _CachedReturnT]], _lru_cache_wrapper[_CachedReturnT]]:
     """Bounded `lru_cache` registered with `ResidentRepoStore.shed()` so it never pins arenas."""
 
-    def _decorate(
-        fn: Callable[..., _CachedReturnT],
-    ) -> _lru_cache_wrapper[_CachedReturnT]:
+    def _decorate(fn: Callable[..., _CachedReturnT]) -> _lru_cache_wrapper[_CachedReturnT]:
         wrapped = lru_cache(maxsize=maxsize)(fn)
 
         def _clear() -> int:
-            size = wrapped.cache_info().currsize
-            if size:
+            if (size := wrapped.cache_info().currsize):
                 wrapped.cache_clear()
             return size
-
         ResidentRepoStore.register_clearable(_clear)
         return wrapped
-
     return _decorate
 
 
-def _restore_singleton_value[SingletonT: SingletonValue](
-    singleton_type: type[SingletonT],
-) -> SingletonT:
+def _restore_singleton_value[SingletonT: SingletonValue](singleton_type: type[SingletonT]) -> SingletonT:
     return singleton_type()
 
 
@@ -827,15 +753,12 @@ class SingletonValue:
         cls._singleton_instance = None
 
     def __new__(cls) -> Self:
-        instance = cls._singleton_instance
-        if instance is None:
+        if (instance := cls._singleton_instance) is None:
             instance = super().__new__(cls)
             cls._singleton_instance = instance
         return instance
 
-    def __reduce__(
-        self,
-    ) -> tuple[Callable[[type[Self]], Self], tuple[type[Self]]]:
+    def __reduce__(self) -> tuple[Callable[[type[Self]], Self], tuple[type[Self]]]:
         return (_restore_singleton_value, (type(self),))
 
 

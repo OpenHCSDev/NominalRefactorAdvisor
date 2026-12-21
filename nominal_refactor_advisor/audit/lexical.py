@@ -252,8 +252,7 @@ class DecoratorBinding:
     names: frozenset[str]
 
     @classmethod
-    def of(cls, decorator: typing.Callable[..., object], module: ModuleScope,
-           excluding: frozenset[ast.AST] = frozenset()) -> DecoratorBinding:
+    def of(cls, decorator: typing.Callable[..., object], module: ModuleScope, excluding: frozenset[ast.AST]=frozenset()) -> DecoratorBinding:
         return cls.named(decorator.__module__, decorator.__name__, module, excluding)
 
     @classmethod

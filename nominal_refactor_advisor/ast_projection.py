@@ -16,13 +16,11 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantP
 
 def iter_ast_preorder(root: ast.AST) -> Iterator[ast.AST]:
     """Depth-first pre-order AST traversal matching `ast.NodeVisitor` order."""
-
     stack: list[ast.AST] = [root]
     while stack:
         node = stack.pop()
         yield node
-        children = list(ast.iter_child_nodes(node))
-        if children:
+        if (children := list(ast.iter_child_nodes(node))):
             stack.extend(reversed(children))
 
 
@@ -34,16 +32,13 @@ def visit_children(node: ast.AST, visitor: Callable[[ast.AST], object]) -> None:
 
 def iter_ast_non_nested(root: ast.AST) -> Iterator[ast.AST]:
     """Depth-first pre-order AST traversal stopping at nested def/class definitions."""
-
     stack: list[ast.AST] = [root]
     while stack:
-        node = stack.pop()
-        match node:
+        match (node := stack.pop()):
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 continue
         yield node
-        children = list(ast.iter_child_nodes(node))
-        if children:
+        if (children := list(ast.iter_child_nodes(node))):
             stack.extend(reversed(children))
 
 
@@ -75,9 +70,8 @@ class ComprehensionVisitor(ABC):
     """Dispatch all standard comprehension forms to their scope owner."""
 
     @abstractmethod
-    def _visit_comprehension(
-        self, generators: Sequence[ast.comprehension], payloads: Sequence[ast.expr], /
-    ) -> None: ...
+    def _visit_comprehension(self, generators: Sequence[ast.comprehension], payloads: Sequence[ast.expr], /) -> None:
+        ...
 
     def visit_ListComp(self, node: ast.ListComp) -> None:
         self._visit_comprehension(node.generators, (node.elt,))
@@ -96,36 +90,15 @@ EXIT_STATEMENT_NODES: Final = (ast.Return, ast.Raise)
 YIELD_EXPRESSION_NODES: Final = (ast.Yield, ast.YieldFrom)
 SCOPE_DECLARATION_NODES: Final = (ast.Global, ast.Nonlocal)
 CONDITIONAL_BRANCH_NODES: Final = (ast.If, ast.IfExp)
-ATOM_EXPRESSION_NODES: Final = (
-    ast.Name,
-    ast.Attribute,
-    ast.Subscript,
-    ast.Call,
-    ast.Constant,
-)
+ATOM_EXPRESSION_NODES: Final = (ast.Name, ast.Attribute, ast.Subscript, ast.Call, ast.Constant)
 RECEIVER_EXPRESSION_NODES: Final = (ast.Name, ast.Attribute, ast.Call, ast.Subscript)
 EFFECTFUL_EXPRESSION_NODES: Final = (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Await)
 LOOP_STATEMENT_NODES: Final = (ast.For, ast.AsyncFor, ast.While)
 LOOP_CONTROL_NODES: Final = (ast.Break, ast.Continue)
-LOOP_CONTROL_BOUNDARY_NODES: Final = (
-    ast.For,
-    ast.AsyncFor,
-    ast.While,
-    ast.FunctionDef,
-    ast.AsyncFunctionDef,
-    ast.ClassDef,
-)
+LOOP_CONTROL_BOUNDARY_NODES: Final = (ast.For, ast.AsyncFor, ast.While, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
-_LocatedAstType = (
-    ast.stmt
-    | ast.expr
-    | ast.excepthandler
-    | ast.arg
-    | ast.keyword
-    | ast.alias
-    | ast.type_param
-)
+_LocatedAstType = ast.stmt | ast.expr | ast.excepthandler | ast.arg | ast.keyword | ast.alias | ast.type_param
 
 
 
@@ -193,9 +166,8 @@ class AstNodeVisitor(ast.NodeVisitor):
 
     def visit(self, node: ast.AST) -> object:
         node_type = type(node)
-        handler = self._node_handlers.get(node_type)
-        if handler is None:
-            handler = getattr(type(self), "visit_" + node_type.__name__, type(self).generic_visit)
+        if (handler := self._node_handlers.get(node_type)) is None:
+            handler = getattr(type(self), 'visit_' + node_type.__name__, type(self).generic_visit)
             self._node_handlers[node_type] = handler
         return handler(self, node)
 
@@ -248,7 +220,6 @@ def statement_body_probe(node: ast.AST) -> tuple[ast.stmt, ...]:
 
 def ast_body_statements(node: ast.AST) -> tuple[ast.stmt, ...]:
     """Return the primary `body` suite of `node`, or empty when `node` carries none."""
-
     return statement_body_probe(node)
 
 
@@ -261,9 +232,8 @@ class ExpressionReference(ForeignAdapter):
     def decoded(cls, node: object) -> Self:
         """The reference for ``node``; total, because ``OpaqueReference`` adapts ``object``.
 
-        This only narrows ``ForeignAdapter.decoded``'s optional result.
-        """
-
+            This only narrows ``ForeignAdapter.decoded``'s optional result.
+            """
         return cast(Self, super().decoded(node))
 
     identifier = ConstantProperty[str | None](None)
@@ -271,31 +241,26 @@ class ExpressionReference(ForeignAdapter):
     @property
     def name_nodes(self) -> tuple[ast.Name, ...]:
         """The bare-name source node, when this reference is one."""
-
         return ()
 
     @property
     def calls(self) -> tuple[ast.Call, ...]:
         """The direct call source node, when this reference is one."""
-
         return ()
 
     @property
     def argumentless_calls(self) -> tuple[ast.Call, ...]:
         """The direct call only when no positional or keyword arguments are supplied."""
-
         return ()
 
     @property
     def attribute_owners(self) -> tuple[ast.expr, ...]:
         """The owner expression of a direct attribute access."""
-
         return ()
 
     @property
     def method_receivers(self) -> tuple[ast.expr, ...]:
         """The receiver of a direct attribute call, without unwrapping factories."""
-
         return ()
 
     def binds_in_local_scope(self, external_names: frozenset[str]) -> bool:
@@ -314,7 +279,6 @@ class ExpressionReference(ForeignAdapter):
     @property
     def referenced(self) -> ast.expr:
         """The expression with any subscription removed: `Box[int]` reads `Box`."""
-
         return cast(ast.expr, self.node)
 
     attribute_chain = ConstantProperty[tuple[str, ...] | None](None)
@@ -324,25 +288,21 @@ class ExpressionReference(ForeignAdapter):
     @property
     def callee(self) -> ExpressionReference:
         """The reference a call invokes, through any nesting; a non-call is its own callee."""
-
         return self
 
     @property
     def called_name(self) -> str:
         """The name the callee ends in: `@a.b.dataclass(slots=True)` reads `dataclass`."""
-
-        return self.callee.terminal_name or ""
+        return self.callee.terminal_name or ''
 
     @property
     def keywords(self) -> CallKeywords:
         """The keywords a call passes; a non-call passes none."""
-
         return CallKeywords.of(())
 
     @property
     def arguments(self) -> tuple[ast.expr, ...]:
         """The positional arguments a call passes; a non-call passes none."""
-
         return ()
 
     mapping_items = ConstantProperty[tuple[ast.expr, ...] | None](None)
@@ -467,21 +427,15 @@ def explicit_metaclass(node: ast.ClassDef) -> ast.expr | None:
     construction obligations; this projection does not prove full binding.
     """
     if CallKeywords.of(node.keywords).splats:
-        raise ValueError(
-            "Expanded class keywords leave metaclass selection unproved"
-        )
-    operands = tuple(
-        keyword.value for keyword in node.keywords if keyword.arg == "metaclass"
-    )
-    if len(operands) > 1:
-        raise ValueError("Class header has multiple explicit metaclass operands")
+        raise ValueError('Expanded class keywords leave metaclass selection unproved')
+    if len((operands := tuple((keyword.value for keyword in node.keywords if keyword.arg == 'metaclass')))) > 1:
+        raise ValueError('Class header has multiple explicit metaclass operands')
     return next(iter(operands), None)
 
 def require_explicit_metaclass(node: ast.ClassDef) -> ast.expr:
     """Require one actual operand while preserving its source-node identity."""
-    operand = explicit_metaclass(node)
-    if operand is None:
-        raise ValueError("Class requires one actual metaclass operand")
+    if (operand := explicit_metaclass(node)) is None:
+        raise ValueError('Class requires one actual metaclass operand')
     return operand
 
 
@@ -533,9 +487,7 @@ class CallKeyword(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def sort_into(
-        self, named: list[NamedKeyword], splats: list[KeywordSplat]
-    ) -> None:
+    def sort_into(self, named: list[NamedKeyword], splats: list[KeywordSplat]) -> None:
         raise NotImplementedError
 
 
@@ -553,9 +505,7 @@ class NamedKeyword(CallKeyword):
     def source(self) -> str:
         return f"{self.name}={ast.unparse(self.value)}"
 
-    def sort_into(
-        self, named: list[NamedKeyword], splats: list[KeywordSplat]
-    ) -> None:
+    def sort_into(self, named: list[NamedKeyword], splats: list[KeywordSplat]) -> None:
         named.append(self)
 
 
@@ -572,9 +522,7 @@ class KeywordSplat(CallKeyword):
     def source(self) -> str:
         return f"**{ast.unparse(self.value)}"
 
-    def sort_into(
-        self, named: list[NamedKeyword], splats: list[KeywordSplat]
-    ) -> None:
+    def sort_into(self, named: list[NamedKeyword], splats: list[KeywordSplat]) -> None:
         splats.append(self)
 
 
@@ -605,8 +553,7 @@ class CallKeywords:
 
     def sets_true(self, name: str) -> bool:
         """Whether `name=True` is spelled literally; `True` cannot be rebound."""
-
-        return name in self.by_name and ast.unparse(self.by_name[name]) == "True"
+        return name in self.by_name and ast.unparse(self.by_name[name]) == 'True'
 
 
 ValuedStatement = ast.Assign | ast.AnnAssign | ast.Return
@@ -658,12 +605,7 @@ class StatementValue(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def sort_into(
-        self,
-        key: KeyT,
-        supplied: list[tuple[KeyT, SuppliedValue]],
-        bare: list[tuple[KeyT, NoStatementValue]],
-    ) -> None:
+    def sort_into(self, key: KeyT, supplied: list[tuple[KeyT, SuppliedValue]], bare: list[tuple[KeyT, NoStatementValue]]) -> None:
         raise NotImplementedError
 
     @abstractmethod
@@ -690,12 +632,7 @@ class SuppliedValue(StatementValue):
     statement: ValuedStatement
     value: ast.expr
 
-    def sort_into(
-        self,
-        key: KeyT,
-        supplied: list[tuple[KeyT, SuppliedValue]],
-        bare: list[tuple[KeyT, NoStatementValue]],
-    ) -> None:
+    def sort_into(self, key: KeyT, supplied: list[tuple[KeyT, SuppliedValue]], bare: list[tuple[KeyT, NoStatementValue]]) -> None:
         supplied.append((key, self))
 
     def answer(self, question: StatementValueQuestion[AnswerT]) -> AnswerT:
@@ -719,12 +656,7 @@ class SuppliedValue(StatementValue):
 class NoStatementValue(StatementValue):
     statement: ValuedStatement
 
-    def sort_into(
-        self,
-        key: KeyT,
-        supplied: list[tuple[KeyT, SuppliedValue]],
-        bare: list[tuple[KeyT, NoStatementValue]],
-    ) -> None:
+    def sort_into(self, key: KeyT, supplied: list[tuple[KeyT, SuppliedValue]], bare: list[tuple[KeyT, NoStatementValue]]) -> None:
         bare.append((key, self))
 
     def answer(self, question: StatementValueQuestion[AnswerT]) -> AnswerT:
@@ -760,10 +692,8 @@ class StatementValues(Generic[KeyT]):
         return cls(tuple(supplied), tuple(bare))
 
     @staticmethod
-    def of(
-        statements: Iterable[ValuedStatement],
-    ) -> StatementValues[ValuedStatement]:
-        return StatementValues.keyed((statement, statement) for statement in statements)
+    def of(statements: Iterable[ValuedStatement]) -> StatementValues[ValuedStatement]:
+        return StatementValues.keyed(((statement, statement) for statement in statements))
 
     @property
     def values(self) -> tuple[ast.expr, ...]:

@@ -25,15 +25,6 @@ def matches_public_export_policy(name: str, value: object, policy: PublicExportP
     return False if module is None or not policy.owns_module(module.__name__) or (policy.types_only and (not isinstance(value, type))) or (not policy.types_only and (not (isinstance(value, type) or callable(value)))) or (policy.exclude_abstract and isinstance(value, type) and inspect.isabstract(value)) else True if policy.include_enums and isinstance(value, type) and issubclass(value, Enum) else issubclass(value, policy.root_types) if policy.root_types and isinstance(value, type) else True if isinstance(value, type) else policy.allow_callables
 
 
-def derive_public_exports(
-    namespace: dict[str, Any], policy: PublicExportPolicy
-) -> list[str]:
+def derive_public_exports(namespace: dict[str, Any], policy: PublicExportPolicy) -> list[str]:
     """Derive a sorted ``__all__``-style export list from a module namespace."""
-
-    return sorted(
-        (
-            name
-            for name, value in namespace.items()
-            if matches_public_export_policy(name, value, policy)
-        )
-    )
+    return sorted((name for name, value in namespace.items() if matches_public_export_policy(name, value, policy)))

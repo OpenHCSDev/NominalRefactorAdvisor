@@ -76,8 +76,7 @@ class DataclassKeyValueSequenceProjectionDerivation(
 
     @classmethod
     def candidate_from_return(cls, context: CodemodSelectorContext, boundary: DataclassProjectionBoundary, return_node: ast.Return) -> DataclassKeyValueSequenceProjectionCandidate | None:
-        projection = from_return_node(boundary.function, return_node, boundary.authority.field_names)
-        if projection is None:
+        if (projection := from_return_node(boundary.function, return_node, boundary.authority.field_names)) is None:
             return None
         element_run = DataclassKeyValueElementRunProjection.from_targets(boundary.authority, projection)
         dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
@@ -94,10 +93,7 @@ class DataclassKeyValueSequenceProjectionDerivation(
         last_offsets = geometry.node_offsets(element_run.last_element_node)
         sequence_offsets = geometry.node_offsets(projection.sequence_node)
         owner_source = geometry.segment_for_node(element_run.instance.owner_node)
-        if first_offsets is None or last_offsets is None or sequence_offsets is None or (owner_source is None):
-            return None
-        replacement_span = SourceTextSpan(start_offset=first_offsets[0], end_offset=last_offsets[1])
-        if replacement_span.contains_comment(source):
+        if first_offsets is None or last_offsets is None or sequence_offsets is None or (owner_source is None) or (replacement_span := SourceTextSpan(start_offset=first_offsets[0], end_offset=last_offsets[1])).contains_comment(source):
             return None
         has_trailing_comma = source[last_offsets[1]:sequence_offsets[1]].lstrip().startswith(',')
         indentation = ' ' * element_run.first_element_node.col_offset
@@ -123,46 +119,14 @@ class DataclassKeyValueSequenceProjectionMappingRecipeBuilder(
     finding: RefactorFinding
     projection_label = "dataclass key/value sequence projection"
     executable_recipe_label = "executable instance-field recipe"
-    rejection_requirement = (
-        "one contiguous, exhaustive, declaration-ordered run of direct pair values "
-        "read from a nominally typed authority instance"
-    )
+    rejection_requirement = 'one contiguous, exhaustive, declaration-ordered run of direct pair values read from a nominally typed authority instance'
     operation_cls = DeriveDataclassKeyValueSequenceProjectionOperation
 
-    def projection_shape_is_applicable(
-        self,
-        seed: SemanticMirrorRecipeSeedLocations,
-        source_path: str,
-    ) -> bool:
-        function_return = FunctionReturnProjectionTarget.from_return_location(
-            self,
-            source_path=source_path,
-            function_qualname=seed.projection.subject_symbol,
-            line=seed.projection.line,
-        )
-        if function_return is None or not isinstance(
-            function_return.return_node.value,
-            ast.Tuple | ast.List,
-        ):
+    def projection_shape_is_applicable(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> bool:
+        if (function_return := FunctionReturnProjectionTarget.from_return_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line)) is None or not isinstance(function_return.return_node.value, ast.Tuple | ast.List):
             return False
         field_names = frozenset(self.finding.metrics.plan_field_names)
-        return any(
-            field_value is not None and field_value.field_name in field_names
-            for element in function_return.return_node.value.elts
-            for field_value in (
-                return_key_value_sequence_projection_target_authority_field_value(element),
-            )
-        )
+        return any((field_value is not None and field_value.field_name in field_names for element in function_return.return_node.value.elts for field_value in (return_key_value_sequence_projection_target_authority_field_value(element),)))
 
-    def projection_target(
-        self,
-        seed: SemanticMirrorRecipeSeedLocations,
-        source_path: str,
-    ) -> ReturnKeyValueSequenceProjectionTarget | None:
-        return from_function_location(
-            self,
-            source_path=source_path,
-            function_qualname=seed.projection.subject_symbol,
-            line=seed.projection.line,
-            field_names=self.finding.metrics.plan_field_names,
-        )
+    def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> ReturnKeyValueSequenceProjectionTarget | None:
+        return from_function_location(self, source_path=source_path, function_qualname=seed.projection.subject_symbol, line=seed.projection.line, field_names=self.finding.metrics.plan_field_names)

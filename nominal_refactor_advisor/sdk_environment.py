@@ -13,15 +13,12 @@ import subprocess
 import sys
 
 
-ACTIVE_VIRTUAL_ENV: ContextVar[str | None] = ContextVar(
-    "installed_module_virtual_env", default=None
-)
+ACTIVE_VIRTUAL_ENV: ContextVar[str | None] = ContextVar('installed_module_virtual_env', default=None)
 
 
 def current_virtual_env() -> str | None:
     """Return the active virtual environment override or `VIRTUAL_ENV` from the environment."""
-
-    return ACTIVE_VIRTUAL_ENV.get() or os.environ.get("VIRTUAL_ENV")
+    return ACTIVE_VIRTUAL_ENV.get() or os.environ.get('VIRTUAL_ENV')
 
 
 @contextmanager
@@ -59,8 +56,7 @@ class SdkEnvironment:
 
     @classmethod
     def capture(cls, python: Path, *, timeout: float) -> SdkEnvironment:
-        environment = cls(**json.loads(subprocess.run([str(python), str(Path(__file__).resolve())], check=True, capture_output=True, text=True, timeout=timeout).stdout))
-        if environment.cache_tag != sys.implementation.cache_tag:
+        if (environment := cls(**json.loads(subprocess.run([str(python), str(Path(__file__).resolve())], check=True, capture_output=True, text=True, timeout=timeout).stdout))).cache_tag != sys.implementation.cache_tag:
             raise ValueError(f'SDK project Python uses {environment.cache_tag}; NRA uses {sys.implementation.cache_tag}. Native dependencies need the same Python ABI.')
         return environment
 

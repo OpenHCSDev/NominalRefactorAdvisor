@@ -58,30 +58,14 @@ class SemanticCostVector(SemanticRecord):
 
     @property
     def components(self) -> tuple[int, ...]:
-        return (
-            self.grammar_objects,
-            self.residual_objects,
-            self.wiring_objects,
-            self.provenance_objects,
-            self.ambiguity_bits,
-            self.independent_rate_debt,
-        )
+        return (self.grammar_objects, self.residual_objects, self.wiring_objects, self.provenance_objects, self.ambiguity_bits, self.independent_rate_debt)
 
     @property
     def description_length(self) -> int:
         return sum(self.components)
 
     def __add__(self, other: SemanticCostVector) -> SemanticCostVector:
-        return SemanticCostVector(
-            grammar_objects=self.grammar_objects + other.grammar_objects,
-            residual_objects=self.residual_objects + other.residual_objects,
-            wiring_objects=self.wiring_objects + other.wiring_objects,
-            provenance_objects=self.provenance_objects + other.provenance_objects,
-            ambiguity_bits=self.ambiguity_bits + other.ambiguity_bits,
-            independent_rate_debt=(
-                self.independent_rate_debt + other.independent_rate_debt
-            ),
-        )
+        return SemanticCostVector(grammar_objects=self.grammar_objects + other.grammar_objects, residual_objects=self.residual_objects + other.residual_objects, wiring_objects=self.wiring_objects + other.wiring_objects, provenance_objects=self.provenance_objects + other.provenance_objects, ambiguity_bits=self.ambiguity_bits + other.ambiguity_bits, independent_rate_debt=self.independent_rate_debt + other.independent_rate_debt)
 
 
 SemanticOrbit = declare_record('SemanticOrbit', [('canonical_key', 'KeyT'), ('members', 'tuple[ObjectT, ...]')], _bases=(Generic[ObjectT, KeyT],), namespace={'size': property(lambda self: len(self.members)), 'duplicate_count': property(lambda self: max(self.size - 1, 0))})
@@ -160,28 +144,8 @@ class CompressionCertificate(SemanticDescription):
         )
 
     @classmethod
-    def from_orbit_partition(
-        cls,
-        partition: OrbitPartition[object, object],
-        *,
-        replacement_shape: ObjectFamilyShape,
-        semantic_axes: Iterable[object] = (),
-        residual_object_count: int | None = None,
-        independent_source_count: int = 1,
-        max_collision_fiber_size: int = 1,
-    ) -> CompressionCertificate:
-        return cls.from_object_family(
-            manual_object_count=partition.object_count,
-            replacement_shape=replacement_shape,
-            semantic_axes=semantic_axes,
-            residual_object_count=(
-                partition.orbit_count
-                if residual_object_count is None
-                else residual_object_count
-            ),
-            independent_source_count=independent_source_count,
-            max_collision_fiber_size=max_collision_fiber_size,
-        )
+    def from_orbit_partition(cls, partition: OrbitPartition[object, object], *, replacement_shape: ObjectFamilyShape, semantic_axes: Iterable[object]=(), residual_object_count: int | None=None, independent_source_count: int=1, max_collision_fiber_size: int=1) -> CompressionCertificate:
+        return cls.from_object_family(manual_object_count=partition.object_count, replacement_shape=replacement_shape, semantic_axes=semantic_axes, residual_object_count=partition.orbit_count if residual_object_count is None else residual_object_count, independent_source_count=independent_source_count, max_collision_fiber_size=max_collision_fiber_size)
 
     @property
     def description_cost(self) -> SemanticCostVector:
@@ -221,21 +185,10 @@ class MethodCompressionProfile(SemanticDescription):
     method_line_count: int
     shared_objects: ClassVar[tuple[str, ...]]
 
-    def _wiring_object_count(self) -> int:
-        return 0
 
     @property
     def compression_certificate(self) -> CompressionCertificate:
-        return CompressionCertificate.from_object_family(
-            manual_object_count=self.class_count * self.method_line_count,
-            replacement_shape=ObjectFamilyShape(
-                shared_objects=self.shared_objects,
-            ),
-            residual_object_count=self.method_line_count,
-            wiring_object_count=self._wiring_object_count(),
-            provenance_object_count=1,
-            independent_source_count=self.class_count,
-        )
+        return CompressionCertificate.from_object_family(manual_object_count=self.class_count * self.method_line_count, replacement_shape=ObjectFamilyShape(shared_objects=self.shared_objects), residual_object_count=self.method_line_count, wiring_object_count=0, provenance_object_count=1, independent_source_count=self.class_count)
 
     description_cost = AliasProperty[SemanticCostVector]('compression_certificate.description_cost')
 

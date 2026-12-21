@@ -41,19 +41,11 @@ from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 
-_REFLECTIVE_ATTRIBUTE_CONTRACT_REPLACEMENT_SHAPE = ObjectFamilyShape(
-    shared_objects=("nominal_attribute_contract",)
-)
+_REFLECTIVE_ATTRIBUTE_CONTRACT_REPLACEMENT_SHAPE = ObjectFamilyShape(shared_objects=('nominal_attribute_contract',))
 
 
-def _reflective_self_attribute_compression_certificate(
-    candidate: ReflectiveSelfAttributeCandidate,
-) -> CompressionCertificate:
-    return CompressionCertificate.from_object_family(
-        manual_object_count=4,
-        replacement_shape=_REFLECTIVE_ATTRIBUTE_CONTRACT_REPLACEMENT_SHAPE,
-        semantic_axes=(candidate.attribute_name, candidate.reflective_builtin),
-    )
+def _reflective_self_attribute_compression_certificate(candidate: ReflectiveSelfAttributeCandidate) -> CompressionCertificate:
+    return CompressionCertificate.from_object_family(manual_object_count=4, replacement_shape=_REFLECTIVE_ATTRIBUTE_CONTRACT_REPLACEMENT_SHAPE, semantic_axes=(candidate.attribute_name, candidate.reflective_builtin))
 
 
 class RepeatedPropertyAliasHookDetector(
@@ -61,22 +53,7 @@ class RepeatedPropertyAliasHookDetector(
 ):
     detector_id = "repeated_property_alias_hooks"
     candidate_collector = _property_alias_hook_groups
-    finding_spec = high_confidence_spec(
-        PatternId.SHARED_ALGORITHM_AUTHORITY,
-        "Repeated property hook aliases should move into a shared base or mixin",
-        "Several subclasses re-declare the same one-line property hook over the same backing attribute. That is non-orthogonal hook duplication and should live once in a shared base or mixin.",
-        "single authoritative hook property implementation for a nominal subclass family",
-        "same property hook alias repeats across siblings of one base family",
-        (
-            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-            CapabilityTag.NOMINAL_IDENTITY,
-            CapabilityTag.MRO_ORDERING,
-        ),
-        (
-            ObservationTag.CLASS_FAMILY,
-            ObservationTag.NORMALIZED_AST,
-        ),
-    )
+    finding_spec = high_confidence_spec(PatternId.SHARED_ALGORITHM_AUTHORITY, 'Repeated property hook aliases should move into a shared base or mixin', 'Several subclasses re-declare the same one-line property hook over the same backing attribute. That is non-orthogonal hook duplication and should live once in a shared base or mixin.', 'single authoritative hook property implementation for a nominal subclass family', 'same property hook alias repeats across siblings of one base family', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY, ObservationTag.NORMALIZED_AST))
 
     def _finding_for_candidate(
         self, hook_group: PropertyAliasHookGroup
@@ -121,18 +98,14 @@ class _CompactMethodFamilyDetectorBase(
 ):
     module_projection_family = CompactModuleClassProjectionFamily
     supports_focused_report_scope = True
-    compact_shared_context_builder = staticmethod(
-        CompactClassRepositoryContext.from_projections
-    )
+    compact_shared_context_builder = staticmethod(CompactClassRepositoryContext.from_projections)
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        in_scope_paths = frozenset((module.file_path for module in modules if includes_path(module.path)))
-        if not in_scope_paths:
+        if not (in_scope_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))):
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
         classes = class_index.classes_by_symbol
-        in_scope_syms = {sym for sym, cls in classes.items() if cls.file_path in in_scope_paths}
-        if not in_scope_syms:
+        if not (in_scope_syms := {sym for sym, cls in classes.items() if cls.file_path in in_scope_paths}):
             return []
         touched_bases = set(in_scope_syms)
         for sym in in_scope_syms:
@@ -181,8 +154,7 @@ class _CompactExactLeafMethodAncestorPromotionDetectorBase(
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation('closed-family method promotion requires source context', (NeededInput.PROOF,))
-        authority_location = finding.authority_evidence
-        if authority_location is None:
+        if (authority_location := finding.authority_evidence) is None:
             return self.rejected_evaluation('closed-family method promotion lacks authority evidence', (NeededInput.PROOF,))
         try:
             authority_target = context.required_class_target_for_authority_evidence(authority_location)
@@ -233,43 +205,7 @@ declare_candidate_rule_detector(
 )
 
 
-ExactLeafMethodAncestorPromotionDetector = declare_candidate_rule_detector(
-    ExactLeafMethodAncestorPromotionComponent,
-    high_confidence_certified_spec(
-        PatternId.SHARED_ALGORITHM_AUTHORITY,
-        "Closed leaf family repeats methods owned by its direct authority",
-        "Every direct leaf of one resolved nominal authority owns the same complete promotion-safe method set. The complete direct-child relation, exact source identity, receiver contract, and absence of competing ancestor definitions prove the existing authority as the unique promotion target.",
-        "the existing direct authority owns each exact shared method once",
-        "all direct children are leaves, the authority is unique, and the complete exact method batch is closed over authority-declared receiver members",
-        (
-            CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-            CapabilityTag.NOMINAL_IDENTITY,
-            CapabilityTag.MRO_ORDERING,
-        ),
-        (
-            ObservationTag.CLASS_FAMILY,
-            ObservationTag.METHOD_ROLE,
-            ObservationTag.NORMALIZED_AST,
-        ),
-    ),
-    summary=lambda candidate: (
-        f"{candidate.participant_class_names} repeat exact methods "
-        f"{candidate.method_names} across every direct leaf of "
-        f"`{candidate.authority_name}`; the closed inheritance relation proves "
-        "that existing class as the unique owner."
-    ),
-    evidence=lambda candidate: candidate.evidence_locations,
-    authority_evidence=lambda candidate: candidate.evidence_locations[0],
-    compression_certificate=lambda candidate: candidate.compression_certificate,
-    metrics=lambda candidate: RepeatedMethodMetrics.from_duplicate_family(
-        duplicate_site_count=len(candidate.participant_class_symbols),
-        statement_count=candidate.statement_count,
-        class_count=len(candidate.participant_class_symbols),
-        method_symbols=candidate.method_symbols,
-    ),
-    detector_name="ExactLeafMethodAncestorPromotionDetector",
-    detector_base=_CompactExactLeafMethodAncestorPromotionDetectorBase,
-)
+ExactLeafMethodAncestorPromotionDetector = declare_candidate_rule_detector(ExactLeafMethodAncestorPromotionComponent, high_confidence_certified_spec(PatternId.SHARED_ALGORITHM_AUTHORITY, 'Closed leaf family repeats methods owned by its direct authority', 'Every direct leaf of one resolved nominal authority owns the same complete promotion-safe method set. The complete direct-child relation, exact source identity, receiver contract, and absence of competing ancestor definitions prove the existing authority as the unique promotion target.', 'the existing direct authority owns each exact shared method once', 'all direct children are leaves, the authority is unique, and the complete exact method batch is closed over authority-declared receiver members', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY, ObservationTag.METHOD_ROLE, ObservationTag.NORMALIZED_AST)), summary=lambda candidate: f'{candidate.participant_class_names} repeat exact methods {candidate.method_names} across every direct leaf of `{candidate.authority_name}`; the closed inheritance relation proves that existing class as the unique owner.', evidence=lambda candidate: candidate.evidence_locations, authority_evidence=lambda candidate: candidate.evidence_locations[0], compression_certificate=lambda candidate: candidate.compression_certificate, metrics=lambda candidate: RepeatedMethodMetrics.from_duplicate_family(duplicate_site_count=len(candidate.participant_class_symbols), statement_count=candidate.statement_count, class_count=len(candidate.participant_class_symbols), method_symbols=candidate.method_symbols), detector_name='ExactLeafMethodAncestorPromotionDetector', detector_base=_CompactExactLeafMethodAncestorPromotionDetectorBase)
 
 
 declare_candidate_rule_detector(
@@ -505,12 +441,7 @@ class CatalogInstallingMixinFamilyCandidate(ClassLineNumbersGroup):
 
 
 def _catalog_installing_mixin_candidate(method: ast.FunctionDef) -> str | None:
-    return (
-        Maybe.of(_CatalogInstallingMixinShape.from_method(method))
-        .filter(lambda shape: shape.calls_super_init_subclass)
-        .project(lambda shape: shape.catalog_attribute())
-        .unwrap_or_none()
-    )
+    return Maybe.of(_CatalogInstallingMixinShape.from_method(method)).filter(lambda shape: shape.calls_super_init_subclass).project(lambda shape: shape.catalog_attribute()).unwrap_or_none()
 
 
 @dataclass(frozen=True)
@@ -519,30 +450,8 @@ class _CatalogInstallingMixinShape:
     second_call: ast.Call
 
     @classmethod
-    def from_method(
-        cls,
-        method: ast.FunctionDef,
-    ) -> _CatalogInstallingMixinShape | None:
-        return (
-            Maybe.of(method)
-            .filter(lambda function: function.name == "__init_subclass__")
-            .project(
-                lambda function: ast_sequence(
-                    statements_without_docstring(function.body), ast.Expr, ast.Expr
-                )
-            )
-            .project(
-                lambda statements: (
-                    Maybe.of(as_ast(statements[0].value, ast.Call))
-                    .with_projection(
-                        lambda _first_call: as_ast(statements[1].value, ast.Call)
-                    )
-                    .map(lambda calls: cls(*calls))
-                    .unwrap_or_none()
-                )
-            )
-            .unwrap_or_none()
-        )
+    def from_method(cls, method: ast.FunctionDef) -> _CatalogInstallingMixinShape | None:
+        return Maybe.of(method).filter(lambda function: function.name == '__init_subclass__').project(lambda function: ast_sequence(statements_without_docstring(function.body), ast.Expr, ast.Expr)).project(lambda statements: Maybe.of(as_ast(statements[0].value, ast.Call)).with_projection(lambda _first_call: as_ast(statements[1].value, ast.Call)).map(lambda calls: cls(*calls)).unwrap_or_none()).unwrap_or_none()
 
     @property
     def calls_super_init_subclass(self) -> bool:
@@ -559,30 +468,12 @@ class _CatalogInstallingMixinShape:
         return Maybe.of(attribute_call_match(self.second_call, method_name='install', owner_type=ast.Attribute, owner_name='cls', single_argument_name='cls')).map(lambda item: item.owner.attr).unwrap_or_none()
 
 
-def _catalog_installing_mixin_family_candidates(
-    module: ParsedModule,
-) -> tuple[CatalogInstallingMixinFamilyCandidate, ...]:
-    items: list[tuple[str, str, int]] = []
-    for class_node in (
-        node for node in module.syntax_index.breadth_first_nodes if isinstance(node, ast.ClassDef)
-    ):
-        for statement in class_node.body:
-            if not isinstance(statement, ast.FunctionDef):
-                continue
-            catalog_attribute = _catalog_installing_mixin_candidate(statement)
-            if catalog_attribute is not None:
-                items.append((class_node.name, catalog_attribute, statement.lineno))
+def _catalog_installing_mixin_family_candidates(module: ParsedModule) -> tuple[CatalogInstallingMixinFamilyCandidate, ...]:
+    items: list[tuple[str, str, int]] = [(class_node.name, catalog_attribute, statement.lineno) for class_node in (node for node in module.syntax_index.breadth_first_nodes if isinstance(node, ast.ClassDef)) for statement in class_node.body if isinstance(statement, ast.FunctionDef) if (catalog_attribute := _catalog_installing_mixin_candidate(statement)) is not None]
     candidates: list[CatalogInstallingMixinFamilyCandidate] = []
     if len(items) >= 2:
         ordered = sorted_tuple(items, key=lambda item: (item[2], item[0]))
-        candidates.append(
-            CatalogInstallingMixinFamilyCandidate(
-                file_path=module.file_path,
-                class_names=tuple((item[0] for item in ordered)),
-                catalog_attribute_names=tuple((item[1] for item in ordered)),
-                line_numbers=tuple((item[2] for item in ordered)),
-            )
-        )
+        candidates.append(CatalogInstallingMixinFamilyCandidate(file_path=module.file_path, class_names=tuple((item[0] for item in ordered)), catalog_attribute_names=tuple((item[1] for item in ordered)), line_numbers=tuple((item[2] for item in ordered))))
     return tuple(candidates)
 
 

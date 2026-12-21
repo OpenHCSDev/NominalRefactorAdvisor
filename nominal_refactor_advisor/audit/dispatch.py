@@ -52,8 +52,7 @@ class DispatchCases(MroDispatch):
 
     def decided(self) -> tuple[tuple[ast.AST, frozenset[str]], ...]:
         """Each subject decided case by case, with its cases, screened at the arm minimum."""
-        return tuple((self.subjects[identity], frozenset(cases))
-                     for identity, cases in self.cases.items() if len(cases) >= self.minimum_arms)
+        return tuple(((self.subjects[identity], frozenset(cases)) for identity, cases in self.cases.items() if len(cases) >= self.minimum_arms))
 
     def groups(self) -> tuple[frozenset[str], ...]:
         return tuple(cases for _, cases in self.decided())
@@ -61,9 +60,7 @@ class DispatchCases(MroDispatch):
     def read_function(self, function: ast.AST) -> None:
         pending = list(ast.iter_child_nodes(function))
         while pending:
-            node = pending.pop()
-            # A nested scope's comparisons cannot combine with its parent's.
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            if isinstance((node := pending.pop()), (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
                 continue
             self.dispatch_sync(node)
             pending.extend(ast.iter_child_nodes(node))
@@ -72,9 +69,7 @@ class DispatchCases(MroDispatch):
 class LiteralDispatchCases(MatchArms, DispatchCases):
     @staticmethod
     def literal(node: ast.AST) -> typing.TypeGuard[ast.Constant]:
-        return (isinstance(node, ast.Constant)
-                and isinstance(node.value, (str, int, float))
-                and not isinstance(node.value, bool))
+        return isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float)) and (not isinstance(node.value, bool))
 
     @handles(ast.Compare)
     def comparison(self, node: ast.Compare) -> None:
@@ -112,21 +107,17 @@ class TypeTests(MatchArms, MroDispatch):
     @handles(ast.Call)
     def instance_check(self, node: ast.Call) -> None:
         match node:
-            case ast.Call(func=ast.Name(id=check), args=[subject, kind],
-                          keywords=[]) if check in self.instance_checks:
+            case ast.Call(func=ast.Name(id=check), args=[subject, kind], keywords=[]) if check in self.instance_checks:
                 self.tested(subject, kind, node)
 
     @handles(ast.Compare)
     def comparison(self, node: ast.Compare) -> None:
         match node:
-            case ast.Compare(left=ast.Call(func=ast.Name(id=called), args=[subject]),
-                             comparators=[kind]) if called == self.exact:
+            case ast.Compare(left=ast.Call(func=ast.Name(id=called), args=[subject]), comparators=[kind]) if called == self.exact:
                 self.tested(subject, kind, node)
-            case ast.Compare(left=subject, ops=[ast.Is()],
-                             comparators=[ast.Name() | ast.Attribute() as kind]):
+            case ast.Compare(left=subject, ops=[ast.Is()], comparators=[ast.Name() | ast.Attribute() as kind]):
                 self.tested(subject, kind, node)
-            case ast.Compare(left=subject, ops=[ast.In()], comparators=[ast.Tuple(elts=kinds)]) if (
-                    kinds and all(isinstance(kind, (ast.Name, ast.Attribute)) for kind in kinds)):
+            case ast.Compare(left=subject, ops=[ast.In()], comparators=[ast.Tuple(elts=kinds)]) if kinds and all((isinstance(kind, (ast.Name, ast.Attribute)) for kind in kinds)):
                 for kind in kinds:
                     self.tested(subject, kind, node)
 

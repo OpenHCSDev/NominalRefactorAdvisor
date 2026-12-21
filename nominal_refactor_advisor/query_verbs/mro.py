@@ -1,6 +1,7 @@
 """C3 MRO, overrides, and subclass tree verb (`nra query mro`)."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import argparse
@@ -45,14 +46,12 @@ class GenericParamBindingRow(QueryReportRow):
     bound: str | None = None
     default: str | None = None
 
-    def _detail_text(self) -> str:
-        return f"unspecified; declared at {self.location}"
 
     def render_line(self) -> str:
-        detail = self._detail_text()
+        detail = f'unspecified; declared at {self.location}'
         if self.bound:
-            detail = f"{detail}; bound: {self.bound}"
-        return f"      {self.parameter} = {self.value}  [{detail}]"
+            detail = f'{detail}; bound: {self.bound}'
+        return f'      {self.parameter} = {self.value}  [{detail}]'
 
 
 ExplicitGenericParamBinding = declare_record('ExplicitGenericParamBinding', _bases=(GenericParamBindingRow,), namespace={'_detail_text': lambda self: f'explicit at {self.bound_at}; declared at {self.location}'})
@@ -76,8 +75,7 @@ class _DeclaredTypeParam:
         param_loc = f'{self.file}:{self.line}'
         if idx < len(raw_args):
             raw_arg = raw_args[idx]
-            forwarded = sub_env.get(raw_arg)
-            if forwarded is not None:
+            if (forwarded := sub_env.get(raw_arg)) is not None:
                 eff_val, bound_at = forwarded
             else:
                 eff_val = raw_arg
@@ -86,25 +84,25 @@ class _DeclaredTypeParam:
         return DefaultedGenericParamBinding(location=param_loc, parameter=self.name, value=self.default, source='default', bound_at=param_loc, bound=self.bound, default=self.default) if self.default is not None else GenericParamBindingRow(location=param_loc, parameter=self.name, value=self.bound or 'Any', source='unspecified', bound_at=param_loc, bound=self.bound, default=self.default)
 
 
-class _ClassDefFinder(ast.NodeVisitor):
-    def __init__(self, short_name: str, start_line: int) -> None:
-        self._short_name = short_name
-        self._start_line = start_line
-        self._found: ast.ClassDef | None = None
+def _class_def_finder(tree: ast.Module, short_name: str, start_line: int) -> ast.ClassDef | None:
+    _short_name = short_name
+    _start_line = start_line
+    (_found): ast.ClassDef | None = None
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if self._found is not None:
-            return
-        if node.name == self._short_name and node.lineno == self._start_line:
-            self._found = node
-            return
-        self.generic_visit(node)
-
-    @classmethod
-    def find(cls, tree: ast.Module, short_name: str, start_line: int) -> ast.ClassDef | None:
-        finder = cls(short_name, start_line)
-        finder.visit(tree)
-        return finder._found
+    def _visit(_node):
+        nonlocal _found
+        match _node:
+            case ast.ClassDef() as node:
+                if _found is not None:
+                    return
+                if node.name == _short_name and node.lineno == _start_line:
+                    _found = node
+                    return
+                visit_children(node, _visit)
+            case _:
+                visit_children(_node, _visit)
+    _visit(tree)
+    return _found
 
 
 def _keyword_unparsed(call: ast.Call, arg_name: str) -> str | None:
@@ -115,21 +113,22 @@ def _keyword_unparsed(call: ast.Call, arg_name: str) -> str | None:
 
 
 
-class _SubscriptArgsExtractor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self._args: tuple[str, ...] = ()
+def _subscript_args_extractor(node: ast.Subscript) -> tuple[str, ...]:
+    (_args): tuple[str, ...] = ()
 
-    def generic_visit(self, node: ast.AST) -> None:
-        self._args = (ast.unparse(node),)
+    def _generic_visit(node: ast.AST) -> None:
+        nonlocal _args
+        _args = (ast.unparse(node),)
 
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._args = tuple(ast.unparse(elt) for elt in node.elts)
-
-    @classmethod
-    def extract(cls, node: ast.Subscript) -> tuple[str, ...]:
-        extractor = cls()
-        extractor.visit(node.slice)
-        return extractor._args
+    def _visit(_node):
+        nonlocal _args
+        match _node:
+            case ast.Tuple() as node:
+                _args = tuple((ast.unparse(elt) for elt in node.elts))
+            case _:
+                _generic_visit(_node)
+    _visit(node.slice)
+    return _args
 
 
 def _module_type_var_collector(_roots: Iterable[ast.AST], rel_file: str):
@@ -138,13 +137,7 @@ def _module_type_var_collector(_roots: Iterable[ast.AST], rel_file: str):
     for _node in _roots:
         match _node:
             case ast.Assign():
-                if len(_node.targets) != 1:
-                    continue
-                call = as_ast(_node.value, ast.Call)
-                if call is None:
-                    continue
-                target_name = ast.unparse(_node.targets[0])
-                if not target_name.isidentifier() or ast.unparse(call.func).rsplit('.', 1)[-1] not in {'TypeVar', 'ParamSpec', 'TypeVarTuple'}:
+                if len(_node.targets) != 1 or (call := as_ast(_node.value, ast.Call)) is None or (not (target_name := ast.unparse(_node.targets[0])).isidentifier()) or (ast.unparse(call.func).rsplit('.', 1)[-1] not in {'TypeVar', 'ParamSpec', 'TypeVarTuple'}):
                     continue
                 specs[target_name] = _DeclaredTypeParam(name=target_name, bound=_keyword_unparsed(call, 'bound'), default=_keyword_unparsed(call, 'default'), file=_rel_file, line=_node.lineno)
     return specs
@@ -152,65 +145,46 @@ def _module_type_var_collector(_roots: Iterable[ast.AST], rel_file: str):
 
 
 
-class _TypeParamExtractor(ast.NodeVisitor):
-    def __init__(self, rel_file: str) -> None:
-        self._rel_file = rel_file
-        self.params: list[_DeclaredTypeParam] = []
+def _type_param_extractor(_roots, rel_file: str):
+    _rel_file = rel_file
+    (params): list[_DeclaredTypeParam] = []
 
-    def _append_param(
-        self,
-        name: str,
-        bound: str | None,
-        default: str | None,
-        line: int,
-    ) -> None:
-        self.params.append(
-            _DeclaredTypeParam(
-                name=name,
-                bound=bound,
-                default=default,
-                file=self._rel_file,
-                line=line,
-            )
-        )
+    def _append_param(name: str, bound: str | None, default: str | None, line: int) -> None:
+        params.append(_DeclaredTypeParam(name=name, bound=bound, default=default, file=_rel_file, line=line))
 
-    @staticmethod
     def _unparsed_field(values: tuple[ast.expr | None, ...], index: int) -> str | None:
         if index >= len(values):
             return None
         val = values[index]
         return ast.unparse(val) if val is not None else None
 
-    def visit_TypeVar(self, node: ast.TypeVar) -> None:
-        values = tuple(val for _, val in ast.iter_fields(node))
-        self._append_param(
-            node.name,
-            self._unparsed_field(values, 1),
-            self._unparsed_field(values, 2),
-            node.lineno,
-        )
-
-    def visit_ParamSpec(self, node: ast.ParamSpec) -> None:
-        values = tuple(val for _, val in ast.iter_fields(node))
-        self._append_param(node.name, None, self._unparsed_field(values, 1), node.lineno)
-
-    def visit_TypeVarTuple(self, node: ast.TypeVarTuple) -> None:
-        values = tuple(val for _, val in ast.iter_fields(node))
-        self._append_param(node.name, None, self._unparsed_field(values, 1), node.lineno)
+    def _visit(_node):
+        match _node:
+            case ast.TypeVar() as node:
+                values = tuple((val for _, val in ast.iter_fields(node)))
+                _append_param(node.name, _unparsed_field(values, 1), _unparsed_field(values, 2), node.lineno)
+            case ast.ParamSpec() as node:
+                values = tuple((val for _, val in ast.iter_fields(node)))
+                _append_param(node.name, None, _unparsed_field(values, 1), node.lineno)
+            case ast.TypeVarTuple() as node:
+                values = tuple((val for _, val in ast.iter_fields(node)))
+                _append_param(node.name, None, _unparsed_field(values, 1), node.lineno)
+            case _:
+                visit_children(_node, _visit)
+    for _item in _roots:
+        _visit(_item)
+    return params
 
 
 def _declared_type_params(tree: ast.Module, cls_def: ast.ClassDef, rel_file: str) -> tuple[_DeclaredTypeParam, ...]:
     if cls_def.type_params:
-        extractor = _TypeParamExtractor(rel_file)
-        for tp in cls_def.type_params:
-            extractor.visit(tp)
-        return tuple(extractor.params)
+        _extractor_params = _type_param_extractor(cls_def.type_params, rel_file)
+        return tuple(_extractor_params)
     for base in cls_def.bases:
-        sub_base = as_ast(base, ast.Subscript)
-        if sub_base is None or ast.unparse(sub_base.value).rsplit('.', 1)[-1] != 'Generic':
+        if (sub_base := as_ast(base, ast.Subscript)) is None or ast.unparse(sub_base.value).rsplit('.', 1)[-1] != 'Generic':
             continue
         tv_specs = _module_type_var_collector(tree.body, rel_file)
-        return tuple((tv_specs.get(arg, _DeclaredTypeParam(name=arg, bound=None, default=None, file=rel_file, line=sub_base.lineno)) for arg in _SubscriptArgsExtractor.extract(sub_base)))
+        return tuple((tv_specs.get(arg, _DeclaredTypeParam(name=arg, bound=None, default=None, file=rel_file, line=sub_base.lineno)) for arg in _subscript_args_extractor(sub_base)))
     return ()
 
 
@@ -225,22 +199,19 @@ def _supplied_base_args(cls_def: ast.ClassDef, cls_rec: QueryClassRecord, base_r
             matched = True
         if not matched:
             continue
-        return (_SubscriptArgsExtractor.extract(sub_base), sub_base.lineno) if sub_base is not None else ((), base_expr.lineno)
+        return (_subscript_args_extractor(sub_base), sub_base.lineno) if sub_base is not None else ((), base_expr.lineno)
     return (None, cls_def.lineno)
 
 
 def _resolve_mro_generic_bindings(index: RepositoryQueryIndex, target: QueryClassRecord, mro: tuple[str, ...]) -> tuple[MroGenericBaseBindings, ...]:
     class_defs: dict[str, tuple[ast.Module, ast.ClassDef, str]] = {}
     for anc_fqn in mro:
-        anc = index.classes_by_fqn.get(anc_fqn)
-        if anc is None:
+        if (anc := index.classes_by_fqn.get(anc_fqn)) is None:
             continue
         src_path = index.module_source_path(anc.owner_module)
-        tree = index.module_source_tree(index.module_source_snapshot(anc.owner_module))
-        if tree is None:
+        if (tree := index.module_source_tree(index.module_source_snapshot(anc.owner_module))) is None:
             continue
-        cls_def = _ClassDefFinder.find(tree, anc.short_name, anc.start_line)
-        if cls_def is not None:
+        if (cls_def := _class_def_finder(tree, anc.short_name, anc.start_line)) is not None:
             class_defs[anc_fqn] = (tree, cls_def, index.relpath(src_path))
     env_by_class: dict[str, dict[str, tuple[str, str]]] = {}
     if target.fqn in class_defs:
@@ -263,8 +234,7 @@ def _resolve_mro_generic_bindings(index: RepositoryQueryIndex, target: QueryClas
             if base_rec is None or base_entry is None:
                 continue
             base_tree, base_def, base_file = base_entry
-            base_params = _declared_type_params(base_tree, base_def, base_file)
-            if not base_params:
+            if not (base_params := _declared_type_params(base_tree, base_def, base_file)):
                 continue
             raw_args, base_line = _supplied_base_args(sub_def, sub_rec, base_rec)
             if raw_args is None:
@@ -305,8 +275,7 @@ def _extract_class_field_owners(cls_rec: QueryClassRecord, is_external: bool, so
         extras: list[str] = []
         seen_extra: set[tuple[str, str]] = {(primary_method, primary_meaning)}
         for m_name, m_line, m_meaning in ordered[1:]:
-            key = (m_name, m_meaning)
-            if key in seen_extra:
+            if (key := (m_name, m_meaning)) in seen_extra:
                 continue
             seen_extra.add(key)
             extras.append(f"{m_name}:{m_line}{(f' -> {m_meaning}' if m_meaning else '')}")
@@ -331,16 +300,14 @@ def _collect_mro_field_collisions(index: RepositoryQueryIndex, target: QueryClas
     owners_by_field: dict[str, list[FieldCollisionOwner]] = defaultdict(list)
     seen_cls: set[str] = set()
     for anc_fqn in index.c3_mro(target.fqn):
-        anc_cls = index.classes_by_fqn.get(anc_fqn)
-        if anc_cls is None or anc_fqn in seen_cls:
+        if (anc_cls := index.classes_by_fqn.get(anc_fqn)) is None or anc_fqn in seen_cls:
             continue
         seen_cls.add(anc_fqn)
         anc_set: set[str] = set(index.c3_mro(anc_fqn))
         for base_ref in anc_cls.resolved_bases:
             if base_ref in index.classes_by_fqn:
                 continue
-            ext_entries = index.find_external_classes(base_ref)
-            if not ext_entries:
+            if not (ext_entries := index.find_external_classes(base_ref)):
                 ext_entries = index.find_external_classes(base_ref.rsplit('.', 1)[-1])
             for ext_cls, _ext_src in ext_entries:
                 for ext_anc, ext_src in index.external_mro(ext_cls.fqn):
@@ -428,10 +395,8 @@ class MroQueryVerb(_BatchTargetQueryVerb):
     def execute_one(cls, index: RepositoryQueryIndex, target_name: str, args: argparse.Namespace) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_classes(target_name)
-        if subtrees and len(matches) > 1:
-            scoped = tuple((item for item in matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))
-            if scoped:
-                matches = scoped
+        if subtrees and len(matches) > 1 and (scoped := tuple((item for item in matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))):
+            matches = scoped
         if not matches:
             return QueryResult.not_found('class', target_name, index.root, suggestions=index.suggest_classes(target_name))
         if len(matches) > 1:
@@ -445,8 +410,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             subclasses = tuple((sub for sub in subclasses if matches_subtrees(index.relpath(index.module_source_path(sub.owner_module)), subtrees)))
         method_owners: dict[str, list[tuple[str, ClassMemberTuple, str]]] = defaultdict(list)
         for anc_fqn in mro:
-            anc = index.classes_by_fqn.get(anc_fqn)
-            if not anc:
+            if not (anc := index.classes_by_fqn.get(anc_fqn)):
                 continue
             anc_file = index.relpath(index.module_source_path(anc.owner_module))
             for member in anc.members:
@@ -464,26 +428,21 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         else:
             lines.append(f'  mro ({len(mro)}):')
         for idx, anc_fqn in enumerate(mro):
-            anc = index.classes_by_fqn.get(anc_fqn)
-            if anc:
+            if (anc := index.classes_by_fqn.get(anc_fqn)):
                 anc_loc = f'{index.relpath(index.module_source_path(anc.owner_module))}:{anc.start_line}'
                 lines.append(f'    {idx}. {anc_fqn}  ({anc_loc})')
             else:
                 lines.append(f'    {idx}. {anc_fqn}  [external]')
         filter_method = args.method
-        selected_names = [filter_method] if filter_method else sorted((name for name, entries in method_owners.items() if entries[0][1][5]))
-        if selected_names:
+        if (selected_names := ([filter_method] if filter_method else sorted((name for name, entries in method_owners.items() if entries[0][1][5])))):
             lines.append(f'  methods / overrides ({len(selected_names)}):')
             for name in selected_names:
-                entries = method_owners.get(name, [])
-                if not entries:
+                if not (entries := method_owners.get(name, [])):
                     lines.append(f'    {name}: <not found in indexed MRO>')
                     continue
                 winner_fqn, winner_member, winner_file = entries[0]
                 winner_short = winner_fqn.rsplit('.', 1)[-1]
-                chain = ''
-                if len(entries) > 1:
-                    chain = f"  overrides: {', '.join((e[0].rsplit('.', 1)[-1] for e in entries[1:]))}"
+                chain = f"  overrides: {', '.join((e[0].rsplit('.', 1)[-1] for e in entries[1:]))}" if len(entries) > 1 else ''
                 lines.append(f"    {name} -> {winner_short} ({winner_file}:{winner_member[2]}){(' [abstract]' if winner_member[4] else '')}{chain}")
                 lines.append(f'      {winner_member[3]}')
                 for owner_fqn, member, owner_file in entries[1:]:
@@ -491,8 +450,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
                     lines.append(f'      overridden: {member[3]} <- {owner_short} ({owner_file}:{member[2]})')
         external_members: list[ExternalAncestorMember] = []
         for name in selected_names:
-            answer = index.resolve_external_mro_member(target, name)
-            if answer is None:
+            if (answer := index.resolve_external_mro_member(target, name)) is None:
                 continue
             owner, member, source = answer
             external_members.append(ExternalAncestorMember(location=f'{source}:{member[2]}', symbol=f'{owner.fqn}.{member[0]}', signature=member[3]))
@@ -502,13 +460,11 @@ class MroQueryVerb(_BatchTargetQueryVerb):
             lines.append(f'  external member scope: {external_member_scope}')
             for member_row in external_members:
                 lines.extend(member_row.lines())
-        generic_bindings = _resolve_mro_generic_bindings(index, target, mro)
-        if generic_bindings:
+        if (generic_bindings := _resolve_mro_generic_bindings(index, target, mro)):
             lines.append(f'  generic base bindings ({len(generic_bindings)}):')
             for binding_group in generic_bindings:
                 lines.extend(binding_group.lines())
-        field_collisions = _collect_mro_field_collisions(index, target, args.method or '')
-        if field_collisions:
+        if (field_collisions := _collect_mro_field_collisions(index, target, args.method or '')):
             lines.append(f'  field collisions ({len(field_collisions)}):')
             for collision_row in field_collisions:
                 lines.extend(collision_row.lines())
@@ -536,8 +492,7 @@ class MroQueryVerb(_BatchTargetQueryVerb):
         for external_base, external_subs in sorted(index.external_base_subclasses_by_short_name.get(target.short_name, {}).items()):
             sample = ', '.join((sub.local_qualname for sub in external_subs[:4]))
             lines.append(f'  also named {target.short_name}: {external_base} (imported, not this class) has {len(external_subs)} direct repo subclass(es): {sample}')
-        bypasses_found = [(sub, bypasses) for sub, _depth, _parent_fqn, _desc_count, bypasses in subclass_rows if bypasses]
-        if bypasses_found:
+        if (bypasses_found := [(sub, bypasses) for sub, _depth, _parent_fqn, _desc_count, bypasses in subclass_rows if bypasses]):
             sample_leaf, sample_specs = bypasses_found[0]
             top_spec = sample_specs[0].split(' ', 1)[0]
             lines.append('')

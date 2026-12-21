@@ -87,40 +87,29 @@ class ModuleConsumerFiles:
     """
 
     context: CodemodSelectorContext
-    _files_by_module: dict[str, tuple[SourceFileDigest, ...]] = field(
-        default_factory=dict, init=False
-    )
+    _files_by_module: dict[str, tuple[SourceFileDigest, ...]] = field(default_factory=dict, init=False)
 
     @classmethod
     def in_context(cls, context: CodemodSelectorContext) -> ModuleConsumerFiles:
         return context.retained_operation_derivation(cls, lambda: cls(context))
 
     def prepare(self, module_names: Iterable[str]) -> None:
-        pending = tuple(
-            name for name in dict.fromkeys(module_names) if name not in self._files_by_module
-        )
-        if not pending:
+        if not (pending := tuple((name for name in dict.fromkeys(module_names) if name not in self._files_by_module))):
             return
         names_by_leaf: dict[str, list[str]] = defaultdict(list)
         names_by_package: dict[str, list[str]] = defaultdict(list)
         for name in pending:
-            names_by_leaf[name.rpartition(".")[2]].append(name)
-            owner = self.context.module_import_graph.unique_source_file_for_module_name(name)
-            if owner is not None and owner.file_path.endswith("/__init__.py"):
-                names_by_package[owner.file_path.removesuffix("__init__.py")].append(name)
+            names_by_leaf[name.rpartition('.')[2]].append(name)
+            if (owner := self.context.module_import_graph.unique_source_file_for_module_name(name)) is not None and owner.file_path.endswith('/__init__.py'):
+                names_by_package[owner.file_path.removesuffix('__init__.py')].append(name)
         matcher = _LiteralMatches.of(frozenset(names_by_leaf))
         files: dict[str, list[SourceFileDigest]] = {name: [] for name in pending}
         for source_file in self.context.source_index.files:
-            path = source_file.file_path
-            if path not in self.context.module_nodes_by_file_path:
+            if (path := source_file.file_path) not in self.context.module_nodes_by_file_path:
                 continue
-            reached = {
-                name
-                for leaf in matcher.matching(self.context.sources_by_file_path[path])
-                for name in names_by_leaf[leaf]
-            }
+            reached = {name for leaf in matcher.matching(self.context.sources_by_file_path[path]) for name in names_by_leaf[leaf]}
             for parent in PurePosixPath(path).parents:
-                reached.update(names_by_package.get(parent.as_posix().rstrip("/") + "/", ()))
+                reached.update(names_by_package.get(parent.as_posix().rstrip('/') + '/', ()))
             for name in reached:
                 files[name].append(source_file)
         self._files_by_module.update({name: tuple(items) for name, items in files.items()})

@@ -53,11 +53,8 @@ class PythonModulePathIdentity(
     import_name: str
 
     @classmethod
-    def from_retained_name(
-        cls, path: Path, import_name: str,
-    ) -> PythonModulePathIdentity:
+    def from_retained_name(cls, path: Path, import_name: str) -> PythonModulePathIdentity:
         """Keep a captured import name without rediscovering live path geometry."""
-
         return cls(path=path, import_name=import_name)
 
     @classmethod
@@ -109,10 +106,9 @@ class PythonModulePathIdentity(
     @staticmethod
     def import_root(path: Path, analysis_root: Path) -> Path:
         """Use the outer edge of the source package as import-name authority. A file
-        in no package is named from the scan root, unless a directory on the way
-        is no valid name part (`.github`): no dotted name passes it, so the root
-        is the deepest such directory."""
-
+            in no package is named from the scan root, unless a directory on the way
+            is no valid name part (`.github`): no dotted name passes it, so the root
+            is the deepest such directory."""
         return _directory_import_root(path.parent, analysis_root)
 
     @property
@@ -120,8 +116,7 @@ class PythonModulePathIdentity(
         if self.is_package_init:
             module_parts = tuple(self.import_name.split('.'))
             return Path(self.path.name) if module_parts == ('__init__',) else Path(*module_parts, self.path.name)
-        stem = self.path.stem
-        if '.' in stem:
+        if '.' in (stem := self.path.stem):
             if self.import_name == stem:
                 return Path(self.path.name)
             suffix = f'.{stem}'
@@ -197,30 +192,28 @@ def _declared_package_container_roots(project_root: Path) -> frozenset[Path]:
     """Non-namespace source containers declared by `project_root/pyproject.toml`
     (for example `src/` or `scripts/` from `[tool.setuptools.package-dir]` or
     `[tool.setuptools.packages.find].where`)."""
-
-    pyproject_path = project_root / "pyproject.toml"
-    if not pyproject_path.is_file():
+    if not (pyproject_path := (project_root / 'pyproject.toml')).is_file():
         return frozenset()
     try:
-        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        data = tomllib.loads(pyproject_path.read_text(encoding='utf-8'))
     except (OSError, tomllib.TOMLDecodeError):
         return frozenset()
     roots: set[Path] = set()
     match data:
-        case {"tool": {"setuptools": {**setuptools_cfg}}}:
-            match setuptools_cfg.get("packages"):
-                case {"find": {"where": [*where_entries]}}:
+        case {'tool': {'setuptools': {**setuptools_cfg}}}:
+            match setuptools_cfg.get('packages'):
+                case {'find': {'where': [*where_entries]}}:
                     for entry in where_entries:
                         match entry:
                             case str() if entry:
                                 roots.add((project_root / entry).resolve())
-            match setuptools_cfg.get("package-dir"):
+            match setuptools_cfg.get('package-dir'):
                 case {**package_dir}:
                     for pkg_name, rel_dir in package_dir.items():
                         match rel_dir:
                             case str() if rel_dir:
                                 target = (project_root / rel_dir).resolve()
-                                if pkg_name == "":
+                                if pkg_name == '':
                                     roots.add(target)
                                 elif target != project_root:
                                     roots.add(target.parent)
@@ -233,15 +226,13 @@ def _namespace_package_import_root(analysis_root: Path) -> Path:
     `.git`, optionally via `src/`), return the project's import root so modules
     keep their full dotted names (`pkg.mod`, not `mod`) during single-file,
     subpackage, or regular-subpackage-under-namespace-package scans."""
-    resolved = analysis_root.resolve()
-    if _is_project_root(resolved) or (resolved.name == 'src' and _is_project_root(resolved.parent)):
+    if _is_project_root((resolved := analysis_root.resolve())) or (resolved.name == 'src' and _is_project_root(resolved.parent)):
         return analysis_root
     cursor = resolved
     while cursor != cursor.parent:
         if not python_module_name_is_importable(cursor.name):
             return analysis_root
-        parent = cursor.parent
-        if parent.name == 'src' and _is_project_root(parent.parent):
+        if (parent := cursor.parent).name == 'src' and _is_project_root(parent.parent):
             return parent
         if _is_project_root(parent):
             return analysis_root if resolved in _declared_package_container_roots(parent) else parent

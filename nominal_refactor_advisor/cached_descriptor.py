@@ -21,33 +21,26 @@ class CachedPropertyDescriptor(OwnerIndependentMethodDecorator):
 
     @classmethod
     def require_current_source(cls) -> None:
-        (declaration,) = cls.native_declarations
-        descriptor = declaration.declaration
-        if descriptor is not functools.cached_property or type(descriptor) is not type:
-            raise ValueError("Cached descriptor binding differs from its declaration")
-        if type.__getattribute__(descriptor, "__mro__") != (descriptor, object):
-            raise ValueError("Cached descriptor has a nonstandard class order")
-        for name, primitive in (
-            ("__new__", object.__new__),
-            ("__getattribute__", object.__getattribute__),
-            ("__setattr__", object.__setattr__),
-            ("__delattr__", object.__delattr__),
-        ):
+        declaration, = cls.native_declarations
+        if (descriptor := declaration.declaration) is not functools.cached_property or type(descriptor) is not type:
+            raise ValueError('Cached descriptor binding differs from its declaration')
+        if type.__getattribute__(descriptor, '__mro__') != (descriptor, object):
+            raise ValueError('Cached descriptor has a nonstandard class order')
+        for name, primitive in (('__new__', object.__new__), ('__getattribute__', object.__getattribute__), ('__setattr__', object.__setattr__), ('__delattr__', object.__delattr__)):
             if type.__getattribute__(descriptor, name) is not primitive:
-                raise ValueError(f"Cached descriptor changes {name}")
-        namespace = vars(descriptor)
-        if "__del__" in namespace:
-            raise ValueError("Cached descriptor has a finalizer")
-        for name in ("func", "attrname"):
+                raise ValueError(f'Cached descriptor changes {name}')
+        if '__del__' in (namespace := vars(descriptor)):
+            raise ValueError('Cached descriptor has a finalizer')
+        for name in ('func', 'attrname'):
             if name in namespace:
-                raise ValueError(f"Cached descriptor changes instance field {name}")
-        for name in ("__doc__", "__module__"):
+                raise ValueError(f'Cached descriptor changes instance field {name}')
+        for name in ('__doc__', '__module__'):
             if type(namespace[name]) not in (str, type(None)):
-                raise ValueError(f"Cached descriptor intercepts metadata field {name}")
-        initializer = type.__getattribute__(descriptor, "__init__")
-        installer = type.__getattribute__(descriptor, "__set_name__")
+                raise ValueError(f'Cached descriptor intercepts metadata field {name}')
+        initializer = type.__getattribute__(descriptor, '__init__')
+        installer = type.__getattribute__(descriptor, '__set_name__')
         if type(initializer) is not FunctionType or type(installer) is not FunctionType:
-            raise ValueError("Cached descriptor needs exact source methods")
+            raise ValueError('Cached descriptor needs exact source methods')
         cls._require_initializer(NativeDeclaration(initializer).node)
         cls._require_installation(NativeDeclaration(installer).node)
 

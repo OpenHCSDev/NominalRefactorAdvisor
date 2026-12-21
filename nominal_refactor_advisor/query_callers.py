@@ -32,7 +32,6 @@ class ReportedKind(LabelledKind):
     @classmethod
     def members(cls) -> tuple[type[Self], ...]:
         """Every registered member of the family `cls` roots."""
-
         return cast(tuple[type[Self], ...], tuple(cls.__registry__.values()))
 
 
@@ -53,11 +52,7 @@ class CallerEdgeKind(ReportedKind, metaclass=AutoRegisterMeta):
         """Every edge of this kind the index's facts record."""
 
     @classmethod
-    def edge_sites_for_scopes(
-        cls,
-        index: RepositoryQueryIndex,
-        target_scopes: frozenset[str],
-    ) -> Iterator[EdgeSite]:
+    def edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
         """Edge sites whose callee is in `target_scopes`."""
         for site in cls.edge_sites(index):
             if site[0] in target_scopes:
@@ -76,26 +71,18 @@ class DirectCallEdge(CallerEdgeKind):
                     yield target_sym, caller_scope, src_path, line, expr
 
     @classmethod
-    def edge_sites_for_scopes(
-        cls,
-        index: RepositoryQueryIndex,
-        target_scopes: frozenset[str],
-    ) -> Iterator[EdgeSite]:
+    def edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
         for src_path, refs in index.references_by_path.items():
             for target_sym, line, caller_scope, role, expr in refs:
-                if role != "call":
+                if role != 'call':
                     continue
                 if target_sym in target_scopes and caller_scope != target_sym:
-                    yield target_sym, caller_scope, src_path, line, expr
+                    yield (target_sym, caller_scope, src_path, line, expr)
 
 
 class TypedReceiverEdge(CallerEdgeKind):
     label = "typed-receiver"
-    meaning = (
-        "a member access on a receiver whose class is known, resolved through the MRO "
-        "(`self.m()`, `cls.m()`, `Sub.classmethod()`, `obj.m()` for a typed `obj`, property reads; "
-        "`super().m()` is the `super` kind's)"
-    )
+    meaning = "a member access on a receiver whose class is known, resolved through the MRO (`self.m()`, `cls.m()`, `Sub.classmethod()`, `obj.m()` for a typed `obj`, property reads; `super().m()` is the `super` kind's)"
 
     @classmethod
     def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
@@ -105,24 +92,15 @@ class TypedReceiverEdge(CallerEdgeKind):
             for src_path, line, caller_scope, _mode, owner_hint, _loop, recv_type in sites:
                 if not recv_type or (src_path, line, m_name) in super_sites:
                     continue
-                key = (recv_type, m_name)
-                if key not in declaring:
-                    resolved_cls = index._resolve_class_fqn(recv_type) or ""
-                    declaring[key] = (
-                        index._declaring_method(resolved_cls, m_name) if resolved_cls else ""
-                    )
-                target_scope = declaring[key]
-                if target_scope and target_scope != caller_scope:
-                    yield target_scope, caller_scope, src_path, line, f"{owner_hint}.{m_name}"
+                if (key := (recv_type, m_name)) not in declaring:
+                    resolved_cls = index._resolve_class_fqn(recv_type) or ''
+                    declaring[key] = index._declaring_method(resolved_cls, m_name) if resolved_cls else ''
+                if (target_scope := declaring[key]) and target_scope != caller_scope:
+                    yield (target_scope, caller_scope, src_path, line, f'{owner_hint}.{m_name}')
 
     @classmethod
-    def edge_sites_for_scopes(
-        cls,
-        index: RepositoryQueryIndex,
-        target_scopes: frozenset[str],
-    ) -> Iterator[EdgeSite]:
-        target_names = frozenset(scope.rsplit(".", 1)[-1] for scope in target_scopes)
-        if not target_names:
+    def edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
+        if not (target_names := frozenset((scope.rsplit('.', 1)[-1] for scope in target_scopes))):
             return
         declaring: dict[tuple[str, str], str] = {}
         super_sites = SuperCallEdge.super_sites(index)
@@ -130,15 +108,11 @@ class TypedReceiverEdge(CallerEdgeKind):
             for src_path, line, caller_scope, _mode, owner_hint, _loop, recv_type in sites:
                 if not recv_type or (src_path, line, m_name) in super_sites:
                     continue
-                key = (recv_type, m_name)
-                if key not in declaring:
-                    resolved_cls = index._resolve_class_fqn(recv_type) or ""
-                    declaring[key] = (
-                        index._declaring_method(resolved_cls, m_name) if resolved_cls else ""
-                    )
-                target_scope = declaring[key]
-                if target_scope in target_scopes and target_scope != caller_scope:
-                    yield target_scope, caller_scope, src_path, line, f"{owner_hint}.{m_name}"
+                if (key := (recv_type, m_name)) not in declaring:
+                    resolved_cls = index._resolve_class_fqn(recv_type) or ''
+                    declaring[key] = index._declaring_method(resolved_cls, m_name) if resolved_cls else ''
+                if (target_scope := declaring[key]) in target_scopes and target_scope != caller_scope:
+                    yield (target_scope, caller_scope, src_path, line, f'{owner_hint}.{m_name}')
 
 
 class ConstructorEdge(CallerEdgeKind):
@@ -152,44 +126,24 @@ class ConstructorEdge(CallerEdgeKind):
         for cls_rec in index.classes_by_fqn.values():
             src_path = index.module_source_path(cls_rec.owner_module)
             for member in cls._CONSTRUCTION_MEMBERS:
-                target_scope = index._declaring_method(cls_rec.fqn, member)
-                if target_scope:
-                    yield (
-                        target_scope,
-                        cls_rec.fqn,
-                        src_path,
-                        cls_rec.start_line,
-                        f"{cls_rec.short_name}(...) runs {member}",
-                    )
+                if (target_scope := index._declaring_method(cls_rec.fqn, member)):
+                    yield (target_scope, cls_rec.fqn, src_path, cls_rec.start_line, f'{cls_rec.short_name}(...) runs {member}')
 
 
 class CallableInstanceEdge(CallerEdgeKind):
     label = "callable-instance"
-    meaning = (
-        "constructing a class whose MRO declares `__call__` is taken to call the instance "
-        "(collators, hooks and callbacks are called by the library they are handed to)"
-    )
+    meaning = 'constructing a class whose MRO declares `__call__` is taken to call the instance (collators, hooks and callbacks are called by the library they are handed to)'
 
     @classmethod
     def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
         for cls_rec in index.classes_by_fqn.values():
-            target_scope = index._declaring_method(cls_rec.fqn, "__call__")
-            if target_scope:
-                yield (
-                    target_scope,
-                    cls_rec.fqn,
-                    index.module_source_path(cls_rec.owner_module),
-                    cls_rec.start_line,
-                    f"{cls_rec.short_name} instance called",
-                )
+            if (target_scope := index._declaring_method(cls_rec.fqn, '__call__')):
+                yield (target_scope, cls_rec.fqn, index.module_source_path(cls_rec.owner_module), cls_rec.start_line, f'{cls_rec.short_name} instance called')
 
 
 class ClsConstructionEdge(CallerEdgeKind):
     label = "cls-construction"
-    meaning = (
-        "a classmethod calling its own class receiver (`cls(...)`) constructs that class or "
-        "any subclass it was called through"
-    )
+    meaning = 'a classmethod calling its own class receiver (`cls(...)`) constructs that class or any subclass it was called through'
 
     @classmethod
     def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
@@ -211,52 +165,31 @@ class SuperCallEdge(CallerEdgeKind):
                     yield f"{declaring}.{member}", scope, mod.source_path, line, f"super().{member}"
 
     @classmethod
-    def edge_sites_for_scopes(
-        cls,
-        index: RepositoryQueryIndex,
-        target_scopes: frozenset[str],
-    ) -> Iterator[EdgeSite]:
-        target_names = frozenset(scope.rsplit(".", 1)[-1] for scope in target_scopes)
-        if not target_names:
+    def edge_sites_for_scopes(cls, index: RepositoryQueryIndex, target_scopes: frozenset[str]) -> Iterator[EdgeSite]:
+        if not (target_names := frozenset((scope.rsplit('.', 1)[-1] for scope in target_scopes))):
             return
         for mod in index.modules:
             for scope, line, owner, member in mod.super_calls:
                 if member not in target_names:
                     continue
                 for declaring in cls.next_declarations(index, owner, member)[:1]:
-                    callee = f"{declaring}.{member}"
-                    if callee in target_scopes:
-                        yield callee, scope, mod.source_path, line, f"super().{member}"
+                    if (callee := f'{declaring}.{member}') in target_scopes:
+                        yield (callee, scope, mod.source_path, line, f'super().{member}')
 
     @staticmethod
     def next_declarations(index: RepositoryQueryIndex, owner: str, member: str) -> tuple[str, ...]:
         """The indexed classes after `owner` in its MRO that declare `member`, in MRO order."""
-
-        return tuple(
-            anc_fqn
-            for anc_fqn in index.c3_mro(owner)[1:]
-            if anc_fqn in index.classes_by_fqn
-            and any(row[0] == member for row in index.classes_by_fqn[anc_fqn].members)
-        )
+        return tuple((anc_fqn for anc_fqn in index.c3_mro(owner)[1:] if anc_fqn in index.classes_by_fqn and any((row[0] == member for row in index.classes_by_fqn[anc_fqn].members))))
 
     @staticmethod
     def super_sites(index: RepositoryQueryIndex) -> frozenset[tuple[str, int, str]]:
         """`(src_path, line, member)` of every `super().member(...)` call."""
-
-        return frozenset(
-            (mod.source_path, line, member)
-            for mod in index.modules
-            for _scope, line, _owner, member in mod.super_calls
-        )
+        return frozenset(((mod.source_path, line, member) for mod in index.modules for _scope, line, _owner, member in mod.super_calls))
 
 
 class DefaultFactoryEdge(CallerEdgeKind):
     label = "default-factory"
-    meaning = (
-        "constructing a dataclass runs every `field(default_factory=...)` its MRO declares: a "
-        "named factory directly; a lambda's calls sit in its declaring class body, which "
-        "constructing any subclass reaches"
-    )
+    meaning = "constructing a dataclass runs every `field(default_factory=...)` its MRO declares: a named factory directly; a lambda's calls sit in its declaring class body, which constructing any subclass reaches"
 
     @classmethod
     def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
@@ -295,39 +228,19 @@ class DefaultFactoryEdge(CallerEdgeKind):
 
 class OverrideDispatchEdge(CallerEdgeKind):
     label = "override-dispatch"
-    meaning = (
-        "a call that resolves to a base method may run any subclass override of it "
-        "(a conservative over-approximation of dynamic dispatch)"
-    )
+    meaning = 'a call that resolves to a base method may run any subclass override of it (a conservative over-approximation of dynamic dispatch)'
 
     @classmethod
     def edge_sites(cls, index: RepositoryQueryIndex) -> Iterator[EdgeSite]:
-        declared = {
-            cls_rec.fqn: frozenset(member[0] for member in cls_rec.members if member[5])
-            for cls_rec in index.classes_by_fqn.values()
-        }
+        declared = {cls_rec.fqn: frozenset((member[0] for member in cls_rec.members if member[5])) for cls_rec in index.classes_by_fqn.values()}
         for cls_rec in index.classes_by_fqn.values():
             src_path = index.module_source_path(cls_rec.owner_module)
             ancestors = index.c3_mro(cls_rec.fqn)[1:]
             for member in cls_rec.members:
                 if not member[5]:
                     continue
-                base_owner = next(
-                    (
-                        anc_fqn
-                        for anc_fqn in ancestors
-                        if member[0] in declared.get(anc_fqn, frozenset())
-                    ),
-                    "",
-                )
-                if base_owner:
-                    yield (
-                        f"{cls_rec.fqn}.{member[0]}",
-                        f"{base_owner}.{member[0]}",
-                        src_path,
-                        member[2],
-                        f"override of {base_owner.rsplit('.', 1)[-1]}.{member[0]}",
-                    )
+                if (base_owner := next((anc_fqn for anc_fqn in ancestors if member[0] in declared.get(anc_fqn, frozenset())), '')):
+                    yield (f'{cls_rec.fqn}.{member[0]}', f'{base_owner}.{member[0]}', src_path, member[2], f"override of {base_owner.rsplit('.', 1)[-1]}.{member[0]}")
 
 
 class EnclosingDefEdge(CallerEdgeKind):
@@ -342,9 +255,8 @@ class EnclosingDefEdge(CallerEdgeKind):
             for _leaf, _dotted, line, scope, _loop, _expr in sites:
                 first_lines.setdefault(scope, line)
             for scope, line in first_lines.items():
-                parent = scope.rpartition(".")[0]
-                if parent in callable_scopes and scope not in callable_scopes:
-                    yield scope, parent, src_path, line, f"nested def {scope.rsplit('.', 1)[-1]}"
+                if (parent := scope.rpartition('.')[0]) in callable_scopes and scope not in callable_scopes:
+                    yield (scope, parent, src_path, line, f"nested def {scope.rsplit('.', 1)[-1]}")
 
 
 @dataclass(frozen=True)
@@ -382,32 +294,11 @@ class StaticCallers:
     @staticmethod
     def callable_scopes(index: RepositoryQueryIndex) -> frozenset[str]:
         """Every module-level function and class method scope the index declares."""
-
-        return frozenset(
-            (
-                *(
-                    sym.fqn
-                    for mod in index.modules
-                    for sym in mod.symbols
-                    if sym.declares(CallableDecl)
-                ),
-                *(
-                    f"{cls_rec.fqn}.{member[0]}"
-                    for cls_rec in index.classes_by_fqn.values()
-                    for member in cls_rec.members
-                    if member[5]
-                ),
-            )
-        )
+        return frozenset((*(sym.fqn for mod in index.modules for sym in mod.symbols if sym.declares(CallableDecl)), *(f'{cls_rec.fqn}.{member[0]}' for cls_rec in index.classes_by_fqn.values() for member in cls_rec.members if member[5])))
 
     def callers_by_scope(self, scopes: frozenset[str]) -> dict[str, set[str]]:
         """`scopes` -> the scopes that call each one (those with callers only)."""
-
-        return {
-            scope: {edge.caller for edge in self.edges_by_callee[scope]}
-            for scope in scopes
-            if scope in self.edges_by_callee
-        }
+        return {scope: {edge.caller for edge in self.edges_by_callee[scope]} for scope in scopes if scope in self.edges_by_callee}
 
     @classmethod
     def callers_for_scopes(

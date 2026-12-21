@@ -63,13 +63,11 @@ class BuiltinCallName(StrEnum):
     @classmethod
     def set_constructor_names(cls) -> frozenset[BuiltinCallName]:
         """The builtins that build a set from one argument."""
-
         return frozenset((cls.SET, cls.FROZENSET))
 
     @classmethod
     def key_view_wrapper_names(cls) -> frozenset[BuiltinCallName]:
         """The builtins that collect one argument's items into a set, list or tuple."""
-
         return cls.set_constructor_names() | frozenset((cls.SORTED, cls.LIST, cls.TUPLE))
 
     @classmethod
@@ -79,7 +77,6 @@ class BuiltinCallName(StrEnum):
     @classmethod
     def is_isinstance_callee(cls, func: ast.AST | None) -> bool:
         """Whether a call target is the bare `isinstance` name."""
-
         return cls.ISINSTANCE.is_callee(func)
 
     @classmethod
@@ -104,36 +101,19 @@ class BuiltinCallName(StrEnum):
 
     def is_callee(self, func: ast.AST | None) -> bool:
         """Whether a call target is exactly this builtin's bare name."""
-
         return isinstance(func, ast.Name) and func.id == self
 
-    def is_unshadowed(
-        self,
-        resolves_unshadowed_builtin: Callable[[str], bool],
-        local_scopes: Iterable[Container[str]] = (),
-    ) -> bool:
+    def is_unshadowed(self, resolves_unshadowed_builtin: Callable[[str], bool], local_scopes: Iterable[Container[str]]=()) -> bool:
         """Whether this name still means the builtin under these bindings."""
+        return not any((self in scope for scope in local_scopes)) and resolves_unshadowed_builtin(self)
 
-        return not any(self in scope for scope in local_scopes) and (
-            resolves_unshadowed_builtin(self)
-        )
-
-    def resolves_unshadowed(
-        self,
-        func: ast.AST | None,
-        resolves_unshadowed_builtin: Callable[[str], bool],
-        local_scopes: Iterable[Container[str]] = (),
-    ) -> bool:
+    def resolves_unshadowed(self, func: ast.AST | None, resolves_unshadowed_builtin: Callable[[str], bool], local_scopes: Iterable[Container[str]]=()) -> bool:
         """Whether a call target is this builtin, bare and not shadowed."""
-
-        return self.is_callee(func) and self.is_unshadowed(
-            resolves_unshadowed_builtin, local_scopes
-        )
+        return self.is_callee(func) and self.is_unshadowed(resolves_unshadowed_builtin, local_scopes)
 
     @classmethod
     def type_test_arguments(cls, node: ast.AST) -> tuple[ast.expr, ast.expr] | None:
         """Return (subject, type argument) of an `isinstance` or `issubclass` call."""
-
         return cls._two_argument_call(node, cls.type_test_names())
 
     @classmethod
@@ -164,25 +144,7 @@ class BuiltinCallName(StrEnum):
 
     @classmethod
     def non_helper_call_names(cls) -> frozenset[BuiltinCallName]:
-        return frozenset(
-            (
-                cls.ALL,
-                cls.ANY,
-                cls.BOOL,
-                cls.DICT,
-                cls.FROZENSET,
-                cls.INT,
-                cls.LEN,
-                cls.LIST,
-                cls.MAX,
-                cls.MIN,
-                cls.SET,
-                cls.SORTED,
-                cls.STR,
-                cls.SUM,
-                cls.TUPLE,
-            )
-        )
+        return frozenset((cls.ALL, cls.ANY, cls.BOOL, cls.DICT, cls.FROZENSET, cls.INT, cls.LEN, cls.LIST, cls.MAX, cls.MIN, cls.SET, cls.SORTED, cls.STR, cls.SUM, cls.TUPLE))
 
     @classmethod
     def integer_result_call_names(cls) -> frozenset[BuiltinCallName]:
@@ -190,20 +152,7 @@ class BuiltinCallName(StrEnum):
 
     @classmethod
     def structural_alias_leaf_names(cls) -> frozenset[BuiltinCallName]:
-        return frozenset(
-            (
-                cls.BOOL,
-                cls.BYTES,
-                cls.DICT,
-                cls.FLOAT,
-                cls.FROZENSET,
-                cls.INT,
-                cls.LIST,
-                cls.SET,
-                cls.STR,
-                cls.TUPLE,
-            )
-        )
+        return frozenset((cls.BOOL, cls.BYTES, cls.DICT, cls.FLOAT, cls.FROZENSET, cls.INT, cls.LIST, cls.SET, cls.STR, cls.TUPLE))
 
     @classmethod
     def schema_accessor_copy_call_names(cls) -> frozenset[BuiltinCallName]:
@@ -215,26 +164,7 @@ class BuiltinCallName(StrEnum):
 
     @classmethod
     def normalized_template_stable_builtin_names(cls) -> frozenset[BuiltinCallName]:
-        return frozenset(
-            (
-                cls.DICT,
-                cls.ENUMERATE,
-                cls.FLOAT,
-                cls.INT,
-                cls.LEN,
-                cls.LIST,
-                cls.MAX,
-                cls.MIN,
-                cls.OPEN,
-                cls.PRINT,
-                cls.RANGE,
-                cls.SET,
-                cls.SORTED,
-                cls.STR,
-                cls.SUM,
-                cls.TUPLE,
-            )
-        )
+        return frozenset((cls.DICT, cls.ENUMERATE, cls.FLOAT, cls.INT, cls.LEN, cls.LIST, cls.MAX, cls.MIN, cls.OPEN, cls.PRINT, cls.RANGE, cls.SET, cls.SORTED, cls.STR, cls.SUM, cls.TUPLE))
 
 
 @dataclass(frozen=True)
@@ -259,13 +189,9 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def decoded(cls, node: ast.Call) -> BuiltinCall:
         """The call's builtin member, or ``NonBuiltinCall`` for any other call."""
-
         match node.func:
-            case ast.Name(id=name) | ast.Attribute(
-                value=ast.Name(id="builtins"), attr=name
-            ):
-                key = (name, len(node.args))
-                if key in BuiltinCall.__registry__:
+            case ast.Name(id=name) | ast.Attribute(value=ast.Name(id='builtins'), attr=name):
+                if (key := (name, len(node.args))) in BuiltinCall.__registry__:
                     return BuiltinCall.__registry__[key](node)
         return NonBuiltinCall(node)
 
@@ -309,7 +235,6 @@ class BuiltinCall(ABC, metaclass=AutoRegisterMeta):
     @property
     def created_class_bases(self) -> tuple[ast.expr, ...]:
         """The bases a class this call creates names: none unless it creates one."""
-
         return ()
 
     def setattr_receiver_for_constant_name(self, expected_name: str) -> ast.expr | None:

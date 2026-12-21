@@ -25,11 +25,7 @@ file_path: str = "<codemod-plan>"
 line: int = 0
 
 def authority_claim(recipe_id: str, claimed_symbol: str) -> SourceLocation:
-    return SourceLocation(
-        file_path,
-        line,
-        f"{recipe_id}:{claimed_symbol}",
-    )
+    return SourceLocation(file_path, line, f'{recipe_id}:{claimed_symbol}')
 
 
 authority_claim_preflight_finding_detector_id: str = "unresolved_authority_claim"
@@ -38,39 +34,8 @@ def unresolved_resolution(recipe_id: str, resolution: AuthorityClaimResolution) 
     discovery = resolution.discovery_required
     return _finding(recipe_id=recipe_id, claimed_symbol=resolution.claim.claimed_symbol, summary=f"Recipe `{recipe_id}` claims authority `{resolution.claim.claimed_symbol}` but preflight status is `{resolution.status.value}`: {(discovery.reason if discovery is not None else 'authority claim is not resolved or declared')}.", evidence_symbol=resolution.claim.claimed_symbol)
 
-def _finding(
-    *,
-    recipe_id: str,
-    claimed_symbol: str,
-    summary: str,
-    evidence_symbol: str,
-) -> RefactorFinding:
-    return RefactorFinding(
-        pattern_id=PatternId.AUTHORITATIVE_SCHEMA,
-        title="Unresolved authority claim",
-        why=(
-            "Authority-routing refactor plans must prove the named authority "
-            "against the source graph or explicitly declare the new boundary."
-        ),
-        capability_gap=(
-            "proof-carrying authority claim resolved by source-index target or "
-            "declare_authority operation"
-        ),
-        relation_context=(
-            "codemod plan asserts an authority boundary without an actionable "
-            "source proof edge"
-        ),
-        confidence=ConfidenceLevel.HIGH,
-        certification=CertificationLevel.CERTIFIED,
-        detector_id=authority_claim_preflight_finding_detector_id,
-        summary=summary,
-        evidence=(
-            authority_claim(
-                recipe_id,
-                evidence_symbol,
-            ),
-        ),
-    )
+def _finding(*, recipe_id: str, claimed_symbol: str, summary: str, evidence_symbol: str) -> RefactorFinding:
+    return RefactorFinding(pattern_id=PatternId.AUTHORITATIVE_SCHEMA, title='Unresolved authority claim', why='Authority-routing refactor plans must prove the named authority against the source graph or explicitly declare the new boundary.', capability_gap='proof-carrying authority claim resolved by source-index target or declare_authority operation', relation_context='codemod plan asserts an authority boundary without an actionable source proof edge', confidence=ConfidenceLevel.HIGH, certification=CertificationLevel.CERTIFIED, detector_id=authority_claim_preflight_finding_detector_id, summary=summary, evidence=(authority_claim(recipe_id, evidence_symbol),))
 
 
 SourceCreationConflictPreflightDetail = declare_record('SourceCreationConflictPreflightDetail', [('duplicate_source_paths', 'tuple[str, ...]'), ('existing_source_paths', 'tuple[str, ...]')], _bases=(CodemodPayloadRecord,))
@@ -85,18 +50,8 @@ AuthorityClaimDeclarationPreflightDetail = declare_record('AuthorityClaimDeclara
 AuthorityClaimResolutionPreflightDetail = declare_record('AuthorityClaimResolutionPreflightDetail', [('recipe_id', 'str'), ('resolutions', 'tuple[AuthorityClaimResolution, ...]'), ('findings', 'tuple[RefactorFinding, ...]')], _bases=(DataclassJsonReport,))
 
 
-def ast_target_authority_claim_from_target(
-    target: AstTargetDigest,
-    *,
-    authority_kind: SemanticAuthorityKind | None = None,
-) -> AuthorityClaim:
-    return AuthorityClaim(
-        claimed_symbol=target.name,
-        authority_kind=authority_kind,
-        file_path=target.file_path,
-        qualname=target.qualname,
-        authority_id=target.target_id,
-    )
+def ast_target_authority_claim_from_target(target: AstTargetDigest, *, authority_kind: SemanticAuthorityKind | None=None) -> AuthorityClaim:
+    return AuthorityClaim(claimed_symbol=target.name, authority_kind=authority_kind, file_path=target.file_path, qualname=target.qualname, authority_id=target.target_id)
 
 
 @dataclass(frozen=True)

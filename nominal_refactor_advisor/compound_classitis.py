@@ -67,19 +67,11 @@ class CompoundNameIndex:
         tokens_by_symbol: dict[str, tuple[str, ...]] = {}
         by_norm: dict[tuple[str, ...], list[str]] = defaultdict(list)
         for symbol in sorted(class_index.known_symbols):
-            record = class_index.class_for(symbol)
-            if record is None:
-                continue
-            tokens = split_camel_tokens(record.simple_name)
-            if not tokens:
+            if (record := class_index.class_for(symbol)) is None or not (tokens := split_camel_tokens(record.simple_name)):
                 continue
             tokens_by_symbol[symbol] = tokens
             by_norm[_norm_tokens(tokens)].append(symbol)
-        return cls(
-            class_index=class_index,
-            tokens_by_symbol=tokens_by_symbol,
-            symbols_by_token_tuple={k: tuple(v) for k, v in by_norm.items()},
-        )
+        return cls(class_index=class_index, tokens_by_symbol=tokens_by_symbol, symbols_by_token_tuple={k: tuple(v) for k, v in by_norm.items()})
 
     def tokens_for(self, symbol: str) -> tuple[str, ...]:
         return self._tokens_by_symbol.get(symbol, ())
@@ -87,8 +79,7 @@ class CompoundNameIndex:
     def resolve_provider(self, token_span: tuple[str, ...], *, preferred_module: str, excluded_symbols: frozenset[str]) -> CompactIndexedClass | None:
         """Resolve a constituent token span to a scanned provider class, preferring local scope."""
         norm = _norm_tokens(token_span)
-        candidates = [sym for sym in self._symbols_by_token_tuple.get(norm, ()) if sym not in excluded_symbols]
-        if not candidates:
+        if not (candidates := [sym for sym in self._symbols_by_token_tuple.get(norm, ()) if sym not in excluded_symbols]):
             return None
         if len(candidates) == 1:
             return self._class_index.class_for(candidates[0])
@@ -110,8 +101,7 @@ class CompoundNameIndex:
             found_span = 0
             found_provider: CompactIndexedClass | None = None
             for span_len in range(min(n - idx, n - 1) if idx == 0 else n - idx, 0, -1):
-                prov = self.resolve_provider(tokens[idx:idx + span_len], preferred_module=record.module_name, excluded_symbols=excluded)
-                if prov is not None:
+                if (prov := self.resolve_provider(tokens[idx:idx + span_len], preferred_module=record.module_name, excluded_symbols=excluded)) is not None:
                     found_span = span_len
                     found_provider = prov
                     break
@@ -128,19 +118,12 @@ class CompoundNameIndex:
         stems_by_modifier: dict[str, set[str]] = defaultdict(set)
         symbols_by_modifier: dict[str, list[str]] = defaultdict(list)
         for symbol, tokens in self._tokens_by_symbol.items():
-            if len(tokens) < 2:
+            if len(tokens) < 2 or len((modifier := tokens[0])) < _MIN_MODIFIER_CHARS:
                 continue
-            modifier = tokens[0]
-            if len(modifier) < _MIN_MODIFIER_CHARS:
-                continue
-            stem = "".join(tokens[1:]).lower()
+            stem = ''.join(tokens[1:]).lower()
             stems_by_modifier[modifier.lower()].add(stem)
             symbols_by_modifier[modifier.lower()].append(symbol)
-        return {
-            mod: tuple(sorted(symbols_by_modifier[mod]))
-            for mod, stems in stems_by_modifier.items()
-            if len(stems) >= 2
-        }
+        return {mod: tuple(sorted(symbols_by_modifier[mod])) for mod, stems in stems_by_modifier.items() if len(stems) >= 2}
 
 
 def _monotonic_added_span(parent_tokens: tuple[str, ...], child_tokens: tuple[str, ...]) -> tuple[str, ...] | None:
@@ -155,11 +138,7 @@ def _monotonic_added_span(parent_tokens: tuple[str, ...], child_tokens: tuple[st
 
 
 def _non_dunder_methods(record: CompactIndexedClass) -> frozenset[str]:
-    return frozenset(
-        name
-        for name in record.method_names
-        if not (name.startswith("__") and name.endswith("__"))
-    )
+    return frozenset((name for name in record.method_names if not (name.startswith('__') and name.endswith('__'))))
 
 
 def _layer_references_provider(layer: CompactIndexedClass, provider: CompactIndexedClass, added_span: tuple[str, ...], forwarding_targets: frozenset[str]=frozenset()) -> tuple[bool, float]:
@@ -198,8 +177,7 @@ def _providers_are_orthogonal(providers: Sequence[CompactIndexedClass]) -> bool:
     """Verify orthogonal providers do not collide on non-dunder public method names."""
     seen: set[str] = set()
     for provider in providers:
-        methods = _non_dunder_methods(provider)
-        if seen & methods:
+        if seen & (methods := _non_dunder_methods(provider)):
             return False
         seen.update(methods)
     return True
@@ -218,10 +196,7 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
     candidates: list[WrapperTowerCandidate] = []
     seen_leaves: set[str] = set()
     for leaf_sym in sorted(class_index.known_symbols):
-        if leaf_sym in seen_leaves:
-            continue
-        leaf = class_index.class_for(leaf_sym)
-        if leaf is None or leaf.direct_base_count != 1 or len(leaf.resolved_base_symbols) != 1:
+        if leaf_sym in seen_leaves or (leaf := class_index.class_for(leaf_sym)) is None or leaf.direct_base_count != 1 or (len(leaf.resolved_base_symbols) != 1):
             continue
         leaf_children = children_map.get(leaf_sym, ())
         if any(((ch := class_index.class_for(cs)) is not None and ch.direct_base_count == 1 and (_monotonic_added_span(name_index.tokens_for(leaf_sym), name_index.tokens_for(cs)) is not None) for cs in leaf_children)):
@@ -231,14 +206,7 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
         visited = {leaf_sym}
         base_class: CompactIndexedClass | None = None
         while curr.direct_base_count == 1 and len(curr.resolved_base_symbols) == 1:
-            parent_sym = curr.resolved_base_symbols[0]
-            if parent_sym in visited:
-                break
-            parent = class_index.class_for(parent_sym)
-            if parent is None:
-                break
-            added = _monotonic_added_span(name_index.tokens_for(parent_sym), name_index.tokens_for(curr.symbol))
-            if added is None:
+            if (parent_sym := curr.resolved_base_symbols[0]) in visited or (parent := class_index.class_for(parent_sym)) is None or (added := _monotonic_added_span(name_index.tokens_for(parent_sym), name_index.tokens_for(curr.symbol))) is None:
                 break
             chain_rev.append((curr, added))
             visited.add(parent_sym)
@@ -254,8 +222,7 @@ def find_wrapper_tower_candidates(class_index: CompactClassFamilyIndex, *, class
         provider_syms: set[str] = set()
         resolved_all = True
         for layer, span in zip(layers, added_spans):
-            provider = name_index.resolve_provider(span, preferred_module=layer.module_name, excluded_symbols=tower_symbols | provider_syms)
-            if provider is None:
+            if (provider := name_index.resolve_provider(span, preferred_module=layer.module_name, excluded_symbols=tower_symbols | provider_syms)) is None:
                 resolved_all = False
                 break
             providers.append(provider)
@@ -307,18 +274,10 @@ def find_cartesian_seed_clusters(class_index: CompactClassFamilyIndex, *, max_cl
     for _modifier, symbols in sorted(axes.items()):
         if len(symbols) < 3 or len(symbols) > max_cluster_size:
             continue
-        cluster = frozenset(symbols)
-        if cluster not in seen:
+        if (cluster := frozenset(symbols)) not in seen:
             seen.add(cluster)
             clusters.append(cluster)
     return tuple(clusters)
 
 
-__all__ = (
-    "CompoundNameDecomposition",
-    "CompoundNameIndex",
-    "WrapperTowerCandidate",
-    "find_cartesian_seed_clusters",
-    "find_wrapper_tower_candidates",
-    "split_camel_tokens",
-)
+__all__ = ('CompoundNameDecomposition', 'CompoundNameIndex', 'WrapperTowerCandidate', 'find_cartesian_seed_clusters', 'find_wrapper_tower_candidates', 'split_camel_tokens')

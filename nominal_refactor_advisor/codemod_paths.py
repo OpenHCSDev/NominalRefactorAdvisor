@@ -19,70 +19,41 @@ class NormalizedSourcePathResolution(ExactSourcePathResolution):
     """Preserve exact resolution and add slash-normalized matching."""
 
     @classmethod
-    def matching_paths(
-        cls,
-        requested_path: str,
-        projection: SourcePathCandidateSet,
-    ) -> tuple[str, ...]:
-        exact_matches = super().matching_paths(requested_path, projection)
-        if exact_matches:
+    def matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
+        if (exact_matches := super().matching_paths(requested_path, projection)):
             return exact_matches
         requested_posix = source_path_text(requested_path)
-        return tuple(
-            candidate
-            for candidate, candidate_posix in projection.normalized_rows
-            if candidate_posix == requested_posix
-        )
+        return tuple((candidate for candidate, candidate_posix in projection.normalized_rows if candidate_posix == requested_posix))
 
 
 class ResolvedSourcePathResolution(NormalizedSourcePathResolution):
     """Preserve textual matching and add current-directory resolution."""
 
     @classmethod
-    def matching_paths(
-        cls,
-        requested_path: str,
-        projection: SourcePathCandidateSet,
-    ) -> tuple[str, ...]:
-        textual_matches = super().matching_paths(requested_path, projection)
-        if textual_matches:
+    def matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
+        if (textual_matches := super().matching_paths(requested_path, projection)):
             return textual_matches
         requested_resolved = resolved_source_path_text(requested_path)
-        return tuple(
-            candidate
-            for candidate, candidate_resolved in projection.resolved_rows
-            if candidate_resolved == requested_resolved
-        )
+        return tuple((candidate for candidate, candidate_resolved in projection.resolved_rows if candidate_resolved == requested_resolved))
 
 
 class RelativeSuffixSourcePathResolution(ResolvedSourcePathResolution):
     """Preserve stronger matches and add repo-relative suffix resolution."""
 
     @classmethod
-    def matching_paths(
-        cls,
-        requested_path: str,
-        projection: SourcePathCandidateSet,
-    ) -> tuple[str, ...]:
-        resolved_matches = super().matching_paths(requested_path, projection)
-        if resolved_matches:
+    def matching_paths(cls, requested_path: str, projection: SourcePathCandidateSet) -> tuple[str, ...]:
+        if (resolved_matches := super().matching_paths(requested_path, projection)):
             return resolved_matches
         requested = Path(requested_path)
-        suffix = f"/{requested.as_posix()}"
-        return tuple(
-            candidate
-            for candidate, candidate_posix in projection.normalized_rows
-            if not requested.is_absolute() and candidate_posix.endswith(suffix)
-        )
+        suffix = f'/{requested.as_posix()}'
+        return tuple((candidate for candidate, candidate_posix in projection.normalized_rows if not requested.is_absolute() and candidate_posix.endswith(suffix)))
 
 
 SourcePathCandidateSet = declare_record('SourcePathCandidateSet', [('paths', 'tuple[str, ...]')], namespace={'from_paths': classmethod(lambda cls, candidate_paths: _source_path_candidate_set(candidate_paths)), 'normalized_rows': cached_property(lambda self: tuple(((candidate, source_path_text(candidate)) for candidate in self.paths))), 'resolved_rows': cached_property(lambda self: tuple(((candidate, resolved_source_path_text(candidate)) for candidate in self.paths)))})
 
 
 @lru_cache(maxsize=128)
-def _source_path_candidate_set(
-    candidate_paths: tuple[str, ...],
-) -> SourcePathCandidateSet:
+def _source_path_candidate_set(candidate_paths: tuple[str, ...]) -> SourcePathCandidateSet:
     return SourcePathCandidateSet(tuple(sorted(set(candidate_paths))))
 
 
@@ -98,24 +69,14 @@ class SourcePathResolutionAuthority(SourcePathCandidateAuthority):
         return None if matches[1:] else (matches + (None,))[0]
 
     def required_path(self) -> str:
-        matches = self.matching_paths()
-        if len(matches) == 1:
+        if len((matches := self.matching_paths())) == 1:
             return matches[0]
         if not matches:
-            raise ValueError(
-                f"Source path {self.requested_path!r} did not resolve to any "
-                "indexed source file"
-            )
-        raise ValueError(
-            f"Source path {self.requested_path!r} resolved to multiple indexed "
-            f"source files: {matches!r}"
-        )
+            raise ValueError(f'Source path {self.requested_path!r} did not resolve to any indexed source file')
+        raise ValueError(f'Source path {self.requested_path!r} resolved to multiple indexed source files: {matches!r}')
 
     def matching_paths(self) -> tuple[str, ...]:
-        return RelativeSuffixSourcePathResolution.matching_paths(
-            self.requested_path,
-            self.candidate_set,
-        )
+        return RelativeSuffixSourcePathResolution.matching_paths(self.requested_path, self.candidate_set)
 
 
 @dataclass(frozen=True)
@@ -126,48 +87,27 @@ class SourceCreationPathAuthority(SourcePathCandidateAuthority):
         return self.importable(self.resolved_path())
 
     def resolved_path(self) -> str:
-        requested = Path(self.requested_path)
-        if requested.is_absolute():
+        if (requested := Path(self.requested_path)).is_absolute():
             return requested.as_posix()
-        parent_matches = self.parent_matches(requested)
-        if len(parent_matches) == 1:
+        if len((parent_matches := self.parent_matches(requested))) == 1:
             return parent_matches[0]
         if len(parent_matches) > 1:
-            raise ValueError(
-                f"New source path {self.requested_path!r} resolved to multiple "
-                f"candidate locations: {parent_matches!r}"
-            )
+            raise ValueError(f'New source path {self.requested_path!r} resolved to multiple candidate locations: {parent_matches!r}')
         return requested.as_posix()
 
     def importable(self, path: str) -> str:
         """A file under `pkg/` is never imported while `pkg.py` is a module
-        beside it: Python resolves the name to the module file."""
-
+            beside it: Python resolves the name to the module file."""
         existing = frozenset(self.candidate_set.paths)
         for directory in Path(path).parents:
             if not directory.name:
                 continue
-            shadow = directory.with_suffix(".py").as_posix()
-            if shadow in existing:
-                raise ValueError(
-                    f"New source path {path!r} is under {directory.as_posix()!r}, "
-                    f"but {shadow!r} is the module of that name, so the new file "
-                    "would never import; move that module's names out first"
-                )
+            if (shadow := directory.with_suffix('.py').as_posix()) in existing:
+                raise ValueError(f"New source path {path!r} is under {directory.as_posix()!r}, but {shadow!r} is the module of that name, so the new file would never import; move that module's names out first")
         return path
 
     def parent_matches(self, requested: Path) -> tuple[str, ...]:
-        requested_parent = requested.parent.as_posix()
-        if requested_parent in ("", "."):
+        if (requested_parent := requested.parent.as_posix()) in ('', '.'):
             return ()
-        suffix = f"/{requested_parent}"
-        return tuple(
-            sorted(
-                {
-                    (Path(candidate).parent / requested.name).as_posix()
-                    for candidate in self.candidate_set.paths
-                    if Path(candidate).parent.as_posix() == requested_parent
-                    or Path(candidate).parent.as_posix().endswith(suffix)
-                }
-            )
-        )
+        suffix = f'/{requested_parent}'
+        return tuple(sorted({(Path(candidate).parent / requested.name).as_posix() for candidate in self.candidate_set.paths if Path(candidate).parent.as_posix() == requested_parent or Path(candidate).parent.as_posix().endswith(suffix)}))

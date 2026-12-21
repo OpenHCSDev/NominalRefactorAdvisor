@@ -25,34 +25,27 @@ class ScanCache:
     invocation; each process-pool worker starts an independent scope.
     """
 
-    _functions: dict[Callable[..., object], Callable[..., object]] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    _deferred_reaps: dict[int, list[int]] = field(
-        default_factory=dict, init=False, repr=False
-    )
-    _active: ClassVar[ContextVar[ScanCache | None]] = ContextVar(
-        "nra_scan_cache", default=None
-    )
+    _functions: dict[Callable[..., object], Callable[..., object]] = field(default_factory=dict, init=False, repr=False)
+    _deferred_reaps: dict[int, list[int]] = field(default_factory=dict, init=False, repr=False)
+    _active: ClassVar[ContextVar[ScanCache | None]] = ContextVar('nra_scan_cache', default=None)
     _family_bound_functions: ClassVar[dict[type[object], list[Callable[..., object]]]] = {}
 
     @classmethod
     def defer_child_reap(cls, pid: int) -> None:
         """Reap ``pid`` without blocking the critical path when a scope is active.
 
-        Tries a non-blocking ``WNOHANG`` reap first; if the child is still
-        tearing down its address space, queues it to be reaped when the active
-        ``ScanCache`` scope or forked worker exits. Falls back to blocking
-        ``waitpid`` outside an active scope.
-        """
+            Tries a non-blocking ``WNOHANG`` reap first; if the child is still
+            tearing down its address space, queues it to be reaped when the active
+            ``ScanCache`` scope or forked worker exits. Falls back to blocking
+            ``waitpid`` outside an active scope.
+            """
         try:
             reaped_pid, _ = os.waitpid(pid, os.WNOHANG)
             if reaped_pid == pid:
                 return
         except ChildProcessError:
             return
-        active = cls._active.get()
-        if active is None:
+        if (active := cls._active.get()) is None:
             try:
                 os.waitpid(pid, 0)
             except ChildProcessError:
@@ -63,11 +56,7 @@ class ScanCache:
     @classmethod
     def reap_deferred_children(cls) -> None:
         """Blocking-reap any children queued by ``os.getpid()`` in the active scope."""
-        active = cls._active.get()
-        if active is None:
-            return
-        pids = active._deferred_reaps.pop(os.getpid(), None)
-        if not pids:
+        if (active := cls._active.get()) is None or not (pids := active._deferred_reaps.pop(os.getpid(), None)):
             return
         for pid in pids:
             try:
@@ -76,42 +65,31 @@ class ScanCache:
                 pass
 
     def memoized(self, function: Callable[P, T]) -> Callable[P, T]:
-        cached = self._functions.get(function)
-        if cached is None:
+        if (cached := self._functions.get(function)) is None:
             cached = lru_cache(maxsize=None)(function)
             self._functions[function] = cached
-        # Each key retains only a memoized wrapper of that same callable.
-        # Keep the type argument quoted so `Callable[P, T]` is never
-        # subscripted at runtime on the hot path.
-        return cast("Callable[P, T]", cached)
+        return cast('Callable[P, T]', cached)
 
     @classmethod
     def cached(cls, function: Callable[P, T]) -> Callable[P, T]:
+
         @wraps(function)
         def invoke(*args: P.args, **kwargs: P.kwargs) -> T:
-            active = cls._active.get()
-            if active is None:
+            if (active := cls._active.get()) is None:
                 with cls.scope():
                     return invoke(*args, **kwargs)
-            cached = active._functions.get(function)
-            if cached is None:
+            if (cached := active._functions.get(function)) is None:
                 cached = lru_cache(maxsize=None)(function)
                 active._functions[function] = cached
-            return cast("Callable[P, T]", cached)(*args, **kwargs)
-
+            return cast('Callable[P, T]', cached)(*args, **kwargs)
         return invoke
 
     @classmethod
-    def bind_to_families(
-        cls,
-        function: Callable[..., object],
-        *families: type[object],
-    ) -> None:
+    def bind_to_families(cls, function: Callable[..., object], *families: type[object]) -> None:
         """Bind a `@ScanCache.cached` function to projection families for eviction on retirement."""
-        target = cast("Callable[..., object]", getattr(function, "__wrapped__", function))
+        target = cast('Callable[..., object]', getattr(function, '__wrapped__', function))
         for family in families:
-            bucket = cls._family_bound_functions.setdefault(family, [])
-            if target not in bucket:
+            if target not in (bucket := cls._family_bound_functions.setdefault(family, [])):
                 bucket.append(target)
 
     @classmethod
@@ -129,8 +107,7 @@ class ScanCache:
     @classmethod
     def evict_for_families(cls, families: Iterable[type[object]]) -> int:
         """Drop active `ScanCache` entries registered for any retired projection family."""
-        active = cls._active.get()
-        if active is None:
+        if (active := cls._active.get()) is None:
             return 0
         evicted = 0
         for family in families:
@@ -142,8 +119,7 @@ class ScanCache:
     @classmethod
     def clear_active(cls) -> int:
         """Drop all cached function tables from the active `ScanCache` scope."""
-        active = cls._active.get()
-        if active is None:
+        if (active := cls._active.get()) is None:
             return 0
         count = len(active._functions)
         active._functions.clear()
@@ -172,7 +148,6 @@ class ScanCache:
     @classmethod
     def active(cls) -> ScanCache | None:
         """The active scan cache in this context, or None outside a scope."""
-
         return cls._active.get()
 
     @classmethod

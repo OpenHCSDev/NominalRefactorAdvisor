@@ -44,13 +44,7 @@ class SpanRewrite:
 
     @staticmethod
     def span(node: ast.AST) -> tuple[str, int, int, int | None, int | None]:
-        return (
-            type(node).__name__,
-            node.lineno,
-            node.col_offset,
-            node.end_lineno,
-            node.end_col_offset,
-        )
+        return (type(node).__name__, node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)
 
     @property
     def reference(self) -> ast.expr:
@@ -58,7 +52,6 @@ class SpanRewrite:
 
     def expected(self, node: ast.AST) -> ast.AST:
         """What the replaced node is after the rewrite, in the old module's tree."""
-
         return self.reference
 
 
@@ -122,26 +115,12 @@ class DeclarationReferenceOperation(SourceReprovedOperation):
 
     position_tags: ClassVar[frozenset[str]] = frozenset()
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         path = self.required_source_path(snapshot, type(self).__name__)
-        rewrites = self.proved_rewrites(snapshot, path)
-        if not rewrites:
-            raise NeedsInput(
-                f"{path} spells no declaration this operation can reference",
-                NeededInput.PROOF,
-            )
+        if not (rewrites := self.proved_rewrites(snapshot, path)):
+            raise NeedsInput(f'{path} spells no declaration this operation can reference', NeededInput.PROOF)
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[path])
-        return (
-            geometry.nominal_edit(
-                file_path=path,
-                replacements=tuple(
-                    rewrite.replacement(geometry) for rewrite in rewrites
-                ),
-                rationale=self.rationale_text(self.default_rationale),
-            ),
-        )
+        return (geometry.nominal_edit(file_path=path, replacements=tuple((rewrite.replacement(geometry) for rewrite in rewrites)), rationale=self.rationale_text(self.default_rationale)),)
 
     def rewritten_lines(self, snapshot: CodemodSelectorContext) -> tuple[int, ...]:
         """The lines whose spellings this operation rewrites in the current source."""
@@ -167,71 +146,41 @@ class DeclarationReferenceOperation(SourceReprovedOperation):
         return rewrites
 
     @abstractmethod
-    def rewrites(
-        self, context: CodemodSelectorContext, parsed: ParsedModule, path: str
-    ) -> tuple[SpanRewrite, ...]:
+    def rewrites(self, context: CodemodSelectorContext, parsed: ParsedModule, path: str) -> tuple[SpanRewrite, ...]:
         raise NotImplementedError
 
     @staticmethod
     def require_only_replaced(source: str, rewrites: tuple[SpanRewrite, ...]) -> None:
         """The rewritten source parses to the old source's module with each replaced expression swapped for its reference.
 
-        Both sides are parsed afresh from text, so the proof reads nothing a
-        later step could have mutated; a replaced expression is found by its
-        kind and exact span.
-        """
-
+                Both sides are parsed afresh from text, so the proof reads nothing a
+                later step could have mutated; a replaced expression is found by its
+                kind and exact span.
+                """
         if not rewrites:
             return
         geometry = SourceTextGeometry(source)
         rewritten = source
-        for start, end, replacement in sorted(
-            (
-                (*rewrite.offsets(geometry), rewrite.replacement_source)
-                for rewrite in rewrites
-            ),
-            reverse=True,
-        ):
+        for start, end, replacement in sorted(((*rewrite.offsets(geometry), rewrite.replacement_source) for rewrite in rewrites), reverse=True):
             rewritten = rewritten[:start] + replacement + rewritten[end:]
-        references = {
-            SpanRewrite.span(rewrite.node): rewrite
-            for rewrite in rewrites
-            if not isinstance(rewrite, (ImportedNamesRewrite, InsertedImportsRewrite))
-        }
-        imports = {
-            SpanRewrite.span(rewrite.statement): rewrite
-            for rewrite in rewrites
-            if isinstance(rewrite, ImportedNamesRewrite)
-        }
-        insertions = {
-            SpanRewrite.span(rewrite.node): rewrite
-            for rewrite in rewrites
-            if isinstance(rewrite, InsertedImportsRewrite)
-        }
+        references = {SpanRewrite.span(rewrite.node): rewrite for rewrite in rewrites if not isinstance(rewrite, (ImportedNamesRewrite, InsertedImportsRewrite))}
+        imports = {SpanRewrite.span(rewrite.statement): rewrite for rewrite in rewrites if isinstance(rewrite, ImportedNamesRewrite)}
+        insertions = {SpanRewrite.span(rewrite.node): rewrite for rewrite in rewrites if isinstance(rewrite, InsertedImportsRewrite)}
 
         class Substituted(ast.NodeTransformer):
+
             def visit(self, node: ast.AST) -> ast.AST | list[ast.AST]:
-                if isinstance(node, ast.expr):
-                    rewrite = references.get(SpanRewrite.span(node))
-                    if rewrite is not None:
-                        return rewrite.expected(node)
+                if isinstance(node, ast.expr) and (rewrite := references.get(SpanRewrite.span(node))) is not None:
+                    return rewrite.expected(node)
                 if not isinstance(node, ast.stmt):
                     return super().visit(node)
                 added = imports.get(SpanRewrite.span(node))
-                visited = (
-                    added.extended(node)
-                    if isinstance(node, ast.ImportFrom) and added is not None
-                    else super().visit(node)
-                )
+                visited = added.extended(node) if isinstance(node, ast.ImportFrom) and added is not None else super().visit(node)
                 inserted = insertions.get(SpanRewrite.span(node))
                 return visited if inserted is None else [visited, *inserted.inserted]
-
         expected = ast.dump(Substituted().visit(ast.parse(source)))
         if ast.dump(ast.parse(rewritten)) != expected:
-            raise NeedsInput(
-                "the rewrite would change more than the spelled declarations",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput('the rewrite would change more than the spelled declarations', NeededInput.PROOF)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -242,21 +191,9 @@ class UnquoteResolvedTypeNamesOperation(DeclarationReferenceOperation):
     """
 
     position_tags: ClassVar[frozenset[str]] = frozenset((TypeSpelling.tag,))
-    default_rationale: ClassVar[str] = (
-        "Write quoted type names as the references they spell."
-    )
+    default_rationale: ClassVar[str] = 'Write quoted type names as the references they spell.'
 
-    OPERAND_PARENTS: ClassVar[tuple[type[ast.AST], ...]] = (
-        ast.BinOp,
-        ast.UnaryOp,
-        ast.BoolOp,
-        ast.Compare,
-        ast.Attribute,
-        ast.Subscript,
-        ast.Call,
-        ast.Await,
-        ast.Starred,
-    )
+    OPERAND_PARENTS: ClassVar[tuple[type[ast.AST], ...]] = (ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.Attribute, ast.Subscript, ast.Call, ast.Await, ast.Starred)
 
     def rewrites(self, context, parsed, path):
         parents = parsed.syntax_index.parent_by_node
@@ -274,14 +211,13 @@ class UnquoteResolvedTypeNamesOperation(DeclarationReferenceOperation):
     def reference_source(cls, quoted: QuotedTypeName, parent: ast.AST | None) -> str:
         """The string's own text, parenthesized only where it lands as an operand.
 
-                An annotation, base, cast or TypeVar argument, or a subscript slice or
-                collection element, holds any expression bare, so `"A | None"` becomes
-                `A | None`. As the operand of an operator, attribute or call
-                (`None | "A | B"`), a compound expression needs its parentheses; the
-                replay proof rejects any rewrite whose parse differs.
-                """
-        text = quoted.node.value.strip()
-        if '\n' in text:
+                    An annotation, base, cast or TypeVar argument, or a subscript slice or
+                    collection element, holds any expression bare, so `"A | None"` becomes
+                    `A | None`. As the operand of an operator, attribute or call
+                    (`None | "A | B"`), a compound expression needs its parentheses; the
+                    replay proof rejects any rewrite whose parse differs.
+                    """
+        if '\n' in (text := quoted.node.value.strip()):
             text = ast.unparse(quoted.expression)
         return text if isinstance(quoted.expression, ATOM_EXPRESSION_NODES) else f'({text})' if isinstance(parent, cls.OPERAND_PARENTS) and (not (isinstance(parent, ast.Subscript) and parent.slice is quoted.node)) else text
 
@@ -300,9 +236,7 @@ class ReferenceImportedModuleOperation(DeclarationReferenceOperation):
     """
 
     position_tags: ClassVar[frozenset[str]] = frozenset((ModuleSpelling.tag,))
-    default_rationale: ClassVar[str] = (
-        "Reference the imported module instead of spelling its name."
-    )
+    default_rationale: ClassVar[str] = 'Reference the imported module instead of spelling its name.'
 
     def rewrites(self, context, parsed, path):
         scope = ModuleReferenceScope(
@@ -334,17 +268,7 @@ class ReferenceNamedClassOperation(DeclarationReferenceOperation):
         imported: dict[int, dict[str, None]] = {}
         created: dict[str, dict[str, None]] = {}
         for node, detail in IdentityPositions(parsed).spellings():
-            position = positions[detail[0]]
-            if not (
-                position.rewrite(detail, identities, path).rewritable(
-                    DeclaredInterpreter.of(Path(path))
-                )
-                and position.rewrite_kind_for(detail, identities, path).tag
-                in self.position_tags
-            ):
-                continue
-            named = self.named(detail, identities, path)
-            if named is None:
+            if not ((position := positions[detail[0]]).rewrite(detail, identities, path).rewritable(DeclaredInterpreter.of(Path(path))) and position.rewrite_kind_for(detail, identities, path).tag in self.position_tags) or (named := self.named(detail, identities, path)) is None:
                 continue
             replacement, how = named
             found[id(node)] = SpanRewrite(self.replaced(node, parsed), replacement)
@@ -354,35 +278,15 @@ class ReferenceNamedClassOperation(DeclarationReferenceOperation):
                 created.setdefault(how.created, {})[how.name] = None
         source = context.sources_by_file_path[path]
         last_import = identities.class_names.by_path[path].last_import
-        return (
-            *found.values(),
-            *(
-                ImportedNamesRewrite.of(source, module.body[index], tuple(names))
-                for index, names in sorted(imported.items())
-            ),
-            *(
-                (
-                    InsertedImportsRewrite.of(
-                        module.body[last_import],
-                        {owner: tuple(names) for owner, names in created.items()},
-                    ),
-                )
-                if created
-                else ()
-            ),
-        )
+        return (*found.values(), *(ImportedNamesRewrite.of(source, module.body[index], tuple(names)) for index, names in sorted(imported.items())), *((InsertedImportsRewrite.of(module.body[last_import], {owner: tuple(names) for owner, names in created.items()}),) if created else ()))
 
     @abstractmethod
-    def named(
-        self, detail: tuple[str, ...], identities: DeclaredIdentities, path: str
-    ) -> tuple[str, NameImport] | None:
+    def named(self, detail: tuple[str, ...], identities: DeclaredIdentities, path: str) -> tuple[str, NameImport] | None:
         """The rewritable site's replacement source, and how the file binds the class it names."""
-
         raise NotImplementedError
 
     def replaced(self, node: ast.expr, parsed: ParsedModule) -> ast.expr:
         """The expression the site's replacement stands for: the literal itself."""
-
         return node
 
 
@@ -403,9 +307,7 @@ class ReferenceClassNameOperation(ReferenceNamedClassOperation):
     """
 
     position_tags: ClassVar[frozenset[str]] = frozenset((ClassNameSpelling.tag,))
-    default_rationale: ClassVar[str] = (
-        "Name the class object's __name__ instead of spelling the class name."
-    )
+    default_rationale: ClassVar[str] = "Name the class object's __name__ instead of spelling the class name."
     NAME_OF_CLASS: ClassVar[str] = "__name__"
 
     def named(self, detail, identities, path):
@@ -414,8 +316,7 @@ class ReferenceClassNameOperation(ReferenceNamedClassOperation):
         if binding:
             return (reference, NameImport(literal))
         owners = identities.class_names
-        statement = owners.importable(path, int(holding), literal)
-        if statement is not None:
+        if (statement := owners.importable(path, int(holding), literal)) is not None:
             return (reference, NameImport(literal, statement=statement.index))
         owner = owners.new_import(path, int(holding), literal)
         return (reference, NameImport(literal, created=owner)) if owner is not None else None
@@ -433,12 +334,7 @@ class ReferenceEnumMemberOperation(ReferenceNamedClassOperation):
     """
 
     position_tags: ClassVar[frozenset[str]] = frozenset((EnumValueSpelling.tag,))
-    default_rationale: ClassVar[str] = (
-        "Reference the enum member instead of spelling its value. The value "
-        "becomes the member its declaration types the position as: ==, hash(), "
-        "str() and format() answer as before; type(), repr(), pickling and `is` "
-        "see the member, not the string."
-    )
+    default_rationale: ClassVar[str] = 'Reference the enum member instead of spelling its value. The value becomes the member its declaration types the position as: ==, hash(), str() and format() answer as before; type(), repr(), pickling and `is` see the member, not the string.'
 
     def named(self, detail, identities, path):
         _tag, _holding, name, literal = detail
@@ -461,14 +357,11 @@ class ReferenceLookedUpMemberOperation(ReferenceNamedClassOperation):
     """
 
     position_tags: ClassVar[frozenset[str]] = frozenset((LookupSpelling.tag,))
-    default_rationale: ClassVar[str] = (
-        "Name the member class instead of looking it up by its spelling."
-    )
+    default_rationale: ClassVar[str] = 'Name the member class instead of looking it up by its spelling.'
 
     def named(self, detail, identities, path):
         _tag, receiver, _method, holding, _reads, literal = detail
-        member = identities.own_member(receiver, literal)
-        if member is None:
+        if (member := identities.own_member(receiver, literal)) is None:
             return None
         how = identities.class_import(path, int(holding), member)
         return None if how is None else (how.name, how)
@@ -496,27 +389,16 @@ class DeclarationReferenceFindingRecipeSynthesizer(
     @classmethod
     def reference_operations(cls) -> tuple[type[DeclarationReferenceOperation], ...]:
         collected: list[type[DeclarationReferenceOperation]] = []
-        pending: list[type[DeclarationReferenceOperation]] = list(
-            DeclarationReferenceOperation.__subclasses__()
-        )
+        pending: list[type[DeclarationReferenceOperation]] = list(DeclarationReferenceOperation.__subclasses__())
         while pending:
-            candidate = pending.pop(0)
-            if candidate.position_tags:
+            if (candidate := pending.pop(0)).position_tags:
                 collected.append(candidate)
             pending.extend(candidate.__subclasses__())
         return tuple(collected)
 
     @classmethod
-    def prewarm_parallel_synthesis(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        findings: Sequence[RefactorFinding],
-    ) -> None:
-        if any(
-            isinstance(finding.metrics, DeclarationReferenceMetrics)
-            and finding.metrics.carried_rewrites
-            for finding in findings
-        ):
+    def prewarm_parallel_synthesis(cls, snapshot: CodemodSourceSnapshot, findings: Sequence[RefactorFinding]) -> None:
+        if any((isinstance(finding.metrics, DeclarationReferenceMetrics) and finding.metrics.carried_rewrites for finding in findings)):
             _ = snapshot.declared_identities
 
     @staticmethod
@@ -525,62 +407,30 @@ class DeclarationReferenceFindingRecipeSynthesizer(
         metrics = finding.metrics
         return metrics if isinstance(metrics, DeclarationReferenceMetrics) else DeclarationReferenceMetrics()
 
-    def carried(
-        self, finding: RefactorFinding
-    ) -> tuple[tuple[type[DeclarationReferenceOperation], tuple[str, ...]], ...]:
-        return tuple(
-            (operation, files)
-            for kind, files in self.reference_metrics(finding).carried_rewrites
-            for operation in self.reference_operations()
-            if kind in operation.position_tags
-        )
+    def carried(self, finding: RefactorFinding) -> tuple[tuple[type[DeclarationReferenceOperation], tuple[str, ...]], ...]:
+        return tuple(((operation, files) for kind, files in self.reference_metrics(finding).carried_rewrites for operation in self.reference_operations() if kind in operation.position_tags))
 
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         evidence = finding.primary_evidence
         return () if evidence is None else FindingRecipeActionKey.from_finding_file_subjects(finding, tuple(((evidence.file_path, f'<{operation.operation_key()}>') for operation, _files in self.carried(finding))))
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "a declaration reference needs the current source and a primary witness",
-                (NeededInput.PROOF,),
-            )
-        carried = self.carried(finding)
-        if not carried:
-            return self.reference_metrics(finding).uncarried_evaluation(
-                reject=self.rejected_evaluation,
-                cover=self.covered_evaluation,
-            )
-        recipe = RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-declaration-references",
-            reason="Write the scan's spelled declarations as the references they spell.",
-        )
+            return self.rejected_evaluation('a declaration reference needs the current source and a primary witness', (NeededInput.PROOF,))
+        if not (carried := self.carried(finding)):
+            return self.reference_metrics(finding).uncarried_evaluation(reject=self.rejected_evaluation, cover=self.covered_evaluation)
+        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-declaration-references', reason="Write the scan's spelled declarations as the references they spell.")
         for operation_type, files in carried:
             for file_path in files:
-                operation = operation_type(
-                    target=SourceRewriteTarget(file_path=file_path)
-                )
+                operation = operation_type(target=SourceRewriteTarget(file_path=file_path))
                 try:
                     rewritten = operation.rewritten_lines(context)
                 except SyntaxError as error:
-                    return self.rejected_evaluation(
-                        f"{operation_type.__name__} on {file_path}: {error}",
-                        (NeededInput.SOURCE_CHANGE,),
-                    )
+                    return self.rejected_evaluation(f'{operation_type.__name__} on {file_path}: {error}', (NeededInput.SOURCE_CHANGE,))
                 except ValueError as error:
-                    return self.rejected_evaluation(
-                        f"{operation_type.__name__} on {file_path}: {error}",
-                        NeedsInput.needs_of(error),
-                    )
+                    return self.rejected_evaluation(f'{operation_type.__name__} on {file_path}: {error}', NeedsInput.needs_of(error))
                 if not rewritten:
-                    return self.rejected_evaluation(
-                        f"{operation_type.__name__} no longer rewrites {file_path}",
-                        (NeededInput.PROOF,),
-                    )
+                    return self.rejected_evaluation(f'{operation_type.__name__} no longer rewrites {file_path}', (NeededInput.PROOF,))
                 recipe = recipe.with_operation(operation)
         return self.executable_evaluation(recipe)

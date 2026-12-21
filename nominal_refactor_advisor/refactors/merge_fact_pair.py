@@ -46,16 +46,7 @@ class _StrictRead:
 
     @classmethod
     def of(cls, expression: ast.expr, strict: str, lenient: str) -> _StrictRead | None:
-        if cls._calls_parent_view(expression, lenient):
-            return cls(expression, _Conversion(), inherited=True)
-        reference = ExpressionReference.decoded(expression)
-        if reference.callee.attribute_chain == ("self", strict):
-            return cls(expression, _Conversion())
-        if len(reference.arguments) == 1 and not reference.keywords.entries:
-            inner = reference.arguments[0]
-            if ExpressionReference.decoded(inner).callee.attribute_chain == ("self", strict):
-                return cls(inner, _Conversion(ast.unparse(reference.callee.referenced)))
-        return None
+        return cls(expression, _Conversion(), inherited=True) if cls._calls_parent_view(expression, lenient) else cls(expression, _Conversion()) if (reference := ExpressionReference.decoded(expression)).callee.attribute_chain == ('self', strict) else cls(inner, _Conversion(ast.unparse(reference.callee.referenced))) if len(reference.arguments) == 1 and (not reference.keywords.entries) and (ExpressionReference.decoded((inner := reference.arguments[0])).callee.attribute_chain == ('self', strict)) else None
 
     @staticmethod
     def _calls_parent_view(expression: ast.expr, lenient: str) -> bool:
@@ -84,46 +75,34 @@ class _LenientShape:
 
     @classmethod
     def of(cls, file_path: str, method: Method, strict: str, lenient: str) -> _LenientShape:
-        where = f"{file_path}:{method.lineno} `{method.name}`"
+        where = f'{file_path}:{method.lineno} `{method.name}`'
         known: list[ast.expr] = []
         unknown: list[ast.expr] = []
         fallbacks: list[ast.BoolOp] = []
         for statement in _returns(method.body):
-            value = statement.value
-            if value is None:
-                raise NeedsInput(f"{where} line {statement.lineno} returns nothing", NeededInput.SOURCE_CHANGE)
-            fallback = _strict_or(value, strict, lenient)
-            if fallback is not None:
+            if (value := statement.value) is None:
+                raise NeedsInput(f'{where} line {statement.lineno} returns nothing', NeededInput.SOURCE_CHANGE)
+            if (fallback := _strict_or(value, strict, lenient)) is not None:
                 fallbacks.append(fallback)
                 unknown.append(fallback.values[1])
             elif _StrictRead.of(value, strict, lenient) is not None:
                 known.append(value)
             else:
                 unknown.append(value)
-        if not known and not fallbacks:
-            raise NeedsInput(
-                f"{where} never returns `{strict}`'s value; this lenient view computes its own fact, "
-                f"and merging it into `{strict}` would erase that distinction",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if not known and (not fallbacks):
+            raise NeedsInput(f"{where} never returns `{strict}`'s value; this lenient view computes its own fact, and merging it into `{strict}` would erase that distinction", NeededInput.SOURCE_CHANGE)
         return cls(file_path, method, tuple(known), tuple(unknown), tuple(fallbacks))
 
     def require_sentinel(self, sentinel: str) -> None:
         """Every non-strict return is the family's one unknown sentinel."""
-
         for value in self.unknown:
             if ast.unparse(value) != sentinel:
-                raise NeedsInput(
-                    f"{self.file_path}:{value.lineno} `{self.method.name}` returns `{ast.unparse(value)}`, "
-                    f"neither the strict value nor the unknown `{sentinel}`: this view computes its own fact",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'{self.file_path}:{value.lineno} `{self.method.name}` returns `{ast.unparse(value)}`, neither the strict value nor the unknown `{sentinel}`: this view computes its own fact', NeededInput.SOURCE_CHANGE)
 
 
 def _strict_or(value: ast.expr, strict: str, lenient: str) -> ast.BoolOp | None:
     """`CONV(self.STRICT(...)) or D`: the strict view, or the sentinel when it is falsy."""
-    either = next(BooleanOperation.within((value,)), None)
-    if either is None or next(_OrOperator.within((either.op,)), None) is None:
+    if (either := next(BooleanOperation.within((value,)), None)) is None or next(_OrOperator.within((either.op,)), None) is None:
         return None
     first, *rest = either.values
     return cast(ast.BoolOp, either) if len(rest) == 1 and _StrictRead.of(first, strict, lenient) is not None else None
@@ -133,8 +112,7 @@ def _returns(statements: Iterable[ast.AST]) -> Iterator[ast.Return]:
     for statement in statements:
         if next(NestedScope.within((statement,)), None) is not None:
             continue
-        found = next(ReturnStatement.within((statement,)), None)
-        if found is not None:
+        if (found := next(ReturnStatement.within((statement,)), None)) is not None:
             yield cast(ast.Return, found)
             continue
         yield from _returns(ast.iter_child_nodes(statement))
@@ -159,8 +137,7 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
     new_name: str
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        qualname = self.target.qualname
-        if qualname is None or '.' not in qualname:
+        if (qualname := self.target.qualname) is None or '.' not in qualname:
             raise NeedsInput('merge_fact_pair needs a Class.lenient_method target', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         class_name, lenient = qualname.rsplit('.', 1)
@@ -174,8 +151,7 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
         for symbol in sorted(snapshot.required_class_family_index.descendant_symbols(base.required_symbol(snapshot))):
             member = classes[symbol]
             node = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(member.file_path, member.qualname)).node
-            method = next((method for method in _methods(node.body) if method.name == lenient), None)
-            if method is not None:
+            if (method := next((method for method in _methods(node.body) if method.name == lenient), None)) is not None:
                 declarations.append(_LenientShape.of(member.file_path, method, self.strict, lenient))
         conversions = {read.conversion for declaration in declarations for known in declaration.known if (read := _StrictRead.of(known, self.strict, lenient)) is not None and (not read.inherited)}
         sentinels = {ast.unparse(unknown) for unknown in declarations[0].unknown} or {ast.unparse(unknown) for declaration in declarations[1:] for unknown in declaration.unknown[:1]}
@@ -256,9 +232,8 @@ class MergeFactPairOperation(RepositorySourceReprovedOperation):
 
     @staticmethod
     def _declared(class_node: ast.ClassDef, name: str, where: str) -> Method:
-        method = next((method for method in _methods(class_node.body) if method.name == name), None)
-        if method is None:
-            raise NeedsInput(f"{where} declares no method `{name}`", NeededInput.SOURCE_CHANGE)
+        if (method := next((method for method in _methods(class_node.body) if method.name == name), None)) is None:
+            raise NeedsInput(f'{where} declares no method `{name}`', NeededInput.SOURCE_CHANGE)
         return method
 
 

@@ -36,41 +36,31 @@ class ScannedClasses:
 
     @cached_property
     def _by_file_qualname(self) -> dict[tuple[str, str], str]:
-        return {
-            (indexed.file_path, indexed.qualname): symbol
-            for symbol, indexed in self.by_symbol.items()
-        }
+        return {(indexed.file_path, indexed.qualname): symbol for symbol, indexed in self.by_symbol.items()}
 
     def enclosing_class_symbol(self, file_path: str, symbol: str) -> str | None:
         """The innermost scanned class enclosing a method or nested function `symbol`."""
-
         by_file_qualname = self._by_file_qualname
         if (file_path, symbol) in by_file_qualname:
             return None
-        candidate = symbol.rpartition(".")[0]
+        candidate = symbol.rpartition('.')[0]
         while candidate:
-            found = by_file_qualname.get((file_path, candidate))
-            if found is not None:
+            if (found := by_file_qualname.get((file_path, candidate))) is not None:
                 return found
-            candidate = candidate.rpartition(".")[0]
+            candidate = candidate.rpartition('.')[0]
         return None
 
-    def is_ancestor_or_self(
-        self, ancestor_symbol: str, descendant_symbol: str
-    ) -> bool:
+    def is_ancestor_or_self(self, ancestor_symbol: str, descendant_symbol: str) -> bool:
         """Whether `ancestor_symbol` equals `descendant_symbol` or is a resolved base of it."""
-
         if ancestor_symbol == descendant_symbol:
             return True
         pending = [descendant_symbol]
         seen: set[str] = set()
         while pending:
-            current = pending.pop()
-            if current in seen:
+            if (current := pending.pop()) in seen:
                 continue
             seen.add(current)
-            indexed = self.by_symbol.get(current)
-            if indexed is None:
+            if (indexed := self.by_symbol.get(current)) is None:
                 continue
             for base_symbol in indexed.resolved_base_symbols:
                 if base_symbol == ancestor_symbol:
@@ -127,22 +117,18 @@ class ProbeOwner(ABC):
 
     def type_checker_spans(self) -> tuple[ReceiverSpan, ...]:
         """Receivers this owner needs the type checker for: none once it is known."""
-
         return ()
 
     def resolved(self, typing: DeclaredReceiverTyping) -> ProbeOwner:
         """This owner once the scan's declarations have typed it: itself, unless a path."""
-
         return self
 
     def resolved_in(self, context: ProbeOwnerContext) -> ProbeOwner:
         """This owner once both declarations and any type-checker answers are applied."""
-
         return self
 
     def class_symbols(self) -> tuple[str, ...]:
         """The scanned class the receiver is known to be, if any."""
-
         return ()
 
     def instance_class_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
@@ -177,14 +163,12 @@ class ReceiverType(ABC):
     @abstractmethod
     def require_namespace_unseen(self, read: str, sees: Callable[[str], bool]) -> None:
         """Needs a proof unless no value of the receiver is a class whose namespace
-        `sees` admits: every value is an instance that is not a class, or a class of
-        families (`type[C]`) none of which `sees`."""
-
+            `sees` admits: every value is an instance that is not a class, or a class of
+            families (`type[C]`) none of which `sees`."""
         raise NotImplementedError
 
     def record_single_inferred_class(self, candidate_symbols):
         """Record this receiver's sole inferred class symbol when present."""
-        pass
 
     def is_provably_non_none(self) -> bool:
         """Whether the type checker proved this receiver cannot be `None` or `Any`/`Unknown`."""
@@ -228,15 +212,9 @@ class InferredReceiverType(ReceiverType):
 
     def require_classes(self, read: str) -> None:
         """Needs input when the checker's answer names no class: a receiver it types as
-        `Any` is usually an annotation naming something its module never binds."""
-
+            `Any` is usually an annotation naming something its module never binds."""
         if not self.classes:
-            raise NeedsInput(
-                f"{read}: the type checker types the receiver as `{self.spelled}`, which names no "
-                "class; check that the annotation it comes from (on the variable, or on the "
-                "attribute it reads) names a class its module imports",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'{read}: the type checker types the receiver as `{self.spelled}`, which names no class; check that the annotation it comes from (on the variable, or on the attribute it reads) names a class its module imports', NeededInput.SOURCE_CHANGE)
 
     def branch_conjunctions(self) -> tuple[tuple[str, ...], ...]:
         """Union branches of conjunctive class bounds, defaulting to singleton branches."""
@@ -285,27 +263,12 @@ class InferredReceiverType(ReceiverType):
         return self.classes if self.instances else ()
 
     def is_provably_non_none(self) -> bool:
-        return bool(self.spelled) and not re.search(
-            r"\b(?:None|NoneType|Any|Unknown|object)\b", self.spelled
-        )
+        return bool(self.spelled) and (not re.search('\\b(?:None|NoneType|Any|Unknown|object)\\b', self.spelled))
 
-    def reaches_method_owner(
-        self,
-        reaching_symbols: frozenset[str],
-        *,
-        file_path: str,
-        line: int,
-        method_name: str,
-    ) -> bool:
-        candidates = (*self.classes, *self.families)
-        if not candidates and re.search(
-            r"\b(?:Any|Unknown|object)\b", self.spelled
-        ):
-            raise NeedsInput(
-                f"{file_path}:{line} accesses `.{method_name}` on `{self.spelled}`",
-                NeededInput.PROOF,
-            )
-        return any(sym in reaching_symbols for sym in candidates)
+    def reaches_method_owner(self, reaching_symbols: frozenset[str], *, file_path: str, line: int, method_name: str) -> bool:
+        if not (candidates := (*self.classes, *self.families)) and re.search('\\b(?:Any|Unknown|object)\\b', self.spelled):
+            raise NeedsInput(f'{file_path}:{line} accesses `.{method_name}` on `{self.spelled}`', NeededInput.PROOF)
+        return any((sym in reaching_symbols for sym in candidates))
 
 
 @dataclass(frozen=True)
@@ -331,10 +294,7 @@ class DeclaredFamilyProbeOwner(ProbeOwner):
     qualified_names: tuple[str, ...]
 
     def describe(self, field_name: str, context: ProbeOwnerContext) -> str:
-        return "; ".join(
-            context.classes.describe_field(name, field_name)
-            for name in self.qualified_names
-        )
+        return '; '.join((context.classes.describe_field(name, field_name) for name in self.qualified_names))
 
     def class_symbols(self) -> tuple[str, ...]:
         return self.qualified_names
@@ -357,13 +317,12 @@ class DeclaredPathProbeOwner(ProbeOwner):
     span: ReceiverSpan
 
     def resolved(self, typing: DeclaredReceiverTyping) -> ProbeOwner:
-        declared = self.path.declared(typing)
-        match declared.class_symbols():
-            case ("builtins.object",):
-                return UndeclaredProbeOwner("declared as `object`", self.span)
-            case (symbol,):
+        match (declared := self.path.declared(typing)).class_symbols():
+            case ['builtins.object']:
+                return UndeclaredProbeOwner('declared as `object`', self.span)
+            case [symbol]:
                 return ResolvedProbeOwner(symbol)
-            case ():
+            case []:
                 return UndeclaredProbeOwner(declared.why_no_class(), self.span)
             case symbols:
                 return DeclaredFamilyProbeOwner(symbols)
@@ -377,16 +336,9 @@ class DeclaredPathProbeOwner(ProbeOwner):
     def instance_class_symbols(self, typing: DeclaredReceiverTyping) -> tuple[str, ...]:
         return self.path.declared(typing).instance_symbols()
 
-    def outside_family_symbols(
-        self, typing: DeclaredReceiverTyping, family: frozenset[str]
-    ) -> tuple[str, ...]:
+    def outside_family_symbols(self, typing: DeclaredReceiverTyping, family: frozenset[str]) -> tuple[str, ...]:
         """Declared scanned instance symbols of this expression that lie outside `family`."""
-
-        return tuple(
-            symbol
-            for symbol in self.path.declared(typing).instance_symbols()
-            if symbol not in family
-        )
+        return tuple((symbol for symbol in self.path.declared(typing).instance_symbols() if symbol not in family))
 
 
 ProbeOwnerResolver = declare_record('ProbeOwnerResolver', [('file_path', 'str'), ('builder', 'ReceiverPathBuilder')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(parsed_module.file_path, ReceiverPathBuilder(parsed_module.module_name, parsed_module.module, module_import_aliases(parsed_module), parsed_module.syntax_index.parent_index))), 'of': classmethod(lambda cls, parsed_module: parsed_module.fact(cls)), 'owner': lambda self, receiver: DeclaredPathProbeOwner(self.builder.path_of(receiver), ReceiverSpan.of(self.file_path, receiver))})
@@ -413,12 +365,10 @@ class MethodOwnerReceiverProof:
         pending = [name for name in seed_names if name != 'builtins.object' and name not in self.class_index.classes_by_symbol]
         seen: set[str] = set(pending)
         while pending:
-            decl = installed_class_declarations_declaration(pending.pop(), _EMPTY_EXPOSURE_INDEX)
-            if decl is None:
+            if (decl := installed_class_declarations_declaration(pending.pop(), _EMPTY_EXPOSURE_INDEX)) is None:
                 continue
             for ref in decl.base_references:
-                base_name = ref.qualified_name
-                if base_name == 'builtins.object':
+                if (base_name := ref.qualified_name) == 'builtins.object':
                     continue
                 target.add(base_name)
                 if base_name not in seen and base_name not in self.class_index.classes_by_symbol:
@@ -430,14 +380,12 @@ class MethodOwnerReceiverProof:
             ancestors: set[str] = set(self.reaching_symbols)
             authority = self.class_index.declared_mro_authority
             for symbol in self.reaching_symbols:
-                mro = authority.resolve(symbol).mro_type
-                if mro is not None:
+                if (mro := authority.resolve(symbol).mro_type) is not None:
                     for decl in mro.declarations:
                         ancestors.add(decl.symbol)
-                        ancestors.update(ref.qualified_name for ref in decl.base_references)
-                indexed = self.class_index.class_for(symbol)
-                if indexed is not None:
-                    ancestors.update(ref.qualified_name for ref in indexed.base_references)
+                        ancestors.update((ref.qualified_name for ref in decl.base_references))
+                if (indexed := self.class_index.class_for(symbol)) is not None:
+                    ancestors.update((ref.qualified_name for ref in indexed.base_references))
             self._collect_installed_ancestors(set(ancestors), ancestors)
             self._ancestors = frozenset(ancestors)
         return self._ancestors
@@ -445,20 +393,17 @@ class MethodOwnerReceiverProof:
     def _is_nominal_class(self, qualified_name: str) -> bool:
         if self._nominal_cache is None:
             self._nominal_cache = {}
-        cached = self._nominal_cache.get(qualified_name)
-        if cached is not None:
+        if (cached := self._nominal_cache.get(qualified_name)) is not None:
             return cached
         if qualified_name in {'builtins.object', 'typing.Any', 'typing_extensions.Any'}:
             result = False
         elif qualified_name in self.class_index.classes_by_symbol:
             ancestors: set[str] = set()
-            mro = self.class_index.declared_mro_authority.resolve(qualified_name).mro_type
-            if mro is not None:
+            if (mro := self.class_index.declared_mro_authority.resolve(qualified_name).mro_type) is not None:
                 for decl in mro.declarations:
                     ancestors.add(decl.symbol)
                     ancestors.update((ref.qualified_name for ref in decl.base_references))
-            indexed = self.class_index.class_for(qualified_name)
-            if indexed is not None:
+            if (indexed := self.class_index.class_for(qualified_name)) is not None:
                 ancestors.update((ref.qualified_name for ref in indexed.base_references))
             self._collect_installed_ancestors(set(ancestors), ancestors)
             result = not bool(ancestors & _PROTOCOL_BASES)
@@ -504,14 +449,11 @@ class MethodOwnerReceiverProof:
     @classmethod
     def _is_unshadowed_imported_module(cls, parsed_module: ParsedModule, receiver_expr: ast.expr) -> bool:
         """True when `receiver_expr` is an unshadowed `import`-bound module (or submodule
-                    chain such as `email.message`), which can never be an instance of a scanned class."""
+                            chain such as `email.message`), which can never be an instance of a scanned class."""
         root: ast.expr = receiver_expr
         while isinstance(root, ast.Attribute):
             root = root.value
-        if not isinstance(root, ast.Name):
-            return False
-        name = root.id
-        if name not in {alias.asname or alias.name.split('.', 1)[0] for statement in parsed_module.module.body if isinstance(statement, ast.Import) for alias in statement.names}:
+        if not isinstance(root, ast.Name) or (name := root.id) not in {alias.asname or alias.name.split('.', 1)[0] for statement in parsed_module.module.body if isinstance(statement, ast.Import) for alias in statement.names}:
             return False
         non_import_collector = ScopeBindingCollector()
         for statement in parsed_module.module.body:
@@ -546,17 +488,15 @@ class MethodOwnerReceiverProof:
 
     def _is_order_compared_non_call(self, parsed_module: ParsedModule, receiver_expr: ast.expr, method_name: str) -> bool:
         """True when `receiver_expr.<method_name>` is directly compared with `<`, `<=`,
-            `>`, or `>=` (never called) while every reaching declaration of `method_name` is
-            a plain method (Python bound methods do not support ordering comparisons)."""
+                    `>`, or `>=` (never called) while every reaching declaration of `method_name` is
+                    a plain method (Python bound methods do not support ordering comparisons)."""
         parents = parsed_module.syntax_index.parent_index
-        parent = parents.get(receiver_expr)
-        match parent:
+        match (parent := parents.get(receiver_expr)):
             case ast.Attribute(value=value, attr=attr) if value is receiver_expr and attr == method_name:
                 pass
             case _:
                 return False
-        grandparent = parents.get(parent)
-        match grandparent:
+        match (grandparent := parents.get(parent)):
             case ast.Compare(ops=ops) if any((isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in ops)):
                 pass
             case _:
@@ -568,8 +508,7 @@ class MethodOwnerReceiverProof:
                 if owner_symbol in checked:
                     continue
                 checked.add(owner_symbol)
-                indexed = self.class_index.class_for(owner_symbol)
-                if indexed is None:
+                if (indexed := self.class_index.class_for(owner_symbol)) is None:
                     continue
                 for decl in indexed.body_declarations:
                     if decl.name != method_name:
@@ -585,53 +524,15 @@ class MethodOwnerReceiverProof:
         verdict = ProbeOwnerResolver.of(parsed_module).builder.path_of(receiver_expr).declared(self.declared_typing).reaches_method_owner(self.reaching_symbols, self._reaching_ancestors(), self._is_nominal_class)
         return verdict if verdict is not None else False if self._is_unshadowed_imported_module(parsed_module, receiver_expr) or self._is_disjoint_super_receiver(parsed_module, receiver_expr) else False if self._is_order_compared_non_call(parsed_module, receiver_expr, method_name) else None
 
-    def reaches(
-        self,
-        answer: ReceiverType | None,
-        parsed_module: ParsedModule,
-        receiver_expr: ast.expr,
-        *,
-        method_name: str,
-        line: int,
-    ) -> bool:
+    def reaches(self, answer: ReceiverType | None, parsed_module: ParsedModule, receiver_expr: ast.expr, *, method_name: str, line: int) -> bool:
         try:
             if answer is None:
-                raise NeedsInput(
-                    f"{parsed_module.file_path}:{line} accesses `.{method_name}` on an unproved receiver",
-                    NeededInput.PROOF,
-                )
-            return answer.reaches_method_owner(
-                self.reaching_symbols,
-                file_path=parsed_module.file_path,
-                line=line,
-                method_name=method_name,
-            )
+                raise NeedsInput(f'{parsed_module.file_path}:{line} accesses `.{method_name}` on an unproved receiver', NeededInput.PROOF)
+            return answer.reaches_method_owner(self.reaching_symbols, file_path=parsed_module.file_path, line=line, method_name=method_name)
         except NeedsInput:
-            verdict = self.declared_verdict(
-                parsed_module, receiver_expr, method_name=method_name
-            )
-            if verdict is not None:
+            if (verdict := self.declared_verdict(parsed_module, receiver_expr, method_name=method_name)) is not None:
                 return verdict
             raise
 
 
-__all__ = (
-    'DeclaredFamilyProbeOwner',
-    'DeclaredPathProbeOwner',
-    'EnclosingClassScope',
-    'ExternalProbeOwner',
-    'FailedReceiverType',
-    'InferredReceiverType',
-    'MethodOwnerReceiverProof',
-    'NoEnclosingClassScope',
-    'ProbeOwner',
-    'ProbeOwnerContext',
-    'ProbeOwnerResolver',
-    'ReceiverType',
-    'ResolvedProbeOwner',
-    'ScannedClasses',
-    'ScannedEnclosingClassScope',
-    'TypeCheckerProbeOwner',
-    'UndeclaredProbeOwner',
-    'UnresolvedProbeOwner',
-)
+__all__ = ('DeclaredFamilyProbeOwner', 'DeclaredPathProbeOwner', 'EnclosingClassScope', 'ExternalProbeOwner', 'FailedReceiverType', 'InferredReceiverType', 'MethodOwnerReceiverProof', 'NoEnclosingClassScope', 'ProbeOwner', 'ProbeOwnerContext', 'ProbeOwnerResolver', 'ReceiverType', 'ResolvedProbeOwner', 'ScannedClasses', 'ScannedEnclosingClassScope', 'TypeCheckerProbeOwner', 'UndeclaredProbeOwner', 'UnresolvedProbeOwner')

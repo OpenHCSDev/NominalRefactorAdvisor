@@ -21,10 +21,7 @@ _ArgvBuilderHit = declare_record('_ArgvBuilderHit', [('file', 'str'), ('lineno',
 
 class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
     verb_name = "argv-builders"
-    help_text = (
-        "Find hand-built CLI argv lists/tuples and shell/f-string commands "
-        "restating flags, scripts, or action subcommands"
-    )
+    help_text = 'Find hand-built CLI argv lists/tuples and shell/f-string commands restating flags, scripts, or action subcommands'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -78,8 +75,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         family_flags: set[str] = set()
         for cls_rec in [family_cls, *index.all_subclasses(family_cls.fqn)]:
             for dc_field in cls_rec.dataclass_fields:
-                fname = dc_field[0]
-                if not fname or fname.startswith('_'):
+                if not (fname := dc_field[0]) or fname.startswith('_'):
                     continue
                 family_flags.add(f"--{fname.replace('_', '-')}")
                 family_flags.add(f'--{fname}')
@@ -98,8 +94,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         for ref in refs:
             if ref.startswith('@member:'):
                 raw_ref = ref[len('@member:'):]
-                wire = member_fqn_to_wire.get(raw_ref)
-                if wire is None:
+                if (wire := member_fqn_to_wire.get(raw_ref)) is None:
                     wire = member_short_to_wire.get(raw_ref.rsplit('.', 1)[-1])
                 if wire is not None:
                     matched_members.append(f'{wire} (@member)')
@@ -145,10 +140,8 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         family_cls: QueryClassRecord | None = None
         if target:
             cls_matches = index.find_classes(target)
-            if subtrees and len(cls_matches) > 1:
-                scoped_cls = tuple((item for item in cls_matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))
-                if scoped_cls:
-                    cls_matches = scoped_cls
+            if subtrees and len(cls_matches) > 1 and (scoped_cls := tuple((item for item in cls_matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))):
+                cls_matches = scoped_cls
             if len(cls_matches) > 1:
                 return QueryResult.ambiguous_classes(index, target, cls_matches)
             if len(cls_matches) == 1:
@@ -166,8 +159,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
                 matched_reasons: tuple[str, ...] = ()
                 if family_contract is not None:
                     owner_rel, owner_name, owner_module, member_names, member_fqn_to_wire, member_short_to_wire, family_flags = family_contract
-                    matched_reasons = cls._match_family_site(mod_rel=mod_rel, flags=flags, refs=refs, preview=preview, owner_rel=owner_rel, owner_name=owner_name, owner_module=owner_module, member_names=member_names, member_fqn_to_wire=member_fqn_to_wire, member_short_to_wire=member_short_to_wire, family_flags=family_flags)
-                    if not matched_reasons:
+                    if not (matched_reasons := cls._match_family_site(mod_rel=mod_rel, flags=flags, refs=refs, preview=preview, owner_rel=owner_rel, owner_name=owner_name, owner_module=owner_module, member_names=member_names, member_fqn_to_wire=member_fqn_to_wire, member_short_to_wire=member_short_to_wire, family_flags=family_flags)):
                         continue
                 elif needle:
                     if not cls._matches_substring_target(needle=needle, mod_rel=mod_rel, flags=flags, refs=refs, preview=preview):
@@ -177,8 +169,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         hits.sort(key=lambda item: (-len(item.matched_reasons), -len(item.flags), item.file, item.lineno))
         clusters_map: dict[str, list[_ArgvBuilderHit]] = defaultdict(list)
         for hit in hits:
-            ckey = cls._cluster_key(hit)
-            if ckey:
+            if (ckey := cls._cluster_key(hit)):
                 clusters_map[ckey].append(hit)
         repeated_clusters = sorted(((ckey, rows) for ckey, rows in clusters_map.items() if len(rows) >= 2), key=lambda kv: (-len(kv[1]), kv[0]))
         scope_note = f" in {', '.join(subtrees)}" if subtrees else ''

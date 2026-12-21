@@ -63,10 +63,8 @@ class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
     def sites(repo: Project, module: ModuleScope) -> Iterator[ast.AST]:
         for node in ast.walk(module.tree):
             match node:
-                case ast.AnnAssign(
-                    target=ast.Name(id=name) | ast.Attribute(attr=name), annotation=annotation
-                ) | ast.arg(arg=name, annotation=annotation):
-                    if not name.endswith(("_id", "nonce", "lookup", "generation")):
+                case ast.AnnAssign(target=ast.Name(id=name) | ast.Attribute(attr=name), annotation=annotation) | ast.arg(arg=name, annotation=annotation):
+                    if not name.endswith(('_id', 'nonce', 'lookup', 'generation')):
                         continue
                 case _:
                     continue
@@ -75,14 +73,9 @@ class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
                     case ast.Name(id=str.__name__):
                         yield node
                         break
-                    case ast.BinOp(left=inner, op=ast.BitOr(), right=ast.Constant(value=None)) \
-                            | ast.BinOp(left=ast.Constant(value=None), op=ast.BitOr(), right=inner):
+                    case ast.BinOp(left=inner, op=ast.BitOr(), right=ast.Constant(value=None)) | ast.BinOp(left=ast.Constant(value=None), op=ast.BitOr(), right=inner):
                         annotation = inner
-                    case ast.Subscript(
-                        value=ast.Name(id=TypePositions.annotated)
-                              | ast.Attribute(attr=TypePositions.annotated),
-                        slice=ast.Tuple(elts=[inner, *_]),
-                    ):
+                    case ast.Subscript(value=ast.Name(id=TypePositions.annotated) | ast.Attribute(attr=TypePositions.annotated), slice=ast.Tuple(elts=[inner, *_])):
                         annotation = inner
                     case _:
                         break
@@ -128,8 +121,7 @@ class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
             case ast.ClassDef(body=members):
                 for member in members:
                     match member:
-                        case ast.FunctionDef(name=FrozenFieldWrite.construction,
-                                             args=ast.arguments(args=[instance, *_]), body=body):
+                        case ast.FunctionDef(name=FrozenFieldWrite.construction, args=ast.arguments(args=[instance, *_]), body=body):
                             writes = OwnInstanceWrites(instance.arg)
                             for statement in body:
                                 writes.visit(statement)
@@ -370,9 +362,7 @@ class EnumDeclaration(PerFileOccurrenceMeasure, NodeCount):
     enum is counted where that enum is declared."""
 
     node_types = ClassDefinition.members
-    bases: typing.ClassVar[frozenset[str]] = frozenset(
-        name for name, value in vars(enum).items()
-        if isinstance(value, type) and issubclass(value, enum.Enum))
+    bases: typing.ClassVar[frozenset[str]] = frozenset((name for name, value in vars(enum).items() if isinstance(value, type) and issubclass(value, enum.Enum)))
 
     @staticmethod
     def occurrences(node: ast.AST) -> int:
@@ -436,8 +426,7 @@ class BroadExceptDefault(PerFileOccurrenceMeasure):
 
     @classmethod
     def occurrences(cls, node: ast.AST) -> int:
-        return int(isinstance(node, ast.ExceptHandler) and cls.broad(node.type)
-                   and any(cls.returns_default(statement) for statement in node.body))
+        return int(isinstance(node, ast.ExceptHandler) and cls.broad(node.type) and any((cls.returns_default(statement) for statement in node.body)))
 
 
 class BroadExcept(PatternMeasure):
@@ -457,10 +446,7 @@ class BroadExcept(PatternMeasure):
 class BroadSwallow(CleanChangedLines, BroadExceptDefault):
     """A broad handler without a raise hides the failure, whatever it returns."""
 
-    broad_names = frozenset({
-        "Exception", "BaseException", "ValueError", "RuntimeError", "OSError", "TypeError",
-        "KeyError", "AttributeError", "LookupError",
-    })
+    broad_names = frozenset({'Exception', 'BaseException', 'ValueError', 'RuntimeError', 'OSError', 'TypeError', 'KeyError', 'AttributeError', 'LookupError'})
 
     suppressed_names = broad_names | {"ConnectionError", "TimeoutError"}
 
@@ -540,9 +526,7 @@ class FamilyFlattened(PerFileModuleMeasure):
     weight = 3
     names: ClassVar[frozenset[str]] = frozenset({"declared_name", "family_name"})
     # Standard-library read-only descriptors whose getter result is the attribute's value.
-    descriptors: ClassVar[frozenset[tuple[str, str]]] = frozenset({
-        ("builtins", "property"), ("functools", "cached_property"),
-    })
+    descriptors: ClassVar[frozenset[tuple[str, str]]] = frozenset({('builtins', 'property'), ('functools', 'cached_property')})
 
     @classmethod
     def _flattened(cls, node: ast.AST | None) -> int:
@@ -554,23 +538,13 @@ class FamilyFlattened(PerFileModuleMeasure):
         return 0
 
     @classmethod
-    def identity_return(cls, function: ast.FunctionDef, properties: set[str],
-                        modules: dict[str, str]) -> ast.Return | None:
-        if len(function.decorator_list) != 1:
-            return None
-        decorator = function.decorator_list[0]
-        if not (isinstance(decorator, ast.Name) and decorator.id in properties
-                or isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name)
-                and (modules.get(decorator.value.id), decorator.attr) in cls.descriptors):
+    def identity_return(cls, function: ast.FunctionDef, properties: set[str], modules: dict[str, str]) -> ast.Return | None:
+        if len(function.decorator_list) != 1 or not (isinstance((decorator := function.decorator_list[0]), ast.Name) and decorator.id in properties or (isinstance(decorator, ast.Attribute) and isinstance(decorator.value, ast.Name) and ((modules.get(decorator.value.id), decorator.attr) in cls.descriptors))):
             return None
         parameters = (*function.args.posonlyargs, *function.args.args)
-        body = function.body
-        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        if (body := function.body) and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
             body = body[1:]
-        if len(parameters) != 1 or len(body) != 1 or not isinstance(body[0], ast.Return):
-            return None
-        value = body[0].value
-        if not isinstance(value, ast.Attribute) or value.attr not in cls.names:
+        if len(parameters) != 1 or len(body) != 1 or (not isinstance(body[0], ast.Return)) or (not isinstance((value := body[0].value), ast.Attribute)) or (value.attr not in cls.names):
             return None
         owner = value.value
         while isinstance(owner, ast.Attribute):

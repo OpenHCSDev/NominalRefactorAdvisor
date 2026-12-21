@@ -29,38 +29,21 @@ class AuthoritySourceOperation(SourceReprovedOperation):
     @cached_property
     def authority_declaration(self) -> ast.ClassDef:
         """Return the single top-level class owned by the supplied source."""
-
         try:
-            authority_module = ast.parse(
-                self.authority_source,
-                filename=f"<{self.operation_key()}-authority>",
-            )
+            authority_module = ast.parse(self.authority_source, filename=f'<{self.operation_key()}-authority>')
         except SyntaxError as error:
-            raise ValueError(
-                f"Authority source is not valid Python: {error}"
-            ) from error
-        declarations = tuple(
-            statement
-            for statement in authority_module.body
-            if isinstance(statement, ast.ClassDef)
-        )
-        if len(declarations) != 1:
-            raise ValueError(
-                "Authority source must declare exactly one top-level class"
-            )
+            raise ValueError(f'Authority source is not valid Python: {error}') from error
+        if len((declarations := tuple((statement for statement in authority_module.body if isinstance(statement, ast.ClassDef))))) != 1:
+            raise ValueError('Authority source must declare exactly one top-level class')
         return declarations[0]
 
-    def current_source_authority_claims(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[AuthorityClaim, ...]:
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         return (self.required_authority_claim(context),)
 
     def required_authority_claim(self, context: CodemodSelectorContext) -> AuthorityClaim:
         _target_identifier, target = self.target_digest(context)
         source_path = target.file_path
-        authority_name = self.authority_declaration.name
-        if authority_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.module_nodes_by_file_path[source_path].body) and target.name != authority_name:
+        if (authority_name := self.authority_declaration.name) in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.module_nodes_by_file_path[source_path].body) and target.name != authority_name:
             raise ValueError(f'Authority source name {authority_name!r} is already bound')
         return AuthorityClaim(claimed_symbol=authority_name, authority_kind=self.authority_kind, file_path=source_path, qualname=authority_name)
 

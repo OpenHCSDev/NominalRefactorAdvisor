@@ -31,12 +31,10 @@ class MappingRecord:
     @classmethod
     def from_mapping(cls, raw: Mapping[str, object]) -> Self:
         """Decode `raw` once: an absent key takes its field's default, or raises `KeyError`
-        when the field declares none."""
-
+            when the field declares none."""
         values: dict[str, object] = {}
         for record_field in fields(cls):
-            key = cls.mapping_key(record_field.name)
-            if key in raw:
+            if (key := cls.mapping_key(record_field.name)) in raw:
                 values[record_field.name] = raw[key]
             elif record_field.default is MISSING and record_field.default_factory is MISSING:
                 raise KeyError(key)
@@ -44,8 +42,6 @@ class MappingRecord:
 
     def required(self, field_name: str) -> object:
         """The field's value; `KeyError` when the raw mapping lacked its key."""
-
-        value: object = getattr(self, field_name)
-        if value is self.MISSING_KEY:
+        if (value := getattr(self, field_name)) is self.MISSING_KEY:
             raise KeyError(self.mapping_key(field_name))
         return value

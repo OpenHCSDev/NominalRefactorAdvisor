@@ -72,52 +72,26 @@ def _class_body_guarantees_attribute(class_node: ast.ClassDef, attr_name: str) -
     return False
 
 
-def _class_stores_attr_on_self(
-    class_node: ast.ClassDef,
-    attr_name: str,
-) -> bool:
+def _class_stores_attr_on_self(class_node: ast.ClassDef, attr_name: str) -> bool:
     for node in ast.walk(class_node):
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                if (
-                    isinstance(target, ast.Attribute)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == "self"
-                    and target.attr == attr_name
-                ):
+                if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and (target.value.id == 'self') and (target.attr == attr_name):
                     return True
-        elif isinstance(node, ast.AnnAssign):
-            target = node.target
-            if (
-                isinstance(target, ast.Attribute)
-                and isinstance(target.value, ast.Name)
-                and target.value.id == "self"
-                and target.attr == attr_name
-            ):
-                return True
+        elif isinstance(node, ast.AnnAssign) and isinstance((target := node.target), ast.Attribute) and isinstance(target.value, ast.Name) and (target.value.id == 'self') and (target.attr == attr_name):
+            return True
     return False
 
 
-def _class_guarantees_attribute(
-    snapshot: CodemodSourceSnapshot,
-    class_index: CompactClassFamilyIndex,
-    symbol: str,
-    attr_name: str,
-) -> bool:
+def _class_guarantees_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbol: str, attr_name: str) -> bool:
     """Whether an instance of `symbol` is guaranteed to bind `attr_name` at runtime."""
-
-    mro = class_index.mro_authority.resolve(symbol).mro_type
-    if mro is None:
+    if (mro := class_index.mro_authority.resolve(symbol).mro_type) is None:
         return False
     for hook in _LOOKUP_HOOKS:
         if not class_index.member_in_mro(symbol, hook).answer(ProvedUnbound()):
             return False
     for declaration in mro.declarations:
-        indexed = class_index.class_for(declaration.symbol)
-        if indexed is None:
-            continue
-        class_node = _class_def_for_symbol(snapshot, indexed)
-        if class_node is None:
+        if (indexed := class_index.class_for(declaration.symbol)) is None or (class_node := _class_def_for_symbol(snapshot, indexed)) is None:
             continue
         if _class_body_guarantees_attribute(class_node, attr_name):
             return True
@@ -126,18 +100,13 @@ def _class_guarantees_attribute(
 
 def _class_provably_lacks_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbol: str, attr_name: str) -> bool:
     """Whether a closed MRO proves `symbol` neither binds nor stores `attr_name`."""
-    mro = class_index.mro_authority.resolve(symbol).mro_type
-    if mro is None:
+    if (mro := class_index.mro_authority.resolve(symbol).mro_type) is None:
         return False
     for member in (attr_name, *_LOOKUP_HOOKS):
         if not class_index.member_in_mro(symbol, member).answer(ProvedUnbound()):
             return False
     for declaration in mro.declarations:
-        indexed = class_index.class_for(declaration.symbol)
-        if indexed is None:
-            return False
-        class_node = _class_def_for_symbol(snapshot, indexed)
-        if class_node is None or _class_stores_attr_on_self(class_node, attr_name):
+        if (indexed := class_index.class_for(declaration.symbol)) is None or (class_node := _class_def_for_symbol(snapshot, indexed)) is None or _class_stores_attr_on_self(class_node, attr_name):
             return False
     return True
 
@@ -193,33 +162,20 @@ def _class_body_guarantees_instance_dict_attribute(class_node: ast.ClassDef, att
         return False
     if DataclassPayloadAuthorityTarget.node_is_dataclass(class_node):
         for stmt in class_node.body:
-            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (stmt.target.id == attr_name):
-                ann_names = {child.id for child in ast.walk(stmt.annotation) if isinstance(child, ast.Name)}
-                if 'InitVar' not in ann_names and 'ClassVar' not in ann_names:
-                    return True
+            if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (stmt.target.id == attr_name) and ('InitVar' not in (ann_names := {child.id for child in ast.walk(stmt.annotation) if isinstance(child, ast.Name)})) and ('ClassVar' not in ann_names):
+                return True
     return _init_unconditionally_stores_attr(class_node, attr_name)
 
 
-def _class_guarantees_instance_dict_attribute(
-    snapshot: CodemodSourceSnapshot,
-    class_index: CompactClassFamilyIndex,
-    symbol: str,
-    attr_name: str,
-) -> bool:
+def _class_guarantees_instance_dict_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbol: str, attr_name: str) -> bool:
     """Whether an instance of `symbol` is guaranteed to store `attr_name` in its instance `__dict__`."""
-
-    mro = class_index.mro_authority.resolve(symbol).mro_type
-    if mro is None:
+    if (mro := class_index.mro_authority.resolve(symbol).mro_type) is None:
         return False
     for hook in _LOOKUP_HOOKS:
         if not class_index.member_in_mro(symbol, hook).answer(ProvedUnbound()):
             return False
     for declaration in mro.declarations:
-        indexed = class_index.class_for(declaration.symbol)
-        if indexed is None:
-            continue
-        class_node = _class_def_for_symbol(snapshot, indexed)
-        if class_node is None:
+        if (indexed := class_index.class_for(declaration.symbol)) is None or (class_node := _class_def_for_symbol(snapshot, indexed)) is None:
             continue
         if _class_has_slots_without_dict(class_node):
             return False
@@ -376,10 +332,7 @@ class _BuiltinAttributeCall(_ResolvedAttributeCall):
         return (self.builtin_name,)
 
     def validate_direct_access(self, receiver_source: str) -> None:
-        raise NeedsInput(
-            f"`{self.builtin_name}` on `{receiver_source}` is not direct attribute access",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'`{self.builtin_name}` on `{receiver_source}` is not direct attribute access', NeededInput.SOURCE_CHANGE)
 
     def default_arg(self) -> ast.expr | None:
         return None
@@ -394,10 +347,7 @@ class _GetattrAttributeCall(_BuiltinAttributeCall):
 
     def validate_direct_access(self, receiver_source: str) -> None:
         if len(self.call_node.args) not in (2, 3):
-            raise NeedsInput(
-                f"`getattr` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`getattr` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}', NeededInput.PROOF)
 
     def default_arg(self) -> ast.expr | None:
         return self.call_node.args[2] if len(self.call_node.args) == 3 else None
@@ -417,10 +367,7 @@ class _NamespaceGetAttributeCall(_ResolvedAttributeCall):
 
     def validate_direct_access(self, receiver_source: str) -> None:
         if len(self.call_node.args) not in (1, 2):
-            raise NeedsInput(
-                f"`{self.builtin_name}` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{self.builtin_name}` call on `{receiver_source}` has unsupported arity {len(self.call_node.args)}', NeededInput.PROOF)
 
     def default_arg(self) -> ast.expr | None:
         return self.call_node.args[1] if len(self.call_node.args) == 2 else ast.Constant(value=None)
@@ -443,10 +390,7 @@ def _collect_attribute_calls(scope_nodes: Iterable[ast.AST], receiver_source: st
     matched: list[_ResolvedAttributeCall] = []
     seen_ids: set[int] = set()
     for node in scope_nodes:
-        if not isinstance(node, ast.Call) or id(node) in seen_ids or node.lineno not in site_lines:
-            continue
-        resolved = _match_attribute_call(node, receiver_source)
-        if resolved is None:
+        if not isinstance(node, ast.Call) or id(node) in seen_ids or node.lineno not in site_lines or ((resolved := _match_attribute_call(node, receiver_source)) is None):
             continue
         seen_ids.add(id(node))
         matched.append(resolved)
@@ -473,13 +417,11 @@ class DirectAttributeAccessProof(_AttributeProbeProof):
             raise NeedsInput(f'source for {file_path} is unavailable', NeededInput.PROOF)
         enclosing_func = target_node if isinstance(target_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
         scope_nodes: tuple[ast.AST, ...] = tuple(walk_function_body_nodes(enclosing_func.body)) if enclosing_func is not None else tuple(ast.walk(module_node))
-        calls = _collect_attribute_calls(scope_nodes, receiver_source, frozenset(site_lines))
-        if not calls:
+        if not (calls := _collect_attribute_calls(scope_nodes, receiver_source, frozenset(site_lines))):
             if any((isinstance(node, ast.Call) and node.lineno in site_lines and isinstance(node.func, ast.Name) and (node.func.id == _GETATTR_BUILTIN) and (len(node.args) >= 2) and (ast.unparse(node.args[0]) == receiver_source) and (not (isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str))) for node in scope_nodes)):
                 raise NeedsInput(f'`{receiver_source}` uses a dynamically computed attribute name in `getattr` at line(s) {site_lines}; replace computed attribute lookup with a polymorphic method or DeclaredFamily in source', NeededInput.SOURCE_CHANGE)
             raise NeedsInput(f'no literal attribute probe on `{receiver_source}` matched at line(s) {site_lines}', NeededInput.PROOF)
-        non_direct = sorted({name for call in calls for name in call.non_direct_builtin_names()})
-        if non_direct:
+        if (non_direct := sorted({name for call in calls for name in call.non_direct_builtin_names()})):
             raise NeedsInput(f"`{receiver_source}` uses {', '.join(non_direct)} by attribute name; declare a nominal capability method or adapter boundary instead of probing attributes", NeededInput.SOURCE_CHANGE)
         for shadowed in sorted({builtin for call in calls if (builtin := call.shadow_checked_builtin) is not None}):
             if name_is_shadowed_in_scope(module_node, enclosing_func, shadowed):
@@ -536,10 +478,4 @@ class DirectAttributeAccessOperation(_AttributeProbeOperation):
 
 
 
-__all__ = (
-    "DirectAttributeAccessOperation",
-    "DirectAttributeAccessProof",
-    "NamedAttributeFindingRecipeSynthesizer",
-    "name_is_shadowed_in_scope",
-    "verify_guaranteed_receiver_attribute",
-)
+__all__ = ('DirectAttributeAccessOperation', 'DirectAttributeAccessProof', 'NamedAttributeFindingRecipeSynthesizer', 'name_is_shadowed_in_scope', 'verify_guaranteed_receiver_attribute')

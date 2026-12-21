@@ -48,14 +48,12 @@ class ExternalDepsQueryVerb(UnscopedQueryVerb):
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         if args.pkg and (not args.target or cls._target_is_root_override(args)):
             return cls._reverse_pkg_lookup(index, args)
-        mod = index.find_module(args.target)
-        if not mod:
+        if not (mod := index.find_module(args.target)):
             return QueryResult.not_found('module', args.target, index.root, suggestions=index.suggest_modules(args.target))
         paths = index.shortest_internal_paths(mod.import_name, include_local=args.include_local, include_package_inits=True)
         pkg_chains: dict[str, list[tuple[str, ...]]] = defaultdict(list)
         for reachable_mod, chain in paths.items():
-            rec = index.modules_by_name.get(reachable_mod)
-            if not rec:
+            if not (rec := index.modules_by_name.get(reachable_mod)):
                 continue
             for ext in rec.all_external_roots if args.include_local else rec.external_roots:
                 if args.pkg and ext != args.pkg:

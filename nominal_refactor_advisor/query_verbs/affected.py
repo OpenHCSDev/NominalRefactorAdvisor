@@ -39,25 +39,17 @@ def _pinned_commit(superproject: Path, ref: str, submodule: Path) -> str:
 def changed_source_paths(index: RepositoryQueryIndex, ref: str) -> frozenset[str]:
     """Absolute paths of Python files changed since `ref`, in the root and in every vendored
     submodule (diffed against the commit `ref` pinned it at)."""
-
     changed = {str((index.root / path).resolve()) for path in changed_python_paths(index.root, ref)}
     for base in index.vendored_import_bases(index.root):
-        repository = base.parent if base.name == "src" else base
-        pinned = _pinned_commit(index.root, ref, repository)
-        if pinned:
-            changed |= {
-                str((repository / path).resolve())
-                for path in changed_python_paths(repository, pinned)
-            }
+        repository = base.parent if base.name == 'src' else base
+        if (pinned := _pinned_commit(index.root, ref, repository)):
+            changed |= {str((repository / path).resolve()) for path in changed_python_paths(repository, pinned)}
     return frozenset(changed)
 
 
 class AffectedQueryVerb(SubtreeScopedQueryVerb):
     verb_name = "affected"
-    help_text = (
-        "Tests and probes (under --in) whose import closure contains a module changed since "
-        "--diff-base REF, each with its import chain: the proofs a diff can actually reach"
-    )
+    help_text = 'Tests and probes (under --in) whose import closure contains a module changed since --diff-base REF, each with its import chain: the proofs a diff can actually reach'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -80,8 +72,7 @@ class AffectedQueryVerb(SubtreeScopedQueryVerb):
         affected_conftests = [Path(index.modules_by_name[module].source_path).parent for module in reached_from if module.rsplit('.', 1)[-1] == 'conftest']
         for record in index.modules:
             directory = Path(record.source_path).parent
-            conftest = next((folder for folder in affected_conftests if directory.is_relative_to(folder)), None)
-            if conftest is not None and record.import_name not in reached_from:
+            if (conftest := next((folder for folder in affected_conftests if directory.is_relative_to(folder)), None)) is not None and record.import_name not in reached_from:
                 reached_from[record.import_name] = next((module for module in reached_from if Path(index.modules_by_name[module].source_path) == conftest / 'conftest.py'))
 
         def chain(module: str) -> list[str]:

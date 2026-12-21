@@ -101,5 +101,4 @@ class DonePhaseBroken(Compared):
     @classmethod
     def failing[Guard](cls, repo: Project[Guard], commit: str) -> frozenset[type[Guard]]:
         """Each guard not holding at a commit."""
-        return repo.memo(partial(repo.failing_guards, commit),
-                                 cls.__name__, commit)
+        return repo.memo(partial(repo.failing_guards, commit), cls.__name__, commit)

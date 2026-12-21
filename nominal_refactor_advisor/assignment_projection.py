@@ -63,11 +63,7 @@ class AssignmentStatementNameProjection:
 
     @property
     def names(self) -> tuple[str, ...]:
-        return tuple(
-            name
-            for target in self.targets
-            for name in AssignmentTargetNameProjection(target).names
-        )
+        return tuple((name for target in self.targets for name in AssignmentTargetNameProjection(target).names))
 
     @property
     def direct_name(self) -> str | None:
@@ -81,10 +77,7 @@ class AssignmentStatementNameProjection:
 
     @property
     def binds_only_names(self) -> bool:
-        return bool(self.targets) and all(
-            AssignmentTargetNameProjection(target).binds_only_names
-            for target in self.targets
-        )
+        return bool(self.targets) and all((AssignmentTargetNameProjection(target).binds_only_names for target in self.targets))
 
 
 @dataclass(frozen=True)
@@ -100,28 +93,21 @@ class NamedAssignmentSelection:
         for statement in body:
             projection = AssignmentStatementNameProjection(statement)
             names = frozenset(projection.names)
-            matched = requested & names
-            if not matched:
+            if not (matched := (requested & names)):
                 continue
             if names - requested:
-                raise ValueError(
-                    f"Selected assignment statement also declares unselected names {tuple(sorted(names - requested))!r}"
-                )
+                raise ValueError(f'Selected assignment statement also declares unselected names {tuple(sorted(names - requested))!r}')
             if not projection.binds_only_names:
-                raise ValueError("Selected assignment also writes a non-name target")
+                raise ValueError('Selected assignment also writes a non-name target')
             for name in matched:
                 occurrences[name] += 1
             selected.append(statement)
-        missing = tuple(
-            sorted(name for name, count in occurrences.items() if count == 0)
-        )
-        repeated = tuple(
-            sorted(name for name, count in occurrences.items() if count > 1)
-        )
+        missing = tuple(sorted((name for name, count in occurrences.items() if count == 0)))
+        repeated = tuple(sorted((name for name, count in occurrences.items() if count > 1)))
         if missing:
-            raise ValueError(f"No assignment statements found for {missing!r}")
+            raise ValueError(f'No assignment statements found for {missing!r}')
         if repeated:
-            raise ValueError(f"Assignment selection is ambiguous for {repeated!r}")
+            raise ValueError(f'Assignment selection is ambiguous for {repeated!r}')
         return tuple(selected)
 
 
@@ -145,10 +131,8 @@ class SingleAssignmentAndValueNameProjection(AssignmentStatementNameProjection):
     @property
     def required_name(self) -> str:
         """Return the direct assignment name or reject an invalid projection."""
-
-        name = self.name
-        if name is None:
-            raise ValueError("Statement is not a single direct-name assignment")
+        if (name := self.name) is None:
+            raise ValueError('Statement is not a single direct-name assignment')
         return name
 
     @property

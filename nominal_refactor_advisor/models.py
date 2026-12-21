@@ -48,13 +48,11 @@ class RequiredRelationDeclaration(ABC):
     @abstractmethod
     def required_relation_pattern_id(cls) -> PatternId:
         """Return the pattern whose relation this declaration executes."""
-
         raise NotImplementedError
 
     @classmethod
     def required_relation_identity(cls) -> RequiredRelationIdentity:
         """Project the nominal declaration as a structured immutable identity."""
-
         return RequiredRelationIdentity.from_declaration(cls)
 
 
@@ -86,59 +84,20 @@ class SemanticFieldRole(StrEnum):
         return member
 
     SOURCE_PATH = ("source_path", (), ("_path",), "SourcePathMixin", True)
-    SOURCE_LINE = (
-        "source_line",
-        ("line", "lineno"),
-        ("_line",),
-        "SourceLineMixin",
-        True,
-    )
+    SOURCE_LINE = ('source_line', ('line', 'lineno'), ('_line',), 'SourceLineMixin', True)
     OWNER_SYMBOL = ("owner_symbol", ("symbol",), ("_symbol",))
-    SUBJECT_NAME = (
-        "subject_name",
-        ("subject_name", "class_name", "function_name"),
-        (),
-        None,
-        False,
-        True,
-    )
-    OBSERVED_NAME = (
-        "observed_name",
-        ("observed_name", "method_name", "builder_name", "export_name"),
-        (),
-        None,
-        False,
-        True,
-    )
-    NAME_PAYLOAD = (
-        "name_payload",
-        ("name",),
-        ("_name",),
-        "PrimaryNameMixin",
-        False,
-        True,
-    )
-    NAME_FAMILY = (
-        "name_family",
-        ("name_family",),
-        ("_names",),
-        "NameFamilyMixin",
-        False,
-        True,
-    )
-
+    SUBJECT_NAME = ('subject_name', ('subject_name', 'class_name', 'function_name'), (), None, False, True)
+    OBSERVED_NAME = ('observed_name', ('observed_name', 'method_name', 'builder_name', 'export_name'), (), None, False, True)
+    NAME_PAYLOAD = ('name_payload', ('name',), ('_name',), 'PrimaryNameMixin', False, True)
+    NAME_FAMILY = ('name_family', ('name_family',), ('_names',), 'NameFamilyMixin', False, True)
     def matches_field_name(self, field_name: str) -> bool:
         """Return whether one source field spells this semantic role."""
-
-        return field_name in self.exact_field_names or field_name.endswith(
-            self.field_name_suffixes
-        )
+        return field_name in self.exact_field_names or field_name.endswith(self.field_name_suffixes)
 
     @classmethod
     def for_field_name(cls, field_name: str) -> tuple[SemanticFieldRole, ...]:
         """Derive every overlapping semantic role for one source field."""
-
-        return tuple(role for role in cls if role.matches_field_name(field_name))
+        return tuple((role for role in cls if role.matches_field_name(field_name)))
 
     @classmethod
     def required_carrier_coordinates(cls) -> frozenset[SemanticFieldRole]:
@@ -151,8 +110,7 @@ class SemanticFieldRole(StrEnum):
     @classmethod
     def mixin_roles(cls) -> tuple[SemanticFieldRole, ...]:
         """Return roles whose reusable nominal mixin is declaration-owned."""
-
-        return tuple(role for role in cls if role.mixin_name is not None)
+        return tuple((role for role in cls if role.mixin_name is not None))
 
     def require_mixin_name(self) -> str:
         """Return this role's mixin owner or fail on a non-mixin role."""
@@ -196,29 +154,7 @@ class ImpactDelta(SemanticRecord):
     description_length_savings: int = 0
 
     def __add__(self, other: ImpactDelta) -> ImpactDelta:
-        return ImpactDelta(
-            lower_bound_removable_loc=self.lower_bound_removable_loc
-            + other.lower_bound_removable_loc,
-            upper_bound_removable_loc=self.upper_bound_removable_loc
-            + other.upper_bound_removable_loc,
-            loci_of_change_before=self.loci_of_change_before
-            + other.loci_of_change_before,
-            loci_of_change_after=self.loci_of_change_after + other.loci_of_change_after,
-            repeated_mappings_centralized=self.repeated_mappings_centralized
-            + other.repeated_mappings_centralized,
-            dispatch_sites_eliminated=self.dispatch_sites_eliminated
-            + other.dispatch_sites_eliminated,
-            registration_sites_removed=self.registration_sites_removed
-            + other.registration_sites_removed,
-            shared_algorithm_sites_centralized=self.shared_algorithm_sites_centralized
-            + other.shared_algorithm_sites_centralized,
-            description_length_before=self.description_length_before
-            + other.description_length_before,
-            description_length_after=self.description_length_after
-            + other.description_length_after,
-            description_length_savings=self.description_length_savings
-            + other.description_length_savings,
-        )
+        return ImpactDelta(lower_bound_removable_loc=self.lower_bound_removable_loc + other.lower_bound_removable_loc, upper_bound_removable_loc=self.upper_bound_removable_loc + other.upper_bound_removable_loc, loci_of_change_before=self.loci_of_change_before + other.loci_of_change_before, loci_of_change_after=self.loci_of_change_after + other.loci_of_change_after, repeated_mappings_centralized=self.repeated_mappings_centralized + other.repeated_mappings_centralized, dispatch_sites_eliminated=self.dispatch_sites_eliminated + other.dispatch_sites_eliminated, registration_sites_removed=self.registration_sites_removed + other.registration_sites_removed, shared_algorithm_sites_centralized=self.shared_algorithm_sites_centralized + other.shared_algorithm_sites_centralized, description_length_before=self.description_length_before + other.description_length_before, description_length_after=self.description_length_after + other.description_length_after, description_length_savings=self.description_length_savings + other.description_length_savings)
 
     @classmethod
     def from_repeated_mapping_family(
@@ -255,17 +191,14 @@ CheckoutPaths = declare_member('CheckoutPaths', (CheckoutPathField,), moved=lamb
 
 def _local_symbol_for_file(file_path: str, symbol: str) -> str:
     """Return `symbol` with any leading module path derived from `file_path` stripped."""
-
-    if not symbol or symbol == "<module>":
-        return ""
-    stem = file_path[:-3] if file_path.endswith(".py") else file_path
-    parts = [part for part in stem.split("/") if part]
-    if parts and parts[-1] == "__init__":
+    if not symbol or symbol == '<module>':
+        return ''
+    stem = file_path[:-3] if file_path.endswith('.py') else file_path
+    if (parts := [part for part in stem.split('/') if part]) and parts[-1] == '__init__':
         parts = parts[:-1]
     for start in range(len(parts)):
-        prefix = ".".join(parts[start:]) + "."
-        if symbol.startswith(prefix):
-            return symbol[len(prefix) :]
+        if symbol.startswith((prefix := ('.'.join(parts[start:]) + '.'))):
+            return symbol[len(prefix):]
     return symbol
 
 
@@ -296,12 +229,10 @@ class FindingMetrics(SemanticRecord):
 
     def semantic_authority_name_candidates(self) -> tuple[str | None, ...]:
         """Return declaration-owned authority candidates for descent graphs."""
-
         return ()
 
     def action_key_child_subject(self) -> str | None:
         """Optional sub-subject inside each evidenced declaration for action conflict keys."""
-
         return None
 
     def owner_pick_template_defaults(self, authority_evidence: SourceLocation | None) -> tuple[str, str, list[dict[str, object]]]:
@@ -324,7 +255,6 @@ class FindingMetrics(SemanticRecord):
 
     def semantic_fact_names(self) -> tuple[str, ...]:
         """Return declaration-owned fact names for descent graphs."""
-
         return ()
 
     @property
@@ -340,22 +270,16 @@ class FindingMetrics(SemanticRecord):
         """Whether this finding represents a tiny 1-2 line micro-split below the MDL frontier."""
         return False
 
-    def finding_identity(
-        self, summary: str, evidence: tuple[SourceLocation, ...]
-    ) -> tuple[str, ...]:
+    def finding_identity(self, summary: str, evidence: tuple[SourceLocation, ...]) -> tuple[str, ...]:
         """What makes a finding the same finding across scans and edits.
 
-        By default that is its rendered summary and the symbols its evidence
-        sits in. Line numbers are evidence, not identity: an edit that only
-        moves a finding keeps its id. Metrics whose summary carries derived
-        scores override this with the obligation itself, so rescoring does not
-        re-key the finding.
-        """
-
-        return (
-            summary,
-            "|".join(sorted(item.subject_key for item in evidence)),
-        )
+            By default that is its rendered summary and the symbols its evidence
+            sits in. Line numbers are evidence, not identity: an edit that only
+            moves a finding keeps its id. Metrics whose summary carries derived
+            scores override this with the obligation itself, so rescoring does not
+            re-key the finding.
+            """
+        return (summary, '|'.join(sorted((item.subject_key for item in evidence))))
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
         """Stable `--diff-base` matching key for this finding across edits."""
@@ -363,8 +287,7 @@ class FindingMetrics(SemanticRecord):
 
     def relocated_diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...] | None:
         """File-independent `--diff-base` key for matching a symbol carved/moved to another file."""
-        primary = finding.primary_evidence
-        if primary is None:
+        if (primary := finding.primary_evidence) is None:
             return None
         local_symbol = _local_symbol_for_file(primary.file_path, primary.symbol)
         return None if not local_symbol else (finding.detector_id, str(finding.pattern_id.value), finding.title, local_symbol)
@@ -377,17 +300,13 @@ class FindingMetrics(SemanticRecord):
         """Whether this base aggregate had strictly fewer sites than ``head_site_count``."""
         return False
 
-    def product_factorization_bundles(
-        self,
-    ) -> tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...]:
+    def product_factorization_bundles(self) -> tuple[tuple[tuple[str, ...], tuple[str, ...], bool], ...]:
         """Crossing `(classes, members, has_method)` bundles when this finding is a product."""
-
         return ()
 
     def product_factorization_family_base(self) -> str:
         """Owning family base symbol for a crossing product finding, or empty string."""
-
-        return ""
+        return ''
 
     def base_pick_owner_name(self, evidence: tuple[SourceLocation, ...]) -> str | None:
         """Owner class name matched by an explicit base pick, if any."""
@@ -395,7 +314,6 @@ class FindingMetrics(SemanticRecord):
 
     def aggregate_site_count(self) -> int | None:
         """Aggregate site count when this metrics bag counts sites, else ``None``."""
-
         return None
 
     def focus_diff_regression(self, head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
@@ -429,8 +347,7 @@ def _focused_regression_evidence(head_finding: RefactorFinding, base_finding: Re
     remaining_base = Counter(((loc.file_path, loc.symbol) for loc in base_finding.evidence))
     added: list[SourceLocation] = []
     for loc in head_finding.evidence:
-        key = (loc.file_path, loc.symbol)
-        if remaining_base[key] > 0:
+        if remaining_base[(key := (loc.file_path, loc.symbol))] > 0:
             remaining_base[key] -= 1
         else:
             added.append(loc)
@@ -465,12 +382,7 @@ class SiblingOverrideStepMetrics(FindingMetrics):
         return self.overrider_count <= 2 and self.step_count <= 1
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
-        return (
-            finding.detector_id,
-            str(finding.pattern_id.value),
-            finding.title,
-            f"declaring={self.declaring_symbol}.{self.method_name}",
-        )
+        return (finding.detector_id, str(finding.pattern_id.value), finding.title, f'declaring={self.declaring_symbol}.{self.method_name}')
 
     def regressed_against(self, base: FindingMetrics) -> bool:
         return base.has_fewer_sibling_steps_than(self.overrider_count, self.step_count)
@@ -481,13 +393,8 @@ class SiblingOverrideStepMetrics(FindingMetrics):
     def focus_diff_addition(self, head_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         return _with_focused_diff_evidence(head_finding, _focused_addition_evidence(head_finding, changed_files))
 
-    def has_fewer_sibling_steps_than(
-        self, head_overrider_count: int, head_step_count: int
-    ) -> bool:
-        return (
-            self.overrider_count < head_overrider_count
-            or self.step_count < head_step_count
-        )
+    def has_fewer_sibling_steps_than(self, head_overrider_count: int, head_step_count: int) -> bool:
+        return self.overrider_count < head_overrider_count or self.step_count < head_step_count
 
 
 class AggregateDiffDeltaMixin(ABC):
@@ -502,16 +409,9 @@ class AggregateDiffDeltaMixin(ABC):
         """Current site count for regression comparison."""
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
-        return (
-            finding.detector_id,
-            str(finding.pattern_id.value),
-            finding.title,
-            self.aggregate_identity_key(),
-        )
+        return (finding.detector_id, str(finding.pattern_id.value), finding.title, self.aggregate_identity_key())
 
-    def relocated_diff_delta_key(
-        self, finding: RefactorFinding
-    ) -> tuple[str, ...] | None:
+    def relocated_diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...] | None:
         return self.diff_delta_key(finding)
 
     def regressed_against(self, base: FindingMetrics) -> bool:
@@ -621,38 +521,18 @@ class RepeatedMethodMetrics(BehaviorFindingMetrics):
     shared_statement_texts: tuple[str, ...] = ()
 
     @classmethod
-    def from_duplicate_family(
-        cls,
-        *,
-        duplicate_site_count: int,
-        statement_count: int,
-        class_count: int,
-        method_symbols: tuple[str, ...],
-        shared_statement_texts: tuple[str, ...] = (),
-    ) -> RepeatedMethodMetrics:
-        return cls(
-            duplicate_site_count=duplicate_site_count,
-            statement_count=statement_count,
-            class_count=class_count,
-            method_symbols=method_symbols,
-            shared_statement_texts=shared_statement_texts,
-        )
+    def from_duplicate_family(cls, *, duplicate_site_count: int, statement_count: int, class_count: int, method_symbols: tuple[str, ...], shared_statement_texts: tuple[str, ...]=()) -> RepeatedMethodMetrics:
+        return cls(duplicate_site_count=duplicate_site_count, statement_count=statement_count, class_count=class_count, method_symbols=method_symbols, shared_statement_texts=shared_statement_texts)
 
-    shared_algorithm_sites: ClassVar[AliasProperty[int]] = AliasProperty(
-        "duplicate_site_count"
-    )
+    shared_algorithm_sites: ClassVar[AliasProperty[int]] = AliasProperty('duplicate_site_count')
 
     @property
     def impact_delta(self) -> ImpactDelta:
         lower_bound = max((self.duplicate_site_count - 1) * max(self.statement_count - 2, 0), 0)
         return ImpactDelta(lower_bound_removable_loc=lower_bound, upper_bound_removable_loc=max((self.duplicate_site_count - 1) * self.statement_count, lower_bound), loci_of_change_before=self.duplicate_site_count, loci_of_change_after=1, shared_algorithm_sites_centralized=max(self.duplicate_site_count - 1, 0))
 
-    plan_statement_count: ClassVar[AliasProperty[int]] = AliasProperty(
-        "statement_count"
-    )
-    plan_shared_statement_texts: ClassVar[AliasProperty[tuple[str, ...]]] = (
-        AliasProperty("shared_statement_texts")
-    )
+    plan_statement_count: ClassVar[AliasProperty[int]] = AliasProperty('statement_count')
+    plan_shared_statement_texts: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty('shared_statement_texts')
 
     @property
     def plan_class_names(self) -> tuple[str, ...]:
@@ -698,23 +578,8 @@ class MappingMetrics(FindingMetrics):
     identity_field_names: tuple[str, ...] = ()
 
     @classmethod
-    def from_field_names(
-        cls,
-        *,
-        mapping_site_count: int,
-        field_names: tuple[str, ...],
-        mapping_name: str | None = None,
-        source_name: str | None = None,
-        identity_field_names: tuple[str, ...] = (),
-    ) -> Self:
-        return cls(
-            mapping_site_count=mapping_site_count,
-            field_count=len(field_names),
-            mapping_name=mapping_name,
-            field_names=field_names,
-            source_name=source_name,
-            identity_field_names=identity_field_names,
-        )
+    def from_field_names(cls, *, mapping_site_count: int, field_names: tuple[str, ...], mapping_name: str | None=None, source_name: str | None=None, identity_field_names: tuple[str, ...]=()) -> Self:
+        return cls(mapping_site_count=mapping_site_count, field_count=len(field_names), mapping_name=mapping_name, field_names=field_names, source_name=source_name, identity_field_names=identity_field_names)
 
     mapping_sites: ClassVar[AliasProperty[int]] = AliasProperty("mapping_site_count")
 
@@ -723,16 +588,10 @@ class MappingMetrics(FindingMetrics):
         lower_bound = max((self.mapping_site_count - 1) * max(self.field_count - 1, 0), 0)
         return ImpactDelta(lower_bound_removable_loc=lower_bound, upper_bound_removable_loc=max((self.mapping_site_count - 1) * self.field_count, lower_bound), loci_of_change_before=self.mapping_site_count, loci_of_change_after=1, repeated_mappings_centralized=max((self.mapping_site_count - 1) * self.field_count, 0))
 
-    plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "field_names"
-    )
-    plan_mapping_name: ClassVar[AliasProperty[str | None]] = AliasProperty(
-        "mapping_name"
-    )
+    plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty('field_names')
+    plan_mapping_name: ClassVar[AliasProperty[str | None]] = AliasProperty('mapping_name')
     plan_source_name: ClassVar[AliasProperty[str | None]] = AliasProperty("source_name")
-    plan_identity_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "identity_field_names"
-    )
+    plan_identity_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty('identity_field_names')
 
     def semantic_authority_name_candidates(self) -> tuple[str | None, ...]:
         return self.source_name, self.mapping_name
@@ -802,25 +661,21 @@ class DefaultSynthesizedBasePick(DeclaredBasePick):
 
     def explicit_product_axes(self) -> tuple[ProductAxisPick, ...]:
         """Synthesized default picks never name orthogonal product mixins."""
-
         return ()
 
 
-def _default_pascal_name(raw: str, fallback: str = "Shared") -> str:
-    tokens = [tok for tok in re.split(r"[^0-9A-Za-z]+", raw) if tok]
-    if not tokens:
+def _default_pascal_name(raw: str, fallback: str='Shared') -> str:
+    if not (tokens := [tok for tok in re.split('[^0-9A-Za-z]+', raw) if tok]):
         return fallback
-    candidate = "".join(tok[0].upper() + tok[1:] for tok in tokens)
-    if not candidate or not candidate[0].isalpha():
-        candidate = f"{fallback}{candidate}"
+    if not (candidate := ''.join((tok[0].upper() + tok[1:] for tok in tokens))) or not candidate[0].isalpha():
+        candidate = f'{fallback}{candidate}'
     if keyword.iskeyword(candidate):
-        candidate = f"{candidate}Type"
+        candidate = f'{candidate}Type'
     return candidate
 
 
 def _default_snake_name(raw: str, fallback: str='handle') -> str:
-    cleaned = re.sub('[^0-9A-Za-z]+', '_', re.sub('([a-z0-9])([A-Z])', '\\1_\\2', raw)).strip('_').lower()
-    if not cleaned or not cleaned[0].isalpha():
+    if not (cleaned := re.sub('[^0-9A-Za-z]+', '_', re.sub('([a-z0-9])([A-Z])', '\\1_\\2', raw)).strip('_').lower()) or not cleaned[0].isalpha():
         cleaned = f'{fallback}_{cleaned}' if cleaned else fallback
     if keyword.iskeyword(cleaned):
         cleaned = f'{cleaned}_value'
@@ -845,23 +700,17 @@ class DeclaredBasePickMetrics(FindingMetrics):
     def with_base_pick(self, pick: DeclaredBasePick) -> Self:
         return replace(self, base_pick=pick)
 
-    def base_pick_owner_name(
-        self, authority_evidence: SourceLocation | None
-    ) -> str | None:
+    def base_pick_owner_name(self, authority_evidence: SourceLocation | None) -> str | None:
         return None if authority_evidence is None else authority_evidence.symbol
 
-    def owner_pick_template_defaults(
-        self,
-        authority_evidence: SourceLocation | None,
-    ) -> tuple[str, str, list[dict[str, object]]]:
-        return (self.base_pick_owner_name(authority_evidence) or "", "", [])
+    def owner_pick_template_defaults(self, authority_evidence: SourceLocation | None) -> tuple[str, str, list[dict[str, object]]]:
+        return (self.base_pick_owner_name(authority_evidence) or '', '', [])
 
     def base_pick_owner_label(self) -> str:
         return "declaring family"
 
     def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
-        owner = self.base_pick_owner_name(authority_evidence)
-        if not owner:
+        if not (owner := self.base_pick_owner_name(authority_evidence)):
             return None
         short = owner.rpartition('.')[2]
         name = reserve_fresh_declaration_name(f"{_default_pascal_name(short, 'Shared')}Subset", used_names)
@@ -899,12 +748,8 @@ class HiddenImportCycleMetrics(DeclaredBasePickMetrics):
     def finding_identity(self, summary: str, evidence: tuple[SourceLocation, ...]) -> tuple[str, ...]:
         return (self.hub, *self.readers)
 
-    def missing_cycle_readers_for(
-        self, head_readers: tuple[str, ...]
-    ) -> tuple[str, ...]:
-        return tuple(
-            reader for reader in head_readers if reader not in self.readers
-        )
+    def missing_cycle_readers_for(self, head_readers: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple((reader for reader in head_readers if reader not in self.readers))
 
     def regressed_against(self, base: FindingMetrics) -> bool:
         return bool(base.missing_cycle_readers_for(self.readers))
@@ -1000,14 +845,8 @@ class SilentExceptionFallbackMetrics(FindingMetrics):
             self.handler_signature,
         )
 
-    def relocated_diff_delta_key(
-        self, finding: RefactorFinding
-    ) -> tuple[str, ...] | None:
-        return (
-            finding.detector_id,
-            str(finding.pattern_id.value),
-            self.handler_signature,
-        )
+    def relocated_diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...] | None:
+        return (finding.detector_id, str(finding.pattern_id.value), self.handler_signature)
 
 
 class ConsumerLocationRegressionMixin(FindingMetrics):
@@ -1044,8 +883,7 @@ class ConstantSubtypeAnswerMetrics(
         if len(self.consumer_locations) > 1:
             reserved_methods: list[ConsumerMethodPick] = []
             for loc in self.consumer_locations:
-                method_name = reserve_fresh_declaration_name(f"for_{member_snake}_{_default_snake_name(loc.symbol.rpartition('.')[2], 'case')}", used_names)
-                if method_name is None:
+                if (method_name := reserve_fresh_declaration_name(f"for_{member_snake}_{_default_snake_name(loc.symbol.rpartition('.')[2], 'case')}", used_names)) is None:
                     return None
                 reserved_methods.append(ConsumerMethodPick(line=loc.line, name=method_name, judgement=_clean_pick_docstring(f'Answer {self.member_name} branch for {loc.symbol}.'), symbol=loc.symbol))
             methods = tuple(reserved_methods)
@@ -1154,20 +992,8 @@ class RegistrationMetrics(DeclaredBasePickMetrics):
     class_key_pairs: tuple[str, ...] = ()
 
     @classmethod
-    def from_class_names(
-        cls,
-        *,
-        registration_site_count: int,
-        class_names: tuple[str, ...],
-        registry_name: str | None = None,
-        class_key_pairs: tuple[str, ...] = (),
-    ) -> Self:
-        return cls(
-            registration_site_count=registration_site_count,
-            registry_name=registry_name,
-            class_names=class_names,
-            class_key_pairs=class_key_pairs,
-        )
+    def from_class_names(cls, *, registration_site_count: int, class_names: tuple[str, ...], registry_name: str | None=None, class_key_pairs: tuple[str, ...]=()) -> Self:
+        return cls(registration_site_count=registration_site_count, registry_name=registry_name, class_names=class_names, class_key_pairs=class_key_pairs)
 
     registration_sites = AliasProperty[int]("registration_site_count")
 
@@ -1192,10 +1018,7 @@ class RegistrationMetrics(DeclaredBasePickMetrics):
         return (self.registry_name,)
 
     def semantic_fact_names(self) -> tuple[str, ...]:
-        return self.class_names or tuple(
-            class_key_pair.split("=", 1)[0]
-            for class_key_pair in self.class_key_pairs
-        )
+        return self.class_names or tuple((class_key_pair.split('=', 1)[0] for class_key_pair in self.class_key_pairs))
 
 
 SentinelSimulationMetrics = declare_record('SentinelSimulationMetrics', [('class_count', 'int'), ('branch_site_count', 'int')], _bases=(FindingMetrics,))
@@ -1256,9 +1079,7 @@ class OrchestrationMetrics(BehaviorFindingMetrics):
     parameter_count: int
     callee_family_count: int
 
-    shared_algorithm_sites: ClassVar[AliasProperty[int]] = AliasProperty(
-        "branch_site_count"
-    )
+    shared_algorithm_sites: ClassVar[AliasProperty[int]] = AliasProperty('branch_site_count')
 
     @property
     def impact_delta(self) -> ImpactDelta:
@@ -1289,9 +1110,7 @@ class ParameterThreadMetrics(FindingMetrics):
             repeated_mappings_centralized=removable,
         )
 
-    plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty(
-        "shared_parameter_names"
-    )
+    plan_field_names: ClassVar[AliasProperty[tuple[str, ...]]] = AliasProperty('shared_parameter_names')
 
     def semantic_fact_names(self) -> tuple[str, ...]:
         return self.shared_parameter_names
@@ -1343,34 +1162,9 @@ class FindingBuildContext:
         context = cls() if base is None else base
         return context if not overrides else replace(context, **overrides)
 
-    def finding(
-        self,
-        spec: FindingSpec,
-        detector_id: str,
-        summary: str,
-        evidence: tuple[SourceLocation, ...],
-        /,
-    ) -> RefactorFinding:
+    def finding(self, spec: FindingSpec, detector_id: str, summary: str, evidence: tuple[SourceLocation, ...], /) -> RefactorFinding:
         """Apply this context once while constructing a concrete finding."""
-
-        return RefactorFinding(
-            detector_id=detector_id,
-            pattern_id=spec.pattern_id,
-            title=self.title or spec.title,
-            summary=summary,
-            why=self.why or spec.why,
-            capability_gap=self.capability_gap or spec.capability_gap,
-            confidence=self.confidence or spec.confidence,
-            relation_context=self.relation_context or spec.relation_context,
-            evidence=evidence,
-            projection_evidence=self.projection_evidence,
-            authority_evidence=self.authority_evidence,
-            compression_certificate=self.compression_certificate,
-            certification=self.certification or spec.certification,
-            capability_tags=self.capability_tags or spec.capability_tags,
-            observation_tags=self.observation_tags or spec.observation_tags,
-            metrics=self.metrics or EmptyFindingMetrics(),
-        )
+        return RefactorFinding(detector_id=detector_id, pattern_id=spec.pattern_id, title=self.title or spec.title, summary=summary, why=self.why or spec.why, capability_gap=self.capability_gap or spec.capability_gap, confidence=self.confidence or spec.confidence, relation_context=self.relation_context or spec.relation_context, evidence=evidence, projection_evidence=self.projection_evidence, authority_evidence=self.authority_evidence, compression_certificate=self.compression_certificate, certification=self.certification or spec.certification, capability_tags=self.capability_tags or spec.capability_tags, observation_tags=self.observation_tags or spec.observation_tags, metrics=self.metrics or EmptyFindingMetrics())
 
 
 @dataclass(frozen=True, order=True)
@@ -1414,33 +1208,14 @@ class RefactorFinding(FindingSemantics):
 
     def __post_init__(self) -> None:
         if not isinstance(self.evidence, tuple):
-            raise TypeError(
-                f"{type(self).__name__}.evidence for detector "
-                f"{self.detector_id!r} must be a tuple of SourceLocation records; "
-                f"got {type(self.evidence).__name__}."
-            )
-        invalid_items = tuple(
-            item for item in self.evidence if not isinstance(item, SourceLocation)
-        )
-        if invalid_items:
-            invalid_types = ", ".join(
-                sorted({type(item).__name__ for item in invalid_items})
-            )
-            raise TypeError(
-                f"{type(self).__name__}.evidence for detector "
-                f"{self.detector_id!r} must contain SourceLocation records; "
-                f"got {invalid_types}."
-            )
+            raise TypeError(f'{type(self).__name__}.evidence for detector {self.detector_id!r} must be a tuple of SourceLocation records; got {type(self.evidence).__name__}.')
+        if (invalid_items := tuple((item for item in self.evidence if not isinstance(item, SourceLocation)))):
+            invalid_types = ', '.join(sorted({type(item).__name__ for item in invalid_items}))
+            raise TypeError(f'{type(self).__name__}.evidence for detector {self.detector_id!r} must contain SourceLocation records; got {invalid_types}.')
         if self.projection_evidence is not None:
-            self.require_declared_evidence_member(
-                self.projection_evidence,
-                field_name="projection_evidence",
-            )
+            self.require_declared_evidence_member(self.projection_evidence, field_name='projection_evidence')
         if self.authority_evidence is not None:
-            self.require_declared_evidence_member(
-                self.authority_evidence,
-                field_name="authority_evidence",
-            )
+            self.require_declared_evidence_member(self.authority_evidence, field_name='authority_evidence')
 
     def require_declared_evidence_member(
         self,
@@ -1460,11 +1235,8 @@ class RefactorFinding(FindingSemantics):
                 f"{self.detector_id!r} must also occur in evidence."
             )
 
-    def record_compression_certificate(
-        self, target: list[CompressionCertificate]
-    ) -> None:
+    def record_compression_certificate(self, target: list[CompressionCertificate]) -> None:
         """Append this finding's compression certificate to `target` when present."""
-
         if self.compression_certificate is not None:
             target.append(self.compression_certificate)
 
@@ -1502,7 +1274,6 @@ class RefactorFinding(FindingSemantics):
     @property
     def primary_evidence(self) -> SourceLocation | None:
         """Return the finding's primary source witness when one was emitted."""
-
         return self.evidence[0] if self.evidence else None
 
     @json_report_cached_property()
@@ -1517,38 +1288,11 @@ class RefactorFinding(FindingSemantics):
     @json_report_property()
     def evidence_ids(self) -> tuple[str, ...]:
         """Stable identities for the source evidence projected by this finding."""
+        return tuple((stable_source_location_id(item) for item in self.evidence))
 
-        return tuple(stable_source_location_id(item) for item in self.evidence)
-
-    def with_normalized_paths(
-        self,
-        normalize: Callable[[str], str],
-    ) -> RefactorFinding:
+    def with_normalized_paths(self, normalize: Callable[[str], str]) -> RefactorFinding:
         """Return a copy whose evidence paths are mapped through `normalize`."""
-
-        return replace(
-            self,
-            evidence=tuple(
-                replace(item, file_path=normalize(item.file_path))
-                for item in self.evidence
-            ),
-            projection_evidence=(
-                None
-                if self.projection_evidence is None
-                else replace(
-                    self.projection_evidence,
-                    file_path=normalize(self.projection_evidence.file_path),
-                )
-            ),
-            authority_evidence=(
-                None
-                if self.authority_evidence is None
-                else replace(
-                    self.authority_evidence,
-                    file_path=normalize(self.authority_evidence.file_path),
-                )
-            ),
-        )
+        return replace(self, evidence=tuple((replace(item, file_path=normalize(item.file_path)) for item in self.evidence)), projection_evidence=None if self.projection_evidence is None else replace(self.projection_evidence, file_path=normalize(self.projection_evidence.file_path)), authority_evidence=None if self.authority_evidence is None else replace(self.authority_evidence, file_path=normalize(self.authority_evidence.file_path)))
 
 FindingSpec = declare_record('FindingSpec', _bases=(FindingSemantics,), namespace={'build': lambda self, detector_id, summary, evidence, /, context=None, **overrides: FindingBuildContext.merge(context, **overrides).finding(self, detector_id, summary, evidence)})
 
@@ -1602,8 +1346,7 @@ class RefactorPlan(RefactorPatternEvidenceCarrier):
     @json_report_property()
     def supporting_findings(self) -> tuple[str, ...]:
         """Display titles from the actual members, retaining their identities separately."""
-
-        return tuple(dict.fromkeys(finding.title for finding in self.findings))
+        return tuple(dict.fromkeys((finding.title for finding in self.findings)))
 
     def factorization_prescription_lines(self) -> tuple[str, ...]:
         return () if not self.relation_factorization else self.relation_factorization.prescription_lines()

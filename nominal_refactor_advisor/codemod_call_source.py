@@ -25,40 +25,20 @@ class DeclaredCallAuthority:
     caller: AstTargetDigest
     callee: AstTargetDigest
 
-    def calls(
-        self,
-        selection_count: SelectionCountExpectation,
-    ) -> tuple[CompactResolvedFunctionCall, ...]:
+    def calls(self, selection_count: SelectionCountExpectation) -> tuple[CompactResolvedFunctionCall, ...]:
         source_index = self.snapshot.source_index
         caller_symbol = source_index.symbol_for_target(self.caller)
         callee_symbol = source_index.symbol_for_target(self.callee)
         callee_symbols = frozenset((callee_symbol,))
         repository = self.snapshot.product_flow_repository
-        context = repository.flow_context_for_symbol(caller_symbol)
-        if context is None:
-            raise ValueError(
-                f"Call scope has no unique flow authority: {caller_symbol!r}"
-            )
-        calls = tuple(
-            repository.resolve_function_call(context, call)
-            for call in context.flow.calls
-        )
-        selected = tuple(
-            resolved
-            for resolution in calls
-            if (resolved := resolution.resolved_call) is not None
-            and resolved.callee.identity.symbol == callee_symbol
-        )
-        if any(
-            resolution.resolved_call is None
-            and resolution.target_resolution.candidate_symbols_within(callee_symbols)
-            for resolution in calls
-        ):
-            raise ValueError(f"Call authority is unresolved for {callee_symbol!r}")
+        if (context := repository.flow_context_for_symbol(caller_symbol)) is None:
+            raise ValueError(f'Call scope has no unique flow authority: {caller_symbol!r}')
+        calls = tuple((repository.resolve_function_call(context, call) for call in context.flow.calls))
+        selected = tuple((resolved for resolution in calls if (resolved := resolution.resolved_call) is not None and resolved.callee.identity.symbol == callee_symbol))
+        if any((resolution.resolved_call is None and resolution.target_resolution.candidate_symbols_within(callee_symbols) for resolution in calls)):
+            raise ValueError(f'Call authority is unresolved for {callee_symbol!r}')
         if not selected:
-            raise ValueError(
-                f"No resolved calls to {callee_symbol!r} in {caller_symbol!r}"
-            )
+            raise ValueError(f'No resolved calls to {callee_symbol!r} in {caller_symbol!r}')
         selection_count.require_actual_count(len(selected))
         return selected
 
@@ -76,9 +56,7 @@ class DeclaredCallRewriteABC(DeclaredCallAuthority, ABC):
 
     @cached_property
     def geometry(self) -> SourceTextGeometry:
-        return SourceTextGeometry(
-            self.snapshot.sources_by_file_path[self.caller.file_path]
-        )
+        return SourceTextGeometry(self.snapshot.sources_by_file_path[self.caller.file_path])
 
     @abstractmethod
     def replacement_span(self, node: ast.Call) -> SourceTextSpan:
@@ -120,28 +98,16 @@ class DeclaredCallArgumentsRewrite(DeclaredCallRewriteABC):
 
     @cached_property
     def arguments(self) -> CompactCallArguments[CompactValueExpression]:
-        expression = ast.parse(
-            f"_nra_call_({self.replacement_source})", mode="eval"
-        ).body
-        if (
-            not isinstance(expression, ast.Call)
-            or not isinstance(expression.func, ast.Name)
-            or expression.func.id != "_nra_call_"
-        ):
-            raise ValueError("Replacement must be one call argument list")
-        return CompactCallArguments[CompactValueExpression].from_call(
-            expression, CompactValueExpression.project
-        )
+        if not isinstance((expression := ast.parse(f'_nra_call_({self.replacement_source})', mode='eval').body), ast.Call) or not isinstance(expression.func, ast.Name) or expression.func.id != '_nra_call_':
+            raise ValueError('Replacement must be one call argument list')
+        return CompactCallArguments[CompactValueExpression].from_call(expression, CompactValueExpression.project)
 
     def replacement_span(self, node: ast.Call) -> SourceTextSpan:
         return self.geometry.call_argument_span(node)
 
     def source_for_call(self, call: CompactResolvedFunctionCall) -> str:
-        binding = call.target_resolution.bind_arguments(self.arguments)
-        if not binding.is_exact:
-            raise ValueError(
-                f"Replacement arguments do not bind to {call.callee.identity.symbol!r}: {binding.violation}"
-            )
+        if not (binding := call.target_resolution.bind_arguments(self.arguments)).is_exact:
+            raise ValueError(f'Replacement arguments do not bind to {call.callee.identity.symbol!r}: {binding.violation}')
         return self.replacement_source
 
 

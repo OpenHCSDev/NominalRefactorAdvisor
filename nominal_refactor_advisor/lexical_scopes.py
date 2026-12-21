@@ -55,14 +55,10 @@ class LexicalScopeABC(ABC):
     @abstractmethod
     def local_resolution_for(self, name: str) -> LexicalNameResolution | None:
         """Return an owned resolution, or continue through the enclosing scopes."""
-
         raise NotImplementedError
 
-    def augmented_read_resolution(
-        self, resolution: LexicalNameResolution
-    ) -> LexicalNameResolution:
+    def augmented_read_resolution(self, resolution: LexicalNameResolution) -> LexicalNameResolution:
         """Resolve the read half of `name op= value`; its write targets the same owner."""
-
         return resolution
 
     @property
@@ -103,11 +99,7 @@ class ClassNamespaceScope(LexicalScopeABC):
     """One ordered class namespace; alternatives join without choosing a path."""
 
     node: ast.ClassDef
-    bindings: dict[str, LexicalNameResolution] = field(
-        default_factory=lambda: dict.fromkeys(
-            ("__module__", "__qualname__"), LexicalNameResolution.INTERNAL
-        )
-    )
+    bindings: dict[str, LexicalNameResolution] = field(default_factory=lambda: dict.fromkeys(('__module__', '__qualname__'), LexicalNameResolution.INTERNAL))
     unproved_execution_names: frozenset[str] = frozenset()
     requires_class_namespace_visibility = True
     records_variable_annotations = True
@@ -134,11 +126,7 @@ class ClassNamespaceScope(LexicalScopeABC):
 
     def unproved_execution(self, names: Iterable[str]) -> _UnprovedExecutionGuard:
         """Keep affected reads open while traversing an unproved execution region."""
-
-        return _UnprovedExecutionGuard(
-            self,
-            frozenset(names).intersection(self.declarations.local_names),
-        )
+        return _UnprovedExecutionGuard(self, frozenset(names).intersection(self.declarations.local_names))
 
     def record(self, names: Iterable[str], resolution: LexicalNameResolution) -> None:
         for name in names:
@@ -172,8 +160,7 @@ class LexicalScopeContext:
         """Return the decision and its determining frame from the same lookup."""
         class_namespace_visible = True
         for scope in reversed(self.scopes):
-            resolution = scope.resolve_name(name, class_namespace_visible=class_namespace_visible)
-            if resolution is not None:
+            if (resolution := scope.resolve_name(name, class_namespace_visible=class_namespace_visible)) is not None:
                 return (resolution, scope.node if resolution is LexicalNameResolution.INTERNAL else None)
             class_namespace_visible &= not scope.hides_enclosing_class_namespace
         return (LexicalNameResolution.EXTERNAL, None)
@@ -184,11 +171,7 @@ class LexicalScopeContext:
 
     @property
     def owner_classes(self) -> tuple[ast.ClassDef, ...]:
-        return tuple(
-            node
-            for scope in self.scopes
-            if (node := scope.class_declaration) is not None
-        )
+        return tuple((node for scope in self.scopes if (node := scope.class_declaration) is not None))
 
     def _scope(self, scope: LexicalScopeABC) -> _LexicalScopeGuard:
         return _LexicalScopeGuard(self.scopes, scope)
@@ -237,10 +220,5 @@ class _LexicalScopeGuard:
     def __enter__(self) -> None:
         self._scopes.append(self._scope)
 
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: object,
-    ) -> None:
+    def __exit__(self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: object) -> None:
         self._scopes.pop()

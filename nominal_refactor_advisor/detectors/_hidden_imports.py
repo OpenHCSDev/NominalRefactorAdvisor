@@ -38,23 +38,14 @@ class CompactHiddenImportCandidateDetector[HiddenImportCandidateT](
     """Candidate detector sharing one compact hidden-import plan across detectors."""
 
     module_projection_family = HiddenImportModuleFamily
-    compact_shared_context_builder = staticmethod(
-        CompactHiddenImportPlan.from_projections
-    )
+    compact_shared_context_builder = staticmethod(CompactHiddenImportPlan.from_projections)
 
     @classmethod
-    def _compact_context_from_projections(
-        cls,
-        projections: Sequence[HiddenImportModuleFacts],
-        config: DetectorConfig,
-    ) -> CompactHiddenImportPlan:
+    def _compact_context_from_projections(cls, projections: Sequence[HiddenImportModuleFacts], config: DetectorConfig) -> CompactHiddenImportPlan:
         return CompactHiddenImportPlan.from_projections(projections, config)
 
     @classmethod
-    def _compact_context_from_shared(
-        cls,
-        context: object | None,
-    ) -> CompactHiddenImportPlan:
+    def _compact_context_from_shared(cls, context: object | None) -> CompactHiddenImportPlan:
         return CompactHiddenImportPlan.require(context)
 
 
@@ -78,19 +69,10 @@ class HiddenImportDetector(
     action_key_child_subject = "hidden_imports"
     candidate_type = HiddenImportCandidate
     supports_focused_report_scope = True
-    finding_spec = finding_spec_template(
-        PatternId.HIDDEN_IMPORT,
-        "A module hides imports that close no cycle",
-        "The module imports a scanned module under `TYPE_CHECKING` or inside a function, and importing it at the top closes no load-time cycle, even with every other accepted promotion in place: the hidden edge guards against a cycle that is not there.",
-        "the imports at the module's top",
-        "a guarded or function-local import of a scanned module whose targets reach no module that loads the importer, judged against the graph with every earlier accepted import added",
-        (CapabilityTag.PROVENANCE,),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    finding_spec = finding_spec_template(PatternId.HIDDEN_IMPORT, 'A module hides imports that close no cycle', 'The module imports a scanned module under `TYPE_CHECKING` or inside a function, and importing it at the top closes no load-time cycle, even with every other accepted promotion in place: the hidden edge guards against a cycle that is not there.', "the imports at the module's top", 'a guarded or function-local import of a scanned module whose targets reach no module that loads the importer, judged against the graph with every earlier accepted import added', (CapabilityTag.PROVENANCE,), (ObservationTag.PARTIAL_VIEW,))
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = tuple((m for m in modules if includes_path(m.path)))
-        if not target_modules or not any((fact.hidden for module in target_modules for fact in module.family_batch(HiddenImportModuleFamily).items)):
+        if not (target_modules := tuple((m for m in modules if includes_path(m.path)))) or not any((fact.hidden for module in target_modules for fact in module.family_batch(HiddenImportModuleFamily).items)):
             return []
         target_names = frozenset((m.module_name for m in target_modules))
         context = _focused_hidden_import_plan(modules)
@@ -114,8 +96,4 @@ class HiddenImportDetector(
         return self.prove_operation_for_finding(finding, context, operation, f'Promote {len(accepted)} accepted hidden import(s); leave {len(refused)} refused import(s) in place.' if refused else 'Each moved import closes no load-time cycle, even with every other accepted one in place.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')
 
 
-__all__ = (
-    "CompactHiddenImportCandidateDetector",
-    "HiddenImportCandidate",
-    "HiddenImportDetector",
-)
+__all__ = ('CompactHiddenImportCandidateDetector', 'HiddenImportCandidate', 'HiddenImportDetector')

@@ -54,8 +54,7 @@ class _ConstantMethod:
     @property
     def accessor(self) -> frozenset[str]:
         """How callers reach it: a property is read, a method or classmethod is called."""
-
-        return self.kinds & {"property", "classmethod"}
+        return self.kinds & {'property', 'classmethod'}
 
     @classmethod
     def of(cls, snapshot: CodemodSourceSnapshot, file_path: str, class_node: ast.ClassDef, method: ast.FunctionDef) -> _ConstantMethod:
@@ -66,8 +65,7 @@ class _ConstantMethod:
         kinds: set[str] = set()
         for decorator in method.decorator_list:
             chain = ExpressionReference.decoded(decorator).attribute_chain or ()
-            kind = DECORATOR_KINDS.get(chain[-1] if chain else '')
-            if kind is None:
+            if (kind := DECORATOR_KINDS.get(chain[-1] if chain else '')) is None:
                 raise NeedsInput(f'{where} `{method.name}` is decorated with `{ast.unparse(decorator)}`, which a class attribute drops', NeededInput.SOURCE_CHANGE)
             kinds.add(kind)
         body = method.body[1:] if ast.get_docstring(method) is not None else method.body
@@ -82,31 +80,16 @@ class _ConstantMethod:
 
     def _require_constant(self, snapshot: CodemodSourceSnapshot, value: ast.expr) -> None:
         """The value is a literal, a tuple of them, or a scanned class the file imports or
-        declares before this class: class creation evaluates it once, unchanged. A module
-        (`skimage`, `skimage.__version__`) is not a constant: it is a declared import the
-        family should state once (`library_import`) and derive the value from."""
-
+                declares before this class: class creation evaluates it once, unchanged. A module
+                (`skimage`, `skimage.__version__`) is not a constant: it is a declared import the
+                family should state once (`library_import`) and derive the value from."""
         if next(_MutableValue.within((value,)), None) is not None:
-            raise NeedsInput(
-                f"{self.where} `{self.method.name}` returns a fresh `{ast.unparse(value)}` on every call; "
-                "a class attribute would share one, so it needs an immutable value (a tuple) first",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'{self.where} `{self.method.name}` returns a fresh `{ast.unparse(value)}` on every call; a class attribute would share one, so it needs an immutable value (a tuple) first', NeededInput.SOURCE_CHANGE)
         classes = self._classes_before_class(snapshot)
-        nodes = tuple(ast.walk(value))
-        if next(_MutableValue.within(nodes), None) is not None or next(_ComputedValue.within(nodes), None) is not None:
-            raise NeedsInput(
-                f"{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which is computed, not a constant",
-                NeededInput.SOURCE_CHANGE,
-            )
-        read = sorted({node.id for node in NameExpression.within(nodes)} - classes)
-        if read:
-            raise NeedsInput(
-                f"{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which reads `{read[0]}`, "
-                "not a class bound before this one: if it is a module import, declare the import on the "
-                "family once and derive the value from it instead",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if next(_MutableValue.within((nodes := tuple(ast.walk(value)))), None) is not None or next(_ComputedValue.within(nodes), None) is not None:
+            raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which is computed, not a constant', NeededInput.SOURCE_CHANGE)
+        if (read := sorted({node.id for node in NameExpression.within(nodes)} - classes)):
+            raise NeedsInput(f'{self.where} `{self.method.name}` returns `{ast.unparse(value)}`, which reads `{read[0]}`, not a class bound before this one: if it is a module import, declare the import on the family once and derive the value from it instead', NeededInput.SOURCE_CHANGE)
 
     def _classes_before_class(self, snapshot: CodemodSourceSnapshot) -> frozenset[str]:
         """The names the module binds, before this class, to a class the scan declares:
@@ -134,9 +117,8 @@ class _ConstantMethod:
 
     def require_value(self) -> None:
         """A member below the base states the value: only the base may be abstract."""
-
         if self.value is None:
-            raise NeedsInput(f"{self.where} `{self.method.name}` is abstract below the base", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput(f'{self.where} `{self.method.name}` is abstract below the base', NeededInput.SOURCE_CHANGE)
 
     def _value_text(self, source: str) -> str:
         return "" if self.value is None else ast.get_source_segment(source, self.value) or ast.unparse(self.value)
@@ -148,7 +130,6 @@ class _ConstantMethod:
 
     def assignment(self, source: str) -> str:
         """A member's class-body line: its value, in the method's place."""
-
         return f"{' ' * self.method.col_offset}{self.method.name} = {self._value_text(source)}\n"
 
     def span(self, geometry: SourceTextGeometry) -> tuple[int, int]:
@@ -174,15 +155,13 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
     no string names it while an attribute lookup by name reaches the family."""
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        qualname = self.target.qualname
-        if qualname is None or '.' not in qualname:
+        if (qualname := self.target.qualname) is None or '.' not in qualname:
             raise NeedsInput('method_to_classvar needs a Class.method target', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
         class_name, name = qualname.rsplit('.', 1)
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
         base_method = self._declared(base.node, name, f'{source_path}:{base.node.lineno}')
-        declared_type = base_method.returns
-        if declared_type is None:
+        if (declared_type := base_method.returns) is None:
             raise NeedsInput(f'{source_path}:{base_method.lineno} `{qualname}` needs a return annotation to type the class attribute', NeededInput.SOURCE_CHANGE)
         base_definition = _ConstantMethod.of(snapshot, source_path, base.node, base_method)
         members = [base_definition]
@@ -209,8 +188,7 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
             replacements.setdefault(definition.file_path, []).append((definition.span(SourceTextGeometry(source)), definition.declaration(source, type_text) if definition is base_definition else definition.assignment(source)))
         if 'property' not in base_definition.accessor:
             for use in answered.answering_calls():
-                call = ExpressionReference.decoded(use.node)
-                if call.arguments or call.keywords.entries:
+                if (call := ExpressionReference.decoded(use.node)).arguments or call.keywords.entries:
                     raise NeedsInput(f'{use.where} calls `{name}` with arguments', NeededInput.SOURCE_CHANGE)
                 source = snapshot.sources_by_file_path[use.file_path]
                 offsets = SourceTextGeometry(source).required_node_offsets(use.node)
@@ -222,7 +200,6 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
 
     @staticmethod
     def _declared(class_node: ast.ClassDef, name: str, where: str) -> ast.FunctionDef:
-        method = next((node for node in FunctionDefinition.within(class_node.body) if node.name == name), None)
-        if method is None or not isinstance(method, ast.FunctionDef):
-            raise NeedsInput(f"{where} declares no plain method `{name}`", NeededInput.SOURCE_CHANGE)
+        if (method := next((node for node in FunctionDefinition.within(class_node.body) if node.name == name), None)) is None or not isinstance(method, ast.FunctionDef):
+            raise NeedsInput(f'{where} declares no plain method `{name}`', NeededInput.SOURCE_CHANGE)
         return method

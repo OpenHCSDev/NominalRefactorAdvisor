@@ -82,8 +82,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         if any((member is None for member in indexed)):
             raise ValueError('a roster member has no indexed declaration')
         members = tuple(sorted((member for member in indexed if member is not None), key=lambda m: m.line))
-        paths = {member.file_path for member in members}
-        if len(paths) != 1:
+        if len((paths := {member.file_path for member in members})) != 1:
             raise NeedsInput("the roster's members are declared in more than one module, so no one place declares their base before all of them", NeededInput.SOURCE_CHANGE)
         module_path, = paths
         if module_path != site.projection_module.file_path:
@@ -96,8 +95,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         cls.require_no_direct_subclass_reads(context, site.authority.name)
         if statement.lineno <= max((member.node.end_lineno or member.line for member in members)):
             raise ValueError("the roster runs before its last member is declared, so the base's members at that point are not all of them")
-        module = context.module_nodes_by_file_path[module_path]
-        if base_name in cls.module_bindings(module):
+        if base_name in cls.module_bindings((module := context.module_nodes_by_file_path[module_path])):
             raise NeedsInput(f'`{base_name}` is already bound in {module_path}', NeededInput.OWNER_PICK)
         authority_node = site.authority.node
         creation_keywords = tuple((keyword.name for keyword in CallKeywords.of(authority_node.keywords).named if isinstance(keyword.value, ast.Constant) and keyword.value.value is None))
@@ -162,23 +160,14 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         return bases[0]
 
     @staticmethod
-    def require_no_direct_subclass_reads(
-        context: CodemodSelectorContext, authority_name: str
-    ) -> None:
+    def require_no_direct_subclass_reads(context: CodemodSelectorContext, authority_name: str) -> None:
         """Rebasing the members moves them out of the authority's direct subclasses,
-        so a read of those would lose them; a registry over every descendant keeps them."""
-
+            so a read of those would lose them; a registry over every descendant keeps them."""
         for path, module in context.module_nodes_by_file_path.items():
             for node in ast.walk(module):
                 match node:
-                    case ast.Attribute(attr="__subclasses__", value=value) if (
-                        ast.unparse(value).rsplit(".", 1)[-1] == authority_name
-                    ):
-                        raise NeedsInput(
-                            f"`{authority_name}.__subclasses__()` is read at "
-                            f"{path}:{node.lineno}, and the rebased members leave it",
-                            NeededInput.SOURCE_CHANGE,
-                        )
+                    case ast.Attribute(attr='__subclasses__', value=value) if ast.unparse(value).rsplit('.', 1)[-1] == authority_name:
+                        raise NeedsInput(f'`{authority_name}.__subclasses__()` is read at {path}:{node.lineno}, and the rebased members leave it', NeededInput.SOURCE_CHANGE)
 
     @staticmethod
     def module_bindings(module: ast.Module) -> dict[str, int]:
@@ -277,18 +266,15 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
     @staticmethod
     def ancestor_attributes(index, authority_symbol: str) -> frozenset[str]:
         """The names the authority or a scanned ancestor binds in its class body: the
-        slots a member's attribute overrides and lookup reads."""
-
+            slots a member's attribute overrides and lookup reads."""
         names: set[str] = set()
         frontier = [authority_symbol]
         seen: set[str] = set()
         while frontier:
-            symbol = frontier.pop()
-            if symbol in seen:
+            if (symbol := frontier.pop()) in seen:
                 continue
             seen.add(symbol)
-            declaration = index.class_for(symbol)
-            if declaration is None:
+            if (declaration := index.class_for(symbol)) is None:
                 continue
             names.update(declaration.member_binding_names)
             frontier.extend(declaration.resolved_base_symbols)
@@ -314,22 +300,18 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
 
     def rebased_header(self, member: IndexedClass, base: ast.expr) -> tuple[int, int, tuple[str, ...]]:
         """The member's header lines, its authority base renamed to the new base."""
-
         start = statement_start_line(member.node)
-        end = member.node.body[0].lineno - 1
-        if not end < member.node.lineno:
+        if not (end := (member.node.body[0].lineno - 1)) < member.node.lineno:
             for end_line in end_line_numbers(base):
                 for end_column in end_column_offsets(base):
-                    lines = list(self.source_lines[start - 1 : end])
+                    lines = list(self.source_lines[start - 1:end])
                     if base.lineno != end_line:
-                        raise ValueError(f"`{member.simple_name}` spells its base over several lines")
+                        raise ValueError(f'`{member.simple_name}` spells its base over several lines')
                     row = base.lineno - start
-                    encoded = lines[row].encode("utf-8")
-                    lines[row] = (
-                        encoded[: base.col_offset] + self.base_name.encode("utf-8") + encoded[end_column :]
-                    ).decode("utf-8")
-                    return start, end, tuple(lines)
-        raise ValueError(f"`{member.simple_name}` declares its body on its header line")
+                    encoded = lines[row].encode('utf-8')
+                    lines[row] = (encoded[:base.col_offset] + self.base_name.encode('utf-8') + encoded[end_column:]).decode('utf-8')
+                    return (start, end, tuple(lines))
+        raise ValueError(f'`{member.simple_name}` declares its body on its header line')
 
     @staticmethod
     def physical(lines: tuple[str, ...]) -> tuple[str, ...]:
@@ -423,9 +405,7 @@ class DeclareSubsetFamilyBaseOperation(SourceDerivedAuthorityProjectionOperation
         )
 
     def required_move(self, context: CodemodSelectorContext) -> SubsetFamilyBase:
-        return SubsetFamilyBase.from_context(
-            context, self.target, self.projection_target, self.base_name, self.docstring
-        )
+        return SubsetFamilyBase.from_context(context, self.target, self.projection_target, self.base_name, self.docstring)
 
 
 class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBuilder):
@@ -442,12 +422,8 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
 
     @cached_property
     def refusal(self) -> ValueError | None:
-        operation = self.base_operation
-        if operation is None:
-            return ValueError(
-                "semantic mirror finding does not resolve one class authority and "
-                "one projection module"
-            )
+        if (operation := self.base_operation) is None:
+            return ValueError('semantic mirror finding does not resolve one class authority and one projection module')
         try:
             operation.required_move(self)
         except ValueError as error:
@@ -462,9 +438,4 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
         return "subset family base is available" if self.refusal is None else str(self.refusal)
 
 
-__all__ = (
-    "DeclareSubsetFamilyBaseOperation",
-    "HoistedAttribute",
-    "SubsetFamilyBase",
-    "SubsetFamilyBaseRecipeBuilder",
-)
+__all__ = ('DeclareSubsetFamilyBaseOperation', 'HoistedAttribute', 'SubsetFamilyBase', 'SubsetFamilyBaseRecipeBuilder')

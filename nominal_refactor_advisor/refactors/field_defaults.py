@@ -50,5 +50,4 @@ class ClassFieldDefaults:
 
     def without_default(self, fields: frozenset[str]) -> tuple[str, ...]:
         """The given fields this body declares with no value."""
-
-        return tuple(name for name, value in self.by_field.items() if name in fields and value is None)
+        return tuple((name for name, value in self.by_field.items() if name in fields and value is None))

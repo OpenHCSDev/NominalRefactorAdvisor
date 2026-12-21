@@ -73,32 +73,16 @@ class GroupedProjectionPartition(ABC, Generic[ObjectT, ValueT, ProjectionMemberT
     """ABC for one-tuple carriers derived from projection fibers."""
 
     @classmethod
-    def from_projection(
-        cls,
-        objects: Iterable[ObjectT],
-        projection: Callable[[ObjectT], ValueT],
-    ) -> Self:
+    def from_projection(cls, objects: Iterable[ObjectT], projection: Callable[[ObjectT], ValueT]) -> Self:
         return cls.from_projection_groups(projection_groups(objects, projection))
 
     @classmethod
-    def from_projection_groups(
-        cls,
-        groups: Iterable[tuple[ValueT, tuple[ObjectT, ...]]],
-    ) -> Self:
-        return cls(
-            tuple(
-                (
-                    cls.projection_group_member(value, members)
-                    for value, members in groups
-                )
-            )
-        )
+    def from_projection_groups(cls, groups: Iterable[tuple[ValueT, tuple[ObjectT, ...]]]) -> Self:
+        return cls(tuple((cls.projection_group_member(value, members) for value, members in groups)))
 
     @staticmethod
     @abstractmethod
-    def projection_group_member(
-        value: ValueT, members: tuple[ObjectT, ...]
-    ) -> ProjectionMemberT:
+    def projection_group_member(value: ValueT, members: tuple[ObjectT, ...]) -> ProjectionMemberT:
         raise NotImplementedError
 
 
@@ -125,21 +109,8 @@ class AxisPoint(Generic[ObjectT, AxisT]):
     axis_values: tuple[tuple[AxisT, Hashable], ...]
 
     @classmethod
-    def from_mapping(
-        cls,
-        semantic_object: ObjectT,
-        axis_values: Mapping[AxisT, object],
-    ) -> AxisPoint[ObjectT, AxisT]:
-        return cls(
-            semantic_object,
-            sorted_tuple(
-                (
-                    (axis_name, structural_key(axis_value))
-                    for axis_name, axis_value in axis_values.items()
-                ),
-                key=lambda item: repr(item[0]),
-            ),
-        )
+    def from_mapping(cls, semantic_object: ObjectT, axis_values: Mapping[AxisT, object]) -> AxisPoint[ObjectT, AxisT]:
+        return cls(semantic_object, sorted_tuple(((axis_name, structural_key(axis_value)) for axis_name, axis_value in axis_values.items()), key=lambda item: repr(item[0])))
 
     @property
     def axes(self) -> frozenset[AxisT]:
@@ -166,14 +137,11 @@ class DirectedGraph(Generic[ValueT]):
         incoming: dict[ValueT, list[ValueT]] = {vertex: [] for vertex in self.neighbors}
         for vertex, neighbors in self.neighbors.items():
             for neighbor in neighbors:
-                bucket = incoming.get(neighbor)
-                if bucket is None:
+                if (bucket := incoming.get(neighbor)) is None:
                     incoming[neighbor] = [vertex]
                 else:
                     bucket.append(vertex)
-        return DirectedGraph(
-            {vertex: tuple(neighbors) for vertex, neighbors in incoming.items()}
-        )
+        return DirectedGraph({vertex: tuple(neighbors) for vertex, neighbors in incoming.items()})
 
     @cached_property
     def _reachability_by_vertex(self) -> dict[ValueT, tuple[ValueT, ...]]:
@@ -181,15 +149,12 @@ class DirectedGraph(Generic[ValueT]):
 
     def reachable_from(self, vertex: ValueT) -> tuple[ValueT, ...]:
         """Return each reachable vertex once; a cycle can reach its own root."""
-
-        cached = self._reachability_by_vertex.get(vertex)
-        if cached is not None:
+        if (cached := self._reachability_by_vertex.get(vertex)) is not None:
             return cached
         pending = deque(self.neighbors.get(vertex, ()))
         reached: dict[ValueT, None] = {}
         while pending:
-            current = pending.popleft()
-            if current in reached:
+            if (current := pending.popleft()) in reached:
                 continue
             reached[current] = None
             pending.extend(self.neighbors.get(current, ()))
@@ -197,14 +162,8 @@ class DirectedGraph(Generic[ValueT]):
         self._reachability_by_vertex[vertex] = result
         return result
 
-    def nonempty_reachability_from(
-        self, vertices: Iterable[ValueT]
-    ) -> dict[ValueT, tuple[ValueT, ...]]:
-        return {
-            vertex: reachable
-            for vertex in vertices
-            if (reachable := self.reachable_from(vertex))
-        }
+    def nonempty_reachability_from(self, vertices: Iterable[ValueT]) -> dict[ValueT, tuple[ValueT, ...]]:
+        return {vertex: reachable for vertex in vertices if (reachable := self.reachable_from(vertex))}
 
     def closure_parents_from(
         self, seeds: Iterable[ValueT]
@@ -227,12 +186,10 @@ class DirectedGraph(Generic[ValueT]):
 
     def closure_order_from(self, seeds: Iterable[ValueT]) -> tuple[ValueT, ...]:
         """Return every seed and every vertex reachable from it, once, in BFS order."""
-
         return tuple(self.closure_parents_from(seeds))
 
     def closure_from(self, seeds: Iterable[ValueT]) -> frozenset[ValueT]:
         """Return the cycle-safe transitive closure including every seed vertex."""
-
         return frozenset(self.closure_parents_from(seeds))
 
 
@@ -249,12 +206,7 @@ class UndirectedGraph(Generic[ObjectT]):
 
     @property
     def edge_objects(self) -> ObjectEdgePairs[ObjectT]:
-        return tuple(
-            (
-                (self.vertices[edge.left], self.vertices[edge.right])
-                for edge in self.edges
-            )
-        )
+        return tuple(((self.vertices[edge.left], self.vertices[edge.right]) for edge in self.edges))
 
     def adjacent(self, left: int, right: int) -> bool:
         edge = VertexIndexEdge.from_distinct_indices(left, right)
@@ -287,28 +239,13 @@ class UndirectedGraph(Generic[ObjectT]):
 
     @property
     def connected_components(self) -> tuple[tuple[ObjectT, ...], ...]:
-        return tuple(
-            (
-                tuple((self.vertices[index] for index in component))
-                for component in self._connected_component_indices()
-            )
-        )
+        return tuple((tuple((self.vertices[index] for index in component)) for component in self._connected_component_indices()))
 
-    def _component_indices_are_clique(self, component: tuple[int, ...]) -> bool:
-        return all(
-            self.adjacent(left, right)
-            for left, right in combinations(component, 2)
-        )
 
     @property
     def clique_components(self) -> tuple[tuple[ObjectT, ...], ...]:
         """Return maximal connected components whose relation is complete."""
-
-        return tuple(
-            tuple(self.vertices[index] for index in component)
-            for component in self._connected_component_indices()
-            if self._component_indices_are_clique(component)
-        )
+        return tuple((tuple((self.vertices[index] for index in component)) for component in self._connected_component_indices() if all((self.adjacent(left, right) for left, right in combinations(component, 2)))))
 
     @property
     def components_are_cliques(self) -> bool:
@@ -325,13 +262,8 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
     points: tuple[AxisPoint[ObjectT, AxisT], ...]
 
     @classmethod
-    def from_rows(
-        cls,
-        rows: Iterable[tuple[ObjectT, Mapping[AxisT, object]]],
-    ) -> FiniteAxisSystem[ObjectT, AxisT]:
-        return cls(
-            tuple((AxisPoint.from_mapping(item, values) for item, values in rows))
-        )
+    def from_rows(cls, rows: Iterable[tuple[ObjectT, Mapping[AxisT, object]]]) -> FiniteAxisSystem[ObjectT, AxisT]:
+        return cls(tuple((AxisPoint.from_mapping(item, values) for item, values in rows)))
 
     def __post_init__(self) -> None:
         if not self.points:
@@ -348,12 +280,7 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
     def semantic_objects(self) -> tuple[ObjectT, ...]:
         return tuple((point.semantic_object for point in self.points))
 
-    def axis_equal(
-        self,
-        left: AxisPoint[ObjectT, AxisT],
-        right: AxisPoint[ObjectT, AxisT],
-        axes: Iterable[AxisT],
-    ) -> bool:
+    def axis_equal(self, left: AxisPoint[ObjectT, AxisT], right: AxisPoint[ObjectT, AxisT], axes: Iterable[AxisT]) -> bool:
         return all((left.value_for(axis) == right.value_for(axis) for axis in axes))
 
     def determines(self, source_axes: Iterable[AxisT], target_axis: AxisT) -> bool:
@@ -367,9 +294,7 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
         )
 
     def closure(self, source_axes: Iterable[AxisT]) -> frozenset[AxisT]:
-        return frozenset(
-            (axis for axis in self.axes if self.determines(source_axes, axis))
-        )
+        return frozenset((axis for axis in self.axes if self.determines(source_axes, axis)))
 
     def gain_witnesses(
         self, source_axes: Iterable[AxisT], target_axis: AxisT
@@ -462,9 +387,7 @@ class FiniteAxisSystem(Generic[ObjectT, AxisT]):
             return index
 
         def union(left: int, right: int) -> None:
-            left_root = find(left)
-            right_root = find(right)
-            if left_root == right_root:
+            if (left_root := find(left)) == (right_root := find(right)):
                 return
             if ranks[left_root] < ranks[right_root]:
                 left_root, right_root = (right_root, left_root)
@@ -491,18 +414,8 @@ class ObjectFamilyShape:
     per_source_objects: tuple[str, ...] = ()
 
     @classmethod
-    def from_roles(
-        cls,
-        shared: tuple[str, ...],
-        *,
-        axis: tuple[str, ...] = (),
-        source: tuple[str, ...] = (),
-    ) -> ObjectFamilyShape:
-        return cls(
-            shared_objects=shared,
-            per_axis_objects=axis,
-            per_source_objects=source,
-        )
+    def from_roles(cls, shared: tuple[str, ...], *, axis: tuple[str, ...]=(), source: tuple[str, ...]=()) -> ObjectFamilyShape:
+        return cls(shared_objects=shared, per_axis_objects=axis, per_source_objects=source)
 
     def replacement_object_count(
         self, *, axis_count: int = 0, independent_source_count: int = 1

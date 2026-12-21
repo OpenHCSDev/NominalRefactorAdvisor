@@ -12,16 +12,12 @@ from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.subgraph_leverage import compute_clean_siblings, compute_layer_import_edges, compute_transitive_taint
 
 
-def _resolve_prefix_tokens(
-    tokens: Sequence[str],
-    stratum_graph: StratumGraph,
-) -> tuple[tuple[str, ...], str]:
+def _resolve_prefix_tokens(tokens: Sequence[str], stratum_graph: StratumGraph) -> tuple[tuple[str, ...], str]:
     prefixes: list[str] = []
     labels: list[str] = []
     by_name = {decl.name: decl for decl in stratum_graph.strata}
     for raw in tokens:
-        cleaned = raw.strip().replace("/", ".").rstrip(".")
-        if cleaned.endswith(".py"):
+        if (cleaned := raw.strip().replace('/', '.').rstrip('.')).endswith('.py'):
             cleaned = cleaned[:-3]
         if cleaned in by_name:
             prefixes.extend(by_name[cleaned].modules)
@@ -29,7 +25,7 @@ def _resolve_prefix_tokens(
         elif cleaned:
             prefixes.append(cleaned)
             labels.append(cleaned)
-    return tuple(dict.fromkeys(prefixes)), ", ".join(labels)
+    return (tuple(dict.fromkeys(prefixes)), ', '.join(labels))
 
 
 class ImportsQueryVerb(UnscopedQueryVerb):

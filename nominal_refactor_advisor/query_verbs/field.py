@@ -40,19 +40,8 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
         ResultLimit.add_argument(parser, default=30, what="Max sites per category (declare/write/read)")
 
     @classmethod
-    def execute_for_siblings(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-        siblings: Sequence[RepositoryQueryIndex],
-    ) -> QueryResult:
-        return with_sibling_field_uses(
-            cls.execute(index, args),
-            index,
-            siblings,
-            cls.target_tokens(args),
-            receiver=str(args.receiver or ""),
-        )
+    def execute_for_siblings(cls, index: RepositoryQueryIndex, args: argparse.Namespace, siblings: Sequence[RepositoryQueryIndex]) -> QueryResult:
+        return with_sibling_field_uses(cls.execute(index, args), index, siblings, cls.target_tokens(args), receiver=str(args.receiver or ''))
 
     @classmethod
     def execute_one(cls, index: RepositoryQueryIndex, field_name: str, args: argparse.Namespace) -> QueryResult:
@@ -84,8 +73,7 @@ class FieldQueryVerb(_BatchTargetQueryVerb):
             lines = [f'FIELD {field_name!r} receiver={receiver_filter[0]} in {index.root} ({total} typed match [{summary_counts}], {len(untyped_sites)} untyped / name-only, {other_total} other typed excluded)']
         else:
             lines = [f'FIELD {field_name!r} in {index.root} ({total} indexed attribute sites: {summary_counts})']
-            typed_breakdown = [f'{name} ({cnt})' for name, cnt in sorted(all_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]
-            if typed_breakdown:
+            if (typed_breakdown := [f'{name} ({cnt})' for name, cnt in sorted(all_receiver_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]]):
                 extra_types = f' (+{len(all_receiver_counts) - 10} more)' if len(all_receiver_counts) > 10 else ''
                 lines.append(f"  receivers: {', '.join(typed_breakdown)}{extra_types}")
         lines.append(f'  constructor-keyword caller coverage: {cls.constructor_keyword_coverage} (attribute sites are not a complete constructor-call search)')

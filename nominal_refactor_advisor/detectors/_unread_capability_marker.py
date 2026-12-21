@@ -82,70 +82,22 @@ class MarkerNamesModule(ScanModule[RestatingSite, ModuleNameUses]):
     pass
 
 
-_SKIP_READ_WALK_TYPES: tuple[type[ast.AST], ...] = (
-    ast.Load,
-    ast.Store,
-    ast.Del,
-    ast.Pass,
-    ast.Break,
-    ast.Continue,
-    ast.Import,
-    ast.ImportFrom,
-    ast.Global,
-    ast.Nonlocal,
-    ast.Add,
-    ast.Sub,
-    ast.Mult,
-    ast.Div,
-    ast.FloorDiv,
-    ast.Mod,
-    ast.Pow,
-    ast.Eq,
-    ast.NotEq,
-    ast.Lt,
-    ast.LtE,
-    ast.Gt,
-    ast.GtE,
-    ast.Is,
-    ast.IsNot,
-    ast.In,
-    ast.NotIn,
-    ast.And,
-    ast.Or,
-    ast.Not,
-    ast.UAdd,
-    ast.USub,
-    ast.Invert,
-)
+_SKIP_READ_WALK_TYPES: tuple[type[ast.AST], ...] = (ast.Load, ast.Store, ast.Del, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.And, ast.Or, ast.Not, ast.UAdd, ast.USub, ast.Invert)
 
 
-_STMT_CONTAINER_TYPES: tuple[type[ast.AST], ...] = (
-    ast.If,
-    ast.For,
-    ast.AsyncFor,
-    ast.While,
-    ast.With,
-    ast.AsyncWith,
-    ast.Try,
-    ast.TryStar,
-    ast.Match,
-    ast.FunctionDef,
-    ast.AsyncFunctionDef,
-)
+_STMT_CONTAINER_TYPES: tuple[type[ast.AST], ...] = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.Match, ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 def collect_module_class_headers(parsed_module: ParsedModule) -> tuple[ClassHeader, ...]:
     """Fast statement-only walk collecting every `ClassHeader` in `parsed_module`."""
-
-    if "class " not in parsed_module.source:
+    if 'class ' not in parsed_module.source:
         return ()
     headers: list[ClassHeader] = []
     containers = _STMT_CONTAINER_TYPES
     stack: list[ast.AST] = list(parsed_module.module.body)
     while stack:
         node = stack.pop()
-        node_type = type(node)
-        if node_type is ast.ClassDef:
+        if (node_type := type(node)) is ast.ClassDef:
             assert isinstance(node, ast.ClassDef)
             headers.append(ClassHeader(node.name, base_names(node)))
             stack.extend(node.body)
@@ -156,7 +108,6 @@ def collect_module_class_headers(parsed_module: ParsedModule) -> tuple[ClassHead
 
 def _collect_module_name_uses(module: ast.Module) -> ModuleNameUses:
     """Single-pass iterative collection of all class headers and non-base name reads."""
-
     headers: list[ClassHeader] = []
     names: set[str] = set()
     export_list = NamesReadOutsideBases.EXPORT_LIST
@@ -165,8 +116,7 @@ def _collect_module_name_uses(module: ast.Module) -> ModuleNameUses:
     stack: list[ast.AST] = list(module.body)
     while stack:
         node = stack.pop()
-        node_type = type(node)
-        if node_type in skip_types:
+        if (node_type := type(node)) in skip_types:
             continue
         if node_type is ast.Name:
             assert isinstance(node, ast.Name)
@@ -179,8 +129,7 @@ def _collect_module_name_uses(module: ast.Module) -> ModuleNameUses:
             continue
         if node_type is ast.Constant:
             assert isinstance(node, ast.Constant)
-            value = node.value
-            if type(value) is str and value.isidentifier():
+            if type((value := node.value)) is str and value.isidentifier():
                 names.add(value)
             continue
         if node_type is ast.ClassDef:
@@ -193,16 +142,10 @@ def _collect_module_name_uses(module: ast.Module) -> ModuleNameUses:
             continue
         if node_type is ast.Assign:
             assert isinstance(node, ast.Assign)
-            targets = node.targets
-            if len(targets) == 1:
-                first_target = targets[0]
-                if type(first_target) is ast.Name and first_target.id == export_list:
-                    continue
+            if len((targets := node.targets)) == 1 and type((first_target := targets[0])) is ast.Name and (first_target.id == export_list):
+                continue
         stack.extend(iter_children(node))
-    return ModuleNameUses(
-        headers=tuple(headers),
-        read=tuple(sorted(names)),
-    )
+    return ModuleNameUses(headers=tuple(headers), read=tuple(sorted(names)))
 
 
 class MemberlessClassSiteFamily(ScanSiteFamily[RestatingSite, ModuleNameUses]):
@@ -222,29 +165,17 @@ class MemberlessClassSiteFamily(ScanSiteFamily[RestatingSite, ModuleNameUses]):
 
     @classmethod
     def is_memberless(cls, node: ast.ClassDef) -> bool:
-        return all(
-            isinstance(statement, ast.Pass) for statement in statements_after_docstring(node.body)
-        )
+        return all((isinstance(statement, ast.Pass) for statement in statements_after_docstring(node.body)))
 
     @classmethod
     def header_states_nothing(cls, node: ast.ClassDef) -> bool:
         """No decorator, no keyword, and at most one base, written as a plain name."""
-
-        return (
-            not node.keywords
-            and not node.decorator_list
-            and len(node.bases) <= 1
-            and all(isinstance(base, ast.Name | ast.Attribute) for base in node.bases)
-        )
+        return not node.keywords and (not node.decorator_list) and (len(node.bases) <= 1) and all((isinstance(base, ast.Name | ast.Attribute) for base in node.bases))
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for node in parsed_module.module.body:
-            if (
-                isinstance(node, ast.ClassDef)
-                and cls.is_memberless(node)
-                and cls.header_states_nothing(node)
-            ):
+            if isinstance(node, ast.ClassDef) and cls.is_memberless(node) and cls.header_states_nothing(node):
                 yield cls.site(parsed_module, node, node.name, node.name, base_names(node))
 
 
@@ -260,9 +191,7 @@ class ClassNameUses:
     bases_by_class: dict[str, frozenset[str]]
     inheritors: Counter[str]
     read: frozenset[str]
-    NEUTRAL_BASES: ClassVar[frozenset[str]] = frozenset(
-        {object.__name__, ABC.__name__, Generic.__name__, Protocol.__name__}
-    )
+    NEUTRAL_BASES: ClassVar[frozenset[str]] = frozenset({object.__name__, ABC.__name__, Generic.__name__, Protocol.__name__})
 
     def ancestors(self, name: str) -> frozenset[str]:
         seen: set[str] = set()
@@ -276,18 +205,13 @@ class ClassNameUses:
 
     def is_unasked(self, name: str) -> bool:
         """Whether the scan declares the class once and reads its name nowhere but
-        base lists."""
-
+            base lists."""
         return self.declarations[name] == 1 and name not in self.read
 
     def lineage_is_unasked(self, name: str) -> bool:
         """Whether every ancestor is a neutral base or a scanned class nothing reads.
-        A read ancestor can enumerate its subclasses; an unscanned one can register them."""
-
-        return all(
-            ancestor in self.NEUTRAL_BASES or self.is_unasked(ancestor)
-            for ancestor in self.ancestors(name)
-        )
+            A read ancestor can enumerate its subclasses; an unscanned one can register them."""
+        return all((ancestor in self.NEUTRAL_BASES or self.is_unasked(ancestor) for ancestor in self.ancestors(name)))
 
 
 class UnreadCapabilityMarkerDetector(
@@ -302,11 +226,7 @@ class UnreadCapabilityMarkerDetector(
     module_projection_family = MemberlessClassSiteFamily
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = [module for module in modules if includes_path(module.path)]
-        if not target_modules:
-            return []
-        target_sites = tuple((site for module in target_modules for site in MemberlessClassSiteFamily.sites(module)))
-        if not target_sites:
+        if not (target_modules := [module for module in modules if includes_path(module.path)]) or not (target_sites := tuple((site for module in target_modules for site in MemberlessClassSiteFamily.sites(module)))):
             return []
         compact_headers = CompactModuleClassHeader.from_modules(modules.modules)
         headers_list: list[ClassHeader] = []
@@ -343,8 +263,7 @@ class UnreadCapabilityMarkerDetector(
         bases_by_class = {header.name: frozenset(header.bases) for header in headers}
         inheritors = Counter((base for header in headers for base in header.bases))
         base_context = ClassNameUses(declarations=declarations, bases_by_class=bases_by_class, inheritors=inheritors, read=frozenset())
-        surviving = [site for site in target_sites if inheritors[site.group] > 0 and declarations[site.group] == 1 and all((ancestor in ClassNameUses.NEUTRAL_BASES or declarations[ancestor] == 1 for ancestor in base_context.ancestors(site.group)))]
-        if not surviving:
+        if not (surviving := [site for site in target_sites if inheritors[site.group] > 0 and declarations[site.group] == 1 and all((ancestor in ClassNameUses.NEUTRAL_BASES or declarations[ancestor] == 1 for ancestor in base_context.ancestors(site.group)))]):
             return []
         needed_names = frozenset({site.group for site in surviving} | {ancestor for site in surviving for ancestor in base_context.ancestors(site.group) if ancestor not in ClassNameUses.NEUTRAL_BASES})
         name_pattern = re.compile('|'.join((re.escape(name) for name in sorted(needed_names))))
@@ -365,29 +284,11 @@ class UnreadCapabilityMarkerDetector(
             read=frozenset(name for module in modules for name in module.facts.read),
         )
 
-    restated = RestatedFact(
-        fact="The class has no members, other classes inherit it, and the scan names it nowhere but base lists: no isinstance or issubclass test, no registry query, no annotation. Inheriting it changes no lookup and answers no question, so the capability its name declares is implemented, if at all, by code this class does not own, and a class that lacks that code looks the same as one that has it.",
-        owner="The owner of a capability is the class that carries its behaviour. A member-less marker is the owner of one fact, membership, and that fact exists when a consumer asks for it by this name.",
-        factoring="Move the behaviour the name promises onto this class so every inheritor gets it and a class without the base visibly lacks it; or have the consumer that depends on the capability ask for it by this class. If neither exists, delete the class and its base-list entries.",
-    )
-    finding_spec = restated.spec(
-        PatternId.UNREAD_CAPABILITY_MARKER,
-        "Capability marker nothing asks about",
-        "the capability's behaviour on the class that names it, or a consumer that asks for the class by name",
-        "a module-level class whose body is at most a docstring, with no decorator, no class keyword and at most one base, declared once in the scan, inherited by at least one class, whose name and whose ancestors' names are read nowhere but base lists, every ancestor being scanned or neutral",
-        (
-            CapabilityTag.CAPABILITY_MARKER_IDENTITY,
-            CapabilityTag.NOMINAL_IDENTITY,
-        ),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    restated = RestatedFact(fact='The class has no members, other classes inherit it, and the scan names it nowhere but base lists: no isinstance or issubclass test, no registry query, no annotation. Inheriting it changes no lookup and answers no question, so the capability its name declares is implemented, if at all, by code this class does not own, and a class that lacks that code looks the same as one that has it.', owner='The owner of a capability is the class that carries its behaviour. A member-less marker is the owner of one fact, membership, and that fact exists when a consumer asks for it by this name.', factoring='Move the behaviour the name promises onto this class so every inheritor gets it and a class without the base visibly lacks it; or have the consumer that depends on the capability ask for it by this class. If neither exists, delete the class and its base-list entries.')
+    finding_spec = restated.spec(PatternId.UNREAD_CAPABILITY_MARKER, 'Capability marker nothing asks about', "the capability's behaviour on the class that names it, or a consumer that asks for the class by name", "a module-level class whose body is at most a docstring, with no decorator, no class keyword and at most one base, declared once in the scan, inherited by at least one class, whose name and whose ancestors' names are read nowhere but base lists, every ancestor being scanned or neutral", (CapabilityTag.CAPABILITY_MARKER_IDENTITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
 
     def restates(self, site: RestatingSite, context: ClassNameUses) -> bool:
-        return (
-            context.inheritors[site.group] > 0
-            and context.is_unasked(site.group)
-            and context.lineage_is_unasked(site.group)
-        )
+        return context.inheritors[site.group] > 0 and context.is_unasked(site.group) and context.lineage_is_unasked(site.group)
 
     def describe(self, sites: Sequence[RestatingSite], context: ClassNameUses) -> str:
         named = _listed(
@@ -397,84 +298,30 @@ class UnreadCapabilityMarkerDetector(
             f"{len(sites)} class(es) with no members are named only in base lists: {named}."
         )
 
-    def compression_certificate(
-        self, sites: Sequence[RestatingSite], context: ClassNameUses
-    ) -> CompressionCertificate:
-        return CompressionCertificate.from_object_family(
-            manual_object_count=sum(
-                1 + context.inheritors[site.group] for site in sites
-            ),
-            replacement_shape=ObjectFamilyShape(shared_objects=()),
-            semantic_axes=tuple(site.group for site in sites),
-        )
+    def compression_certificate(self, sites: Sequence[RestatingSite], context: ClassNameUses) -> CompressionCertificate:
+        return CompressionCertificate.from_object_family(manual_object_count=sum((1 + context.inheritors[site.group] for site in sites)), replacement_shape=ObjectFamilyShape(shared_objects=()), semantic_axes=tuple((site.group for site in sites)))
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "deleting an unread capability marker requires source context and marker evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('deleting an unread capability marker requires source context and marker evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         family_index = snapshot.required_class_family_index
         index = snapshot.overlap_class_index
         operations: list[RepositorySourceReprovedOperation] = []
         for location in finding.evidence:
-            marker_sym = index.symbol_for(
-                file_path=location.file_path, qualname=location.symbol
-            )
-            if marker_sym is None or marker_sym not in family_index.classes_by_symbol:
-                return self.rejected_evaluation(
-                    f"`{location.symbol}` left the source",
-                    (NeededInput.PROOF,),
-                )
+            if (marker_sym := index.symbol_for(file_path=location.file_path, qualname=location.symbol)) is None or marker_sym not in family_index.classes_by_symbol:
+                return self.rejected_evaluation(f'`{location.symbol}` left the source', (NeededInput.PROOF,))
             marker_cls = family_index.classes_by_symbol[marker_sym]
-            non_neutral = tuple(
-                base
-                for base in marker_cls.resolved_base_symbols
-                if base not in _INERT_EXTERNAL_BASES
-            )
-            target = SourceRewriteTarget(
-                file_path=marker_cls.file_path,
-                qualname=marker_cls.qualname,
-            )
+            non_neutral = tuple((base for base in marker_cls.resolved_base_symbols if base not in _INERT_EXTERNAL_BASES))
+            target = SourceRewriteTarget(file_path=marker_cls.file_path, qualname=marker_cls.qualname)
             if not non_neutral:
-                operations.append(
-                    DeleteUnusedBaseOperation(
-                        target=target,
-                        rationale=(
-                            f"Delete unread capability marker `{marker_cls.qualname}` "
-                            "and drop it from subclass base lists."
-                        ),
-                    )
-                )
+                operations.append(DeleteUnusedBaseOperation(target=target, rationale=f'Delete unread capability marker `{marker_cls.qualname}` and drop it from subclass base lists.'))
             elif len(non_neutral) == 1 and non_neutral[0] in family_index.classes_by_symbol:
                 parent_cls = family_index.classes_by_symbol[non_neutral[0]]
-                operations.append(
-                    CollapseIntermediateClassAuthorityOperation(
-                        target=target,
-                        replacement_base=SourceRewriteTarget(
-                            file_path=parent_cls.file_path,
-                            qualname=parent_cls.qualname,
-                        ),
-                        rationale=(
-                            f"Collapse unread intermediate marker `{marker_cls.qualname}` "
-                            f"into `{parent_cls.qualname}`."
-                        ),
-                    )
-                )
+                operations.append(CollapseIntermediateClassAuthorityOperation(target=target, replacement_base=SourceRewriteTarget(file_path=parent_cls.file_path, qualname=parent_cls.qualname), rationale=f'Collapse unread intermediate marker `{marker_cls.qualname}` into `{parent_cls.qualname}`.'))
             else:
-                return self.rejected_evaluation(
-                    f"`{marker_cls.qualname}` inherits non-neutral base(s) {', '.join(non_neutral)}",
-                    (NeededInput.SOURCE_CHANGE,),
-                )
-        recipe = RefactorRecipe(
-            recipe_id=f"{finding.stable_id}-delete-unused-base",
-            reason="Delete empty capability marker(s) that nothing queries and drop them from subclass headers.",
-        )
+                return self.rejected_evaluation(f"`{marker_cls.qualname}` inherits non-neutral base(s) {', '.join(non_neutral)}", (NeededInput.SOURCE_CHANGE,))
+        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-delete-unused-base', reason='Delete empty capability marker(s) that nothing queries and drop them from subclass headers.')
         try:
             for operation in operations:
                 recipe = recipe.with_proved_operation(operation, context)

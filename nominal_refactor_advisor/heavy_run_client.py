@@ -52,10 +52,7 @@ class HeavyRun:
     """
     _depth: ClassVar[ContextVar[int]] = ContextVar("nra_heavy_run_depth", default=0)
     """Heavy runs this thread/process is inside: a heavy entry point called within one runs inline."""
-    _operation: ClassVar[ContextVar[OperationIdentity | None]] = ContextVar(
-        "nra_heavy_run_operation",
-        default=None,
-    )
+    _operation: ClassVar[ContextVar[OperationIdentity | None]] = ContextVar('nra_heavy_run_operation', default=None)
 
     @classmethod
     def holding(cls) -> bool:
@@ -122,13 +119,12 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         )
 
     def _show_progress(self, data: dict[str, object]) -> None:
-        progress = TaskProgress.from_dict(data)
-        if progress.subject_id == self.request.operation.hex:
+        if (progress := TaskProgress.from_dict(data)).subject_id == self.request.operation.hex:
             if progress.phase == QueuedProgress.label:
                 suspend_active_scan_deadline_for_queue()
             else:
                 resume_active_scan_deadline_from_queue()
-            print(f"nra: {progress.phase}: {progress.status}", file=sys.stderr, flush=True)
+            print(f'nra: {progress.phase}: {progress.status}', file=sys.stderr, flush=True)
 
     @classmethod
     def for_operation(cls, request: HeavyRequest, *, code_root: Path) -> Self:
@@ -139,17 +135,10 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         return cls(request=request, endpoint_root=code_root)
 
     def launch(self) -> EndpointLaunch:
-        return EndpointLaunch.by_this_process(
-            str(self.endpoint_root),
-            EndpointAudience.of_persistent(self.persistent),
-        )
+        return EndpointLaunch.by_this_process(str(self.endpoint_root), EndpointAudience.of_persistent(self.persistent))
 
     def serialize_task(self, task: HeavyRequest, config: None) -> ExecuteRequest:
-        return ExecuteRequest(
-            subject_id=task.operation.hex,
-            pipeline_code=task.source(),
-            config_params={},
-        )
+        return ExecuteRequest(subject_id=task.operation.hex, pipeline_code=task.source(), config_params={})
 
     def send_data(self, data: object) -> None:
         """Heavy runs travel on the control channel only."""
@@ -181,26 +170,16 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
     def outcome(cls, request: HeavyRequest) -> HeavyOutcome:
         """Use local execution only when connection failed before submission.
 
-        A failed or disconnected admitted execution never becomes a second local run.
-        """
-
+            A failed or disconnected admitted execution never becomes a second local run.
+            """
         CoordinatorLifetime.running().refreshed().require_admission()
         journal = OperationJournal.default()
         journal.prepare(request)
-        print(
-            f"nra: operation {request.operation.hex}; recover with nra operation {request.operation.hex}",
-            file=sys.stderr,
-            flush=True,
-        )
+        print(f'nra: operation {request.operation.hex}; recover with nra operation {request.operation.hex}', file=sys.stderr, flush=True)
         runtime = RuntimeRef.running()
         manifest = runtime.manifest
-        package_root = Path(__file__).resolve().parent
-        if not package_root.is_relative_to(runtime.root.resolve()):
-            return RunsHere(
-                f"running source checkout {package_root.parent} instead of installed runtime "
-                f"{runtime.root} (revision {manifest.revision[:12]})",
-                request,
-            )
+        if not (package_root := Path(__file__).resolve().parent).is_relative_to(runtime.root.resolve()):
+            return RunsHere(f'running source checkout {package_root.parent} instead of installed runtime {runtime.root} (revision {manifest.revision[:12]})', request)
         client = cls(request=request)
         try:
             try:
@@ -211,24 +190,18 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 return RunsHere(f"the host's heavy NRA server socket failed ({error})", request)
             if not connected:
                 return RunsHere(f"the host's heavy NRA server did not start; see {cls.log_path()}", request)
-            print(
-                f"nra: connected to the host's heavy NRA server (revision {manifest.revision[:12]}); "
-                "submitting once (a slot per repository, more while memory allows)",
-                file=sys.stderr,
-                flush=True,
-            )
+            print(f"nra: connected to the host's heavy NRA server (revision {manifest.revision[:12]}); submitting once (a slot per repository, more while memory allows)", file=sys.stderr, flush=True)
             try:
                 execution_id: str | None = None
                 try:
                     with cls._sigterm_as_interrupt():
                         suspend_active_scan_deadline_for_queue()
                         submitted = client.submit_execution(request)
-                        submission = ExecutionSubmissionResponse.from_wire(submitted)
-                        if not submission.accepted:
+                        if not (submission := ExecutionSubmissionResponse.from_wire(submitted)).accepted:
                             CoordinatorLifetime.running().refreshed().require_admission()
                             waited = ExecutionWaitResult.from_wire(submitted)
                             return HeavyOutcome.from_wait(waited, request, journal)
-                        execution_id = submission.require_execution_id("Execution submission")
+                        execution_id = submission.require_execution_id('Execution submission')
                         waited = ExecutionWaitResult.from_wire(client.wait_for_completion(execution_id))
                 except KeyboardInterrupt:
                     if execution_id is None:
@@ -263,32 +236,14 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         finally:
             signal.signal(signal.SIGTERM, previous)
 
-    def cancel_execution_reply(
-        self,
-        execution_id: str,
-        *,
-        timeout_ms: int,
-    ) -> CancelResponse:
+    def cancel_execution_reply(self, execution_id: str, *, timeout_ms: int) -> CancelResponse:
         """Send one cancel control request and decode every declared server reply shape."""
-        raw = self._send_control_request(
-            CancelRequest(execution_id=execution_id).to_dict(),
-            timeout_ms=timeout_ms,
-        )
-        if raw.get(MessageFields.TYPE) == ControlErrorResponse.wire_type:
+        if (raw := self._send_control_request(CancelRequest(execution_id=execution_id).to_dict(), timeout_ms=timeout_ms)).get(MessageFields.TYPE) == ControlErrorResponse.wire_type:
             error = ControlErrorResponse.from_dict(raw)
-            return CancelResponse(
-                status=error.status,
-                workers_killed=0,
-                error=error.message,
-            )
-        if "execution_id" in raw and "workers_killed" not in raw:
+            return CancelResponse(status=error.status, workers_killed=0, error=error.message)
+        if 'execution_id' in raw and 'workers_killed' not in raw:
             reply = ExecuteResponse.from_dict(raw)
-            return CancelResponse(
-                status=reply.status,
-                workers_killed=0,
-                message=reply.message,
-                error=reply.error,
-            )
+            return CancelResponse(status=reply.status, workers_killed=0, message=reply.message, error=reply.error)
         return CancelResponse.from_dict(raw)
 
     @classmethod
@@ -303,8 +258,7 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
             try:
-                response = client.cancel_execution_reply(execution_id, timeout_ms=cls.cancel_timeout_ms)
-                if response.status is not ResponseType.OK:
+                if (response := client.cancel_execution_reply(execution_id, timeout_ms=cls.cancel_timeout_ms)).status is not ResponseType.OK:
                     print(f'nra: cancel request for execution {execution_id} returned {response.status.value}: {response.error or response.message or response.status.value}', file=sys.stderr, flush=True)
             except Exception as error:
                 print(f'nra: cancel request for execution {execution_id} failed: {error}', file=sys.stderr, flush=True)

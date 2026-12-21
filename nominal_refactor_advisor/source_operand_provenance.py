@@ -42,8 +42,7 @@ class SourceOperandOrigin(CodemodPayloadRecord):
         span = self.span
         document = _OriginalSourceDocument.current(Path(span.file_path))
         self._require_source_digest(document.digest)
-        argument = document.arguments.get((span.line, span.end_line, span.column, span.end_column))
-        if argument is None:
+        if (argument := document.arguments.get((span.line, span.end_line, span.column, span.end_column))) is None:
             raise NeedsInput('Source operand needs its original argument expression', NeededInput.PROOF)
         if not tuple((node for node in ast.walk(argument) if isinstance(node, ast.Constant) and isinstance(node.value, str) and related(node.value))):
             raise NeedsInput('Source operand needs def-use provenance before rewriting related literals', NeededInput.PROOF)
@@ -86,8 +85,7 @@ class _OriginalSourceDocument:
     def current(cls, path: Path) -> _OriginalSourceDocument:
         stat = path.stat()
         revision = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-        previous = cls._by_path.get(path)
-        if previous is None or previous.revision != revision:
+        if (previous := cls._by_path.get(path)) is None or previous.revision != revision:
             previous = cls(path, revision, path.read_bytes())
             cls._by_path[path] = previous
         return previous
@@ -107,10 +105,9 @@ class _OriginalSourceDocument:
     @cached_property
     def scopes(self) -> dict[tuple[str, int, bytes], CodeType]:
         result: dict[tuple[str, int, bytes], CodeType] = {}
-        for code in BindingProbe.code_scopes(compile(self.source, str(self.path), "exec", dont_inherit=True)):
-            key = self.scope_key(code)
-            if key in result:
-                raise NeedsInput("Original caller has an ambiguous code scope", NeededInput.PROOF)
+        for code in BindingProbe.code_scopes(compile(self.source, str(self.path), 'exec', dont_inherit=True)):
+            if (key := self.scope_key(code)) in result:
+                raise NeedsInput('Original caller has an ambiguous code scope', NeededInput.PROOF)
             result[key] = code
         return result
 
@@ -119,26 +116,18 @@ class _OriginalSourceDocument:
         result: dict[tuple[int, int | None, int, int | None], ast.Call] = {}
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Call):
-                key = (node.lineno, node.end_lineno, node.col_offset, node.end_col_offset)
-                if key in result:
-                    raise NeedsInput("Original source has an ambiguous call span", NeededInput.PROOF)
+                if (key := (node.lineno, node.end_lineno, node.col_offset, node.end_col_offset)) in result:
+                    raise NeedsInput('Original source has an ambiguous call span', NeededInput.PROOF)
                 result[key] = node
         return result
 
     @cached_property
     def arguments(self) -> dict[tuple[int, int | None, int, int | None], ast.expr]:
-        return {
-            (argument.lineno, argument.end_lineno, argument.col_offset, argument.end_col_offset): argument
-            for call in self.calls.values()
-            for argument in (*call.args, *(keyword.value for keyword in call.keywords))
-        }
+        return {(argument.lineno, argument.end_lineno, argument.col_offset, argument.end_col_offset): argument for call in self.calls.values() for argument in (*call.args, *(keyword.value for keyword in call.keywords))}
 
     @cached_property
     def positions(self) -> dict[tuple[str, int, bytes], dict[int, dis.Positions | None]]:
-        return {
-            key: {item.offset: item.positions for item in dis.get_instructions(code, show_caches=True)}
-            for key, code in self.scopes.items()
-        }
+        return {key: {item.offset: item.positions for item in dis.get_instructions(code, show_caches=True)} for key, code in self.scopes.items()}
 
     def require_code(self, code: CodeType) -> None:
         if self.accepted.get(id(code)) is code:
@@ -156,43 +145,31 @@ def source_operand_origins(function: object) -> tuple[SourceOperandOrigin, ...]:
     argument spans. Aliases are immaterial. Unpacking and stale code stay open.
     """
     if not inspect.isfunction(function):
-        raise TypeError("Source operand capture needs an actual Python function")
-    activation = sys._getframe(1)
-    if activation.f_code is not function.__code__ or activation.f_globals is not function.__globals__:
-        raise NeedsInput("Source operand capture needs its actual factory activation", NeededInput.PROOF)
-    caller = activation.f_back
-    if caller is None:
-        raise NeedsInput("Source operand capture needs the original caller", NeededInput.PROOF)
-    path = Path(caller.f_code.co_filename)
-    if not path.is_file():
-        raise NeedsInput("Source operand capture needs the original physical caller source", NeededInput.PROOF)
+        raise TypeError('Source operand capture needs an actual Python function')
+    if (activation := sys._getframe(1)).f_code is not function.__code__ or activation.f_globals is not function.__globals__:
+        raise NeedsInput('Source operand capture needs its actual factory activation', NeededInput.PROOF)
+    if (caller := activation.f_back) is None:
+        raise NeedsInput('Source operand capture needs the original caller', NeededInput.PROOF)
+    if not (path := Path(caller.f_code.co_filename)).is_file():
+        raise NeedsInput('Source operand capture needs the original physical caller source', NeededInput.PROOF)
     path = path.resolve()
     document = _OriginalSourceDocument.current(path)
     document.require_code(caller.f_code)
     factory_document = _OriginalSourceDocument.current(Path(function.__code__.co_filename).resolve())
     factory_document.require_code(function.__code__)
-    position = document.positions[document.scope_key(caller.f_code)].get(caller.f_lasti)
-    if position is None or position.lineno is None or position.col_offset is None:
-        raise NeedsInput("Source operand capture needs the original call instruction", NeededInput.PROOF)
-    call = document.calls.get((position.lineno, position.end_lineno, position.col_offset, position.end_col_offset))
-    if call is None:
-        raise NeedsInput("Source operand capture needs one original invocation", NeededInput.PROOF)
-    if any(isinstance(node, ast.Starred) for node in call.args) or any(keyword.arg is None for keyword in call.keywords):
-        raise NeedsInput("Source operand capture needs unpacked-argument provenance", NeededInput.PROOF)
-    binding = inspect.signature(function).bind(
-        *call.args, **{cast(str, keyword.arg): keyword.value for keyword in call.keywords}
-    )
+    if (position := document.positions[document.scope_key(caller.f_code)].get(caller.f_lasti)) is None or position.lineno is None or position.col_offset is None:
+        raise NeedsInput('Source operand capture needs the original call instruction', NeededInput.PROOF)
+    if (call := document.calls.get((position.lineno, position.end_lineno, position.col_offset, position.end_col_offset))) is None:
+        raise NeedsInput('Source operand capture needs one original invocation', NeededInput.PROOF)
+    if any((isinstance(node, ast.Starred) for node in call.args)) or any((keyword.arg is None for keyword in call.keywords)):
+        raise NeedsInput('Source operand capture needs unpacked-argument provenance', NeededInput.PROOF)
+    binding = inspect.signature(function).bind(*call.args, **{cast(str, keyword.arg): keyword.value for keyword in call.keywords})
     annotations = get_type_hints(function, include_extras=True)
     result: list[SourceOperandOrigin] = []
     for name, annotation in annotations.items():
-        if get_origin(annotation) is not Annotated or not any(isinstance(item, SnapshotSourceOperand) for item in get_args(annotation)[1:]):
+        if get_origin(annotation) is not Annotated or not any((isinstance(item, SnapshotSourceOperand) for item in get_args(annotation)[1:])):
             continue
-        argument = binding.arguments.get(name)
-        if not isinstance(argument, ast.expr):
-            raise NeedsInput("Source operand capture needs an explicit source argument", NeededInput.PROOF)
-        result.append(SourceOperandOrigin(
-            span=ReceiverSpan.of(str(path), argument), source_sha256=document.digest,
-            factory_file=str(factory_document.path), factory_sha256=factory_document.digest,
-            factory_qualname=function.__qualname__, parameter=name,
-        ))
+        if not isinstance((argument := binding.arguments.get(name)), ast.expr):
+            raise NeedsInput('Source operand capture needs an explicit source argument', NeededInput.PROOF)
+        result.append(SourceOperandOrigin(span=ReceiverSpan.of(str(path), argument), source_sha256=document.digest, factory_file=str(factory_document.path), factory_sha256=factory_document.digest, factory_qualname=function.__qualname__, parameter=name))
     return tuple(result)

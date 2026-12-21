@@ -67,17 +67,13 @@ def prune_unused_imports_for_removed_nodes(snapshot: CodemodSourceSnapshot, *, r
             continue
         module = snapshot.module_nodes_by_file_path[file_path]
         table = ModuleSymbolTable(file_path=file_path, source=snapshot.sources_by_file_path[file_path], module=module)
-        candidate_names = frozenset(removed_root_names_by_file[file_path])
-        if not candidate_names:
+        if not (candidate_names := frozenset(removed_root_names_by_file[file_path])):
             continue
         collector = _RemainingNameReferenceCollector(target_names=candidate_names, excluded_node_ids=frozenset(removed_node_ids_by_file.get(file_path, ())))
         collector.visit(module)
         public_export = ModulePublicExportSourceAuthority.from_module(module)
         for bound_name in sorted(candidate_names):
-            if bound_name in collector.remaining or bound_name in table.explicit_reexport_bound_names or (public_export is not None and bool(public_export.name_references(bound_name))):
-                continue
-            bindings = table.import_bindings_by_name.get(bound_name, ())
-            if not bindings:
+            if bound_name in collector.remaining or bound_name in table.explicit_reexport_bound_names or (public_export is not None and bool(public_export.name_references(bound_name))) or (not (bindings := table.import_bindings_by_name.get(bound_name, ()))):
                 continue
             for scope in dict.fromkeys((binding.request.scope for binding in bindings)):
                 cleanup_edits.append(ModuleImportMutation.remove_bound_names(file_path=file_path, names=(bound_name,), scope=scope, rationale=rationale_for_name(bound_name)))

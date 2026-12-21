@@ -51,39 +51,35 @@ class MergeReview:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--repo", type=Path, default=Path("."))
-    ap.add_argument("--root", required=True)
-    ap.add_argument("--since", required=True)
-    ap.add_argument("--rev", default="origin/main")
-    ap.add_argument("--top", type=int, default=10)
+    ap.add_argument('--repo', type=Path, default=Path('.'))
+    ap.add_argument('--root', required=True)
+    ap.add_argument('--since', required=True)
+    ap.add_argument('--rev', default='origin/main')
+    ap.add_argument('--top', type=int, default=10)
     args = ap.parse_args()
     repo = Repository(args.repo)
     census = CensusRun(repo, Undeclared())
-    reviews = [MergeReview.of(census, merge.sha, merge.time, merge.subject, args.root)
-               for merge in repo.merges(args.since, args.rev)]
-    failures = [(review, failure) for review in reviews for failure in review.unparsed]
-    if failures:
-        print(f"WARNING: {len(failures)} changed-file measurements did not parse under Python "
-              f"{interpreter()}. Review incomplete; debt rankings withheld. "
-              "Re-run with the project's Python and fix any invalid source.", file=sys.stderr)
+    reviews = [MergeReview.of(census, merge.sha, merge.time, merge.subject, args.root) for merge in repo.merges(args.since, args.rev)]
+    if (failures := [(review, failure) for review in reviews for failure in review.unparsed]):
+        print(f"WARNING: {len(failures)} changed-file measurements did not parse under Python {interpreter()}. Review incomplete; debt rankings withheld. Re-run with the project's Python and fix any invalid source.", file=sys.stderr)
         for review, failure in failures:
-            print(f"  {review.sha}^1..{review.sha}  {failure.path}: {failure.error}", file=sys.stderr)
+            print(f'  {review.sha}^1..{review.sha}  {failure.path}: {failure.error}', file=sys.stderr)
         return 2
     net = sum((r.change for r in reviews), Tally())
-    print(f"{len(reviews)} merges, {args.since}..{args.rev}\n")
-    print("net change: " + ", ".join(f"{m.family_name} {net[m]:+d}" for m in NodeCount.members() if net[m]))
-    print(f"code lines {net.code_lines:+d}\n")
-    print("merges adding the most debt (weighted):")
-    for review in sorted(reviews, key=lambda r: -r.added())[: args.top]:
-        print(f"  {review.added():>5}  {review.origin.label()}  {review.rose(4)}")
+    print(f'{len(reviews)} merges, {args.since}..{args.rev}\n')
+    print('net change: ' + ', '.join((f'{m.family_name} {net[m]:+d}' for m in NodeCount.members() if net[m])))
+    print(f'code lines {net.code_lines:+d}\n')
+    print('merges adding the most debt (weighted):')
+    for review in sorted(reviews, key=lambda r: -r.added())[:args.top]:
+        print(f'  {review.added():>5}  {review.origin.label()}  {review.rose(4)}')
     by_kind: collections.Counter[str] = collections.Counter()
     for review in reviews:
         by_kind[review.origin.branch_kind] += review.added()
-    print("\nweighted debt added, by branch kind: " + ", ".join(f"{k} {v}" for k, v in by_kind.most_common() if v))
+    print('\nweighted debt added, by branch kind: ' + ', '.join((f'{k} {v}' for k, v in by_kind.most_common() if v)))
     dispatch = [(r, m, n) for r in reviews for m, n in r.dispatch_added()]
-    print("\nmerges that added dispatch candidates (verify ownership at each site):")
+    print('\nmerges that added dispatch candidates (verify ownership at each site):')
     for review, measure, n in dispatch:
-        print(f"  {review.origin.label()}  {measure.family_name} +{n}")
+        print(f'  {review.origin.label()}  {measure.family_name} +{n}')
     return 0
 
 

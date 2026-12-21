@@ -32,8 +32,7 @@ class TypeWrapper(Enum):
     @classmethod
     def wraps(cls, name: str | None) -> bool:
         """Whether a subscript rooted at ``name`` annotates its slice's type."""
-
-        return any(wrapper.spelled_by(name) for wrapper in cls)
+        return any((wrapper.spelled_by(name) for wrapper in cls))
 
 
 TYPING_MODULES = frozenset((typing.__name__, "typing_extensions"))
@@ -54,14 +53,12 @@ class TypeQualifier(Enum):
     @property
     def qualified_names(self) -> frozenset[str]:
         """The qualifier as each of `TYPING_MODULES` exports it."""
-
-        return frozenset(f"{module}.{self.value}" for module in TYPING_MODULES)
+        return frozenset((f'{module}.{self.value}' for module in TYPING_MODULES))
 
     @classmethod
     def qualifies(cls, qualified: str) -> bool:
         """Whether a qualified name is one of the qualifiers a typing module exports."""
-
-        return any(qualified in qualifier.qualified_names for qualifier in cls)
+        return any((qualified in qualifier.qualified_names for qualifier in cls))
 
 
 ClassVarAnnotationAuthority = declare_record('ClassVarAnnotationAuthority', [('root_name', 'str', TypeQualifier.CLASS_VARIABLE.value)], namespace={'matches': lambda self, annotation: self.annotation_root_name(annotation) == self.root_name, 'matches_source': lambda self, annotation_source: self.annotation_source_root_name(annotation_source) == self.root_name, 'annotation_root_name': lambda self, annotation: annotation.id if isinstance(annotation, ast.Name) else annotation.attr if isinstance(annotation, ast.Attribute) else self.annotation_root_name(annotation.value) if isinstance(annotation, ast.Subscript) else None, 'annotation_source_root_name': staticmethod(lambda annotation_source: annotation_source.partition('[')[0].strip().rsplit('.', maxsplit=1)[-1])})
@@ -157,16 +154,7 @@ class NominalAnnotationSourceAuthority:
 
 NOMINAL_ANNOTATION_SOURCE_AUTHORITY = NominalAnnotationSourceAuthority()
 
-_TRANSPARENT_CALLABLE_WRAPPER_ROOTS = frozenset(
-    (
-        TypeQualifier.CLASS_VARIABLE.value,
-        TypeQualifier.FINAL.value,
-        "Optional",
-        "Required",
-        "NotRequired",
-        "Union",
-    )
-)
+_TRANSPARENT_CALLABLE_WRAPPER_ROOTS = frozenset((TypeQualifier.CLASS_VARIABLE.value, TypeQualifier.FINAL.value, 'Optional', 'Required', 'NotRequired', 'Union'))
 
 
 def _ast_annotation_allows_callable(node: ast.AST) -> bool:
@@ -200,18 +188,9 @@ class StringizedAnnotationSurface(ModuleNameReferenceScope):
     literal: ast.Constant
 
     @classmethod
-    def from_annotation(
-        cls,
-        expression: ast.expr,
-        *,
-        owner_classes: tuple[ast.ClassDef, ...] = (),
-    ) -> tuple[StringizedAnnotationSurface, ...]:
+    def from_annotation(cls, expression: ast.expr, *, owner_classes: tuple[ast.ClassDef, ...]=()) -> tuple[StringizedAnnotationSurface, ...]:
         """Project string literals occupying type-expression positions."""
-
-        return tuple(
-            cls(literal=literal, owner_classes=owner_classes)
-            for literal in _StringizedAnnotationLiteralCollector.collect(expression)
-        )
+        return tuple((cls(literal=literal, owner_classes=owner_classes) for literal in _StringizedAnnotationLiteralCollector.collect(expression)))
 
     @cached_property
     def expression(self) -> ast.expr | None:
@@ -225,25 +204,12 @@ class StringizedAnnotationSurface(ModuleNameReferenceScope):
         expression = self.expression
         return 0 if expression is None else count(expression, name)
 
-    def renamed_source(
-        self,
-        literal_source: str,
-        *,
-        old_name: str,
-        new_name: str,
-    ) -> str:
+    def renamed_source(self, literal_source: str, *, old_name: str, new_name: str) -> str:
         """Rename exactly the parsed name references in one literal token."""
-
-        expected_count = self.reference_count(old_name)
-        if expected_count == 0:
-            raise ValueError(
-                f"Stringized annotation does not reference {old_name!r}"
-            )
-        name_pattern = re.compile(rf"(?<![\w]){re.escape(old_name)}(?![\w])")
-        if len(tuple(name_pattern.finditer(literal_source))) != expected_count:
-            raise ValueError(
-                "Stringized annotation source does not reconstruct its parsed names"
-            )
+        if (expected_count := self.reference_count(old_name)) == 0:
+            raise ValueError(f'Stringized annotation does not reference {old_name!r}')
+        if len(tuple((name_pattern := re.compile(f'(?<![\\w]){re.escape(old_name)}(?![\\w])')).finditer(literal_source))) != expected_count:
+            raise ValueError('Stringized annotation source does not reconstruct its parsed names')
         return name_pattern.sub(new_name, literal_source)
 
 

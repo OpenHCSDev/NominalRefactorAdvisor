@@ -108,9 +108,7 @@ class ModulePositions(DeclaredPositions):
     the module an interpreter runs. Anywhere else a module's name is a word, a table or a path
     that happens to share it."""
 
-    importers: typing.ClassVar[frozenset[str]] = frozenset(
-        call.__name__ for call in (importlib.import_module, __import__, importlib.util.find_spec,
-                                   importlib.resources.files))
+    importers: typing.ClassVar[frozenset[str]] = frozenset((call.__name__ for call in (importlib.import_module, __import__, importlib.util.find_spec, importlib.resources.files)))
     # CPython's command-line option for running a module by name: another program's contract.
     run_module: typing.ClassVar[str] = ast.dump(ast.Constant("-m"))
     module_table: typing.ClassVar[str] = ".".join((sys.__name__, next(
@@ -138,8 +136,7 @@ class ModulePositions(DeclaredPositions):
 
     @handles(ast.Tuple, ast.List)
     def interpreter_module(self, node: ast.Tuple | ast.List) -> None:
-        self.found.extend(argument for option, argument in itertools.pairwise(node.elts)
-                          if ast.dump(option) == self.run_module)
+        self.found.extend((argument for option, argument in itertools.pairwise(node.elts) if ast.dump(option) == self.run_module))
 
 
 @dataclass(frozen=True)
@@ -165,9 +162,7 @@ class DeclaredSpellings:
 
     boundary_enums: typing.ClassVar[frozenset[str]] = frozenset(
         kind.__name__ for kind in (enum.Enum, enum.StrEnum, enum.IntEnum, enum.Flag, enum.IntFlag))
-    named_calls: typing.ClassVar[frozenset[str]] = frozenset(
-        call.__name__ for call in (getattr, setattr, hasattr, delattr, __import__,
-                                   importlib.import_module))
+    named_calls: typing.ClassVar[frozenset[str]] = frozenset((call.__name__ for call in (getattr, setattr, hasattr, delattr, __import__, importlib.import_module)))
     kind_spelling: typing.ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z_][\w.-]*")
     class_word: typing.ClassVar[re.Pattern[str]] = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
     package_marker: typing.ClassVar[str] = Path(importlib.__file__).name
@@ -184,13 +179,12 @@ class DeclaredSpellings:
     @staticmethod
     def dotted_name(module: Path, packages: set[Path]) -> str:
         """The import name of a module inside a package, from the package directories above it."""
-        top = module.parent
-        if top not in packages:
-            return ""
+        if (top := module.parent) not in packages:
+            return ''
         while top.parent in packages:
             top = top.parent
         parts = module.relative_to(top.parent).parts
-        return ".".join(parts[:-1] if module.name == Path(DeclaredSpellings.package_marker).stem else parts)
+        return '.'.join(parts[:-1] if module.name == Path(DeclaredSpellings.package_marker).stem else parts)
 
     @classmethod
     def import_names(cls, paths: typing.Collection[str]) -> dict[str, str]:
@@ -217,28 +211,23 @@ class DeclaredSpellings:
         bases: dict[str, set[str]] = {}
         dotted_names = cls.import_names(modules)
         for path, declared in modules.items():
-            module = Path(path).with_suffix("")
-            if cls.multiword(module.stem):
-                names[module.stem] = f"module {path}"
-            if dotted := dotted_names[path]:
-                names[dotted] = f"module {path}"
+            if cls.multiword((module := Path(path).with_suffix('')).stem):
+                names[module.stem] = f'module {path}'
+            if (dotted := dotted_names[path]):
+                names[dotted] = f'module {path}'
             for function in declared.functions:
-                names.setdefault(function, f"function {path}:{function}")
+                names.setdefault(function, f'function {path}:{function}')
             for name, parents in declared.classes:
-                names[name] = f"class {path}:{name}"
+                names[name] = f'class {path}:{name}'
                 bases.setdefault(name, set()).update(parents)
         enums = set(cls.boundary_enums)
-        while grown := {name for name, parents in bases.items() if parents & enums} - enums:
+        while (grown := ({name for name, parents in bases.items() if parents & enums} - enums)):
             enums |= grown
-        ordinary = set(filter(cls.one_word_class, (
-            name for name, target in names.items() if target.startswith("class "))))
+        ordinary = set(filter(cls.one_word_class, (name for name, target in names.items() if target.startswith('class '))))
         functions = {function for declared in modules.values() for function in declared.functions}
-        selected = {name: target for name, target in names.items()
-                    if target.startswith("module ") and name not in functions}
+        selected = {name: target for name, target in names.items() if target.startswith('module ') and name not in functions}
         positioned = ordinary | selected.keys()
-        return cls(names, frozenset(enums),
-                   {name: target for name, target in names.items() if name not in positioned},
-                   selected)
+        return cls(names, frozenset(enums), {name: target for name, target in names.items() if name not in positioned}, selected)
 
     def exempt(self, tree: ast.AST) -> set[int]:
         """Literals no reader takes as identity: prose, interpolation pieces, class-header
@@ -343,8 +332,7 @@ class OwnTypeTests(TypeTests):
     def tested(self, subject: ast.expr, kind: ast.expr, at: ast.expr | ast.pattern) -> None:
         for spelled in kind.elts if isinstance(kind, ast.Tuple) else (kind,):
             match spelled:
-                case ast.Name(id=name) | ast.Attribute(attr=name) if (
-                        ast.unparse(spelled).partition(".")[0] not in self.foreign):
+                case ast.Name(id=name) | ast.Attribute(attr=name) if ast.unparse(spelled).partition('.')[0] not in self.foreign:
                     self.found.append((at.lineno, name))
 
     @staticmethod

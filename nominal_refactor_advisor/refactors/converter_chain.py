@@ -1,6 +1,7 @@
 """Collapse dataclass converter chains while preserving their declared constructors."""
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 
 import ast
@@ -36,44 +37,9 @@ _DC_INIT_KW: str = dataclasses.Field.init.__name__  # type: ignore[misc,union-at
 _BUILTIN_FACTORIES: Mapping[str, str] = {"list": "[]", "dict": "{}", "tuple": "()"}
 _UNWRAP_FIRST_ARG_WRAPPERS: frozenset[str] = frozenset({"Annotated", "Optional"})
 _UNION_WRAPPERS: frozenset[str] = frozenset({"Union"})
-_SINGLE_ARG_ITERABLE_HEADS: frozenset[str] = frozenset(
-    {
-        "AbstractSet",
-        "AsyncIterable",
-        "AsyncIterator",
-        "Collection",
-        "Deque",
-        "FrozenSet",
-        "Iterable",
-        "Iterator",
-        "List",
-        "MutableSequence",
-        "MutableSet",
-        "Reversible",
-        "Sequence",
-        "Set",
-        "deque",
-        "frozenset",
-        "list",
-        "set",
-    }
-)
+_SINGLE_ARG_ITERABLE_HEADS: frozenset[str] = frozenset({'AbstractSet', 'AsyncIterable', 'AsyncIterator', 'Collection', 'Deque', 'FrozenSet', 'Iterable', 'Iterator', 'List', 'MutableSequence', 'MutableSet', 'Reversible', 'Sequence', 'Set', 'deque', 'frozenset', 'list', 'set'})
 _TUPLE_HEADS: frozenset[str] = frozenset({"Tuple", "tuple"})
-_SAFE_DEFAULT_BUILTINS: frozenset[str] = frozenset(
-    {
-        "False",
-        "None",
-        "True",
-        "bool",
-        "bytes",
-        "float",
-        "frozenset",
-        "int",
-        "set",
-        "str",
-        "tuple",
-    }
-)
+_SAFE_DEFAULT_BUILTINS: frozenset[str] = frozenset({'False', 'None', 'True', 'bool', 'bytes', 'float', 'frozenset', 'int', 'set', 'str', 'tuple'})
 
 
 def _node_end_line(node: ast.stmt | ast.expr | ast.keyword) -> int:
@@ -84,20 +50,14 @@ def _node_end_line(node: ast.stmt | ast.expr | ast.keyword) -> int:
 def _keyword_named_pairs(keywords: Sequence[ast.keyword]) -> tuple[tuple[str, ast.keyword], ...] | None:
     named: list[tuple[str, ast.keyword]] = []
     for kw in keywords:
-        name = kw.arg or ""
-        if not name:
+        if not (name := (kw.arg or '')):
             return None
         named.append((name, kw))
     return tuple(named)
 
 
 def _iter_named_keywords(keywords: Sequence[ast.keyword]) -> tuple[tuple[str, ast.keyword], ...]:
-    named: list[tuple[str, ast.keyword]] = []
-    for kw in keywords:
-        name = kw.arg or ""
-        if name:
-            named.append((name, kw))
-    return tuple(named)
+    return tuple(((name, kw) for kw in keywords if (name := (kw.arg or ''))))
 
 
 def _has_kw_splat(keywords: Sequence[ast.keyword]) -> bool:
@@ -175,14 +135,10 @@ def _is_bitor_true(op: ast.BitOr) -> bool:
 
 
 def _parse_string_type_expr(node: ast.Constant) -> ast.expr | None:
-    raw = _string_constant(node)
-    if not raw:
-        return None
-    text = raw.strip()
-    if not text:
+    if not (raw := _string_constant(node)) or not (text := raw.strip()):
         return None
     try:
-        return ast.parse(text, mode="eval").body
+        return ast.parse(text, mode='eval').body
     except SyntaxError:
         return None
 
@@ -193,12 +149,7 @@ def extract_annotation_base(node: ast.AST) -> tuple[str, ...]:
             parsed = _parse_string_type_expr(node)
             return () if parsed is None else extract_annotation_base(parsed)
         case ast.Subscript():
-            head = extract_pure_attr_chain(node.value)
-            if head and head[-1] == 'Annotated':
-                elts = _tuple_elts(node.slice)
-                if elts:
-                    return extract_annotation_base(elts[0])
-            return head
+            return extract_annotation_base(elts[0]) if (head := extract_pure_attr_chain(node.value)) and head[-1] == 'Annotated' and (elts := _tuple_elts(node.slice)) else head
     return extract_pure_attr_chain(node)
 
 
@@ -213,23 +164,15 @@ def extract_iterable_element_type(node: ast.AST) -> tuple[str, ...]:
             non_none = [s for s in (node.left, node.right) if not _is_none_type_expr(s)]
             return extract_iterable_element_type(non_none[0]) if len(non_none) == 1 else ()
         case ast.Subscript():
-            head = extract_pure_attr_chain(node.value)
-            if not head:
+            if not (head := extract_pure_attr_chain(node.value)):
                 return ()
-            tail = head[-1]
-            if tail in _UNWRAP_FIRST_ARG_WRAPPERS:
+            if (tail := head[-1]) in _UNWRAP_FIRST_ARG_WRAPPERS:
                 elts = _tuple_elts(node.slice)
                 return extract_iterable_element_type(elts[0] if elts else node.slice)
             if tail in _UNION_WRAPPERS:
                 non_none = [e for e in _tuple_elts(node.slice) if not _is_none_type_expr(e)]
                 return extract_iterable_element_type(non_none[0]) if len(non_none) == 1 else ()
-            if tail in _SINGLE_ARG_ITERABLE_HEADS:
-                return () if _tuple_elts(node.slice) else extract_annotation_base(node.slice)
-            if tail in _TUPLE_HEADS:
-                elts = _tuple_elts(node.slice)
-                if len(elts) == 2 and _is_ellipsis(elts[1]):
-                    return extract_annotation_base(elts[0])
-            return ()
+            return (() if _tuple_elts(node.slice) else extract_annotation_base(node.slice)) if tail in _SINGLE_ARG_ITERABLE_HEADS else extract_annotation_base(elts[0]) if tail in _TUPLE_HEADS and len((elts := _tuple_elts(node.slice))) == 2 and _is_ellipsis(elts[1]) else ()
         case _:
             return ()
 
@@ -248,8 +191,7 @@ def _unwrap_for_iter(node: ast.AST) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return `(direct_iter_parts, enumerate_iter_parts)`."""
     match node:
         case ast.Call():
-            callee = extract_pure_attr_chain(node.func)
-            if callee in (('iter',), ('reversed',)):
+            if (callee := extract_pure_attr_chain(node.func)) in (('iter',), ('reversed',)):
                 return (extract_pure_attr_chain(node.args[0]) if len(node.args) == 1 and (not node.keywords) else (), ())
             if callee == ('enumerate',) and node.args:
                 direct, _enum = _unwrap_for_iter(node.args[0])
@@ -258,19 +200,9 @@ def _unwrap_for_iter(node: ast.AST) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return (extract_pure_attr_chain(node), ())
 
 
-def _extract_for_loop_binding(
-    target: ast.expr, iter_expr: ast.expr
-) -> tuple[str, tuple[str, ...]] | None:
+def _extract_for_loop_binding(target: ast.expr, iter_expr: ast.expr) -> tuple[str, tuple[str, ...]] | None:
     direct_parts, enum_parts = _unwrap_for_iter(iter_expr)
-    target_parts = extract_pure_attr_chain(target)
-    if len(target_parts) == 1 and direct_parts:
-        return (target_parts[0], direct_parts)
-    tuple_elts = _tuple_elts(target)
-    if len(tuple_elts) == 2 and enum_parts:
-        elem_parts = extract_pure_attr_chain(tuple_elts[1])
-        if len(elem_parts) == 1:
-            return (elem_parts[0], enum_parts)
-    return None
+    return (target_parts[0], direct_parts) if len((target_parts := extract_pure_attr_chain(target))) == 1 and direct_parts else (elem_parts[0], enum_parts) if len((tuple_elts := _tuple_elts(target))) == 2 and enum_parts and (len((elem_parts := extract_pure_attr_chain(tuple_elts[1]))) == 1) else None
 
 
 def _is_load_ctx(ctx: ast.expr_context) -> bool:
@@ -305,8 +237,7 @@ def _record_walrus_target(node: ast.AST, out: set[str]) -> None:
 
 @_record_walrus_target.register
 def _record_walrus_expr(node: ast.NamedExpr, out: set[str]) -> None:
-    parts = extract_pure_attr_chain(node.target)
-    if len(parts) == 1:
+    if len((parts := extract_pure_attr_chain(node.target))) == 1:
         out.add(parts[0])
 
 
@@ -457,30 +388,23 @@ class _LocalBindingCollector(FunctionDefVisitorMixin, ForLoopVisitor, _Comprehen
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self.generic_visit(node)
-        target = extract_pure_attr_chain(node.target)
-        if len(target) == 1:
+        if len((target := extract_pure_attr_chain(node.target))) == 1:
             var_name = target[0]
             self.assigned_names.add(var_name)
-            ann = extract_annotation_base(node.annotation)
-            if ann:
+            if (ann := extract_annotation_base(node.annotation)):
                 self.annotated_vars[var_name] = ann
-            elem = extract_iterable_element_type(node.annotation)
-            if elem:
+            if (elem := extract_iterable_element_type(node.annotation)):
                 self.annotated_iterable_elems[var_name] = elem
 
     def visit_Assign(self, node: ast.Assign) -> None:
         self.generic_visit(node)
         for tgt in node.targets:
             self.assigned_names.update(collect_scope_rebindings([tgt]))
-        if len(node.targets) != 1:
-            return
-        target = extract_pure_attr_chain(node.targets[0])
-        if len(target) != 1:
+        if len(node.targets) != 1 or len((target := extract_pure_attr_chain(node.targets[0]))) != 1:
             return
         var_name = target[0]
         self.assigned_names.add(var_name)
-        callee = _extract_call_callee(node.value)
-        if callee:
+        if (callee := _extract_call_callee(node.value)):
             self.assigned_calls[var_name] = callee
 
     def _resolve_iterable_elem_parts(self, iter_parts: tuple[str, ...]) -> tuple[str, ...]:
@@ -492,20 +416,15 @@ class _LocalBindingCollector(FunctionDefVisitorMixin, ForLoopVisitor, _Comprehen
 
     def _loop_nodes(self, node: ast.For | ast.AsyncFor) -> Iterable[ast.AST]:
         self.assigned_names.update(collect_scope_rebindings([node.target]))
-
-        extracted = _extract_for_loop_binding(node.target, node.iter)
-        if extracted is not None:
+        if (extracted := _extract_for_loop_binding(node.target, node.iter)) is not None:
             loop_var, iter_parts = extracted
-            elem_parts = self._resolve_iterable_elem_parts(iter_parts)
-            if elem_parts and loop_var not in collect_scope_rebindings(node.body):
+            if (elem_parts := self._resolve_iterable_elem_parts(iter_parts)) and loop_var not in collect_scope_rebindings(node.body):
                 end_ln = _node_end_line(node.body[-1]) if node.body else _node_end_line(node)
                 self.scoped_loop_vars[loop_var].append((node.lineno, end_ln, elem_parts))
         yield from node.body
         yield from node.orelse
 
-    def _visit_comprehension(
-        self, generators: Sequence[ast.comprehension], payloads: Sequence[ast.expr]
-    ) -> None:
+    def _visit_comprehension(self, generators: Sequence[ast.comprehension], payloads: Sequence[ast.expr]) -> None:
         facts = _ComprehensionBodyFacts()
         names: set[str] = set()
         for generator in generators:
@@ -516,24 +435,18 @@ class _LocalBindingCollector(FunctionDefVisitorMixin, ForLoopVisitor, _Comprehen
             facts.visit(payload)
         names.update(facts.shadowed_names)
         bindings: dict[str, tuple[str, ...]] = {name: () for name in names}
-        known_generator = facts.known_generator(generators)
-        if known_generator is not None:
+        if (known_generator := facts.known_generator(generators)) is not None:
             self._bind_comprehension(known_generator, bindings)
         for call in facts.calls:
             self.comprehension_bindings[call] = bindings
 
     def _bind_comprehension(self, generator: ast.comprehension, bindings: dict[str, tuple[str, ...]]) -> None:
-        arguments = _zip_input_arguments(generator.iter)
-        if arguments is None:
-            extracted = _extract_for_loop_binding(generator.target, generator.iter)
-            if extracted is not None:
+        if (arguments := _zip_input_arguments(generator.iter)) is None:
+            if (extracted := _extract_for_loop_binding(generator.target, generator.iter)) is not None:
                 name, parts = extracted
                 bindings[name] = self._comprehension_element_type(parts)
             return
-        if not _is_unshadowed_module_symbol('zip', self._module_context.top_imports, self._module_context.top_defs, self.shadowed_names):
-            return
-        targets = tuple((extract_pure_attr_chain(target) for target in _tuple_elts(generator.target)))
-        if len(targets) != len(arguments) or any((len(target) != 1 for target in targets)):
+        if not _is_unshadowed_module_symbol('zip', self._module_context.top_imports, self._module_context.top_defs, self.shadowed_names) or len((targets := tuple((extract_pure_attr_chain(target) for target in _tuple_elts(generator.target))))) != len(arguments) or any((len(target) != 1 for target in targets)):
             return
         for target, argument in zip(targets, arguments):
             bindings[target[0]] = self._comprehension_element_type(extract_pure_attr_chain(argument))
@@ -542,40 +455,17 @@ class _LocalBindingCollector(FunctionDefVisitorMixin, ForLoopVisitor, _Comprehen
         return () if not parts or parts[0] in self.assigned_names else self._resolve_iterable_elem_parts(parts)
 
     def loop_var_type_at(self, var_name: str, lineno: int) -> tuple[str, ...]:
-        candidates = [
-            (end_ln - start_ln, elem_parts)
-            for start_ln, end_ln, elem_parts in self.scoped_loop_vars.get(var_name, ())
-            if start_ln <= lineno <= end_ln
-        ]
-        if not candidates:
+        if not (candidates := [(end_ln - start_ln, elem_parts) for start_ln, end_ln, elem_parts in self.scoped_loop_vars.get(var_name, ()) if start_ln <= lineno <= end_ln]):
             return ()
         candidates.sort(key=lambda item: item[0])
         return candidates[0][1]
 
     @classmethod
-    def collect_for_function(
-        cls,
-        fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
-        *,
-        module_context: _CachedModuleDefaultContext,
-        self_param: str = "",
-        self_field_iterable_elems: Mapping[str, tuple[str, ...]] = {},
-    ) -> _LocalBindingCollector:
+    def collect_for_function(cls, fn_node: ast.FunctionDef | ast.AsyncFunctionDef, *, module_context: _CachedModuleDefaultContext, self_param: str='', self_field_iterable_elems: Mapping[str, tuple[str, ...]]={}) -> _LocalBindingCollector:
         all_params = (*fn_node.args.posonlyargs, *fn_node.args.args, *fn_node.args.kwonlyargs)
-        param_elems: dict[str, tuple[str, ...]] = {}
-        for param in all_params:
-            for ann_expr in declared_annotations(param):
-                elem = extract_iterable_element_type(ann_expr)
-                if elem:
-                    param_elems[param.arg] = elem
+        param_elems: dict[str, tuple[str, ...]] = {param.arg: elem for param in all_params for ann_expr in declared_annotations(param) if (elem := extract_iterable_element_type(ann_expr))}
         rebound = collect_scope_rebindings(fn_node.body)
-        collector = cls(
-            module_context=module_context,
-            shadowed_names=frozenset(rebound | {param.arg for param in all_params}),
-            param_iterable_elems=param_elems,
-            self_param=self_param,
-            self_field_iterable_elems=self_field_iterable_elems,
-        )
+        collector = cls(module_context=module_context, shadowed_names=frozenset(rebound | {param.arg for param in all_params}), param_iterable_elems=param_elems, self_param=self_param, self_field_iterable_elems=self_field_iterable_elems)
         collector.assigned_names.update(rebound)
         for stmt in fn_node.body:
             collector.visit(stmt)
@@ -592,8 +482,7 @@ def _record_simple_ann_assign(stmt: ast.AST, out: list[tuple[str, ast.AnnAssign]
 
 @_record_simple_ann_assign.register
 def _record_ann_assign_pair(stmt: ast.AnnAssign, out: list[tuple[str, ast.AnnAssign]]) -> None:
-    parts = extract_pure_attr_chain(stmt.target)
-    if len(parts) == 1:
+    if len((parts := extract_pure_attr_chain(stmt.target))) == 1:
         out.append((parts[0], stmt))
 
 
@@ -611,11 +500,9 @@ def collect_class_body_field_facts(class_node: ast.ClassDef) -> ClassBodyFieldFa
     for name, stmt in iter_simple_ann_assigns(class_node.body):
         for val in optional_values(stmt):
             field_rhs[name] = val
-        ann = extract_annotation_base(stmt.annotation)
-        if ann:
+        if (ann := extract_annotation_base(stmt.annotation)):
             field_types[name] = ann
-        elem = extract_iterable_element_type(stmt.annotation)
-        if elem:
+        if (elem := extract_iterable_element_type(stmt.annotation)):
             field_elems[name] = elem
     return ClassBodyFieldFacts(field_types, field_elems, field_rhs)
 
@@ -651,8 +538,7 @@ def _validate_pure_default_expr(node: ast.AST, free_names: list[str]) -> bool:
 
 
 def _format_validated_expr(expr: ast.expr) -> tuple[str, tuple[str, ...]] | None:
-    names: list[str] = []
-    if not _validate_pure_default_expr(expr, names):
+    if not _validate_pure_default_expr(expr, (names := [])):
         return None
     rendered = ast.unparse(expr)
     return None if not rendered or len(rendered) > 80 or '\n' in rendered else (rendered, tuple(dict.fromkeys(names)))
@@ -678,8 +564,7 @@ def _is_unshadowed_module_symbol(ident: str, top_imports: Mapping[str, tuple[str
 
 
 def _extract_plain_rhs_default(rhs: ast.expr) -> tuple[tuple[str, tuple[str, ...]] | None, str]:
-    callee_tail = _extract_call_callee(rhs)
-    if callee_tail and callee_tail[-1].lower() == _DC_FIELD_FN_NAME:
+    if (callee_tail := _extract_call_callee(rhs)) and callee_tail[-1].lower() == _DC_FIELD_FN_NAME:
         return (None, f'non-standard field helper `{callee_tail[-1]}`')
     formatted = _format_validated_expr(rhs)
     return (None, 'default is not a pure inlineable expression') if formatted is None else (formatted, '')
@@ -701,17 +586,14 @@ def _extract_call_rhs_default(call_node: ast.Call, *, top_imports: Mapping[str, 
         return _extract_plain_rhs_default(call_node)
     if call_node.args or _has_kw_splat(call_node.keywords):
         return (None, 'unsupported `field(...)` arguments')
-    kw_map = {k: kw.value for k, kw in _iter_named_keywords(call_node.keywords)}
-    if _DC_INIT_KW in kw_map and ast.unparse(kw_map[_DC_INIT_KW]).strip() != 'True':
+    if _DC_INIT_KW in (kw_map := {k: kw.value for k, kw in _iter_named_keywords(call_node.keywords)}) and ast.unparse(kw_map[_DC_INIT_KW]).strip() != 'True':
         return (None, 'non-init field')
-    has_def = _DC_DEFAULT_KW in kw_map
-    if has_def == (_DC_FACTORY_KW in kw_map):
+    if (has_def := (_DC_DEFAULT_KW in kw_map)) == (_DC_FACTORY_KW in kw_map):
         return (None, 'field declares no single default/default_factory')
     if has_def:
         formatted = _format_validated_expr(kw_map[_DC_DEFAULT_KW])
         return (None, 'default is not a pure inlineable expression') if formatted is None else (formatted, '')
-    fac_parts = extract_pure_attr_chain(kw_map[_DC_FACTORY_KW])
-    if not fac_parts:
+    if not (fac_parts := extract_pure_attr_chain(kw_map[_DC_FACTORY_KW])):
         return (None, 'default_factory is not a named callable')
     head = fac_parts[0]
     return ((_BUILTIN_FACTORIES[head], ()), '') if len(fac_parts) == 1 and head in _BUILTIN_FACTORIES and _is_unshadowed_module_symbol(head, top_imports, top_defs, cls_locals) else ((f"{'.'.join(fac_parts)}()", (head,)), '')
@@ -723,23 +605,16 @@ _CachedModuleDefaultContext = declare_record('_CachedModuleDefaultContext', [('m
 _MODULE_DEFAULT_CTX_CACHE: dict[tuple[str, str, int, int], _CachedModuleDefaultContext] = {}
 
 
-def _resolve_relative_import_module(
-    current_module: str,
-    *,
-    is_package_init: bool,
-    level: int,
-    rel_module: str,
-) -> str:
+def _resolve_relative_import_module(current_module: str, *, is_package_init: bool, level: int, rel_module: str) -> str:
     if level <= 0:
         return rel_module
-    pkg_parts = current_module.split(".") if is_package_init else current_module.split(".")[:-1]
-    up = level - 1
-    if up > len(pkg_parts):
-        return ""
-    base_parts = pkg_parts[: len(pkg_parts) - up]
+    pkg_parts = current_module.split('.') if is_package_init else current_module.split('.')[:-1]
+    if (up := (level - 1)) > len(pkg_parts):
+        return ''
+    base_parts = pkg_parts[:len(pkg_parts) - up]
     if rel_module:
-        base_parts = [*base_parts, *rel_module.split(".")]
-    return ".".join(p for p in base_parts if p)
+        base_parts = [*base_parts, *rel_module.split('.')]
+    return '.'.join((p for p in base_parts if p))
 
 
 @singledispatch
@@ -757,23 +632,20 @@ def _record_top_named_decl(stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.Cl
 @_record_module_top_stmt.register
 def _record_top_assign(stmt: ast.Assign, *, module_name: str, is_pkg: bool, top_defs: set[str], top_imports: dict[str, tuple[str, str]]) -> None:
     for tgt in stmt.targets:
-        parts = extract_pure_attr_chain(tgt)
-        if len(parts) == 1:
+        if len((parts := extract_pure_attr_chain(tgt))) == 1:
             top_defs.add(parts[0])
 
 
 @_record_module_top_stmt.register
 def _record_top_ann_assign(stmt: ast.AnnAssign, *, module_name: str, is_pkg: bool, top_defs: set[str], top_imports: dict[str, tuple[str, str]]) -> None:
-    parts = extract_pure_attr_chain(stmt.target)
-    if len(parts) == 1:
+    if len((parts := extract_pure_attr_chain(stmt.target))) == 1:
         top_defs.add(parts[0])
 
 
 @_record_module_top_stmt.register
 def _record_top_import(stmt: ast.Import, *, module_name: str, is_pkg: bool, top_defs: set[str], top_imports: dict[str, tuple[str, str]]) -> None:
     for alias in stmt.names:
-        explicit = alias_names(alias)
-        if explicit:
+        if (explicit := alias_names(alias)):
             top_imports[explicit[0]] = (alias.name, f'import {alias.name} as {explicit[0]}')
         else:
             head = alias.name.split('.', 1)[0]
@@ -783,11 +655,7 @@ def _record_top_import(stmt: ast.Import, *, module_name: str, is_pkg: bool, top_
 @_record_module_top_stmt.register
 def _record_top_import_from(stmt: ast.ImportFrom, *, module_name: str, is_pkg: bool, top_defs: set[str], top_imports: dict[str, tuple[str, str]]) -> None:
     mods = import_modules(stmt)
-    rel_mod = mods[0] if mods else ''
-    if rel_mod == '__future__':
-        return
-    abs_mod = _resolve_relative_import_module(module_name, is_package_init=is_pkg, level=stmt.level, rel_module=rel_mod)
-    if not abs_mod:
+    if (rel_mod := (mods[0] if mods else '')) == '__future__' or not (abs_mod := _resolve_relative_import_module(module_name, is_package_init=is_pkg, level=stmt.level, rel_module=rel_mod)):
         return
     for alias in stmt.names:
         if alias.name == '*':
@@ -830,8 +698,7 @@ def _load_module_default_context(file_path: str, module_name: str, parsed_tree: 
     except OSError:
         return None
     key = (file_path, module_name, st.st_mtime_ns, st.st_size)
-    cached = _MODULE_DEFAULT_CTX_CACHE.get(key)
-    if cached is not None:
+    if (cached := _MODULE_DEFAULT_CTX_CACHE.get(key)) is not None:
         return cached
     try:
         tree = ast.parse(Path(file_path).read_text(encoding='utf-8'))
@@ -859,14 +726,11 @@ def resolve_omitted_dataclass_field_defaults(omitted_fields: Sequence[tuple[str,
     for field_name, decl_path, decl_mod, decl_cls_qn in omitted_fields:
         if not all((decl_path, decl_mod, decl_cls_qn)):
             return (None, f'cannot locate declaring class for omitted field `{field_name}`')
-        ctx = _load_module_default_context(decl_path, decl_mod, parsed_trees_by_path.get(decl_path))
-        if ctx is None:
+        if (ctx := _load_module_default_context(decl_path, decl_mod, parsed_trees_by_path.get(decl_path))) is None:
             return (None, f'cannot parse declaring module for omitted field `{field_name}`')
-        cls_node = ctx.classes_by_qualname.get(decl_cls_qn)
-        if cls_node is None:
+        if (cls_node := ctx.classes_by_qualname.get(decl_cls_qn)) is None:
             return (None, f'cannot find class `{decl_cls_qn}` declaring `{field_name}`')
-        rhs = collect_class_body_field_facts(cls_node).field_rhs_values.get(field_name)
-        if rhs is None:
+        if (rhs := collect_class_body_field_facts(cls_node).field_rhs_values.get(field_name)) is None:
             return (None, f'omitted field `{field_name}` has no declared default on `{decl_cls_qn}`')
         cls_locals = collect_scope_rebindings(cls_node.body)
         extracted, err = _extract_rhs_default_source(rhs, top_imports=ctx.top_imports, top_defs=ctx.top_defs, cls_locals=cls_locals)
@@ -884,16 +748,14 @@ def resolve_omitted_dataclass_field_defaults(omitted_fields: Sequence[tuple[str,
                 continue
             if name in ctx.top_imports:
                 canonical_fqn, import_stmt = ctx.top_imports[name]
-                existing = target_runtime_bindings.get(name)
-                if existing == canonical_fqn:
+                if (existing := target_runtime_bindings.get(name)) == canonical_fqn:
                     continue
                 if existing is not None or name in target_top_defs:
                     return (None, f'default symbol `{name}` conflicts with an existing binding in target module')
                 needed_imports.append(import_stmt)
             elif name in ctx.top_defs:
                 canonical_fqn = f'{ctx.module_name}.{name}'
-                existing = target_runtime_bindings.get(name)
-                if existing == canonical_fqn:
+                if (existing := target_runtime_bindings.get(name)) == canonical_fqn:
                     continue
                 if existing is not None or name in target_top_defs:
                     return (None, f'default symbol `{name}` conflicts with an existing binding in target module')
@@ -906,70 +768,54 @@ def resolve_omitted_dataclass_field_defaults(omitted_fields: Sequence[tuple[str,
     return (tuple(resolved), '')
 
 
-class _FunctionTargetLocator(FunctionDefVisitorMixin, ast.NodeVisitor):
-    """Locate function/method node(s) by qualname, enclosing call line (`>0`), or whole file."""
+def _function_target_locator(module: ast.Module, target_qualname: str, target_line: int) -> tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str], ...]:
+    _target_qualname = target_qualname
+    _target_line = target_line
+    (_class_stack): list[ast.ClassDef] = []
+    (_fn_stack): list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    (matches): list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
 
-    def __init__(self, target_qualname: str, target_line: int) -> None:
-        self._target_qualname = target_qualname
-        self._target_line = target_line
-        self._class_stack: list[ast.ClassDef] = []
-        self._fn_stack: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        self.matches: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str]] = []
+    def _current_qualname(name: str) -> str:
+        return '.'.join([*(c.name for c in _class_stack), *(f.name for f in _fn_stack), name])
 
-    def _current_qualname(self, name: str) -> str:
-        return '.'.join([*(c.name for c in self._class_stack), *(f.name for f in self._fn_stack), name])
-
-    def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        cls_qn = ".".join(c.name for c in self._class_stack)
-        qn = self._current_qualname(node.name)
-        if self._target_qualname:
-            if qn == self._target_qualname:
-                self.matches.append((node, cls_qn))
+    def _visit_fn(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        nonlocal matches
+        cls_qn = '.'.join((c.name for c in _class_stack))
+        qn = _current_qualname(node.name)
+        if _target_qualname:
+            if qn == _target_qualname:
+                matches.append((node, cls_qn))
                 return
-        elif self._target_line > 0:
-            if node.lineno <= self._target_line <= _node_end_line(node):
-                self.matches = [(node, cls_qn)]
+        elif _target_line > 0:
+            if node.lineno <= _target_line <= _node_end_line(node):
+                matches = [(node, cls_qn)]
         else:
-            self.matches.append((node, cls_qn))
-        self._fn_stack.append(node)
-        self.generic_visit(node)
-        self._fn_stack.pop()
+            matches.append((node, cls_qn))
+        _fn_stack.append(node)
+        visit_children(node, _visit)
+        _fn_stack.pop()
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._class_stack.append(node)
-        self.generic_visit(node)
-        self._class_stack.pop()
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_fn(node)
-
-    @classmethod
-    def find_targets(
-        cls,
-        module: ast.Module,
-        target_qualname: str,
-        target_line: int,
-    ) -> tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str], ...]:
-        locator = cls(target_qualname, target_line)
-        locator.visit(module)
-        return tuple(locator.matches)
+    def _visit(_node):
+        match _node:
+            case ast.ClassDef() as node:
+                _class_stack.append(node)
+                visit_children(node, _visit)
+                _class_stack.pop()
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
+                _visit_fn(node)
+            case _:
+                visit_children(_node, _visit)
+    _visit(module)
+    return tuple(matches)
 
 
-def _collect_class_defs_from_body(
-    stmts: list[ast.stmt],
-    stack: list[str],
-    by_qualname: dict[str, ast.ClassDef],
-) -> None:
+def _collect_class_defs_from_body(stmts: list[ast.stmt], stack: list[str], by_qualname: dict[str, ast.ClassDef]) -> None:
     for stmt in stmts:
         _collect_class_defs_from_stmt(stmt, stack, by_qualname)
 
 
 @singledispatch
-def _collect_class_defs_from_stmt(
-    stmt: ast.stmt,
-    stack: list[str],
-    by_qualname: dict[str, ast.ClassDef],
-) -> None:
+def _collect_class_defs_from_stmt(stmt: ast.stmt, stack: list[str], by_qualname: dict[str, ast.ClassDef]) -> None:
     _ = (stmt, stack, by_qualname)
 
 
@@ -989,11 +835,7 @@ def _collect_class_defs_from_classdef(
 @_collect_class_defs_from_stmt.register(ast.AsyncFunctionDef)
 @_collect_class_defs_from_stmt.register(ast.With)
 @_collect_class_defs_from_stmt.register(ast.AsyncWith)
-def _collect_class_defs_from_body_only(
-    stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.With | ast.AsyncWith,
-    stack: list[str],
-    by_qualname: dict[str, ast.ClassDef],
-) -> None:
+def _collect_class_defs_from_body_only(stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.With | ast.AsyncWith, stack: list[str], by_qualname: dict[str, ast.ClassDef]) -> None:
     _collect_class_defs_from_body(stmt.body, stack, by_qualname)
 
 
@@ -1025,11 +867,7 @@ def _collect_class_defs_from_try(
 
 
 @_collect_class_defs_from_stmt.register(ast.Match)
-def _collect_class_defs_from_match(
-    stmt: ast.Match,
-    stack: list[str],
-    by_qualname: dict[str, ast.ClassDef],
-) -> None:
+def _collect_class_defs_from_match(stmt: ast.Match, stack: list[str], by_qualname: dict[str, ast.ClassDef]) -> None:
     for case in stmt.cases:
         _collect_class_defs_from_body(case.body, stack, by_qualname)
 
@@ -1040,10 +878,7 @@ def _collect_class_defs_by_qualname(tree: ast.Module) -> dict[str, ast.ClassDef]
     return by_qualname
 
 
-def _lookup_class_or_installed(
-    class_index: CompactClassFamilyIndex,
-    symbol: str,
-) -> CompactIndexedClass | None:
+def _lookup_class_or_installed(class_index: CompactClassFamilyIndex, symbol: str) -> CompactIndexedClass | None:
     return class_index.class_for(symbol) or class_index.installed_class_declaration(symbol)
 
 
@@ -1056,10 +891,8 @@ def _resolve_symbol_from_parts(parts: tuple[str, ...], parsed: ParsedModule, cla
             return rec
         imported = import_bindings.get(ident)
         return _lookup_class_or_installed(class_index, imported) if imported is not None else None
-    imported_root = import_bindings.get(parts[0])
-    if imported_root is not None:
-        if (rec := _lookup_class_or_installed(class_index, '.'.join((imported_root, *parts[1:])))) is not None:
-            return rec
+    if (imported_root := import_bindings.get(parts[0])) is not None and (rec := _lookup_class_or_installed(class_index, '.'.join((imported_root, *parts[1:])))) is not None:
+        return rec
     dotted = '.'.join(parts)
     return rec if (rec := _lookup_class_or_installed(class_index, dotted)) is not None else class_index.class_for(f'{parsed.module_name}.{dotted}')
 
@@ -1097,8 +930,7 @@ def _init_and_all_dataclass_fields(class_index: CompactClassFamilyIndex, cls_rec
         return (None, f'`{cls_rec.qualname}` is not a standard dataclass')
     if '__init__' in cls_rec.method_names:
         return (None, f'`{cls_rec.qualname}` defines custom `__init__`')
-    fields_seq: tuple[tuple[str, str, CompactDataclassFieldDeclaration], ...] | None = class_index.standard_dataclass_fields(cls_rec.symbol)
-    if fields_seq is None:
+    if (fields_seq := class_index.standard_dataclass_fields(cls_rec.symbol)) is None:
         unreadable = class_index.unreadable_external_bases(cls_rec.symbol)
         return (None, f"`{cls_rec.qualname}` inherits unreadable external base(s) {', '.join(unreadable)}; pass `--with <repo>` so inherited fields can be proved") if unreadable else (None, f'`{cls_rec.qualname}` has an unresolved MRO or non-standard dataclass base')
     if not fields_seq:
@@ -1122,34 +954,27 @@ def _init_and_all_dataclass_fields(class_index: CompactClassFamilyIndex, cls_rec
         if sym in seen_syms:
             return
         seen_syms.add(sym)
-        rec = class_index.class_for(sym)
-        if rec is None:
+        if (rec := class_index.class_for(sym)) is None:
             return
         for base_sym in reversed(rec.resolved_base_symbols):
             _collect_mro(base_sym)
         mro_order.append(sym)
     _collect_mro(cls_rec.symbol)
     for anc_sym in mro_order:
-        anc_rec = class_index.class_for(anc_sym)
-        if anc_rec is None:
+        if (anc_rec := class_index.class_for(anc_sym)) is None:
             continue
         try:
             anc_rec.dataclass_declaration.require_standard('standard dataclass ancestor')
         except NotStandardDataclass:
             continue
-        ctx = _load_module_default_context(anc_rec.file_path, anc_rec.module_name)
-        if ctx is None:
-            continue
-        anc_node = ctx.classes_by_qualname.get(anc_rec.qualname)
-        if anc_node is None:
+        if (ctx := _load_module_default_context(anc_rec.file_path, anc_rec.module_name)) is None or (anc_node := ctx.classes_by_qualname.get(anc_rec.qualname)) is None:
             continue
         for fname, ann_stmt in iter_simple_ann_assigns(anc_node.body):
             if _is_non_field_annotation_expr(ann_stmt.annotation):
                 continue
             all_names.add(fname)
             ordered_by_name[fname] = anc_sym
-            rhs_vals = optional_values(ann_stmt)
-            if rhs_vals and _is_explicit_non_init_field_call(rhs_vals[0], ctx.top_imports):
+            if (rhs_vals := optional_values(ann_stmt)) and _is_explicit_non_init_field_call(rhs_vals[0], ctx.top_imports):
                 init_names.discard(fname)
             else:
                 init_names.add(fname)
@@ -1158,21 +983,20 @@ def _init_and_all_dataclass_fields(class_index: CompactClassFamilyIndex, cls_rec
 
 def _snapshot_has_python_introspect(snapshot: CodemodSourceSnapshot) -> bool:
     for parsed in snapshot.parsed_modules:
-        if "python_introspect" in parsed.source:
+        if 'python_introspect' in parsed.source:
             return True
     checked: set[Path] = set()
     for root in {Path(m.file_path).parent for m in snapshot.parsed_modules}:
         for parent in (root, *root.parents[:5]):
-            pyproject = parent / "pyproject.toml"
-            if pyproject in checked:
+            if (pyproject := (parent / 'pyproject.toml')) in checked:
                 continue
             checked.add(pyproject)
             if pyproject.is_file():
                 try:
-                    text = pyproject.read_text(encoding="utf-8")
+                    text = pyproject.read_text(encoding='utf-8')
                 except OSError:
                     continue
-                if "python-introspect" in text or "python_introspect" in text:
+                if 'python-introspect' in text or 'python_introspect' in text:
                     return True
     return False
 
@@ -1202,29 +1026,17 @@ def _is_instance_method(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
 
 def _classmethod_param_name(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    binding = _method_binding_kind(fn)
-    if not binding.decorator_lines():
-        return ""
-    pos_args = tuple(arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args))
-    return binding.receiver_from_params(pos_args) if pos_args else ""
+    if not (binding := _method_binding_kind(fn)).decorator_lines():
+        return ''
+    pos_args = tuple((arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args)))
+    return binding.receiver_from_params(pos_args) if pos_args else ''
 
 
-def _collect_class_mro_iterable_field_elems(
-    cls_rec: CompactIndexedClass,
-    snapshot: CodemodSourceSnapshot,
-    class_index: CompactClassFamilyIndex,
-) -> dict[str, tuple[str, ...]]:
+def _collect_class_mro_iterable_field_elems(cls_rec: CompactIndexedClass, snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex) -> dict[str, tuple[str, ...]]:
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
     result: dict[str, tuple[str, ...]] = {}
     for anc_sym in reversed((cls_rec.symbol, *class_index.ancestor_symbols(cls_rec.symbol))):
-        anc = class_index.class_for(anc_sym)
-        if anc is None:
-            continue
-        anc_parsed = parsed_by_path.get(anc.file_path)
-        if anc_parsed is None:
-            continue
-        cls_node = _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)
-        if cls_node is None:
+        if (anc := class_index.class_for(anc_sym)) is None or (anc_parsed := parsed_by_path.get(anc.file_path)) is None or (cls_node := _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)) is None:
             continue
         result.update(collect_class_body_field_facts(cls_node).field_iterable_elems)
     return result
@@ -1233,17 +1045,9 @@ def _collect_class_mro_iterable_field_elems(
 def _resolve_field_type_on_class(cls_rec: CompactIndexedClass, attr_name: str, snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex) -> CompactIndexedClass | None:
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
     for anc_sym in (cls_rec.symbol, *class_index.ancestor_symbols(cls_rec.symbol)):
-        anc = class_index.class_for(anc_sym)
-        if anc is None:
+        if (anc := class_index.class_for(anc_sym)) is None or (anc_parsed := parsed_by_path.get(anc.file_path)) is None or (cls_node := _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)) is None:
             continue
-        anc_parsed = parsed_by_path.get(anc.file_path)
-        if anc_parsed is None:
-            continue
-        cls_node = _collect_class_defs_by_qualname(anc_parsed.module).get(anc.qualname)
-        if cls_node is None:
-            continue
-        ann_parts = collect_class_body_field_facts(cls_node).field_types.get(attr_name)
-        if ann_parts:
+        if (ann_parts := collect_class_body_field_facts(cls_node).field_types.get(attr_name)):
             anc_header = CompactModuleClassHeader.from_module(anc_parsed)
             return _resolve_symbol_from_parts(ann_parts, anc_parsed, class_index, dict((*anc_header.type_checking_import_aliases, *anc_header.import_aliases)))
     return None
@@ -1255,19 +1059,13 @@ def _resolve_source_dataclass(src_parts: tuple[str, ...], *, call_node: ast.Call
     root_name = src_parts[0]
     root_cls: CompactIndexedClass | None = None
     all_params = (*fn_node.args.posonlyargs, *fn_node.args.args, *fn_node.args.kwonlyargs)
-    comprehension = local_bindings.comprehension_bindings.get(call_node, {})
-    if root_name in comprehension:
-        if not comprehension[root_name]:
-            return None
-        root_cls = _resolve_symbol_from_parts(comprehension[root_name], parsed, class_index, import_bindings)
-        if root_cls is None:
+    if root_name in (comprehension := local_bindings.comprehension_bindings.get(call_node, {})):
+        if not comprehension[root_name] or (root_cls := _resolve_symbol_from_parts(comprehension[root_name], parsed, class_index, import_bindings)) is None:
             return None
     elif enclosing_classes and all_params and (root_name == all_params[0].arg) and _is_instance_method(fn_node):
         root_cls = enclosing_classes[0]
-    if root_cls is None:
-        loop_elem = local_bindings.loop_var_type_at(root_name, call_node.lineno)
-        if loop_elem:
-            root_cls = _resolve_symbol_from_parts(loop_elem, parsed, class_index, import_bindings)
+    if root_cls is None and (loop_elem := local_bindings.loop_var_type_at(root_name, call_node.lineno)):
+        root_cls = _resolve_symbol_from_parts(loop_elem, parsed, class_index, import_bindings)
     if root_cls is None:
         for param in all_params:
             if param.arg == root_name:
@@ -1282,8 +1080,7 @@ def _resolve_source_dataclass(src_parts: tuple[str, ...], *, call_node: ast.Call
         return None
     current = root_cls
     for attr in src_parts[1:]:
-        nxt = _resolve_field_type_on_class(current, attr, snapshot, class_index)
-        if nxt is None:
+        if (nxt := _resolve_field_type_on_class(current, attr, snapshot, class_index)) is None:
             return None
         current = nxt
     return current
@@ -1399,13 +1196,7 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
     proved_calls: list[_ProvedConverterCall] = []
     reasons: list[str] = []
     for call in collector.calls:
-        if call_lines and call.lineno not in call_lines or call.args or len(call.keywords) < min_copied_fields:
-            continue
-        named_kws = _keyword_named_pairs(call.keywords)
-        if named_kws is None:
-            continue
-        callee_parts = extract_pure_attr_chain(call.func)
-        if not callee_parts:
+        if call_lines and call.lineno not in call_lines or call.args or len(call.keywords) < min_copied_fields or ((named_kws := _keyword_named_pairs(call.keywords)) is None) or (not (callee_parts := extract_pure_attr_chain(call.func))):
             continue
         target_cls: CompactIndexedClass | None = None
         if enclosing_classes and cls_param_name and (callee_parts == (cls_param_name,)):
@@ -1421,16 +1212,14 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
         _target_all_fields, target_init_fields, target_field_owners = target_schema
         by_src: dict[tuple[str, ...], list[tuple[str, ast.keyword]]] = defaultdict(list)
         for kw_name, kw in named_kws:
-            val_parts = extract_pure_attr_chain(kw.value)
-            if len(val_parts) >= 2 and val_parts[-1] == kw_name:
+            if len((val_parts := extract_pure_attr_chain(kw.value))) >= 2 and val_parts[-1] == kw_name:
                 by_src[val_parts[:-1]].append((kw_name, kw))
         if not by_src:
             continue
         src_parts, copied_pairs = max(by_src.items(), key=lambda item: len(item[1]))
         if len(copied_pairs) < min_copied_fields:
             continue
-        source_cls = _resolve_source_dataclass(src_parts, call_node=call, fn_node=fn_node, enclosing_classes=enclosing_classes, local_bindings=local_bindings, parsed=parsed, snapshot=snapshot, class_index=class_index, import_bindings=annotation_bindings)
-        if source_cls is None:
+        if (source_cls := _resolve_source_dataclass(src_parts, call_node=call, fn_node=fn_node, enclosing_classes=enclosing_classes, local_bindings=local_bindings, parsed=parsed, snapshot=snapshot, class_index=class_index, import_bindings=annotation_bindings)) is None:
             reasons.append(f"line {call.lineno}: source `{'.'.join(src_parts)}` type is not a resolved dataclass")
             continue
         source_schema, source_reason = _init_and_all_dataclass_fields(class_index, source_cls)
@@ -1443,8 +1232,7 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
         override_pairs = tuple(((name, kw) for name, kw in named_kws if id(kw) not in copied_ids))
         override_kws = tuple((kw for _name, kw in override_pairs))
         override_names = frozenset((name for name, _kw in override_pairs))
-        shared_fields = source_all_fields & target_init_fields
-        if not copied_names.issubset(shared_fields):
+        if not copied_names.issubset((shared_fields := (source_all_fields & target_init_fields))):
             bad = sorted(copied_names - shared_fields)
             reasons.append(f"line {call.lineno}: copied attribute(s) {', '.join(bad)} are not declared dataclass fields on both `{source_cls.qualname}` and `{target_cls.qualname}`")
             continue
@@ -1459,8 +1247,7 @@ def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: Parsed
             for fname, owner_sym in target_field_owners:
                 if fname not in omitted_set:
                     continue
-                owner_rec = class_index.class_for(owner_sym)
-                if owner_rec is None:
+                if (owner_rec := class_index.class_for(owner_sym)) is None:
                     ordered_omitted_specs.append((fname, '', '', ''))
                 else:
                     owner_mod = owner_rec.symbol.removesuffix(f'.{owner_rec.qualname}')
@@ -1504,8 +1291,7 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
             raise NeedsInput('collapse-converter-chain requires a target file path', NeededInput.OPERATION)
         parsed = snapshot.parsed_module_for_source_path(self.target.file_path)
         active_line = self.call_line if self.call_line is not None else 0
-        targets = _FunctionTargetLocator.find_targets(parsed.module, self.target.qualname or '', active_line)
-        if not targets:
+        if not (targets := _function_target_locator(parsed.module, self.target.qualname or '', active_line)):
             raise NeedsInput(f'cannot locate function `{self.target.qualname or self.call_line}` in `{self.target.file_path}`', NeededInput.OPERATION)
         class_index = snapshot.compact_class_index
         custom_projectors = (_parse_projector_spec(self.projector),) if self.projector else ()
@@ -1524,8 +1310,7 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
         line_starts = _compute_line_starts(lines)
         raw_spans: list[tuple[int, int, SourceByteSpan, _ProvedConverterCall]] = []
         for item in proved_calls:
-            span = SourceByteSpan.from_node(item.call_node)
-            if span is None:
+            if (span := SourceByteSpan.from_node(item.call_node)) is None:
                 continue
             start_off, end_off = span.character_offsets(lines, line_starts)
             raw_spans.append((start_off, end_off, span, item))
@@ -1552,16 +1337,4 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-__all__ = (
-    "ClassBodyFieldFacts",
-    "CollapseConverterChainOperation",
-    "MultilineAstSpanEdit",
-    "ResolvedFieldDefault",
-    "coalesce_multiline_span_edits",
-    "collect_class_body_field_facts",
-    "extract_annotation_base",
-    "extract_field_projection",
-    "extract_iterable_element_type",
-    "extract_pure_attr_chain",
-    "resolve_omitted_dataclass_field_defaults",
-)
+__all__ = ('ClassBodyFieldFacts', 'CollapseConverterChainOperation', 'MultilineAstSpanEdit', 'ResolvedFieldDefault', 'coalesce_multiline_span_edits', 'collect_class_body_field_facts', 'extract_annotation_base', 'extract_field_projection', 'extract_iterable_element_type', 'extract_pure_attr_chain', 'resolve_omitted_dataclass_field_defaults')

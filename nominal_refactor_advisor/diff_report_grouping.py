@@ -8,15 +8,11 @@ from dataclasses import dataclass
 
 from .models import RefactorFinding
 
-_TYPE_AND_NAME_DETECTORS: frozenset[str] = frozenset(
-    {"new_type_error_written", "unresolved_name_written"}
-)
+_TYPE_AND_NAME_DETECTORS: frozenset[str] = frozenset({'new_type_error_written', 'unresolved_name_written'})
 
 _MYPY_MISSING_NAME_RE = re.compile(r'Name "([^"]+)" is not defined')
 _RUFF_UNDEFINED_NAME_RE = re.compile(r"Undefined name `([^`]+)`")
-_MYPY_OVERRIDE_RE = re.compile(
-    r'of "([^"]+)" (?:is )?incompatible with (?:return type .*? in )?supertype "([^"]+)"'
-)
+_MYPY_OVERRIDE_RE = re.compile('of "([^"]+)" (?:is )?incompatible with (?:return type .*? in )?supertype "([^"]+)"')
 
 
 def _finding_loc(finding: RefactorFinding) -> tuple[str, int, str]:
@@ -72,50 +68,26 @@ def partition_new_findings(
 
 def _extract_root_cause_key(finding: RefactorFinding) -> tuple[str, str, str]:
     file_path, line, symbol = _finding_loc(finding)
-    text = f"{finding.summary} {symbol}"
-    missing_match = _MYPY_MISSING_NAME_RE.search(text) or _RUFF_UNDEFINED_NAME_RE.search(text)
-    if missing_match is not None:
+    text = f'{finding.summary} {symbol}'
+    if (missing_match := (_MYPY_MISSING_NAME_RE.search(text) or _RUFF_UNDEFINED_NAME_RE.search(text))) is not None:
         name = missing_match.group(1)
-        return (
-            "missing_name",
-            f"{file_path}::{name}",
-            f"Missing/undefined name `{name}` in `{file_path}`",
-        )
-    override_match = _MYPY_OVERRIDE_RE.search(text)
-    if override_match is not None:
-        method_name, supertype_name = override_match.group(1), override_match.group(2)
-        return (
-            "override_mismatch",
-            f"{supertype_name}.{method_name}",
-            f"Override signature mismatch against `{supertype_name}.{method_name}`",
-        )
-    return (
-        finding.detector_id,
-        f"{file_path}:{line}:{finding.summary}",
-        finding.summary,
-    )
+        return ('missing_name', f'{file_path}::{name}', f'Missing/undefined name `{name}` in `{file_path}`')
+    if (override_match := _MYPY_OVERRIDE_RE.search(text)) is not None:
+        method_name, supertype_name = (override_match.group(1), override_match.group(2))
+        return ('override_mismatch', f'{supertype_name}.{method_name}', f'Override signature mismatch against `{supertype_name}.{method_name}`')
+    return (finding.detector_id, f'{file_path}:{line}:{finding.summary}', finding.summary)
 
 
-def group_type_and_name_cascades(
-    findings: Sequence[RefactorFinding],
-) -> tuple[RootCauseErrorGroup, ...]:
+def group_type_and_name_cascades(findings: Sequence[RefactorFinding]) -> tuple[RootCauseErrorGroup, ...]:
     """Group cascading mypy/ruff diagnostics under their single root cause."""
     buckets: dict[tuple[str, str], tuple[str, list[RefactorFinding]]] = {}
     for finding in findings:
         kind, key, label = _extract_root_cause_key(finding)
-        bucket_key = (kind, key)
-        if bucket_key not in buckets:
+        if (bucket_key := (kind, key)) not in buckets:
             buckets[bucket_key] = (label, [finding])
         else:
             buckets[bucket_key][1].append(finding)
-    return tuple(
-        RootCauseErrorGroup(
-            kind=kind,
-            root_label=label,
-            findings=tuple(items),
-        )
-        for (kind, _key), (label, items) in buckets.items()
-    )
+    return tuple((RootCauseErrorGroup(kind=kind, root_label=label, findings=tuple(items)) for (kind, _key), (label, items) in buckets.items()))
 
 
 def format_grouped_type_errors(findings: Sequence[RefactorFinding]) -> tuple[str, ...]:

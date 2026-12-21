@@ -23,10 +23,7 @@ from nominal_refactor_advisor.query_verbs.base import MergedSiblingsQueryVerbMix
 
 class StaleMembersQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScopedQueryVerb):
     verb_name = "stale-members"
-    help_text = (
-        "Whole-repo reads of members no class of their receiver's family declares "
-        "(callers left on a renamed, split or deleted member)"
-    )
+    help_text = "Whole-repo reads of members no class of their receiver's family declares (callers left on a renamed, split or deleted member)"
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:

@@ -42,7 +42,6 @@ class DeclaredInterpreter:
     @property
     def lazy_annotations(self) -> bool:
         """Whether every interpreter the project allows evaluates annotations lazily."""
-
         return self.lowest is not None and self.lowest >= self.LAZY_ANNOTATIONS
 
     @classmethod
@@ -79,9 +78,7 @@ class ReferenceRewrite(StrEnum):
     NONE = "none"
 
     def rewritable(self, interpreter: DeclaredInterpreter) -> bool:
-        return self is ReferenceRewrite.ANY_INTERPRETER or (
-            self is ReferenceRewrite.LAZY_INTERPRETER and interpreter.lazy_annotations
-        )
+        return self is ReferenceRewrite.ANY_INTERPRETER or (self is ReferenceRewrite.LAZY_INTERPRETER and interpreter.lazy_annotations)
 
     def rewrite(self, class_rw, identities, detail, file_path):
         return class_rw if self is not ReferenceRewrite.NONE else ReferenceRewrite.ANY_INTERPRETER if identities.member_spelling_reference(detail, file_path) is not None else ReferenceRewrite.NONE
@@ -114,13 +111,7 @@ class ModuleReferenceScope:
     @cached_property
     def lazy_annotations(self) -> bool:
         """Whether the module imports `annotations` from `__future__`."""
-
-        return any(
-            isinstance(statement, ast.ImportFrom)
-            and statement.module == self.FUTURE
-            and any(alias.name == self.LAZY_ANNOTATIONS for alias in statement.names)
-            for statement in self.module.body
-        )
+        return any((isinstance(statement, ast.ImportFrom) and statement.module == self.FUTURE and any((alias.name == self.LAZY_ANNOTATIONS for alias in statement.names)) for statement in self.module.body))
 
     @cached_property
     def bound_after(self) -> dict[str, int]:
@@ -156,12 +147,10 @@ class ModuleReferenceScope:
     @cached_property
     def module_bound_names(self) -> frozenset[str]:
         """Every name bound anywhere in module scope, including conditional and TYPE_CHECKING blocks."""
-
         return ModuleNamespaceScope(self.module).declarations.local_names
 
     def is_bound_in_module(self, root: str) -> bool:
         """Whether `root` is bound anywhere in module scope or in Python builtins."""
-
         return root in self.module_bound_names or hasattr(builtins, root)
 
     def resolves_eagerly(self, root: str, line: int, annotation: bool) -> bool:
@@ -185,31 +174,16 @@ class ModuleReferenceScope:
             if isinstance(expression, ast.Name):
                 continue
             if isinstance(expression, ast.Constant):
-                if isinstance(expression.value, str):
-                    names = self.annotation_names(expression.value)
-                    if names:
-                        yield QuotedTypeName(expression, names, annotation)
+                if isinstance(expression.value, str) and (names := self.annotation_names(expression.value)):
+                    yield QuotedTypeName(expression, names, annotation)
                 continue
             walked = tuple(ast.walk(expression))
-            str_constants = [
-                node
-                for node in walked
-                if isinstance(node, ast.Constant) and isinstance(node.value, str)
-            ]
-            if not str_constants:
+            if not (str_constants := [node for node in walked if isinstance(node, ast.Constant) and isinstance(node.value, str)]):
                 continue
-            metadata = {
-                id(part)
-                for node in walked
-                if isinstance(node, ast.Subscript)
-                and self.called(node.value) in self.TYPE_METADATA
-                for part in self.metadata_parts(node)
-            }
+            metadata = {id(part) for node in walked if isinstance(node, ast.Subscript) and self.called(node.value) in self.TYPE_METADATA for part in self.metadata_parts(node)}
             for node in str_constants:
-                if id(node) not in metadata:
-                    names = self.annotation_names(node.value)
-                    if names:
-                        yield QuotedTypeName(node, names, annotation)
+                if id(node) not in metadata and (names := self.annotation_names(node.value)):
+                    yield QuotedTypeName(node, names, annotation)
 
     def rewrite_of(self, quoted: QuotedTypeName) -> ReferenceRewrite:
         """Where the whole quoted string can be written as the expression it spells."""
@@ -217,7 +191,6 @@ class ModuleReferenceScope:
 
     def unquotable(self, interpreter: DeclaredInterpreter) -> Iterator[QuotedTypeName]:
         """The quoted type strings that can be written as the expressions they spell."""
-
         for quoted in self.quoted_type_names():
             if self.rewrite_of(quoted).rewritable(interpreter):
                 yield quoted
@@ -229,32 +202,17 @@ class ModuleReferenceScope:
     def module_reference(self, spelled: SpelledModule) -> str | None:
         """The expression that stands where the spelled module is, or None.
 
-        A module the file imports eagerly is its import's reference. The file's
-        own package, where the string itself is the value, is `__package__`:
-        a module with a top-level relative import runs only as a submodule of
-        its package, and the import system sets `__package__` to that package's
-        name, so `__package__` is the string wherever the file does not
-        rebind it.
-        """
-
+            A module the file imports eagerly is its import's reference. The file's
+            own package, where the string itself is the value, is `__package__`:
+            a module with a top-level relative import runs only as a submodule of
+            its package, and the import system sets `__package__` to that package's
+            name, so `__package__` is the string wherever the file does not
+            rebind it.
+            """
         return spelled.module_reference(self)
 
-    _BOUND_NODE_TYPES = (
-        ast.Import,
-        ast.ImportFrom,
-        ast.Name,
-        ast.FunctionDef,
-        ast.AsyncFunctionDef,
-        ast.ClassDef,
-        ast.arg,
-    )
-    _TYPE_EXPR_NODE_TYPES = (
-        ast.FunctionDef,
-        ast.AsyncFunctionDef,
-        ast.AnnAssign,
-        ast.ClassDef,
-        ast.Call,
-    )
+    _BOUND_NODE_TYPES = (ast.Import, ast.ImportFrom, ast.Name, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.arg)
+    _TYPE_EXPR_NODE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.ClassDef, ast.Call)
 
     def _nodes_for(self, node_types: tuple[type[ast.AST], ...]) -> Iterator[ast.AST]:
         index = self._syntax_index
@@ -270,46 +228,29 @@ class ModuleReferenceScope:
     @cached_property
     def runs_in_package(self) -> bool:
         """Whether the module imports relatively at top level and never rebinds `__package__`."""
-
-        return any(
-            isinstance(statement, ast.ImportFrom) and statement.level > 0
-            for statement in self.module.body
-        ) and not any(
-            bound == self.OWN_PACKAGE
-            for node in self._nodes_for(self._BOUND_NODE_TYPES)
-            for bound in self.bound_names(node)
-        )
+        return any((isinstance(statement, ast.ImportFrom) and statement.level > 0 for statement in self.module.body)) and (not any((bound == self.OWN_PACKAGE for node in self._nodes_for(self._BOUND_NODE_TYPES) for bound in self.bound_names(node))))
 
     def type_expressions(self) -> Iterator[tuple[ast.expr, bool]]:
         """Each type position, and whether it is an annotation."""
-
         for node in self._nodes_for(self._TYPE_EXPR_NODE_TYPES):
             match node:
-                case ast.FunctionDef(
-                    args=arguments, returns=returns
-                ) | ast.AsyncFunctionDef(args=arguments, returns=returns):
+                case ast.FunctionDef(args=arguments, returns=returns) | ast.AsyncFunctionDef(args=arguments, returns=returns):
                     if returns is not None:
-                        yield returns, True
-                    for argument in (
-                        *arguments.posonlyargs,
-                        *arguments.args,
-                        *arguments.kwonlyargs,
-                        *filter(None, (arguments.vararg, arguments.kwarg)),
-                    ):
+                        yield (returns, True)
+                    for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, *filter(None, (arguments.vararg, arguments.kwarg))):
                         for declared_annotation in declared_annotations(argument):
-                            yield declared_annotation, True
+                            yield (declared_annotation, True)
                 case ast.AnnAssign(annotation=annotation):
-                    yield annotation, True
+                    yield (annotation, True)
                 case ast.ClassDef(bases=bases):
                     for base in bases:
-                        yield base, False
+                        yield (base, False)
                 case ast.Call(func=callee, args=[first, *rest], keywords=keywords):
-                    called = self.called(callee)
-                    if called == self.TYPE_VARIABLE:
+                    if (called := self.called(callee)) == self.TYPE_VARIABLE:
                         for bound in (*rest, *(keyword.value for keyword in keywords)):
-                            yield bound, False
+                            yield (bound, False)
                     elif called == self.CAST:
-                        yield first, False
+                        yield (first, False)
 
     @staticmethod
     def called(node: ast.expr) -> str:
@@ -393,22 +334,12 @@ class ModuleReferenceScope:
         match node:
             case ast.Import(names=aliases):
                 for alias in aliases:
-                    yield from (
-                        spelling
-                        for dotted, spelling in ImportAlias.from_alias(
-                            alias
-                        ).module_spellings
-                        if spelling != dotted
-                    )
+                    yield from (spelling for dotted, spelling in ImportAlias.from_alias(alias).module_spellings if spelling != dotted)
             case ast.ImportFrom():
                 yield from ImportBoundNameProjection(node).names()
             case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
                 yield name
-            case (
-                ast.FunctionDef(name=name)
-                | ast.AsyncFunctionDef(name=name)
-                | ast.ClassDef(name=name)
-            ):
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
                 yield name
             case ast.arg(arg=name):
                 yield name
@@ -437,12 +368,7 @@ class SpelledModules:
 
     @staticmethod
     def _is_module_table(node: ast.expr) -> bool:
-        return (
-            isinstance(node, ast.Attribute)
-            and node.attr == "modules"
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "sys"
-        )
+        return isinstance(node, ast.Attribute) and node.attr == 'modules' and isinstance(node.value, ast.Name) and (node.value.id == 'sys')
 
     def __iter__(self) -> Iterator[SpelledModule]:
         index = self._syntax_index
@@ -465,43 +391,19 @@ class SpelledModules:
 
     def at(self, node: ast.AST) -> Iterator[SpelledModule]:
         match node:
-            case ast.Call(
-                func=callee, args=[ast.Constant(value=str()) as literal], keywords=[]
-            ) if (ModuleReferenceScope.called(callee) == self.RETURNS_MODULE):
+            case ast.Call(func=callee, args=[ast.Constant(value=str()) as literal], keywords=[]) if ModuleReferenceScope.called(callee) == self.RETURNS_MODULE:
                 yield SpelledModule(literal, node)
-            case ast.Call(
-                func=callee, args=[ast.Constant(value=str()) as literal, *_]
-            ) if (ModuleReferenceScope.called(callee) == self.TAKES_MODULE):
+            case ast.Call(func=callee, args=[ast.Constant(value=str()) as literal, *_]) if ModuleReferenceScope.called(callee) == self.TAKES_MODULE:
                 yield SpelledModule(literal, literal)
-            case ast.Call(
-                func=callee, args=[ast.Constant(value=str()) as literal, *_]
-            ) if ModuleReferenceScope.called(callee) in (
-                self.SELECTS_ONLY | {self.RETURNS_MODULE}
-            ):
+            case ast.Call(func=callee, args=[ast.Constant(value=str()) as literal, *_]) if ModuleReferenceScope.called(callee) in self.SELECTS_ONLY | {self.RETURNS_MODULE}:
                 yield SpelledModule(literal, None)
-            case ast.Call(
-                func=ast.Attribute(value=table, attr=method),
-                args=[ast.Constant(value=str()) as literal, *_],
-            ) if (
-                method in self.MODULE_TABLE_METHODS
-                and self._is_module_table(table)
-            ):
+            case ast.Call(func=ast.Attribute(value=table, attr=method), args=[ast.Constant(value=str()) as literal, *_]) if method in self.MODULE_TABLE_METHODS and self._is_module_table(table):
                 yield SpelledModule(literal, None)
-            case ast.Subscript(
-                value=table, slice=ast.Constant(value=str()) as literal, ctx=context
-            ) if self._is_module_table(table):
-                yield SpelledModule(
-                    literal, node if isinstance(context, ast.Load) else None
-                )
-            case ast.Compare(
-                left=ast.Constant(value=str()) as literal, comparators=comparators
-            ) if any(self._is_module_table(comp) for comp in comparators):
+            case ast.Subscript(value=table, slice=ast.Constant(value=str()) as literal, ctx=context) if self._is_module_table(table):
+                yield SpelledModule(literal, node if isinstance(context, ast.Load) else None)
+            case ast.Compare(left=ast.Constant(value=str()) as literal, comparators=comparators) if any((self._is_module_table(comp) for comp in comparators)):
                 yield SpelledModule(literal, None)
             case ast.Tuple(elts=elements) | ast.List(elts=elements):
                 for option, argument in pairwise(elements):
-                    if (
-                        isinstance(option, ast.Constant)
-                        and option.value == self.RUN_MODULE
-                        and isinstance(argument, ast.Constant)
-                    ):
+                    if isinstance(option, ast.Constant) and option.value == self.RUN_MODULE and isinstance(argument, ast.Constant):
                         yield SpelledModule(argument, argument, self.NAME_OF_MODULE)

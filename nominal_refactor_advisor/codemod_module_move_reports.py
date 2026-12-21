@@ -27,53 +27,20 @@ ModuleMoveSourceLocalDependencyResolution = declare_record('ModuleMoveSourceLoca
 class ModuleMoveObstacleKind(StrEnum):
     """Typed module-move proof failures with declaration-owned presentation."""
 
-    SOURCE_LOCAL_DEPENDENCY = (
-        "source_local_dependency_names",
-        "source-local dependencies not included in symbol_qualnames",
-    )
-    SOURCE_MODULE_CONTEXT_DEPENDENCY = (
-        "source_module_context_dependency_names",
-        "module-context dependencies change across module boundaries",
-    )
-    DESTINATION_BUILTIN_CONFLICT = (
-        "destination_builtin_conflict_names",
-        "destination bindings shadow required builtins",
-    )
-    UNRESOLVED_DEPENDENCY = (
-        "unresolved_dependency_names",
-        "unresolved dependencies",
-    )
-    AMBIGUOUS_IMPORT_DEPENDENCY = (
-        "ambiguous_import_dependency_names",
-        "dependencies with multiple import authorities",
-    )
-    DESTINATION_IMPORT_CONFLICT = (
-        "destination_import_conflict_names",
-        "destination bindings have different authorities",
-    )
-    ANNOTATION_EVALUATION_CHANGE = (
-        "annotation_evaluation_mode_change",
-        "annotation evaluation mode changes",
-    )
-    DESTINATION_READ_BEFORE_DEFINITION = (
-        "destination_read_before_definition",
-        "destination statements read a moved symbol, when the module runs, above where it must land",
-    )
+    SOURCE_LOCAL_DEPENDENCY = ('source_local_dependency_names', 'source-local dependencies not included in symbol_qualnames')
+    SOURCE_MODULE_CONTEXT_DEPENDENCY = ('source_module_context_dependency_names', 'module-context dependencies change across module boundaries')
+    DESTINATION_BUILTIN_CONFLICT = ('destination_builtin_conflict_names', 'destination bindings shadow required builtins')
+    UNRESOLVED_DEPENDENCY = ('unresolved_dependency_names', 'unresolved dependencies')
+    AMBIGUOUS_IMPORT_DEPENDENCY = ('ambiguous_import_dependency_names', 'dependencies with multiple import authorities')
+    DESTINATION_IMPORT_CONFLICT = ('destination_import_conflict_names', 'destination bindings have different authorities')
+    ANNOTATION_EVALUATION_CHANGE = ('annotation_evaluation_mode_change', 'annotation evaluation mode changes')
+    DESTINATION_READ_BEFORE_DEFINITION = ('destination_read_before_definition', 'destination statements read a moved symbol, when the module runs, above where it must land')
     STRANDED_SIDE_EFFECT_IMPORT = (
         "stranded_side_effect_import_names",
         "moving every declaration out of source strands `# noqa: F401` side-effect imports",
     )
-    STRANDED_IMPORT_SIDE_EFFECT_DECLARATION = (
-        "stranded_import_side_effect_declarations",
-        "moving declarations with import-time registration/decorator side effects into a module source does not runtime-import",
-    )
-    LEFT_BEHIND_REGISTERED_SUBCLASSES = (
-        "left_behind_registered_subclasses",
-        "moving registering base class leaves registered subclasses in source "
-        "(pass extract_base_below_subclasses=True if source's own callers/package load them, "
-        "or wire_package_init=True within the same package)",
-    )
-
+    STRANDED_IMPORT_SIDE_EFFECT_DECLARATION = ('stranded_import_side_effect_declarations', 'moving declarations with import-time registration/decorator side effects into a module source does not runtime-import')
+    LEFT_BEHIND_REGISTERED_SUBCLASSES = ('left_behind_registered_subclasses', "moving registering base class leaves registered subclasses in source (pass extract_base_below_subclasses=True if source's own callers/package load them, or wire_package_init=True within the same package)")
     def __new__(
         cls,
         value: str,
@@ -108,18 +75,10 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
     destination_annotation_evaluation_mode: type[ModuleAnnotationEvaluationMode]
     moved_annotation_count: int
     obstacles: tuple[ModuleMoveObstacle, ...] = json_report_field(included=False)
-    synthesized_module_loggers: tuple[ModuleLoggerDeclaration, ...] = json_report_field(
-        default=(), included=False
-    )
-    synthesized_logger_import_sources: tuple[str, ...] = json_report_field(
-        default=(), included=False
-    )
-    carried_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = (
-        json_report_field(default=(), included=False)
-    )
-    removed_source_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = (
-        json_report_field(default=(), included=False)
-    )
+    synthesized_module_loggers: tuple[ModuleLoggerDeclaration, ...] = json_report_field(default=(), included=False)
+    synthesized_logger_import_sources: tuple[str, ...] = json_report_field(default=(), included=False)
+    carried_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = json_report_field(default=(), included=False)
+    removed_source_optional_import_blocks: tuple[ModuleOptionalImportBlock, ...] = json_report_field(default=(), included=False)
 
     @json_report_property()
     def source_path(self) -> str:
@@ -154,58 +113,27 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
 
     @json_report_property()
     def closure_within_budget(self) -> bool:
-        return (
-            self.maximum_moved_symbol_count is None
-            or self.moved_symbol_count <= self.maximum_moved_symbol_count
-        )
+        return self.maximum_moved_symbol_count is None or self.moved_symbol_count <= self.maximum_moved_symbol_count
 
     @property
-    def destination_import_dependencies(
-        self,
-    ) -> tuple[ModuleMoveImportDependency, ...]:
-        return tuple(
-            dependency
-            for dependency in self.import_dependencies
-            if dependency.destination_import_required
-        )
+    def destination_import_dependencies(self) -> tuple[ModuleMoveImportDependency, ...]:
+        return tuple((dependency for dependency in self.import_dependencies if dependency.destination_import_required))
 
     @property
     def source_removal_dependencies(self) -> tuple[ModuleMoveImportDependency, ...]:
-        return tuple(
-            dependency
-            for dependency in self.import_dependencies
-            if dependency.source_removal_required
-        )
+        return tuple((dependency for dependency in self.import_dependencies if dependency.source_removal_required))
 
     @json_report_property()
     def imported_dependency_names(self) -> tuple[str, ...]:
-        return (
-            *(dependency.name for dependency in self.destination_import_dependencies),
-            *(dependency.name for dependency in self.source_local_dependencies),
-        )
+        return (*(dependency.name for dependency in self.destination_import_dependencies), *(dependency.name for dependency in self.source_local_dependencies))
 
     @json_report_property()
     def import_sources(self) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(
-                (
-                    *(
-                        dependency.source
-                        for dependency in self.destination_import_dependencies
-                    ),
-                    *(
-                        dependency.destination_import_source
-                        for dependency in self.source_local_dependencies
-                    ),
-                )
-            )
-        )
+        return tuple(dict.fromkeys((*(dependency.source for dependency in self.destination_import_dependencies), *(dependency.destination_import_source for dependency in self.source_local_dependencies))))
 
     @property
     def has_destination_imports(self) -> bool:
-        return bool(
-            self.destination_import_dependencies or self.source_local_dependencies
-        )
+        return bool(self.destination_import_dependencies or self.source_local_dependencies)
 
     @json_report_property()
     def source_import_removal_names(self) -> tuple[str, ...]:
@@ -213,26 +141,14 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
 
     @json_report_property()
     def is_clean(self) -> bool:
-        return self.closure_within_budget and not any(
-            obstacle.is_present for obstacle in self.obstacles
-        )
+        return self.closure_within_budget and (not any((obstacle.is_present for obstacle in self.obstacles)))
 
-    def obstacle_details(
-        self,
-        kind: ModuleMoveObstacleKind,
-    ) -> tuple[str, ...]:
-        return tuple(
-            detail
-            for obstacle in self.obstacles
-            if obstacle.kind is kind
-            for detail in obstacle.details
-        )
+    def obstacle_details(self, kind: ModuleMoveObstacleKind) -> tuple[str, ...]:
+        return tuple((detail for obstacle in self.obstacles if obstacle.kind is kind for detail in obstacle.details))
 
     @json_report_property()
     def annotation_evaluation_is_preserved(self) -> bool:
-        return not self.obstacle_details(
-            ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE
-        )
+        return not self.obstacle_details(ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE)
 
     @property
     def needs(self) -> tuple[NeededInput, ...]:
@@ -272,10 +188,5 @@ class ModuleMoveDependencyReport(DataclassJsonReport):
         return "; ".join(parts)
 
     @json_report_property(flattened=True)
-    def obstacle_details_by_kind(
-        self,
-    ) -> dict[ModuleMoveObstacleKind, tuple[str, ...]]:
-        return {
-            kind: self.obstacle_details(kind)
-            for kind in ModuleMoveObstacleKind
-        }
+    def obstacle_details_by_kind(self) -> dict[ModuleMoveObstacleKind, tuple[str, ...]]:
+        return {kind: self.obstacle_details(kind) for kind in ModuleMoveObstacleKind}

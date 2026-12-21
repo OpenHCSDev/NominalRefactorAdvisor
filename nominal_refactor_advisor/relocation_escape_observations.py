@@ -38,8 +38,7 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 def qualified(owners: str, name: str) -> str:
     """The dotted symbol of a definition named `name` inside `owners`."""
-
-    return name if owners == MODULE_SYMBOL else f"{owners}.{name}"
+    return name if owners == MODULE_SYMBOL else f'{owners}.{name}'
 
 
 def statements_after_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
@@ -51,12 +50,7 @@ def statements_after_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
 
 def local_base_names(node: ast.ClassDef) -> tuple[str, ...]:
     """Unqualified base names (excluding `module.Base`), subscripts unwrapped."""
-
-    return tuple(
-        chain[0]
-        for base in node.bases
-        if (chain := ExpressionReference.decoded(base).attribute_chain) is not None and len(chain) == 1
-    )
+    return tuple((chain[0] for base in node.bases if (chain := ExpressionReference.decoded(base).attribute_chain) is not None and len(chain) == 1))
 
 
 def base_names(node: ast.ClassDef) -> tuple[str, ...]:
@@ -88,13 +82,7 @@ class ScanSiteFamily(
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ScanModule[ScanSiteT, ScanFactsT]]:
-        return [
-            cls.item_type(
-                module_name=parsed_module.module_name,
-                sites=tuple(cls.sites(parsed_module)),
-                facts=cls.facts(parsed_module),
-            )
-        ]
+        return [cls.item_type(module_name=parsed_module.module_name, sites=tuple(cls.sites(parsed_module)), facts=cls.facts(parsed_module))]
 
     @classmethod
     @abstractmethod
@@ -166,9 +154,7 @@ class NumberedDefinitionSiteFamily(ScanSiteFamily[NumberedDefinitionSite, Module
     underscore, then a counter of two or more."""
 
     item_type = DefinitionNamesModule
-    NUMBERED: ClassVar[re.Pattern[str]] = re.compile(
-        r"^(?P<stem>.*[A-Za-z])_?(?P<number>\d+)$"
-    )
+    NUMBERED: ClassVar[re.Pattern[str]] = re.compile('^(?P<stem>.*[A-Za-z])_?(?P<number>\\d+)$')
     FIRST_GENERATED_NUMBER: ClassVar[int] = 2
     FUNCTION_COUNTER_SEPARATOR: ClassVar[str] = "_"
 
@@ -196,29 +182,11 @@ class NumberedDefinitionSiteFamily(ScanSiteFamily[NumberedDefinitionSite, Module
     def sites(cls, parsed_module: ParsedModule) -> Iterator[NumberedDefinitionSite]:
         index = parsed_module.syntax_index
         for node_index, node in index.indexed_nodes_of_type(ast.ClassDef):
-            stem = cls.stem_of(node.name)
-            if stem is not None:
-                yield NumberedClassSite(
-                    file_path=parsed_module.file_path,
-                    lineno=node.lineno,
-                    symbol=qualified(index.lexical_symbol(node_index), node.name),
-                    group=stem,
-                    detail=(node.name, *base_names(node)),
-                    module_name=parsed_module.module_name,
-                )
+            if (stem := cls.stem_of(node.name)) is not None:
+                yield NumberedClassSite(file_path=parsed_module.file_path, lineno=node.lineno, symbol=qualified(index.lexical_symbol(node_index), node.name), group=stem, detail=(node.name, *base_names(node)), module_name=parsed_module.module_name)
         for function_index, function in cls.functions(index):
-            stem = cls.stem_of(function.name)
-            if stem is not None and function.name.startswith(
-                stem + cls.FUNCTION_COUNTER_SEPARATOR
-            ):
-                yield NumberedFunctionSite(
-                    file_path=parsed_module.file_path,
-                    lineno=function.lineno,
-                    symbol=qualified(index.lexical_symbol(function_index), function.name),
-                    group=stem,
-                    detail=(function.name,),
-                    module_name=parsed_module.module_name,
-                )
+            if (stem := cls.stem_of(function.name)) is not None and function.name.startswith(stem + cls.FUNCTION_COUNTER_SEPARATOR):
+                yield NumberedFunctionSite(file_path=parsed_module.file_path, lineno=function.lineno, symbol=qualified(index.lexical_symbol(function_index), function.name), group=stem, detail=(function.name,), module_name=parsed_module.module_name)
 
 
 # ---------------------------------------------------------------------------
@@ -265,18 +233,14 @@ class SingleSiteFamilySite(RestatingSite):
     asked: tuple[str, ...]
     consumers: tuple[str, ...]
 
-    def projected(
-        self, interface: frozenset[str], uses: SingleSiteModuleUses
-    ) -> SingleSiteFamilySite | None:
+    def projected(self, interface: frozenset[str], uses: SingleSiteModuleUses) -> SingleSiteFamilySite | None:
         """Apply the local-use rule to the interface selected by the repository MRO."""
-
         if not interface:
             return None
         owners = frozenset((self.group, *self.detail))
         consumers: list[str] = []
         for name in sorted(interface):
-            reads = uses.reads_by_method.get(name)
-            if reads is None or reads.outside_count(owners) != 1:
+            if (reads := uses.reads_by_method.get(name)) is None or reads.outside_count(owners) != 1:
                 return None
             consumers.extend(reads.outside_consumers(owners))
         return replace(self, asked=tuple(sorted(interface)), consumers=tuple(sorted(set(consumers))))
@@ -284,7 +248,6 @@ class SingleSiteFamilySite(RestatingSite):
     @property
     def confined_names(self) -> tuple[str, ...]:
         """The names another module would have to write to build or ask the family."""
-
         return (self.group, *self.detail, *self.asked)
 
     def record_focused_needs(self, needed_confined: set[str], needed_attr_counts: set[str]) -> None:
@@ -295,13 +258,7 @@ class SingleSiteFamilySite(RestatingSite):
         return all((modules_by_name.get(name, frozenset()) <= {self.module_name} for name in self.confined_names))
 
     def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
-        return (
-            f"`{self.group}` and its {len(self.detail)} members "
-            f"({listed_members}) are each constructed "
-            f"once, all in `{self.selector}`; {listed_asked} "
-            f"is asked once, in {listed_consumers}; "
-            "no other module names them."
-        )
+        return f'`{self.group}` and its {len(self.detail)} members ({listed_members}) are each constructed once, all in `{self.selector}`; {listed_asked} is asked once, in {listed_consumers}; no other module names them.'
 
 
 @dataclass(frozen=True)
@@ -342,22 +299,17 @@ class OptionalWrapperFamilySite(SingleSiteFamilySite):
 
     MAX_REPO_INTERFACE_READS: ClassVar[int] = 2
 
-    def projected(
-        self, interface: frozenset[str], uses: SingleSiteModuleUses
-    ) -> SingleSiteFamilySite | None:
+    def projected(self, interface: frozenset[str], uses: SingleSiteModuleUses) -> SingleSiteFamilySite | None:
         if not interface or len(interface) > 2:
             return None
         owners = frozenset((self.group, *self.detail))
         consumers: set[str] = set()
         for name in interface:
-            reads = uses.reads_by_method.get(name)
-            if reads is not None:
+            if (reads := uses.reads_by_method.get(name)) is not None:
                 if reads.count > self.MAX_REPO_INTERFACE_READS:
                     return None
                 consumers.update(reads.outside_consumers(owners))
-        return replace(
-            self, asked=tuple(sorted(interface)), consumers=tuple(sorted(consumers)) or (MODULE_SYMBOL,)
-        )
+        return replace(self, asked=tuple(sorted(interface)), consumers=tuple(sorted(consumers)) or (MODULE_SYMBOL,))
 
     def record_focused_needs(self, needed_confined: set[str], needed_attr_counts: set[str]) -> None:
         needed_attr_counts.update(self.asked)
@@ -366,12 +318,7 @@ class OptionalWrapperFamilySite(SingleSiteFamilySite):
         return bool(self.asked) and all((0 < attr_reads_by_name.get(method, 0) <= self.MAX_REPO_INTERFACE_READS for method in self.asked))
 
     def summary_sentence(self, listed_members: str, listed_asked: str, listed_consumers: str) -> str:
-        return (
-            f"`{self.group}` is a 2-member `from_optional` wrapper ({listed_members}) "
-            f"whose interface ({listed_asked}) is called at most "
-            f"{self.MAX_REPO_INTERFACE_READS} time(s) across the scan "
-            f"(in {listed_consumers})."
-        )
+        return f'`{self.group}` is a 2-member `from_optional` wrapper ({listed_members}) whose interface ({listed_asked}) is called at most {self.MAX_REPO_INTERFACE_READS} time(s) across the scan (in {listed_consumers}).'
 
 
 NamedElsewhereModule = declare_record('NamedElsewhereModule', _bases=(ScanModule[SingleSiteFamilySite, SingleSiteModuleUses],))
@@ -424,25 +371,18 @@ class _ModuleFamily:
     @property
     def is_dispatch_strategy_family(self) -> bool:
         """Whether the family uses the `_dispatch_strategy` parameter convention."""
-
-        return any(
-            stmt.args.args and stmt.args.args[0].arg == "_dispatch_strategy"
-            for owner in self.declared
-            for stmt in FunctionDefinition.within(owner.body)
-        )
+        return any((stmt.args.args and stmt.args.args[0].arg == '_dispatch_strategy' for owner in self.declared for stmt in FunctionDefinition.within(owner.body)))
 
     @property
     def has_empty_concrete_subclass_chain(self) -> bool:
         """Whether any zero-method member only rebinds a single literal key already
-            bound on its concrete method-bearing parent (literal-set alias cheat)."""
+                bound on its concrete method-bearing parent (literal-set alias cheat)."""
         members_by_name = {member.name: member for member in self.members}
         for member in self.members:
-            key_name = _sole_constant_assignment_name(member)
-            if not key_name:
+            if not (key_name := _sole_constant_assignment_name(member)):
                 continue
             for base in base_names(member):
-                parent = members_by_name.get(base)
-                if parent is None:
+                if (parent := members_by_name.get(base)) is None:
                     continue
                 if False if not any(FunctionDefinition.within(parent.body)) else any((_constant_key_assign_probe(stmt) == key_name for stmt in statements_after_docstring(parent.body))):
                     return True
@@ -451,12 +391,7 @@ class _ModuleFamily:
     @property
     def empty_key_siblings(self) -> tuple[str, ...]:
         """Members whose body contains zero method declarations (key-only aliases)."""
-
-        return tuple(
-            member.name
-            for member in self.members
-            if not any(FunctionDefinition.within(member.body))
-        )
+        return tuple((member.name for member in self.members if not any(FunctionDefinition.within(member.body))))
 
     @property
     def is_two_member_optional_wrapper(self) -> bool:
@@ -478,21 +413,17 @@ class _RegistryDeclProbe(ast.NodeVisitor):
             self.declares_registry = True
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1 and (
-            ExpressionReference.decoded(node.targets[0]).identifier == "__registry__"
-        ):
+        if len(node.targets) == 1 and ExpressionReference.decoded(node.targets[0]).identifier == '__registry__':
             self.declares_registry = True
 
 
 def _constant_key_assign_probe(node: ast.AST):
-    node = as_ast(node, ast.Assign)
-    if node is None:
+    if (node := as_ast(node, ast.Assign)) is None:
         return ''
     _result = ''
     if len(node.targets) != 1:
         return _result
-    name = ExpressionReference.decoded(node.targets[0]).identifier
-    if not name:
+    if not (name := ExpressionReference.decoded(node.targets[0]).identifier):
         return _result
     if is_ast(node.value, ast.Constant):
         _result = name
@@ -602,8 +533,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
             seen: set[str] = {name}
             pending = list(children[name])
             while pending:
-                member = pending.pop()
-                if member.name in seen:
+                if (member := pending.pop()).name in seen:
                     continue
                 seen.add(member.name)
                 members.append(member)
@@ -613,8 +543,7 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[SingleSiteFamilySite]:
-        families = tuple(cls.module_families(parsed_module.module))
-        if not families:
+        if not (families := tuple(cls.module_families(parsed_module.module))):
             return
         index = parsed_module.syntax_index
         constructions: dict[str, list[str]] = defaultdict(list)
@@ -629,76 +558,24 @@ class SingleSiteFamilySiteFamily(ScanSiteFamily[SingleSiteFamilySite, SingleSite
         for family in families:
             interface = family.interface
             own_nodes = family.own_nodes
-
-            # 1. Registry-backed (`AutoRegisterMeta` / `__registry__`) cheat dispatch families:
-            #    only flag stateless `_dispatch_strategy` trampolines queried at 1-2 sites, or
-            #    empty key-only sibling chains (duplicating one body across N literal-key classes).
             if family.is_registry_family:
-                base_refs = [
-                    symbol
-                    for node_id, symbol in name_loads.get(family.base.name, ())
-                    if node_id not in own_nodes
-                ]
+                base_refs = [symbol for node_id, symbol in name_loads.get(family.base.name, ()) if node_id not in own_nodes]
                 empty_siblings = family.empty_key_siblings
-                is_empty_chain = (
-                    family.has_empty_concrete_subclass_chain
-                    and len(empty_siblings) >= 1
-                )
-                is_single_site_strategy = (
-                    family.is_dispatch_strategy_family
-                    and 1 <= len(base_refs) <= cls.MAX_REGISTRY_SITES
-                )
+                is_empty_chain = family.has_empty_concrete_subclass_chain and len(empty_siblings) >= 1
+                is_single_site_strategy = family.is_dispatch_strategy_family and 1 <= len(base_refs) <= cls.MAX_REGISTRY_SITES
                 if is_empty_chain or is_single_site_strategy:
                     consumers = tuple(sorted(set(base_refs))) or (MODULE_SYMBOL,)
-                    yield RegistrySingleSiteFamilySite(
-                        file_path=parsed_module.file_path,
-                        lineno=family.base.lineno,
-                        symbol=family.base.name,
-                        group=family.base.name,
-                        detail=tuple(member.name for member in family.members),
-                        module_name=parsed_module.module_name,
-                        selector=consumers[0],
-                        asked=tuple(sorted(interface)),
-                        consumers=consumers,
-                        query_count=len(base_refs),
-                        empty_key_siblings=empty_siblings,
-                    )
+                    yield RegistrySingleSiteFamilySite(file_path=parsed_module.file_path, lineno=family.base.lineno, symbol=family.base.name, group=family.base.name, detail=tuple((member.name for member in family.members)), module_name=parsed_module.module_name, selector=consumers[0], asked=tuple(sorted(interface)), consumers=consumers, query_count=len(base_refs), empty_key_siblings=empty_siblings)
                     continue
-
-            # 2. Synthetic 2-member `(0-field absent, 1-field held)` `from_optional` wrappers.
             if family.is_two_member_optional_wrapper:
-                yield OptionalWrapperFamilySite(
-                    file_path=parsed_module.file_path,
-                    lineno=family.base.lineno,
-                    symbol=family.base.name,
-                    group=family.base.name,
-                    detail=tuple(member.name for member in family.members),
-                    module_name=parsed_module.module_name,
-                    selector=f"{family.base.name}.from_optional",
-                    asked=tuple(sorted(interface)),
-                    consumers=(MODULE_SYMBOL,),
-                )
+                yield OptionalWrapperFamilySite(file_path=parsed_module.file_path, lineno=family.base.lineno, symbol=family.base.name, group=family.base.name, detail=tuple((member.name for member in family.members)), module_name=parsed_module.module_name, selector=f'{family.base.name}.from_optional', asked=tuple(sorted(interface)), consumers=(MODULE_SYMBOL,))
                 continue
-
-            # 3. Direct-construction single-site families.
             built = {name: constructions.get(name, []) for name in family.member_names}
             selectors = {symbol for symbols in built.values() for symbol in symbols}
-            if any(len(symbols) != 1 for symbols in built.values()) or len(selectors) != 1:
+            if any((len(symbols) != 1 for symbols in built.values())) or len(selectors) != 1:
                 continue
-            # Interface/use admission follows the repository's effective MRO, not
-            # the subset of methods still declared in these class bodies.
-            (selector,) = selectors
-            yield SingleSiteFamilySite(
-                file_path=parsed_module.file_path,
-                lineno=family.base.lineno,
-                symbol=family.base.name,
-                group=family.base.name,
-                detail=tuple(member.name for member in family.members),
-                module_name=parsed_module.module_name,
-                selector=selector,
-                asked=tuple(sorted(interface)),
-                consumers=(),
-            )
+            selector, = selectors
+            yield SingleSiteFamilySite(file_path=parsed_module.file_path, lineno=family.base.lineno, symbol=family.base.name, group=family.base.name, detail=tuple((member.name for member in family.members)), module_name=parsed_module.module_name, selector=selector, asked=tuple(sorted(interface)), consumers=())
 
 
 # ---------------------------------------------------------------------------
@@ -719,8 +596,7 @@ def _non_str_attribute_collector(_roots: Iterable[ast.AST]):
     for _node in _roots:
         match _node:
             case ast.AnnAssign():
-                attr_name = ExpressionReference.decoded(_node.target).identifier
-                if not attr_name:
+                if not (attr_name := ExpressionReference.decoded(_node.target).identifier):
                     continue
                 if ast.unparse(_node.annotation).strip() not in {'str', 'builtins.str', "'str'", '"str"'}:
                     names.add(attr_name)
@@ -744,11 +620,7 @@ class _CoercedReceiverAttrProbe(ast.NodeVisitor):
             self.attr_name = node.attr
 
     def visit_Call(self, node: ast.Call) -> None:
-        if (
-            ExpressionReference.decoded(node.func).identifier == self._text_coercion
-            and len(node.args) == 1
-            and not node.keywords
-        ):
+        if ExpressionReference.decoded(node.func).identifier == self._text_coercion and len(node.args) == 1 and (not node.keywords):
             inner = _CoercedReceiverAttrProbe(self._receiver, self._text_coercion)
             inner.visit(node.args[0])
             if inner.attr_name:
@@ -758,11 +630,9 @@ class _CoercedReceiverAttrProbe(ast.NodeVisitor):
 
 def _iter_class_defs(body: list[ast.stmt]) -> Iterator[ast.ClassDef]:
     """Yield every `ClassDef` in statement bodies without descending into expressions."""
-
     stack: list[ast.stmt] = list(reversed(body))
     while stack:
-        stmt = stack.pop()
-        match stmt:
+        match (stmt := stack.pop()):
             case ast.ClassDef(body=nested):
                 yield stmt
                 stack.extend(reversed(nested))
@@ -885,13 +755,6 @@ class AttributeAliasSiteFamily(ScanSiteFamily[RestatingSite, tuple[ClassMethods,
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for owner, method in cls.methods(parsed_module):
-            attribute = cls.renamed_attribute(method, owner)
-            if attribute is None:
+            if (attribute := cls.renamed_attribute(method, owner)) is None:
                 continue
-            yield cls.site(
-                parsed_module,
-                method,
-                f"{owner.name}.{method.name}",
-                method.name,
-                (attribute, owner.name),
-            )
+            yield cls.site(parsed_module, method, f'{owner.name}.{method.name}', method.name, (attribute, owner.name))

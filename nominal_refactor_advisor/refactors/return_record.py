@@ -77,8 +77,7 @@ def _collect_function_returns(
 def _tuple_return_annotations(node: ast.AST) -> tuple[str, ...] | None:
     match node:
         case ast.Subscript():
-            base_name = _call_target_name(node.value)
-            if base_name is None or base_name.casefold() != tuple.__name__:
+            if (base_name := _call_target_name(node.value)) is None or base_name.casefold() != tuple.__name__:
                 return None
             elts = _tuple_elements(node.slice)
             return (ast.unparse(node.slice),) if elts is None else tuple((ast.unparse(elt) for elt in elts))
@@ -128,15 +127,7 @@ def _collect_name_events(node: ast.AST, stores: dict[str, list[int]], loads: lis
 
 
 def _param_names(args: ast.arguments) -> set[str]:
-    return {
-        arg.arg
-        for arg in (
-            *args.posonlyargs,
-            *args.args,
-            *args.kwonlyargs,
-            *variadic_parameters(args),
-        )
-    }
+    return {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *variadic_parameters(args))}
 
 
 def _as_matching_call(node: ast.AST, target_fn_name: str) -> ast.Call | None:
@@ -149,33 +140,19 @@ def _as_matching_call(node: ast.AST, target_fn_name: str) -> ast.Call | None:
 def _unpack_call_assign(stmt: ast.AST, target_fn_name: str) -> tuple[ast.Assign, tuple[str, ...], ast.Call] | None:
     match stmt:
         case ast.Assign():
-            if len(stmt.targets) != 1:
-                return None
-            call = _as_matching_call(stmt.value, target_fn_name)
-            if call is None:
-                return None
-            elts = _tuple_elements(stmt.targets[0])
-            if elts is None:
+            if len(stmt.targets) != 1 or (call := _as_matching_call(stmt.value, target_fn_name)) is None or (elts := _tuple_elements(stmt.targets[0])) is None:
                 return None
             names: list[str] = []
             for elt in elts:
-                ident = _name_id(elt)
-                if ident is None:
+                if (ident := _name_id(elt)) is None:
                     return None
                 names.append(ident)
             return (stmt, tuple(names), call)
     return None
 
 
-def _collect_caller_unpacks(
-    scope_node: ast.AST,
-    target_fn_name: str,
-) -> list[tuple[ast.Assign, tuple[str, ...], ast.Call]]:
-    unpacks: list[tuple[ast.Assign, tuple[str, ...], ast.Call]] = []
-    for child in _walk_same_scope(scope_node):
-        hit = _unpack_call_assign(child, target_fn_name)
-        if hit is not None:
-            unpacks.append(hit)
+def _collect_caller_unpacks(scope_node: ast.AST, target_fn_name: str) -> list[tuple[ast.Assign, tuple[str, ...], ast.Call]]:
+    unpacks: list[tuple[ast.Assign, tuple[str, ...], ast.Call]] = [hit for child in _walk_same_scope(scope_node) if (hit := _unpack_call_assign(child, target_fn_name)) is not None]
     return sorted(unpacks, key=lambda item: item[0].lineno)
 
 
@@ -187,103 +164,56 @@ def _anchor_start_offset(anchor_node: ast.ClassDef | ast.FunctionDef | ast.Async
     return start
 
 
-def _rewrite_caller_scope(
-    *,
-    scope_node: ast.FunctionDef | ast.AsyncFunctionDef,
-    target_fn_name: str,
-    field_names: tuple[str, ...],
-    desired_stem: str,
-    geometry: SourceTextGeometry,
-    file_path: str,
-) -> list[SourceTextSpanReplacement]:
-    unpacks = _collect_caller_unpacks(scope_node, target_fn_name)
-    if not unpacks:
+def _rewrite_caller_scope(*, scope_node: ast.FunctionDef | ast.AsyncFunctionDef, target_fn_name: str, field_names: tuple[str, ...], desired_stem: str, geometry: SourceTextGeometry, file_path: str) -> list[SourceTextSpanReplacement]:
+    if not (unpacks := _collect_caller_unpacks(scope_node, target_fn_name)):
         return []
-
     stores: dict[str, list[int]] = defaultdict(list)
     loads: list[ast.Name] = []
     all_names: set[str] = _param_names(scope_node.args)
     for child in _walk_same_scope(scope_node):
         _collect_name_events(child, stores, loads, all_names)
-
     replacements: list[SourceTextSpanReplacement] = []
     occupied = set(all_names)
-
     for assign_stmt, unpacked_names, call_node in unpacks:
         if len(unpacked_names) != len(field_names):
-            raise NeedsInput(
-                f"{file_path}:{assign_stmt.lineno} unpacks {len(unpacked_names)} target(s) "
-                f"from `{target_fn_name}(...)`, expected {len(field_names)}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        record_var = require_fresh_declaration_name(
-            desired_stem,
-            occupied,
-            kind="return record binding",
-            alternatives=(f"packed_{desired_stem}", f"{desired_stem}_record"),
-        )
+            raise NeedsInput(f'{file_path}:{assign_stmt.lineno} unpacks {len(unpacked_names)} target(s) from `{target_fn_name}(...)`, expected {len(field_names)}', NeededInput.SOURCE_CHANGE)
+        record_var = require_fresh_declaration_name(desired_stem, occupied, kind='return record binding', alternatives=(f'packed_{desired_stem}', f'{desired_stem}_record'))
         occupied.add(record_var)
-
         assign_start, assign_end = geometry.required_node_offsets(assign_stmt)
         call_start, call_end = geometry.required_node_offsets(call_node)
         call_src = geometry.source[call_start:call_end]
-        indent = " " * assign_stmt.col_offset
-
+        indent = ' ' * assign_stmt.col_offset
         projected_fields: dict[str, str] = {}
-        retained_lines: list[str] = [f"{record_var} = {call_src}"]
-
+        retained_lines: list[str] = [f'{record_var} = {call_src}']
         for local_name, field_name in zip(unpacked_names, field_names, strict=True):
-            if local_name == "_":
+            if local_name == '_':
                 continue
             if len(stores.get(local_name, ())) > 1:
-                retained_lines.append(f"{indent}{local_name} = {record_var}.{field_name}")
+                retained_lines.append(f'{indent}{local_name} = {record_var}.{field_name}')
             else:
                 projected_fields[local_name] = field_name
-
-        replacements.append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=assign_start,
-                end_offset=assign_end,
-                replacement_source="\n".join(retained_lines),
-            )
-        )
+        replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=assign_start, end_offset=assign_end, replacement_source='\n'.join(retained_lines)))
         for load_node in loads:
-            field_name = projected_fields.get(load_node.id)
-            if field_name is None:
+            if (field_name := projected_fields.get(load_node.id)) is None:
                 continue
             l_start, l_end = geometry.required_node_offsets(load_node)
             if l_start <= assign_end:
                 continue
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=l_start,
-                    end_offset=l_end,
-                    replacement_source=f"{record_var}.{field_name}",
-                )
-            )
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=l_start, end_offset=l_end, replacement_source=f'{record_var}.{field_name}'))
     return replacements
 
 
 def _annotation_is_nullable(annotation_text: str) -> bool:
     """Return True when a field type annotation admits ``None``."""
-    normalized = annotation_text.strip()
-    if normalized == 'None' or normalized.startswith(('Optional[', 'typing.Optional[')):
+    if (normalized := annotation_text.strip()) == 'None' or normalized.startswith(('Optional[', 'typing.Optional[')):
         return True
     parts = [part.strip() for part in normalized.split('|')]
     return len(parts) > 1 and 'None' in parts
 
 
-def _nullable_field_names(
-    field_names: tuple[str, ...],
-    ann_types: tuple[str, ...],
-) -> tuple[str, ...]:
+def _nullable_field_names(field_names: tuple[str, ...], ann_types: tuple[str, ...]) -> tuple[str, ...]:
     """Return field names whose inferred or declared annotations are nullable."""
-
-    return tuple(
-        fname
-        for fname, ftype in zip(field_names, ann_types, strict=True)
-        if _annotation_is_nullable(ftype)
-    )
+    return tuple((fname for fname, ftype in zip(field_names, ann_types, strict=True) if _annotation_is_nullable(ftype)))
 
 
 
@@ -306,51 +236,33 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
                 raise NeedsInput(f'field name {field!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
         return (self.binding_name.strip() or '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(self.record_name)) or 'result', self.field_names)
 
-    def _target_function(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]:
-        module = snapshot.module_nodes_by_file_path.get(self.target.file_path)
-        if module is None:
-            raise NeedsInput(
-                f"Target file {self.target.file_path!r} is not indexed",
-                NeededInput.SOURCE_CHANGE,
-            )
+    def _target_function(self, snapshot: CodemodSourceSnapshot) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]:
+        if (module := snapshot.module_nodes_by_file_path.get(self.target.file_path)) is None:
+            raise NeedsInput(f'Target file {self.target.file_path!r} is not indexed', NeededInput.SOURCE_CHANGE)
         defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]] = []
-        _collect_func_defs(module, "", defs, None)
-        matches = [
-            (fn, cls_node)
-            for qual, fn, cls_node in defs
-            if qual == self.target.qualname or fn.name == self.target.qualname
-        ]
-        if len(matches) != 1:
-            raise NeedsInput(
-                f"Expected one target function {self.target.qualname!r} in {self.target.file_path!r}, found {len(matches)}",
-                NeededInput.SOURCE_CHANGE,
-            )
+        _collect_func_defs(module, '', defs, None)
+        if len((matches := [(fn, cls_node) for qual, fn, cls_node in defs if qual == self.target.qualname or fn.name == self.target.qualname])) != 1:
+            raise NeedsInput(f'Expected one target function {self.target.qualname!r} in {self.target.file_path!r}, found {len(matches)}', NeededInput.SOURCE_CHANGE)
         return matches[0]
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         desired_stem, field_names = self._validate_inputs()
         fn_node, enclosing_cls = self._target_function(snapshot)
-        returns = _collect_function_returns(fn_node)
-        if not returns:
+        if not (returns := _collect_function_returns(fn_node)):
             raise NeedsInput(f'{self.target.file_path}:{fn_node.lineno} `{fn_node.name}` has no return statements', NeededInput.SOURCE_CHANGE)
         target_geom = SourceTextGeometry(snapshot.sources_by_file_path[self.target.file_path])
         target_module = snapshot.module_nodes_by_file_path[self.target.file_path]
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
         for ret in returns:
             ret_values = optional_values(ret)
-            elts = _tuple_elements(ret_values[0]) if ret_values else None
-            if elts is None or len(elts) != len(field_names):
+            if (elts := (_tuple_elements(ret_values[0]) if ret_values else None)) is None or len(elts) != len(field_names):
                 raise NeedsInput(f'{self.target.file_path}:{ret.lineno} return statement does not return a {len(field_names)}-tuple', NeededInput.SOURCE_CHANGE)
             r_start, r_end = target_geom.required_node_offsets(ret_values[0])
             args_rendered = ', '.join((f'{fname}={ast.unparse(elt)}' for fname, elt in zip(field_names, elts, strict=True)))
             replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=r_start, end_offset=r_end, replacement_source=f'{self.record_name}({args_rendered})'))
         ann_types: tuple[str, ...] = tuple(('object' for _ in field_names))
         for ret_ann in declared_annotations(fn_node):
-            parsed_anns = _tuple_return_annotations(ret_ann)
-            if parsed_anns is not None and len(parsed_anns) == len(field_names):
+            if (parsed_anns := _tuple_return_annotations(ret_ann)) is not None and len(parsed_anns) == len(field_names):
                 ann_types = parsed_anns
             a_start, a_end = target_geom.required_node_offsets(ret_ann)
             replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=a_start, end_offset=a_end, replacement_source=self.record_name))
@@ -371,8 +283,7 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
             for _qual, caller_fn, _cls in caller_defs:
                 if file_path == self.target.file_path and caller_fn is fn_node:
                     continue
-                edits = _rewrite_caller_scope(scope_node=caller_fn, target_fn_name=fn_node.name, field_names=field_names, desired_stem=desired_stem, geometry=caller_geom, file_path=file_path)
-                if edits:
+                if (edits := _rewrite_caller_scope(scope_node=caller_fn, target_fn_name=fn_node.name, field_names=field_names, desired_stem=desired_stem, geometry=caller_geom, file_path=file_path)):
                     replacements_by_file[file_path].extend(edits)
         nullable_fields = _nullable_field_names(field_names, ann_types)
         default_rationale = f'Introduce frozen return record `{self.record_name}` for `{fn_node.name}`.'

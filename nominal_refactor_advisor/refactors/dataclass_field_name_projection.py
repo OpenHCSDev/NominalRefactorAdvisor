@@ -29,8 +29,7 @@ class DataclassFieldNameCollectionProjectionDerivation(
     @staticmethod
     def projection_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DataclassFieldNameCollectionProjectionTarget, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
         source = context.sources_by_file_path[projection.source_path]
-        offsets = SourceTextGeometry(source).node_offsets(projection.collection_node)
-        if offsets is None:
+        if (offsets := SourceTextGeometry(source).node_offsets(projection.collection_node)) is None:
             return None
         replacement_span = SourceTextSpan.from_offsets(offsets)
         return None if replacement_span.contains_comment(source) else replacement_span.replacement(source, projection.derived_source(dataclasses_reference, authority))
@@ -51,10 +50,7 @@ class DataclassFieldNameCollectionProjectionMappingRecipeBuilder(
 
     finding: RefactorFinding
     projection_label = "dataclass field-name projection"
-    rejection_requirement = (
-        "one local tuple or list that exhaustively names direct dataclass fields "
-        "in declaration order, with the authority already available at runtime"
-    )
+    rejection_requirement = 'one local tuple or list that exhaustively names direct dataclass fields in declaration order, with the authority already available at runtime'
     operation_cls = DeriveDataclassFieldNameCollectionProjectionOperation
 
     def projection_shape_is_applicable(
@@ -76,15 +72,5 @@ class DataclassFieldNameCollectionProjectionMappingRecipeBuilder(
             for statement in ast.walk(function.node)
         )
 
-    def projection_target(
-        self,
-        seed: SemanticMirrorRecipeSeedLocations,
-        source_path: str,
-    ) -> DataclassFieldNameCollectionProjectionTarget | None:
-        return DataclassFieldNameCollectionProjectionTarget.from_binding_location(
-            self,
-            source_path=source_path,
-            binding_name=seed.projection.subject_symbol,
-            line=seed.projection.line,
-            field_names=frozenset(self.finding.metrics.plan_field_names),
-        )
+    def projection_target(self, seed: SemanticMirrorRecipeSeedLocations, source_path: str) -> DataclassFieldNameCollectionProjectionTarget | None:
+        return DataclassFieldNameCollectionProjectionTarget.from_binding_location(self, source_path=source_path, binding_name=seed.projection.subject_symbol, line=seed.projection.line, field_names=frozenset(self.finding.metrics.plan_field_names))

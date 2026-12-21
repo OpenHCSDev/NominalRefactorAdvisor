@@ -51,18 +51,11 @@ class AnalysisRequest(CapturedSourceRequest):
                 ExecutionCancelled.require_live_caller(action="execution")
                 return self.execution_options.invoke()
 
-    def memory_workload_identity(
-        self, inputs: Callable[[], SubmittedInputReceipt],
-    ) -> str | None:
-        domain = self.execution_options.memory_workload_identity()
-        if not domain:
+    def memory_workload_identity(self, inputs: Callable[[], SubmittedInputReceipt]) -> str | None:
+        if not (domain := self.execution_options.memory_workload_identity()):
             return None
         receipt = inputs()
-        return self.admission_lane.workload_identity(
-            domain,
-            receipt.module_count,
-            lambda: self._captured_memory_identity(domain, receipt),
-        )
+        return self.admission_lane.workload_identity(domain, receipt.module_count, lambda: self._captured_memory_identity(domain, receipt))
 
     def _captured_memory_identity(
         self, domain: str, inputs: SubmittedInputReceipt,
@@ -144,11 +137,7 @@ class AnalysisInvocation(HeavyRequestOwner):
     @property
     def reader_roots(self) -> tuple[Path, ...]:
         """Repository readers beside primary and external context modules."""
-        return tuple(dict.fromkeys((
-            *self.analysis_roots,
-            *self.path_scope.report_roots,
-            *(DeclaredRoot.enclosing_repo_root(root) or root for root in self.analysis_roots),
-        )))
+        return tuple(dict.fromkeys((*self.analysis_roots, *self.path_scope.report_roots, *(DeclaredRoot.enclosing_repo_root(root) or root for root in self.analysis_roots))))
 
     @property
     @abstractmethod
@@ -161,12 +150,7 @@ class AnalysisInvocation(HeavyRequestOwner):
         return self
 
     def create_request(self) -> AnalysisRequest:
-        return AnalysisRequest(
-            argv=self.argv,
-            scope=SubmittedAnalysisPathScope.capture(self.path_scope),
-            reader_roots=self.reader_roots,
-            execution_options=self.execution_options,
-        )
+        return AnalysisRequest(argv=self.argv, scope=SubmittedAnalysisPathScope.capture(self.path_scope), reader_roots=self.reader_roots, execution_options=self.execution_options)
 
     @property
     def heavy_request(self) -> AnalysisRequest:

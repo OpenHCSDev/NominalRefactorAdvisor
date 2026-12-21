@@ -21,10 +21,7 @@ class RenameTopLevelBindingAuthorityOperationABC(RepositorySourceReprovedOperati
             raise ValueError("Declaration rename requires a Python identifier")
 
     @abstractmethod
-    def proof(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> DeclarationAuthorityRenameProof:
+    def proof(self, snapshot: CodemodSourceSnapshot) -> DeclarationAuthorityRenameProof:
         raise NotImplementedError
 
     def source_edits_from_snapshot(
@@ -83,16 +80,5 @@ class RenameTopLevelBindingAuthorityOperation(
         ):
             raise ValueError("Binding rename requires a Python identifier")
 
-    def proof(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> DeclarationAuthorityRenameProof:
-        return DeclarationAuthorityRenameProof.require_binding(
-            snapshot.parsed_modules,
-            source_path=self.required_source_path(
-                snapshot,
-                self.operation_key(),
-            ),
-            binding_name=self.binding_name,
-            new_name=self.new_name,
-        )
+    def proof(self, snapshot: CodemodSourceSnapshot) -> DeclarationAuthorityRenameProof:
+        return DeclarationAuthorityRenameProof.require_binding(snapshot.parsed_modules, source_path=self.required_source_path(snapshot, self.operation_key()), binding_name=self.binding_name, new_name=self.new_name)

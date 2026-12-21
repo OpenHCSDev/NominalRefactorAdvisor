@@ -16,8 +16,7 @@ from typing import ClassVar, Self
 def snake_case(name: str) -> str:
     """`TextRouteUpdate` -> `text_route_update`; an acronym or a constant stays
     one word: `ACPFailure` -> `acp_failure`, `LIMIT` -> `limit`."""
-
-    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
+    return re.sub('(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', '_', name).lower()
 
 
 class Family:
@@ -40,15 +39,10 @@ class Family:
 
     @classmethod
     def _named(cls) -> dict[str, type[Family]]:
-        # ABCMeta records abstract methods after __init_subclass__, so abstractness is read
-        # here, when the family is read, and only members claim a name.
         named: dict[str, type[Family]] = {}
         for member in cls._declared:
-            if not inspect.isabstract(member):
-                clash = named.setdefault(member.family_name, member)
-                if clash is not member:
-                    raise TypeError(f"{member.__name__} and {clash.__name__} both claim the name "
-                                    f"{member.family_name!r}")
+            if not inspect.isabstract(member) and (clash := named.setdefault(member.family_name, member)) is not member:
+                raise TypeError(f'{member.__name__} and {clash.__name__} both claim the name {member.family_name!r}')
         return named
 
     @classmethod
@@ -65,7 +59,6 @@ class Family:
 
     @classmethod
     def decode(cls, name: str) -> type[Self]:
-        member = cls._named().get(name)
-        if member is None or not issubclass(member, cls):
-            raise LookupError(f"{cls.__name__} has no member named {name!r}")
+        if (member := cls._named().get(name)) is None or not issubclass(member, cls):
+            raise LookupError(f'{cls.__name__} has no member named {name!r}')
         return member

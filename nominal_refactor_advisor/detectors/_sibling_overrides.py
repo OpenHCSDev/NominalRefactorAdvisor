@@ -38,16 +38,7 @@ class SiblingOverrideDetector(
     exists to hold it: then the row is written once per class for no reason.
     """
 
-    finding_spec = finding_spec_template(
-        PatternId.SIBLING_OVERRIDE,
-        "Classes override one inherited member with the same declaration",
-        "Each class answers the member its ancestor declares, and the answers are one declaration: the same syntax, bound to the same names, "
-        "reading no class body. The answer exists once per class, so a change to it is made in every copy or the classes drift.",
-        "the answer declared once, on the ancestor or on a class these alone share beneath it",
-        "members whose class-body normal forms are equal, each overriding a declaration of one shared ancestor, none reading its class",
-        (CapabilityTag.MRO_ORDERING,),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = finding_spec_template(PatternId.SIBLING_OVERRIDE, 'Classes override one inherited member with the same declaration', 'Each class answers the member its ancestor declares, and the answers are one declaration: the same syntax, bound to the same names, reading no class body. The answer exists once per class, so a change to it is made in every copy or the classes drift.', 'the answer declared once, on the ancestor or on a class these alone share beneath it', 'members whose class-body normal forms are equal, each overriding a declaration of one shared ancestor, none reading its class', (CapabilityTag.MRO_ORDERING,), (ObservationTag.CLASS_FAMILY,))
 
     supports_focused_report_scope = True
 
@@ -60,33 +51,17 @@ class SiblingOverrideDetector(
         verdicts = context.cached(ClassOverlapVerdicts, lambda: ClassOverlapVerdicts(tuple(context.projections), context.class_index))
         return sibling_override_candidates(verdicts)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(m for m in modules if includes_path(m.path))
-        if not target_modules or all("class " not in m.source for m in target_modules):
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        if not (target_modules := tuple((m for m in modules if includes_path(m.path)))) or all(('class ' not in m.source for m in target_modules)):
             return []
-        target_paths = frozenset(m.file_path for m in target_modules)
-        light_projections, class_index, bodies, _aliases = (
-            _focused_header_overlap_state(modules)
-        )
-        target_symbols = frozenset(
-            sym
-            for sym, indexed in class_index.classes_by_symbol.items()
-            if indexed.file_path in target_paths
-        )
-        if not target_symbols:
+        target_paths = frozenset((m.file_path for m in target_modules))
+        light_projections, class_index, bodies, _aliases = _focused_header_overlap_state(modules)
+        if not (target_symbols := frozenset((sym for sym, indexed in class_index.classes_by_symbol.items() if indexed.file_path in target_paths))):
             return []
         verdicts = ClassOverlapVerdicts(light_projections, class_index)
-        verdicts.__dict__["bodies"] = bodies
+        verdicts.__dict__['bodies'] = bodies
         candidates = focused_sibling_override_candidates(verdicts, target_symbols)
-        return self._normalize_findings(
-            [self._finding_for_candidate(candidate) for candidate in candidates],
-            config,
-        )
+        return self._normalize_findings([self._finding_for_candidate(candidate) for candidate in candidates], config)
 
     def _finding_for_candidate(self, candidate: SiblingOverrideCandidate) -> RefactorFinding:
         classes = ', '.join((f'`{indexed.qualname}`' for indexed, _ in candidate.answering))

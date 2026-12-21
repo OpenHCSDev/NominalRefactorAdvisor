@@ -57,8 +57,7 @@ class StageProof(ABC):
     @classmethod
     def unjustified(cls, increased: tuple[ChangeT, ...]) -> tuple[ChangeT, ...]:
         """The finding classes a terminal state grew that its stages answer for:
-        every one, since a stage may have written what a new finding cites."""
-
+            every one, since a stage may have written what a new finding cites."""
         return increased
 
 
@@ -71,10 +70,4 @@ OperationCertifiedStages = declare_member('OperationCertifiedStages', (StageProo
 ImportScopeStages = declare_member('ImportScopeStages', (RescannedStages,), unjustified=classmethod(lambda cls, increased: ()))
 
 
-__all__ = (
-    "ImportScopeStages",
-    "OperationCertifiedStages",
-    "RescannedStages",
-    "StageProof",
-    "TrajectoryScans",
-)
+__all__ = ('ImportScopeStages', 'OperationCertifiedStages', 'RescannedStages', 'StageProof', 'TrajectoryScans')

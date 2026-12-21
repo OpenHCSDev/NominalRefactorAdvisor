@@ -38,11 +38,7 @@ class InjectiveTypeRegistryProof:
 
     @property
     def is_injective(self) -> bool:
-        return not (
-            self.duplicate_key_names
-            or self.duplicate_type_names
-            or self.missing_type_names
-        )
+        return not (self.duplicate_key_names or self.duplicate_type_names or self.missing_type_names)
 
     @classmethod
     def from_key_entries(
@@ -90,35 +86,20 @@ class InjectiveTypeRegistryProof:
     def from_partially_resolved_key_entries(cls, *, key_axis_name: str, key_entries: Iterable[tuple[Hashable, str, tuple[str, ...]]], registered_type_names: Iterable[str], unresolved_type_names: Iterable[str], reverse_lookup_names: Iterable[str]=(), consumer_symbols: Iterable[str]=()) -> InjectiveTypeRegistryProof | None:
         """Retain only a decisive counterexample from an incomplete key family.
 
-            Unresolved types cannot establish either injectivity or missing keys. A
-            duplicate among the resolved types is nevertheless sufficient to
-            disprove injectivity for the complete family.
-            """
+                Unresolved types cannot establish either injectivity or missing keys. A
+                duplicate among the resolved types is nevertheless sufficient to
+                disprove injectivity for the complete family.
+                """
         registered = frozenset(registered_type_names)
-        unresolved = frozenset(unresolved_type_names)
-        if not unresolved <= registered:
+        if not (unresolved := frozenset(unresolved_type_names)) <= registered:
             raise ValueError('Unresolved registry types must belong to the family')
         proof = cls.from_key_entries(key_axis_name=key_axis_name, key_entries=key_entries, registered_type_names=registered - unresolved, reverse_lookup_names=reverse_lookup_names, consumer_symbols=consumer_symbols)
         return None if unresolved and proof.is_injective else proof
 
     @classmethod
-    def from_type_map(
-        cls,
-        *,
-        key_axis_name: str,
-        type_names_by_key: Mapping[str, tuple[str, ...]],
-        registered_type_names: Iterable[str],
-        reverse_lookup_names: Iterable[str] = (),
-        consumer_symbols: Iterable[str] = (),
-    ) -> InjectiveTypeRegistryProof:
+    def from_type_map(cls, *, key_axis_name: str, type_names_by_key: Mapping[str, tuple[str, ...]], registered_type_names: Iterable[str], reverse_lookup_names: Iterable[str]=(), consumer_symbols: Iterable[str]=()) -> InjectiveTypeRegistryProof:
         """Use actual string-domain keys, not rendered source expressions."""
-        return cls.from_key_entries(
-            key_axis_name=key_axis_name,
-            key_entries=((key, key, names) for key, names in type_names_by_key.items()),
-            registered_type_names=registered_type_names,
-            reverse_lookup_names=reverse_lookup_names,
-            consumer_symbols=consumer_symbols,
-        )
+        return cls.from_key_entries(key_axis_name=key_axis_name, key_entries=((key, key, names) for key, names in type_names_by_key.items()), registered_type_names=registered_type_names, reverse_lookup_names=reverse_lookup_names, consumer_symbols=consumer_symbols)
 
 
 @dataclass(frozen=True)
@@ -130,17 +111,11 @@ class ExhaustivePolicyCatalog(Generic[KeyT, RowT]):
     expected_keys: frozenset[KeyT]
 
     @classmethod
-    def for_enum(
-        cls,
-        enum_type: type[EnumT],
-        rows: Iterable[RowT],
-        key_of: Callable[[RowT], EnumT],
-    ) -> ExhaustivePolicyCatalog[EnumT, RowT]:
+    def for_enum(cls, enum_type: type[EnumT], rows: Iterable[RowT], key_of: Callable[[RowT], EnumT]) -> ExhaustivePolicyCatalog[EnumT, RowT]:
         return cls(tuple(rows), key_of, frozenset(enum_type))
 
     def __post_init__(self) -> None:
-        duplicate_keys = self.duplicate_keys
-        if duplicate_keys:
+        if (duplicate_keys := self.duplicate_keys):
             raise ValueError(f"duplicate finite policy keys: {', '.join((repr(key) for key in duplicate_keys))}")
         if self.actual_keys != self.expected_keys:
             missing = sorted_tuple(self.expected_keys - self.actual_keys, key=repr)
@@ -156,18 +131,14 @@ class ExhaustivePolicyCatalog(Generic[KeyT, RowT]):
         seen: set[KeyT] = set()
         duplicates: set[KeyT] = set()
         for row in self.rows:
-            key = self.key_of(row)
-            if key in seen:
+            if (key := self.key_of(row)) in seen:
                 duplicates.add(key)
             seen.add(key)
         return sorted_tuple(duplicates, key=repr)
 
     @property
     def proof(self) -> ExhaustivePolicyProof:
-        return ExhaustivePolicyProof(
-            expected_keys=frozenset(self.expected_keys),
-            actual_keys=frozenset(self.actual_keys),
-        )
+        return ExhaustivePolicyProof(expected_keys=frozenset(self.expected_keys), actual_keys=frozenset(self.actual_keys))
 
     @property
     def by_key(self) -> Mapping[KeyT, RowT]:
@@ -196,33 +167,17 @@ class ProjectionSurfaceCatalog(Generic[KeyT, RowT]):
         for surface_name in self.surface_names:
             if not self.decompression_key_of(surface_name):
                 raise ValueError(f'projection surface {surface_name!r} lacks a decompression key')
-            duplicate_keys = self.duplicate_keys_for_surface(surface_name)
-            if duplicate_keys:
+            if (duplicate_keys := self.duplicate_keys_for_surface(surface_name)):
                 keys = ', '.join((repr(key) for key in duplicate_keys))
                 raise ValueError(f'projection surface {surface_name!r} has duplicate keys: {keys}')
-            actual_keys = self.keys_for_surface(surface_name)
-            if actual_keys != self.expected_keys:
+            if (actual_keys := self.keys_for_surface(surface_name)) != self.expected_keys:
                 missing = sorted_tuple(self.expected_keys - actual_keys, key=repr)
                 unexpected = sorted_tuple(actual_keys - self.expected_keys, key=repr)
                 raise ValueError(f'projection surface coverage mismatch: surface={surface_name!r}, missing={missing!r}, unexpected={unexpected!r}')
 
     @classmethod
-    def for_enum(
-        cls,
-        enum_type: type[EnumT],
-        rows: Iterable[RowT],
-        *,
-        surface_of: Callable[[RowT], str],
-        key_of: Callable[[RowT], EnumT],
-        decompression_key_of: Callable[[str], str],
-    ) -> ProjectionSurfaceCatalog[EnumT, RowT]:
-        return cls(
-            tuple(rows),
-            surface_of,
-            key_of,
-            frozenset(enum_type),
-            decompression_key_of,
-        )
+    def for_enum(cls, enum_type: type[EnumT], rows: Iterable[RowT], *, surface_of: Callable[[RowT], str], key_of: Callable[[RowT], EnumT], decompression_key_of: Callable[[str], str]) -> ProjectionSurfaceCatalog[EnumT, RowT]:
+        return cls(tuple(rows), surface_of, key_of, frozenset(enum_type), decompression_key_of)
 
     @property
     def rows_by_surface(self) -> Mapping[str, tuple[RowT, ...]]:
@@ -239,13 +194,7 @@ class ProjectionSurfaceCatalog(Generic[KeyT, RowT]):
         return sorted_tuple(frozenset((self.surface_of(row) for row in self.rows)))
 
     def keys_for_surface(self, surface_name: str) -> frozenset[KeyT]:
-        return frozenset(
-            (
-                self.key_of(row)
-                for row in self.rows
-                if self.surface_of(row) == surface_name
-            )
-        )
+        return frozenset((self.key_of(row) for row in self.rows if self.surface_of(row) == surface_name))
 
     def duplicate_keys_for_surface(self, surface_name: str) -> tuple[KeyT, ...]:
         seen: set[KeyT] = set()
@@ -253,19 +202,11 @@ class ProjectionSurfaceCatalog(Generic[KeyT, RowT]):
         for row in self.rows:
             if self.surface_of(row) != surface_name:
                 continue
-            key = self.key_of(row)
-            if key in seen:
+            if (key := self.key_of(row)) in seen:
                 duplicates.add(key)
             seen.add(key)
         return sorted_tuple(duplicates, key=repr)
 
     @property
     def proof(self) -> ProjectionSurfaceCoverageProof:
-        return ProjectionSurfaceCoverageProof(
-            surface_names=self.surface_names,
-            expected_keys=frozenset(self.expected_keys),
-            decompression_keys={
-                surface_name: self.decompression_key_of(surface_name)
-                for surface_name in self.surface_names
-            },
-        )
+        return ProjectionSurfaceCoverageProof(surface_names=self.surface_names, expected_keys=frozenset(self.expected_keys), decompression_keys={surface_name: self.decompression_key_of(surface_name) for surface_name in self.surface_names})

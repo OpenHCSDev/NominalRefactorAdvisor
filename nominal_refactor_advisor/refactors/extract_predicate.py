@@ -26,9 +26,7 @@ from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 class _HelperKind:
     """Nominal helper dispatch kind for an extracted class predicate."""
 
-    def render_header(
-        self, helper_name: str, formatted_params: list[str], indent: str
-    ) -> str:
+    def render_header(self, helper_name: str, formatted_params: list[str], indent: str) -> str:
         raise NotImplementedError
 
     def allows_instance_helper(self) -> bool:
@@ -193,8 +191,7 @@ class _OrderedFreeNameCollector(ast.NodeVisitor):
         self.visit(node.ctx)
 
     def visit_Load(self, _node: ast.Load) -> None:
-        name = self._pending_name
-        if name in self._allowed and name not in self._seen:
+        if (name := self._pending_name) in self._allowed and name not in self._seen:
             self._seen.add(name)
             self.names.append(name)
 
@@ -259,25 +256,18 @@ def _deref_base(node: ast.AST) -> tuple[ast.expr, int] | None:
     return None
 
 
-def _find_deref_hit(
-    stmts: Sequence[ast.stmt],
-    target_dumps: dict[str, str],
-) -> tuple[int, str] | None:
+def _find_deref_hit(stmts: Sequence[ast.stmt], target_dumps: dict[str, str]) -> tuple[int, str] | None:
     best: tuple[int, str] | None = None
     for stmt in stmts:
         for node in ast.walk(stmt):
-            pair = _deref_base(node)
-            if pair is None:
+            if (pair := _deref_base(node)) is None:
                 continue
             base, lineno = pair
-            label = target_dumps.get(_ast_key(base))
-            if label is not None and (best is None or lineno < best[0]):
+            if (label := target_dumps.get(_ast_key(base))) is not None and (best is None or lineno < best[0]):
                 best = (lineno, label)
     return best
 
 
-def _is_exit_stmt(_stmt: ast.stmt) -> bool:
-    return is_ast(_stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break))
 
 
 
@@ -315,38 +305,30 @@ def _nested_stmt_lists(stmt: ast.stmt) -> tuple[list[ast.stmt], ...]:
 
 def _scan_block_for_narrowing_loss(stmts: list[ast.stmt], predicate_dump: str, target_dumps: dict[str, str], method_name: str, out: list[tuple[str, int, str]]) -> None:
     for idx, stmt in enumerate(stmts):
-        if_stmt = as_ast(stmt, ast.If)
-        if if_stmt is not None and _test_matches_dump(if_stmt.test, predicate_dump):
+        if (if_stmt := as_ast(stmt, ast.If)) is not None and _test_matches_dump(if_stmt.test, predicate_dump):
             guarded: list[ast.stmt] = []
-            if bool(if_stmt.body) and _is_exit_stmt(if_stmt.body[-1]):
+            if bool(if_stmt.body) and is_ast(if_stmt.body[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break)):
                 guarded.extend(stmts[idx + 1:])
             else:
                 guarded.extend(if_stmt.body)
             if if_stmt.orelse:
                 guarded.extend(if_stmt.orelse)
-            hit = _find_deref_hit(guarded, target_dumps)
-            if hit is not None:
+            if (hit := _find_deref_hit(guarded, target_dumps)) is not None:
                 out.append((method_name, hit[0], hit[1]))
                 return
         for child_body in _nested_stmt_lists(stmt):
             _scan_block_for_narrowing_loss(child_body, predicate_dump, target_dumps, method_name, out)
 
 
-def narrowing_loss_sites(
-    predicate_ast: ast.expr,
-    methods: Sequence[ast.FunctionDef | ast.AsyncFunctionDef],
-) -> list[tuple[str, int, str]]:
+def narrowing_loss_sites(predicate_ast: ast.expr, methods: Sequence[ast.FunctionDef | ast.AsyncFunctionDef]) -> list[tuple[str, int, str]]:
     """Return `(method_name, deref_line, narrowed_expr)` sites where extracting `predicate_ast`
     into a `-> bool` helper would break static Optional/type narrowing for following dereferences."""
-    targets = _collect_narrowing_targets(predicate_ast)
-    if not targets:
+    if not (targets := _collect_narrowing_targets(predicate_ast)):
         return []
     predicate_dump = _ast_key(predicate_ast)
     losses: list[tuple[str, int, str]] = []
     for method in methods:
-        _scan_block_for_narrowing_loss(
-            method.body, predicate_dump, targets, method.name, losses
-        )
+        _scan_block_for_narrowing_loss(method.body, predicate_dump, targets, method.name, losses)
     return losses
 
 
@@ -383,20 +365,8 @@ def _expr_char_span(node: ast.expr, line_offsets: list[int], lines: list[str]) -
 
 
 
-def _shared_param_annotations(
-    params: tuple[str, ...],
-    locals_by_method: list[_MethodLocalCollector],
-) -> dict[str, str]:
-    annotations: dict[str, str] = {}
-    for param in params:
-        seen = {
-            collector.param_annotations[param]
-            for collector in locals_by_method
-            if param in collector.param_annotations
-        }
-        if len(seen) == 1:
-            annotations[param] = next(iter(seen))
-    return annotations
+def _shared_param_annotations(params: tuple[str, ...], locals_by_method: list[_MethodLocalCollector]) -> dict[str, str]:
+    return {param: next(iter(seen)) for param in params if len((seen := {collector.param_annotations[param] for collector in locals_by_method if param in collector.param_annotations})) == 1}
 
 
 @dataclass(frozen=True)
@@ -438,31 +408,14 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
             return _CLASSMETHOD_HELPER, tuple(n for n in free_names if n != "cls")
         return _STATIC_HELPER, free_names
 
-    def _resolve_params(
-        self,
-        param_candidates: tuple[str, ...],
-        matched_methods: list[ast.FunctionDef | ast.AsyncFunctionDef],
-        locals_by_method: list[_MethodLocalCollector],
-    ) -> tuple[str, ...]:
+    def _resolve_params(self, param_candidates: tuple[str, ...], matched_methods: list[ast.FunctionDef | ast.AsyncFunctionDef], locals_by_method: list[_MethodLocalCollector]) -> tuple[str, ...]:
         params: list[str] = []
         for name in param_candidates:
-            bound_flags = [
-                name in collector.bound_names for collector in locals_by_method
-            ]
-            if not any(bound_flags):
+            if not any((bound_flags := [name in collector.bound_names for collector in locals_by_method])):
                 continue
             if not all(bound_flags):
-                missing = [
-                    method.name
-                    for method, has_name in zip(
-                        matched_methods, bound_flags, strict=True
-                    )
-                    if not has_name
-                ]
-                raise ValueError(
-                    f"predicate variable {name!r} is not bound in matched method(s): "
-                    f"{', '.join(missing)}"
-                )
+                missing = [method.name for method, has_name in zip(matched_methods, bound_flags, strict=True) if not has_name]
+                raise ValueError(f"predicate variable {name!r} is not bound in matched method(s): {', '.join(missing)}")
             params.append(name)
         return tuple(params)
 
@@ -485,8 +438,7 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
         parsed = snapshot.parsed_module_for_source_path(source_path)
         locator = _ClassLocateVisitor(self.class_qualname)
         locator.visit(parsed.module)
-        cls_node = locator.matched_class
-        if cls_node is None:
+        if (cls_node := locator.matched_class) is None:
             raise ValueError(f'class {self.class_qualname!r} not found in {source_path!r}')
         members = _DirectClassMemberCollector()
         members.collect(cls_node)
@@ -505,8 +457,7 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
                 matched_nodes.append((method, matcher.matches))
         if len(matched_methods) < 2:
             raise ValueError(f'expected at least 2 sibling methods on {self.class_qualname!r} matching {self.predicate_expr!r}, found {len(matched_methods)}')
-        narrowing_losses = narrowing_loss_sites(predicate_ast, matched_methods)
-        if narrowing_losses:
+        if (narrowing_losses := narrowing_loss_sites(predicate_ast, matched_methods)):
             sites = ', '.join((f'{m_name}:{line} dereferences `{expr}`' for m_name, line, expr in narrowing_losses))
             raise ValueError(f'extracting {self.predicate_expr!r} into a `-> bool` helper would lose Optional/type narrowing ({sites}); instead extract a helper that returns the narrowed value `{narrowing_losses[0][2]}` (or `None`) so callers keep static narrowing')
         free_names = _ordered_free_load_names(predicate_ast)
@@ -597,8 +548,7 @@ def _dotted_expr_parts(node: ast.AST) -> tuple[str, ...] | None:
             base = _dotted_expr_parts(node.value)
             return None if base is None else (*base, node.attr)
         case ast.Constant():
-            text = _as_str(node.value)
-            if text is None:
+            if (text := _as_str(node.value)) is None:
                 return None
             try:
                 parsed = ast.parse(text, mode='eval')
@@ -620,8 +570,7 @@ def _attribute_base_name_collector(_root: ast.AST, allowed_free_names: frozenset
     for _node in iter_ast_preorder(_root):
         match _node:
             case ast.Attribute():
-                base_name = _load_name_id(_node.value)
-                if base_name is not None:
+                if (base_name := _load_name_id(_node.value)) is not None:
                     _record_if_eligible(base_name)
     return names
 
@@ -638,11 +587,7 @@ def _record_module_stmt(stmt: ast.stmt, bindings: _ModuleBindings) -> None:
                 bound_alias = alias.asname or alias.name.split('.', 1)[0]
                 bindings.module_aliases[bound_alias] = alias.name if alias.asname else bound_alias
         case ast.ImportFrom():
-            resolver = bindings.resolve_import_from
-            if resolver is None:
-                return
-            resolved_module = resolver(imported_module=stmt.module, level=stmt.level)
-            if not resolved_module:
+            if (resolver := bindings.resolve_import_from) is None or not (resolved_module := resolver(imported_module=stmt.module, level=stmt.level)):
                 return
             for alias in stmt.names:
                 if alias.name == '*':
@@ -669,14 +614,11 @@ class _ModuleTypeResolver:
         parts = _dotted_expr_parts(expr)
         return None if parts is None else self._resolve_parts(parts, hops=_hops)
 
-    def _resolve_parts(
-        self, parts: tuple[str, ...], *, hops: int
-    ) -> tuple[str, str] | None:
+    def _resolve_parts(self, parts: tuple[str, ...], *, hops: int) -> tuple[str, str] | None:
         if hops > 4 or not parts:
             return None
         head = parts[0]
-        tail = parts[1:]
-        if not tail:
+        if not (tail := parts[1:]):
             if head in self._local_classes:
                 return (self._module_name, head)
             if head in self._import_bindings:
@@ -684,50 +626,32 @@ class _ModuleTypeResolver:
                 return self._follow_reexport(target_mod, target_name, hops=hops + 1)
             return None
         if head in self._local_classes:
-            return (self._module_name, ".".join(parts))
+            return (self._module_name, '.'.join(parts))
         if head in self._import_bindings:
             target_mod, target_name = self._import_bindings[head]
             if len(tail) == 1:
-                candidate_mod = f"{target_mod}.{target_name}"
-                provider = (
-                    self._snapshot.module_import_graph.unique_source_file_for_module_name(
-                        candidate_mod
-                    )
-                )
-                if provider is not None:
+                candidate_mod = f'{target_mod}.{target_name}'
+                if (provider := self._snapshot.module_import_graph.unique_source_file_for_module_name(candidate_mod)) is not None:
                     return self._follow_reexport(candidate_mod, tail[0], hops=hops + 1)
-            return (target_mod, ".".join((target_name, *tail)))
+            return (target_mod, '.'.join((target_name, *tail)))
         if head in self._module_aliases:
             prefix = self._module_aliases[head]
-            full_dotted = ".".join((prefix, *tail))
+            full_dotted = '.'.join((prefix, *tail))
             for split_idx in range(len(tail), 0, -1):
-                mod_candidate = ".".join((prefix, *tail[: split_idx - 1]))
-                cls_candidate = ".".join(tail[split_idx - 1 :])
-                provider = (
-                    self._snapshot.module_import_graph.unique_source_file_for_module_name(
-                        mod_candidate
-                    )
-                )
-                if provider is not None:
-                    return self._follow_reexport(
-                        mod_candidate, cls_candidate, hops=hops + 1
-                    )
-            mod_part, _, cls_part = full_dotted.rpartition(".")
+                mod_candidate = '.'.join((prefix, *tail[:split_idx - 1]))
+                cls_candidate = '.'.join(tail[split_idx - 1:])
+                if (provider := self._snapshot.module_import_graph.unique_source_file_for_module_name(mod_candidate)) is not None:
+                    return self._follow_reexport(mod_candidate, cls_candidate, hops=hops + 1)
+            mod_part, _, cls_part = full_dotted.rpartition('.')
             return (mod_part, cls_part) if mod_part else None
         return None
 
-    def _follow_reexport(
-        self, module_name: str, symbol_name: str, *, hops: int
-    ) -> tuple[str, str]:
-        if hops > 4 or "." in symbol_name:
+    def _follow_reexport(self, module_name: str, symbol_name: str, *, hops: int) -> tuple[str, str]:
+        if hops > 4 or '.' in symbol_name:
             return (module_name, symbol_name)
-        provider = self._snapshot.module_import_graph.unique_source_file_for_module_name(
-            module_name
-        )
-        if provider is None:
+        if (provider := self._snapshot.module_import_graph.unique_source_file_for_module_name(module_name)) is None:
             return (module_name, symbol_name)
-        sub_resolver = _ModuleTypeResolver(self._snapshot, provider.file_path)
-        if symbol_name in sub_resolver._local_classes:
+        if symbol_name in (sub_resolver := _ModuleTypeResolver(self._snapshot, provider.file_path))._local_classes:
             return (module_name, symbol_name)
         if symbol_name in sub_resolver._import_bindings:
             next_mod, next_name = sub_resolver._import_bindings[symbol_name]
@@ -757,8 +681,7 @@ class _ReceiverBindingState:
     has_unproved_binding: bool = False
 
     def record_expr(self, expr: ast.expr) -> None:
-        resolved = self.resolver.resolve_expr(expr)
-        if resolved is None:
+        if (resolved := self.resolver.resolve_expr(expr)) is None:
             self.has_unproved_binding = True
         else:
             self.proved_types.append(resolved)
@@ -777,8 +700,7 @@ def _scan_receiver_stmt(_stmt: ast.stmt, _state: _ReceiverBindingState) -> None:
         case ast.Assign():
             for target in _stmt.targets:
                 if _store_name_id(target) == _state.receiver:
-                    callee = _call_func(_stmt.value)
-                    if callee is None:
+                    if (callee := _call_func(_stmt.value)) is None:
                         _state.record_unproved()
                     else:
                         _state.record_expr(callee)
@@ -792,8 +714,7 @@ def _collect_receiver_bindings(func: ast.FunctionDef | ast.AsyncFunctionDef, rec
     state = _ReceiverBindingState(receiver=receiver_name, resolver=resolver, proved_types=[])
     for arg in [*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs]:
         if arg.arg == receiver_name:
-            annotations = declared_annotations(arg)
-            if annotations:
+            if (annotations := declared_annotations(arg)):
                 state.record_expr(annotations[0])
             else:
                 state.record_unproved()
@@ -814,14 +735,8 @@ class _ReplaceReceiverTransformer(ast.NodeTransformer):
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
         return node if self._receiver in {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)} else self.generic_visit(node)
 
-    def _comprehension_shadows_receiver(
-        self, generators: list[ast.comprehension]
-    ) -> bool:
-        return any(
-            _store_name_id(node) == self._receiver
-            for gen in generators
-            for node in ast.walk(gen.target)
-        )
+    def _comprehension_shadows_receiver(self, generators: list[ast.comprehension]) -> bool:
+        return any((_store_name_id(node) == self._receiver for gen in generators for node in ast.walk(gen.target)))
 
     def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
         return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
@@ -836,57 +751,26 @@ class _ReplaceReceiverTransformer(ast.NodeTransformer):
         return node if self._comprehension_shadows_receiver(node.generators) else self.generic_visit(node)
 
 
-def _resolve_owner_class(
-    snapshot: CodemodSourceSnapshot,
-    owner_qualname: str,
-    file_paths: tuple[str, ...],
-    *,
-    single_file_scoped: bool,
-) -> _DeclaredOwnerClass:
+def _resolve_owner_class(snapshot: CodemodSourceSnapshot, owner_qualname: str, file_paths: tuple[str, ...], *, single_file_scoped: bool) -> _DeclaredOwnerClass:
     candidates: list[_DeclaredOwnerClass] = []
     for file_path in file_paths:
         mod_node = snapshot.module_nodes_by_file_path[file_path]
         source_file = snapshot.module_import_graph.source_file_for_path(file_path)
-        mod_name = (
-            source_file.module_path_identity.import_name
-            if source_file is not None
-            else ""
-        )
+        mod_name = source_file.module_path_identity.import_name if source_file is not None else ''
         found: list[tuple[str, ast.ClassDef]] = []
         for stmt in mod_node.body:
             _collect_classes_in_stmt(stmt, (), found)
         for qualname, cls_node in found:
-            candidates.append(
-                _DeclaredOwnerClass(
-                    owner_file_path=file_path,
-                    module_name=mod_name,
-                    owner_qualname=qualname,
-                    source_authority=ClassSourceAuthority(
-                        node=cls_node,
-                        source=snapshot.sources_by_file_path[file_path],
-                    ),
-                )
-            )
-
+            candidates.append(_DeclaredOwnerClass(owner_file_path=file_path, module_name=mod_name, owner_qualname=qualname, source_authority=ClassSourceAuthority(node=cls_node, source=snapshot.sources_by_file_path[file_path])))
     if single_file_scoped:
-        matches = [
-            c
-            for c in candidates
-            if c.owner_qualname == owner_qualname or c.fqn == owner_qualname
-        ]
-    else:
-        matches = [c for c in candidates if c.fqn == owner_qualname]
-        if not matches and "." not in owner_qualname:
-            matches = [c for c in candidates if c.owner_qualname == owner_qualname]
-
+        matches = [c for c in candidates if c.owner_qualname == owner_qualname or c.fqn == owner_qualname]
+    elif not (matches := [c for c in candidates if c.fqn == owner_qualname]) and '.' not in owner_qualname:
+        matches = [c for c in candidates if c.owner_qualname == owner_qualname]
     if not matches:
-        raise ValueError(f"owner class {owner_qualname!r} not found in snapshot")
+        raise ValueError(f'owner class {owner_qualname!r} not found in snapshot')
     if len(matches) > 1:
-        options = ", ".join(sorted(c.fqn for c in matches))
-        raise ValueError(
-            f"owner class {owner_qualname!r} is ambiguous (matches: {options}); "
-            f"pass a module-qualified owner name"
-        )
+        options = ', '.join(sorted((c.fqn for c in matches)))
+        raise ValueError(f'owner class {owner_qualname!r} is ambiguous (matches: {options}); pass a module-qualified owner name')
     return matches[0]
 
 
@@ -913,8 +797,7 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
     def _prove_receiver_for_functions(self, receiver_name: str, owner: _DeclaredOwnerClass, matched_funcs: Sequence[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]], resolver: _ModuleTypeResolver) -> str | None:
         expected = owner.declaration_key
         for qualname, func in matched_funcs:
-            binding_state = _collect_receiver_bindings(func, receiver_name, resolver)
-            if binding_state.has_unproved_binding or not binding_state.proved_types:
+            if (binding_state := _collect_receiver_bindings(func, receiver_name, resolver)).has_unproved_binding or not binding_state.proved_types:
                 return f'cannot prove receiver {receiver_name!r} binds to {owner.fqn!r} in {qualname!r}'
             for bound in binding_state.proved_types:
                 if bound != expected:
@@ -926,18 +809,15 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
         if self.receiver_name is not None:
             if self.receiver_name not in free_set:
                 raise ValueError(f'receiver {self.receiver_name!r} is not a free variable in predicate {self.predicate_expr!r}')
-            error = self._prove_receiver_for_functions(self.receiver_name, owner, matched_funcs, resolver)
-            if error is not None:
+            if (error := self._prove_receiver_for_functions(self.receiver_name, owner, matched_funcs, resolver)) is not None:
                 raise ValueError(error)
             return self.receiver_name
-        candidates = _attribute_base_name_collector(predicate_ast, free_set - _BUILTIN_NAMES)
-        if not candidates:
+        if not (candidates := _attribute_base_name_collector(predicate_ast, free_set - _BUILTIN_NAMES)):
             raise ValueError(f'cannot infer receiver for predicate {self.predicate_expr!r}; pass receiver_name explicitly')
         proved: list[str] = []
         errors: list[str] = []
         for candidate in candidates:
-            error = self._prove_receiver_for_functions(candidate, owner, matched_funcs, resolver)
-            if error is None:
+            if (error := self._prove_receiver_for_functions(candidate, owner, matched_funcs, resolver)) is None:
                 proved.append(candidate)
             else:
                 errors.append(error)
@@ -961,19 +841,15 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
             raise ValueError(f'owner class {owner.fqn!r} already defines {self.helper_name!r}')
         if owner.source_authority.node.body and owner.source_authority.node.body[0].lineno == owner.source_authority.node.lineno:
             raise ValueError(f'owner class {owner.fqn!r} keeps its body on the class header line')
-        target_file_path = self.target.file_path
-        if target_file_path is None:
+        if (target_file_path := self.target.file_path) is None:
             raise ValueError('extract-predicate-to-owner requires a target file_path')
         consumer_parsed = snapshot.parsed_module_for_source_path(target_file_path)
         consumer_path = consumer_parsed.file_path
         consumer_functions: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
         for stmt in consumer_parsed.module.body:
             _collect_consumer_funcs_in_stmt(stmt, (), consumer_functions)
-        allowed = frozenset(self.consumer_symbols) if self.consumer_symbols else None
-        if allowed is not None:
-            missing = sorted(allowed - {q for q, _ in consumer_functions})
-            if missing:
-                raise ValueError(f"consumer symbol(s) not found in {consumer_path!r}: {', '.join(missing)}")
+        if (allowed := (frozenset(self.consumer_symbols) if self.consumer_symbols else None)) is not None and (missing := sorted(allowed - {q for q, _ in consumer_functions})):
+            raise ValueError(f"consumer symbol(s) not found in {consumer_path!r}: {', '.join(missing)}")
         matched: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]] = []
         for qualname, func in consumer_functions:
             if allowed is not None and qualname not in allowed:
@@ -985,8 +861,7 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
         if not matched:
             raise ValueError(f'no occurrences of {self.predicate_expr!r} found in {consumer_path!r}')
         matched_funcs = [(qualname, func) for qualname, func, _ in matched]
-        narrowing_losses = narrowing_loss_sites(predicate_ast, [func for _, func in matched_funcs])
-        if narrowing_losses:
+        if (narrowing_losses := narrowing_loss_sites(predicate_ast, [func for _, func in matched_funcs])):
             sites = ', '.join((f'{m_name}:{line} dereferences `{expr}`' for m_name, line, expr in narrowing_losses))
             raise ValueError(f'extracting {self.predicate_expr!r} into a `-> bool` method on {owner.fqn!r} would lose Optional/type narrowing ({sites}); instead extract a helper returning `{narrowing_losses[0][2]}` (or `None`)')
         consumer_resolver = _ModuleTypeResolver(snapshot, consumer_path)
@@ -1002,8 +877,7 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
         for name in free_names:
             if name == receiver or name in _BUILTIN_NAMES:
                 continue
-            bound_flags = [name in col.bound_names for col in locals_by_func]
-            if all(bound_flags):
+            if all((bound_flags := [name in col.bound_names for col in locals_by_func])):
                 extra_params.append(name)
                 continue
             if any(bound_flags):

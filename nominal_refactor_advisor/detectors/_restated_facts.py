@@ -97,61 +97,35 @@ class EnclosingProjectConsumers:
     roots (such as `tools/` or `tests/` when only `src/` was scanned)."""
 
     @classmethod
-    def outside_scan(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target_file_path: str,
-        name: str,
-    ) -> tuple[tuple[str, int], ...]:
-        target_path = Path(target_file_path)
-        if not target_path.is_file():
-            return ()
-        root = cls._project_root(target_path)
-        if root is None:
+    def outside_scan(cls, snapshot: CodemodSourceSnapshot, target_file_path: str, name: str) -> tuple[tuple[str, int], ...]:
+        if not (target_path := Path(target_file_path)).is_file() or (root := cls._project_root(target_path)) is None:
             return ()
         scanned_paths = cls._scanned_resolved_paths(snapshot)
-        candidate_paths = snapshot.retained_operation_derivation(
-            (cls, str(root)),
-            lambda: PythonSourcePathDiscovery(
-                root,
-                PythonSourcePathPolicy(include_tests=True),
-            ).paths(),
-        )
+        candidate_paths = snapshot.retained_operation_derivation((cls, str(root)), lambda: PythonSourcePathDiscovery(root, PythonSourcePathPolicy(include_tests=True)).paths())
         found: list[tuple[str, int]] = []
         for path in candidate_paths:
-            resolved = path.resolve()
-            if resolved in scanned_paths:
+            if (resolved := path.resolve()) in scanned_paths:
                 continue
             try:
-                source = resolved.read_text(encoding="utf-8")
+                source = resolved.read_text(encoding='utf-8')
             except (OSError, UnicodeDecodeError):
                 continue
             if name not in source:
                 continue
-            line = cls._first_reference_line(source, name)
-            if line is not None:
+            if (line := cls._first_reference_line(source, name)) is not None:
                 found.append((str(resolved), line))
         return tuple(found)
 
     @staticmethod
     def _project_root(target_path: Path) -> Path | None:
-        pyproject = DeclaredRoot.nearest_pyproject(target_path)
-        if pyproject is not None:
+        if (pyproject := DeclaredRoot.nearest_pyproject(target_path)) is not None:
             return pyproject.parent.resolve()
         checkout = CheckoutRelocation.containing(target_path)
         return checkout.root.resolve() if checkout is not None else None
 
     @classmethod
-    def _scanned_resolved_paths(
-        cls, snapshot: CodemodSourceSnapshot
-    ) -> frozenset[Path]:
-        return snapshot.retained_operation_derivation(
-            (cls, "scanned_resolved_paths"),
-            lambda: frozenset(
-                Path(file_path).resolve()
-                for file_path in snapshot.sources_by_file_path
-            ),
-        )
+    def _scanned_resolved_paths(cls, snapshot: CodemodSourceSnapshot) -> frozenset[Path]:
+        return snapshot.retained_operation_derivation((cls, 'scanned_resolved_paths'), lambda: frozenset((Path(file_path).resolve() for file_path in snapshot.sources_by_file_path)))
 
     @staticmethod
     def _first_reference_line(source: str, name: str) -> int | None:
@@ -205,44 +179,34 @@ class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT]):
     @abstractmethod
     def describe(self, sites: Sequence[SiteT], context: ContextT) -> str:
         """What the restater's sites say, in the terms of their own detector."""
-
         raise NotImplementedError
 
     def restates(self, site: SiteT, context: ContextT) -> bool:
         """Whether one site restates the fact; every site does unless a join says otherwise."""
-
         return True
 
     def admits(self, sites: Sequence[SiteT], context: ContextT) -> bool:
         """Whether this restater is a finding; every restater is unless a join says otherwise."""
-
         return True
 
     def owner(self, sites: Sequence[SiteT], context: ContextT) -> str:
         """The owner that should hold the fact: a resolved declaration or the shape to create."""
-
         return self.restated.owner
 
-    def evidence(
-        self, sites: Sequence[SiteT], context: ContextT
-    ) -> tuple[SourceLocation, ...]:
-        return tuple(site.location for site in sites)
+    def evidence(self, sites: Sequence[SiteT], context: ContextT) -> tuple[SourceLocation, ...]:
+        return tuple((site.location for site in sites))
 
     def compression_certificate(self, sites: Sequence[SiteT], context: ContextT) -> CompressionCertificate | None:
         """Before/after MDL certificate for compressing multi-site restated facts."""
         return None if len(sites) < 2 else CompressionCertificate.from_object_family(manual_object_count=len(sites), replacement_shape=ObjectFamilyShape(shared_objects=('restated_fact_owner',)), semantic_axes=(self.effective_detector_id(),))
 
-    def finding_context(
-        self, sites: Sequence[SiteT], context: ContextT
-    ) -> dict[str, object]:
+    def finding_context(self, sites: Sequence[SiteT], context: ContextT) -> dict[str, object]:
         """Typed extras a recipe reads from the finding (empty unless a recipe needs them)."""
-
         return {}
 
     def restater_of(self, site: SiteT, context: ContextT) -> tuple[str, str, str]:
         """The restater one finding covers: the site's group within its symbol and
-        file, unless the fact is restated across symbols or files."""
-
+            file, unless the fact is restated across symbols or files."""
         return (site.file_path, site.symbol, site.group)
 
     def findings_from_sites(self, sites: Iterable[SiteT], context: ContextT) -> list[RefactorFinding]:
@@ -250,13 +214,7 @@ class RestatedFactDetector(IssueDetector, Generic[ContextT, SiteT]):
         for site in sites:
             if self.restates(site, context):
                 groups[self.restater_of(site, context)].append(site)
-        findings = []
-        for _key, group in sorted(groups.items()):
-            ordered = sorted(group, key=lambda site: (site.file_path, site.lineno, site.detail))
-            if not self.admits(ordered, context):
-                continue
-            findings.append(self.build_finding(f'{self.describe(ordered, context)} {self.restated.fact} Owner: {self.owner(ordered, context)} Factoring: {self.restated.factoring} {self.restated.recipe_status}', self.evidence(ordered, context), **{'compression_certificate': self.compression_certificate(ordered, context), **self.finding_context(ordered, context)}))
-        return findings
+        return [self.build_finding(f'{self.describe(ordered, context)} {self.restated.fact} Owner: {self.owner(ordered, context)} Factoring: {self.restated.factoring} {self.restated.recipe_status}', self.evidence(ordered, context), **{'compression_certificate': self.compression_certificate(ordered, context), **self.finding_context(ordered, context)}) for _key, group in sorted(groups.items()) if self.admits((ordered := sorted(group, key=lambda site: (site.file_path, site.lineno, site.detail))), context)]
 
 
 class SingleFamilyRestatedFactDetector(
@@ -293,25 +251,14 @@ class JoinedRestatedFactDetector(
         return self.findings_from_sites((site for module in projections_by_family[site_family] for site in module.sites), context)
 
 
-def _family_class_symbols_from_index(
-    index: CompactClassFamilyIndex,
-) -> frozenset[str]:
-    return frozenset(
-        symbol
-        for child, indexed_class in index.classes_by_symbol.items()
-        for base in indexed_class.resolved_base_symbols
-        if base in index.known_symbols
-        for symbol in (child, base)
-    )
+def _family_class_symbols_from_index(index: CompactClassFamilyIndex) -> frozenset[str]:
+    return frozenset((symbol for child, indexed_class in index.classes_by_symbol.items() for base in indexed_class.resolved_base_symbols if base in index.known_symbols for symbol in (child, base)))
 
 
 def family_class_symbols(projections_by_family: CompactProjectionGroups) -> frozenset[str]:
     """The symbol of every class in one of the scan's own families: a class one of
     whose resolved bases the scan declares, and each such base."""
-
-    return _family_class_symbols_from_index(
-        CompactClassFamilyIndex.from_projection_groups(projections_by_family)
-    )
+    return _family_class_symbols_from_index(CompactClassFamilyIndex.from_projection_groups(projections_by_family))
 
 
 def _declared_class_scope(
@@ -338,10 +285,7 @@ class OwnTypeTestDetector(
     """A type test (`isinstance`, `issubclass`, `type(x) is`, `x is C`, a class
     pattern) on a class the scan declares."""
 
-    module_projection_families = (
-        TypeTestModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    module_projection_families = (TypeTestModuleFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     compact_shared_group_context_builder = staticmethod(_declared_class_scope)
 
@@ -349,20 +293,8 @@ class OwnTypeTestDetector(
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
         return {} if not any((isinstance(item, TypeTestModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(TypeTestModuleFamily, ()))) else {TypeTestModuleFamily: scope_context.target_module_names}
 
-    restated = RestatedFact(
-        fact="The test re-derives at the consumer which class the value is, a fact the class already is; every own class added later must find this site.",
-        owner="The owner is the tested class family: a method on the base that answers the default, overridden in each tested class.",
-        factoring="Move each arm's domain work onto its tested class as the override of one base method, keep the else as the base default, and replace the test with the call; foreign values are tested once at the boundary decoder (annotate genuinely foreign boundary parameters, such as external framework plugin hooks, as `object`). Never keep the branches at the caller behind a Church-encoded selector (`select_*(a, b)`) or subtype-named callback hook (`when_<Subclass>(action)`): NRA flags those as `church_encoded_dispatch`.",
-        operations=(PushTypeTestDispatchOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.OWN_TYPE_TEST,
-        "Type test on a class the scan declares",
-        "a method on the tested class family whose overrides own each arm",
-        "a type test whose tested classes resolve, at least one of them a class declared in the scanned modules",
-        (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
-        (ObservationTag.BRANCH_DISPATCH,),
-    )
+    restated = RestatedFact(fact='The test re-derives at the consumer which class the value is, a fact the class already is; every own class added later must find this site.', owner='The owner is the tested class family: a method on the base that answers the default, overridden in each tested class.', factoring="Move each arm's domain work onto its tested class as the override of one base method, keep the else as the base default, and replace the test with the call; foreign values are tested once at the boundary decoder (annotate genuinely foreign boundary parameters, such as external framework plugin hooks, as `object`). Never keep the branches at the caller behind a Church-encoded selector (`select_*(a, b)`) or subtype-named callback hook (`when_<Subclass>(action)`): NRA flags those as `church_encoded_dispatch`.", operations=(PushTypeTestDispatchOperation,))
+    finding_spec = restated.spec(PatternId.OWN_TYPE_TEST, 'Type test on a class the scan declares', 'a method on the tested class family whose overrides own each arm', 'a type test whose tested classes resolve, at least one of them a class declared in the scanned modules', (CapabilityTag.CLOSED_FAMILY_DISPATCH,), (ObservationTag.BRANCH_DISPATCH,))
 
     def restates(self, site: TypeTestShape, context: DeclaredClassScope) -> bool:
         return bool(site.own_type_names(context))
@@ -397,14 +329,12 @@ class SpellingFamilies:
 
     def unrelated_groups(self, symbols: Sequence[str]) -> tuple[tuple[str, ...], ...]:
         """The members split by family when no abstract ancestor holds them all;
-            empty when one does, or when a member's families do not resolve."""
-        families = {symbol: self.families_of(symbol) for symbol in symbols}
-        if len(families) < 2 or not all(families.values()) or frozenset.intersection(*families.values()):
+                    empty when one does, or when a member's families do not resolve."""
+        if len((families := {symbol: self.families_of(symbol) for symbol in symbols})) < 2 or not all(families.values()) or frozenset.intersection(*families.values()):
             return ()
         groups: list[list[str]] = []
         for symbol in sorted(families):
-            group = next((group for group in groups if families[group[0]] & families[symbol]), None)
-            if group is None:
+            if (group := next((group for group in groups if families[group[0]] & families[symbol]), None)) is None:
                 groups.append([symbol])
             else:
                 group.append(symbol)
@@ -412,10 +342,7 @@ class SpellingFamilies:
 
 
 def _spelling_families(projections_by_family: CompactProjectionGroups) -> SpellingFamilies:
-    return SpellingFamilies(
-        _declared_class_scope(projections_by_family),
-        CompactClassFamilyIndex.from_projection_groups(projections_by_family),
-    )
+    return SpellingFamilies(_declared_class_scope(projections_by_family), CompactClassFamilyIndex.from_projection_groups(projections_by_family))
 
 
 class CoincidentSpellingDetector(
@@ -425,34 +352,17 @@ class CoincidentSpellingDetector(
 ):
     """One value compared with declared names of members of unrelated families."""
 
-    missing_context_reason: ClassVar[str] = (
-        "realigning spellings needs source context and the consumer's location"
-    )
+    missing_context_reason: ClassVar[str] = "realigning spellings needs source context and the consumer's location"
     supports_focused_report_scope = True
-    module_projection_families = (
-        TypeTestModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    module_projection_families = (TypeTestModuleFamily, CompactModuleClassProjectionFamily)
     compact_shared_group_context_builder = staticmethod(_spelling_families)
 
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
         return {} if not any((isinstance(item, TypeTestModule) and bool(item.sites) for item in scope_context.target_items_by_family.get(TypeTestModuleFamily, ()))) else {TypeTestModuleFamily: scope_context.target_module_names}
 
-    restated = RestatedFact(
-        fact="The value is compared with the declared names of members of families that share no abstract ancestor, so at least one comparison names a class only because its spelling coincides with the value's; the consumer is coupled to a family that does not own the value and moves when that family renames.",
-        owner="The owner is the one family that decodes the value: each comparison names that family's member with the same spelling.",
-        factoring="Name the owning family's member in every comparison (its spelling is the same text, so behaviour is unchanged), import it from its own module, then decode the value into that family and ask the member instead of comparing names.",
-        operations=(RealignCoincidentSpellingOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.COINCIDENT_SPELLING,
-        "Declared-name test spans unrelated families",
-        "one owning family whose members the value's comparisons name",
-        "one value compared with the declared names of members of two or more families that share no abstract ancestor",
-        (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
-        (ObservationTag.BRANCH_DISPATCH,),
-    )
+    restated = RestatedFact(fact="The value is compared with the declared names of members of families that share no abstract ancestor, so at least one comparison names a class only because its spelling coincides with the value's; the consumer is coupled to a family that does not own the value and moves when that family renames.", owner="The owner is the one family that decodes the value: each comparison names that family's member with the same spelling.", factoring="Name the owning family's member in every comparison (its spelling is the same text, so behaviour is unchanged), import it from its own module, then decode the value into that family and ask the member instead of comparing names.", operations=(RealignCoincidentSpellingOperation,))
+    finding_spec = restated.spec(PatternId.COINCIDENT_SPELLING, 'Declared-name test spans unrelated families', "one owning family whose members the value's comparisons name", 'one value compared with the declared names of members of two or more families that share no abstract ancestor', (CapabilityTag.CLOSED_FAMILY_DISPATCH,), (ObservationTag.BRANCH_DISPATCH,))
 
     def restates(self, site: TypeTestShape, context: SpellingFamilies) -> bool:
         return bool(site.spelled_type_names(context.scope))
@@ -462,9 +372,7 @@ class CoincidentSpellingDetector(
 
     @staticmethod
     def spelled(sites: Sequence[TypeTestShape], context: SpellingFamilies) -> tuple[str, ...]:
-        return tuple(
-            sorted({name for site in sites for name in site.spelled_type_names(context.scope)})
-        )
+        return tuple(sorted({name for site in sites for name in site.spelled_type_names(context.scope)}))
 
     def describe(self, sites: Sequence[TypeTestShape], context: SpellingFamilies) -> str:
         groups = context.unrelated_groups(self.spelled(sites, context))
@@ -485,35 +393,16 @@ class CoincidentSpellingDetector(
     @staticmethod
     def owning_family(snapshot: CodemodSourceSnapshot, compared: frozenset[str]) -> SpellingOwner:
         """The one abstract family, among the compared classes' ancestors, with a
-        member for every spelling compared and no covering ancestor of its own."""
-
+            member for every spelling compared and no covering ancestor of its own."""
         index = snapshot.compact_class_index
         classes = index.classes_by_symbol
         wanted = {declared_spelling(snapshot, symbol) for symbol in compared}
         if not compared or None in wanted:
-            raise NeedsInput("a compared class declares no literal spelling", NeededInput.PROOF)
-        candidates = {
-            ancestor
-            for symbol in compared
-            for ancestor in index.ancestor_symbols(symbol)
-            if ancestor in classes and classes[ancestor].is_abstract
-        }
-        covering = {
-            family: SpellingOwner(snapshot, family)
-            for family in sorted(candidates)
-            if wanted <= SpellingOwner(snapshot, family).by_spelling.keys()
-        }
-        topmost = tuple(
-            owner
-            for family, owner in covering.items()
-            if not any(ancestor in covering for ancestor in index.ancestor_symbols(family))
-        )
-        if len(topmost) != 1:
-            raise NeedsInput(
-                f"{len(topmost)} families spell every compared name "
-                f"({', '.join(owner.family_symbol for owner in topmost) or 'none'})",
-                NeededInput.OWNER_PICK,
-            )
+            raise NeedsInput('a compared class declares no literal spelling', NeededInput.PROOF)
+        candidates = {ancestor for symbol in compared for ancestor in index.ancestor_symbols(symbol) if ancestor in classes and classes[ancestor].is_abstract}
+        covering = {family: SpellingOwner(snapshot, family) for family in sorted(candidates) if wanted <= SpellingOwner(snapshot, family).by_spelling.keys()}
+        if len((topmost := tuple((owner for family, owner in covering.items() if not any((ancestor in covering for ancestor in index.ancestor_symbols(family))))))) != 1:
+            raise NeedsInput(f"{len(topmost)} families spell every compared name ({', '.join((owner.family_symbol for owner in topmost)) or 'none'})", NeededInput.OWNER_PICK)
         return topmost[0]
 
 
@@ -524,20 +413,8 @@ class ErasedDecodeRecordDetector(
     """A module-private record of erased fields built once from one mapping's reads."""
 
     module_projection_family = ErasedRecordSiteFamily
-    restated = RestatedFact(
-        fact="The record lists exactly the keys its one construction reads, each typed `object`, so it restates that read site's key set one-for-one and models nothing the mapping did not already say; the raw-read detectors stop seeing the reads while the shape stays unowned.",
-        owner="The owner is the family or dataclass that already decodes this mapping (a declared-name family whose root decodes the raw value), or, when none exists, this record with each field typed by what its consumers do with it.",
-        factoring="Decode the mapping through its owning family's decoder at the boundary and ask the decoded member, deleting the record; with no owner, type every field from its consumers and keep one record per shape, built wherever that shape is read.",
-        operations=(TypeErasedDecodeRecordOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.ERASED_DECODE_RECORD,
-        "Erased record restates one read site's keys",
-        "an owner that types the mapping's shape: the decoding family, or a typed record",
-        "a module-private dataclass whose every field is typed object/Any, built at exactly one call site whose every keyword reads one mapping by a literal key",
-        (CapabilityTag.NOMINAL_IDENTITY,),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact="The record lists exactly the keys its one construction reads, each typed `object`, so it restates that read site's key set one-for-one and models nothing the mapping did not already say; the raw-read detectors stop seeing the reads while the shape stays unowned.", owner='The owner is the family or dataclass that already decodes this mapping (a declared-name family whose root decodes the raw value), or, when none exists, this record with each field typed by what its consumers do with it.', factoring="Decode the mapping through its owning family's decoder at the boundary and ask the decoded member, deleting the record; with no owner, type every field from its consumers and keep one record per shape, built wherever that shape is read.", operations=(TypeErasedDecodeRecordOperation,))
+    finding_spec = restated.spec(PatternId.ERASED_DECODE_RECORD, "Erased record restates one read site's keys", "an owner that types the mapping's shape: the decoding family, or a typed record", 'a module-private dataclass whose every field is typed object/Any, built at exactly one call site whose every keyword reads one mapping by a literal key', (CapabilityTag.NOMINAL_IDENTITY,), (ObservationTag.PARTIAL_VIEW,))
 
     def describe(self, sites: Sequence[ErasedRecordSite], context: None) -> str:
         site = sites[0]
@@ -547,9 +424,7 @@ class ErasedDecodeRecordDetector(
             f"from reads of keys {_listed(repr(key) for key in site.detail)}."
         )
 
-    def evidence(
-        self, sites: Sequence[ErasedRecordSite], context: None
-    ) -> tuple[SourceLocation, ...]:
+    def evidence(self, sites: Sequence[ErasedRecordSite], context: None) -> tuple[SourceLocation, ...]:
         return (sites[0].record_location, *(site.location for site in sites))
 
 
@@ -559,20 +434,8 @@ class StringKindDispatchDetector(
     """One subject compared with three or more string literals across at least two arms in one function."""
 
     module_projection_family = StringDispatchSiteFamily
-    restated = RestatedFact(
-        fact="Each comparison restates which strings belong to the kind, a second copy of the family's membership that can disagree with the family.",
-        owner="The owner is the class family of the kind: an abstract base with one subclass per string.",
-        factoring="Declare an abstract base per kind and one subclass per string with the behaviour on the subclass, fill the registry at class creation (AutoRegisterMeta), and keep the strings only in the boundary decoder.",
-        operations=(DispatchToPolymorphismOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.STRING_KIND_DISPATCH,
-        "String dispatch restates a kind's family",
-        "a class family per kind whose subclasses own the behaviour the string comparisons select",
-        "one subject compared with three or more distinct string literals across at least two comparison or match-case arms inside one function",
-        (CapabilityTag.CLOSED_FAMILY_DISPATCH,),
-        (ObservationTag.STRING_DISPATCH,),
-    )
+    restated = RestatedFact(fact="Each comparison restates which strings belong to the kind, a second copy of the family's membership that can disagree with the family.", owner='The owner is the class family of the kind: an abstract base with one subclass per string.', factoring='Declare an abstract base per kind and one subclass per string with the behaviour on the subclass, fill the registry at class creation (AutoRegisterMeta), and keep the strings only in the boundary decoder.', operations=(DispatchToPolymorphismOperation,))
+    finding_spec = restated.spec(PatternId.STRING_KIND_DISPATCH, "String dispatch restates a kind's family", 'a class family per kind whose subclasses own the behaviour the string comparisons select', 'one subject compared with three or more distinct string literals across at least two comparison or match-case arms inside one function', (CapabilityTag.CLOSED_FAMILY_DISPATCH,), (ObservationTag.STRING_DISPATCH,))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         arms = sorted({literal for site in sites for literal in site.detail})
@@ -671,25 +534,10 @@ class NamedAttributeDetector(
     `AbsentAttributeProbeDetector`'s; every other probe is this detector's.
     """
 
-    module_projection_families = (
-        NamedAttributeSiteFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    module_projection_families = (NamedAttributeSiteFamily, CompactModuleClassProjectionFamily)
     compact_shared_group_context_builder = staticmethod(_attribute_reach)
-    restated = RestatedFact(
-        fact="Each call names an attribute the receiver's type should declare, a second copy of that type's attribute list.",
-        owner="The owner is the type that declares the attribute, or an adapter family or capability base when the receiver is another module's object.",
-        factoring="Declare the attribute on the type (an abstract property on the base or a dataclass field) and read it directly; for a foreign object's optional attribute, decode once into an adapter family (ForeignAdapter) or a capability base.",
-        operations=(DirectAttributeAccessOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.ATTRIBUTE_ACCESS_BY_NAME,
-        "Attribute access by name restates a type's attributes",
-        "attributes declared on the receiver's type and read directly",
-        "getattr, hasattr, setattr or delattr with a string-literal name, or getattr with a default, on one receiver in one function",
-        (),
-        (ObservationTag.ATTRIBUTE_PROBE,),
-    )
+    restated = RestatedFact(fact="Each call names an attribute the receiver's type should declare, a second copy of that type's attribute list.", owner="The owner is the type that declares the attribute, or an adapter family or capability base when the receiver is another module's object.", factoring="Declare the attribute on the type (an abstract property on the base or a dataclass field) and read it directly; for a foreign object's optional attribute, decode once into an adapter family (ForeignAdapter) or a capability base.", operations=(DirectAttributeAccessOperation,))
+    finding_spec = restated.spec(PatternId.ATTRIBUTE_ACCESS_BY_NAME, "Attribute access by name restates a type's attributes", "attributes declared on the receiver's type and read directly", 'getattr, hasattr, setattr or delattr with a string-literal name, or getattr with a default, on one receiver in one function', (), (ObservationTag.ATTRIBUTE_PROBE,))
 
     def restates(self, site: NamedAttributeSite, context: AttributeReach) -> bool:
         return site.exemption is None and not context.absent_from(site)
@@ -704,8 +552,7 @@ class NamedAttributeDetector(
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation('direct attribute access needs source context and evidence locations', (NeededInput.PROOF,))
-        match = _SUMMARY_GROUP_RE.match(finding.summary)
-        if match is None:
+        if (match := _SUMMARY_GROUP_RE.match(finding.summary)) is None:
             return self.rejected_evaluation('could not extract receiver expression from named_attribute finding summary', (NeededInput.PROOF,))
         receiver_source = match.group(1)
         file_path = finding.evidence[0].file_path
@@ -731,25 +578,10 @@ class AbsentAttributeProbeDetector(
 ):
     """getattr or hasattr by a literal name that no class the receiver can be binds or stores."""
 
-    module_projection_families = (
-        NamedAttributeSiteFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    module_projection_families = (NamedAttributeSiteFamily, CompactModuleClassProjectionFamily)
     compact_shared_group_context_builder = staticmethod(_attribute_reach)
-    restated = RestatedFact(
-        fact="The probe asks for an attribute that no class the receiver is declared as, nor any of their subclasses, binds or stores, so its answer is fixed and the branch it guards never runs.",
-        owner="The owner is the receiver's declared class family, which has no such member.",
-        factoring="Delete the probe and the branch that waits for the missing attribute, or read the member the family does declare under its real name.",
-        operations=(FoldAbsentAttributeProbeOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.ABSENT_ATTRIBUTE_PROBE,
-        "Attribute probe that never succeeds",
-        "the probe removed, or the member the receiver's family declares read by its own name",
-        "getattr or hasattr with a string-literal name on a receiver whose declared classes, all scanned, neither bind nor store that name",
-        (),
-        (ObservationTag.ATTRIBUTE_PROBE,),
-    )
+    restated = RestatedFact(fact='The probe asks for an attribute that no class the receiver is declared as, nor any of their subclasses, binds or stores, so its answer is fixed and the branch it guards never runs.', owner="The owner is the receiver's declared class family, which has no such member.", factoring='Delete the probe and the branch that waits for the missing attribute, or read the member the family does declare under its real name.', operations=(FoldAbsentAttributeProbeOperation,))
+    finding_spec = restated.spec(PatternId.ABSENT_ATTRIBUTE_PROBE, 'Attribute probe that never succeeds', "the probe removed, or the member the receiver's family declares read by its own name", 'getattr or hasattr with a string-literal name on a receiver whose declared classes, all scanned, neither bind nor store that name', (), (ObservationTag.ATTRIBUTE_PROBE,))
 
     def restates(self, site: NamedAttributeSite, context: AttributeReach) -> bool:
         return bool(context.absent_from(site))
@@ -765,8 +597,7 @@ class AbsentAttributeProbeDetector(
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return self.rejected_evaluation('absent attribute probe folding needs source context and evidence locations', (NeededInput.PROOF,))
-        match = _ABSENT_SUMMARY_GROUP_RE.match(finding.summary)
-        if match is None:
+        if (match := _ABSENT_SUMMARY_GROUP_RE.match(finding.summary)) is None:
             return self.rejected_evaluation('could not extract receiver expression from absent_attribute_probe summary', (NeededInput.PROOF,))
         receiver_source = match.group(1)
         file_path = finding.evidence[0].file_path
@@ -807,17 +638,11 @@ class DeclaredRecords:
         return cls({fields: tuple(found) for fields, found in owners.items()})
 
 
-def _declared_records(
-    projections_by_family: CompactProjectionGroups,
-) -> DeclaredRecords:
-    return DeclaredRecords.from_observations(
-        FieldObservationFamily.modules_in(projections_by_family)
-    )
+def _declared_records(projections_by_family: CompactProjectionGroups) -> DeclaredRecords:
+    return DeclaredRecords.from_observations(FieldObservationFamily.modules_in(projections_by_family))
 
 
-def _reference_facts(
-    projections_by_family: CompactProjectionGroups,
-) -> Sequence[ModuleReferenceFacts]:
+def _reference_facts(projections_by_family: CompactProjectionGroups) -> Sequence[ModuleReferenceFacts]:
     return ModuleReferenceFamily.modules_in(projections_by_family)
 
 
@@ -825,9 +650,7 @@ def _reference_index(projections_by_family: CompactProjectionGroups) -> Referenc
     return ReferenceIndex.from_facts(_reference_facts(projections_by_family))
 
 
-def _unreached_modules(
-    projections_by_family: CompactProjectionGroups,
-) -> UnreachedModules:
+def _unreached_modules(projections_by_family: CompactProjectionGroups) -> UnreachedModules:
     return UnreachedModules.from_facts(_reference_facts(projections_by_family))
 
 
@@ -840,51 +663,21 @@ class ExactKeySetDetector(
     """A literal key collection compared with, or subtracted from, a mapping's keys."""
 
     module_projection_families = (ExactKeySetSiteFamily, FieldObservationFamily)
-    restated = RestatedFact(
-        fact="The literal restates the field list of a record, a second copy of that record's fields.",
-        owner="The owner is a record class whose fields are these keys.",
-        factoring="Make a dataclass (or use the record class that already has these fields) whose fields are the key set, and decode the mapping into it once at the boundary.",
-        operations=(DeriveExactKeySetOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.EXACT_KEY_SET,
-        "Exact key set restates a record's fields",
-        "a record class whose fields are the key set, decoded once at the boundary",
-        "a literal collection of two or more string keys compared with, subtracted from or checked against a mapping's keys",
-        (),
-        (ObservationTag.SEMANTIC_STRING_LITERAL,),
-    )
+    restated = RestatedFact(fact="The literal restates the field list of a record, a second copy of that record's fields.", owner='The owner is a record class whose fields are these keys.', factoring='Make a dataclass (or use the record class that already has these fields) whose fields are the key set, and decode the mapping into it once at the boundary.', operations=(DeriveExactKeySetOperation,))
+    finding_spec = restated.spec(PatternId.EXACT_KEY_SET, "Exact key set restates a record's fields", 'a record class whose fields are the key set, decoded once at the boundary', "a literal collection of two or more string keys compared with, subtracted from or checked against a mapping's keys", (), (ObservationTag.SEMANTIC_STRING_LITERAL,))
 
     compact_shared_group_context_builder = staticmethod(_declared_records)
 
     @classmethod
-    def focused_context_modules_by_family(
-        cls,
-        scope_context: FocusedCompactScopeContext,
-    ) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        target_sites = tuple(
-            site
-            for item in scope_context.target_items_by_family.get(
-                ExactKeySetSiteFamily, ()
-            )
-            if isinstance(item, RestatingSiteModule)
-            for site in item.sites
-        )
-        if not target_sites:
+    def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
+        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(ExactKeySetSiteFamily, ()) if isinstance(item, RestatingSiteModule) for site in item.sites))):
             return {}
-        key_sets = tuple(tuple(site.detail[1:]) for site in target_sites)
+        key_sets = tuple((tuple(site.detail[1:]) for site in target_sites))
         req_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():
-            if (
-                mod_name not in req_mods
-                and "class " in source
-                and any(all(key in source for key in keys) for keys in key_sets)
-            ):
+            if mod_name not in req_mods and 'class ' in source and any((all((key in source for key in keys)) for keys in key_sets)):
                 req_mods.add(mod_name)
-        return {
-            ExactKeySetSiteFamily: scope_context.target_module_names,
-            FieldObservationFamily: frozenset(req_mods),
-        }
+        return {ExactKeySetSiteFamily: scope_context.target_module_names, FieldObservationFamily: frozenset(req_mods)}
 
     def describe(self, sites: Sequence[RestatingSite], context: DeclaredRecords) -> str:
         (site,) = sites
@@ -904,9 +697,7 @@ class ExactKeySetDetector(
         declared = self.declared(sites, context)
         return self.restated.owner if not declared else f"{_listed((f'`{location.symbol}` ({location.file_path}:{location.line})' for location in declared))} already declares exactly these fields."
 
-    def evidence(
-        self, sites: Sequence[RestatingSite], context: DeclaredRecords
-    ) -> tuple[SourceLocation, ...]:
+    def evidence(self, sites: Sequence[RestatingSite], context: DeclaredRecords) -> tuple[SourceLocation, ...]:
         return (*super().evidence(sites, context), *self.declared(sites, context))
 
     def finding_context(
@@ -920,22 +711,18 @@ class ExactKeySetDetector(
             return self.rejected_evaluation('deriving an exact key set needs source context and evidence location', (NeededInput.PROOF,))
         site_loc = finding.evidence[0]
         snapshot = context.execution_snapshot()
-        module_node = snapshot.module_nodes_by_file_path.get(site_loc.file_path)
-        if module_node is None:
+        if (module_node := snapshot.module_nodes_by_file_path.get(site_loc.file_path)) is None:
             return self.rejected_evaluation(f'source for {site_loc.file_path} is unavailable', (NeededInput.PROOF,))
         enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(site_loc.file_path, site_loc.line, site_loc.line)
         enclosing_node = snapshot.ast_target_nodes_by_id.get(enclosing.target_id) if enclosing is not None else None
-        extracted = _extract_set_literal_node(walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node), site_loc.line)
-        if extracted is None:
+        if (extracted := _extract_set_literal_node(walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node), site_loc.line)) is None:
             return self.rejected_evaluation(f'no unique literal set of 2+ string keys found at {site_loc.file_path}:{site_loc.line}; declare a record class or family for these keys', (NeededInput.SOURCE_CHANGE,))
         _lit_node, _container_kind, key_set = extracted
         class_index = snapshot.overlap_class_index
         df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
         dc_matches = matching_dataclass_authorities(class_index, key_set)
-        candidates = df_matches if len(df_matches) == 1 else dc_matches if len(dc_matches) == 1 and (not df_matches) else ()
-        if not candidates:
-            all_matches = (*df_matches, *dc_matches)
-            if len(all_matches) > 1:
+        if not (candidates := (df_matches if len(df_matches) == 1 else dc_matches if len(dc_matches) == 1 and (not df_matches) else ())):
+            if len((all_matches := (*df_matches, *dc_matches))) > 1:
                 names = ', '.join((c.qualname for c in all_matches[:4]))
                 return self.rejected_evaluation(f'multiple scanned authorities match key set {sorted(key_set)} ({names}); pick the owning declaration', (NeededInput.OWNER_PICK,))
             return self.rejected_evaluation(f'no scanned dataclass or DeclaredFamily owns exact key set {sorted(key_set)}; declare a record class or family for these keys', (NeededInput.SOURCE_CHANGE,))
@@ -981,31 +768,26 @@ class ProbeOwnerQuery:
 
     @cached_property
     def file_paths(self) -> frozenset[str]:
-        span_files = frozenset(span.file_path for span in self.spans)
-        if not span_files:
+        if not (span_files := frozenset((span.file_path for span in self.spans))):
             return frozenset()
         by_name = {module.module_name: module for module in self.module_references}
         by_path = {module.file_path: module.module_name for module in self.module_references}
         if not by_name or not span_files <= by_path.keys():
-            return span_files | frozenset(
-                indexed_class.file_path for indexed_class in self.classes.by_symbol.values()
-            )
+            return span_files | frozenset((indexed_class.file_path for indexed_class in self.classes.by_symbol.values()))
         visited: set[str] = set()
         pending = [by_path[path] for path in sorted(span_files)]
         while pending:
-            module_name = pending.pop()
-            if module_name in visited:
+            if (module_name := pending.pop()) in visited:
                 continue
             visited.add(module_name)
             prefix = module_name
-            while "." in prefix:
-                prefix = prefix.rpartition(".")[0]
-                if prefix in by_name and prefix not in visited:
+            while '.' in prefix:
+                if (prefix := prefix.rpartition('.')[0]) in by_name and prefix not in visited:
                     pending.append(prefix)
             for imported in by_name[module_name].imported:
                 if imported in by_name and imported not in visited:
                     pending.append(imported)
-        return span_files | frozenset(by_name[name].file_path for name in visited)
+        return span_files | frozenset((by_name[name].file_path for name in visited))
 
     def answered(self, sources: TypeCheckerSources) -> ProbeOwnerContext:
         """The type checker's owner for each undeclared receiver; it runs only when there is one."""
@@ -1020,23 +802,15 @@ class ProbeOwnerQuery:
         )
 
 
-def _probe_owner_common_root(
-    file_paths: frozenset[str],
-    spans: tuple[ReceiverSpan, ...],
-) -> str | None:
+def _probe_owner_common_root(file_paths: frozenset[str], spans: tuple[ReceiverSpan, ...]) -> str | None:
     """Common parent directory across closure files and spans for worktree-independent keys."""
-    all_paths = [
-        os.path.abspath(path)
-        for path in (*file_paths, *(span.file_path for span in spans))
-        if path
-    ]
-    if not all_paths:
+    if not (all_paths := [os.path.abspath(path) for path in (*file_paths, *(span.file_path for span in spans)) if path]):
         return None
     try:
         common = os.path.commonpath(all_paths)
     except ValueError:
         return None
-    if any(path == common for path in all_paths):
+    if any((path == common for path in all_paths)):
         common = os.path.dirname(common)
     return common if common and common != os.sep else None
 
@@ -1050,8 +824,7 @@ def _probe_owner_rel_path(path: str, common_root: str) -> str:
 
 def _probe_owner_span_cache_key(file_paths: frozenset[str], spans: tuple[ReceiverSpan, ...], source_bytes_by_path: Mapping[str, bytes] | None=None) -> str | None:
     """Exact content-addressed key over relative span coordinates + every closure file's bytes."""
-    common_root = _probe_owner_common_root(file_paths, spans)
-    if common_root is None:
+    if (common_root := _probe_owner_common_root(file_paths, spans)) is None:
         return None
     hasher = hashlib.blake2s(digest_size=16)
     mypy_version = getattr(importlib.import_module('mypy.version'), '__version__', 'unknown')
@@ -1059,8 +832,7 @@ def _probe_owner_span_cache_key(file_paths: frozenset[str], spans: tuple[Receive
     for rel_path, line, column, end_line, end_column in sorted(((_probe_owner_rel_path(span.file_path, common_root), span.line, span.column, span.end_line, span.end_column) for span in spans)):
         hasher.update(f'S:{rel_path}:{line}:{column}:{end_line}:{end_column}\n'.encode('utf-8'))
     for rel_path, file_path in sorted(((_probe_owner_rel_path(file_path, common_root), file_path) for file_path in file_paths)):
-        raw = source_bytes_by_path.get(file_path) if source_bytes_by_path is not None else None
-        if raw is None:
+        if (raw := (source_bytes_by_path.get(file_path) if source_bytes_by_path is not None else None)) is None:
             try:
                 raw = Path(file_path).read_bytes()
             except OSError:
@@ -1076,17 +848,14 @@ def _probe_owner_context_cached(query: ProbeOwnerQuery, sources: TypeCheckerSour
     common_root = _probe_owner_common_root(query.file_paths, query.spans)
     cache_key = _probe_owner_span_cache_key(query.file_paths, query.spans, source_bytes_by_path) if common_root is not None else None
     cache_path: Path | None = None
-    if common_root is not None and cache_key is not None:
-        cache_path = advisor_cache_layout.type_baseline_cache_dir() / 'probe-owner-spans-v2' / f'{cache_key}.pkl'
-        if cache_path.is_file():
-            try:
-                loaded = pickle.loads(cache_path.read_bytes())
-                if isinstance(loaded, dict):
-                    cached_answers = cast(dict[ReceiverSpan, InferredReceiverType], loaded)
-                    rel_to_span = {ReceiverSpan(_probe_owner_rel_path(span.file_path, common_root), span.line, span.column, span.end_line, span.end_column): span for span in query.spans}
-                    return ProbeOwnerContext(query.classes, {orig_span: answer.owner(query.classes) for rel_span, answer in cached_answers.items() if (orig_span := rel_to_span.get(rel_span)) is not None}, query.typing)
-            except (OSError, pickle.PickleError, EOFError, AttributeError, ValueError):
-                pass
+    if common_root is not None and cache_key is not None and (cache_path := (advisor_cache_layout.type_baseline_cache_dir() / 'probe-owner-spans-v2' / f'{cache_key}.pkl')).is_file():
+        try:
+            if isinstance((loaded := pickle.loads(cache_path.read_bytes())), dict):
+                cached_answers = cast(dict[ReceiverSpan, InferredReceiverType], loaded)
+                rel_to_span = {ReceiverSpan(_probe_owner_rel_path(span.file_path, common_root), span.line, span.column, span.end_line, span.end_column): span for span in query.spans}
+                return ProbeOwnerContext(query.classes, {orig_span: answer.owner(query.classes) for rel_span, answer in cached_answers.items() if (orig_span := rel_to_span.get(rel_span)) is not None}, query.typing)
+        except (OSError, pickle.PickleError, EOFError, AttributeError, ValueError):
+            pass
     answers = dict(TypeCheckerSession.answers(sources, query.spans))
     if common_root is not None and cache_path is not None:
         try:
@@ -1138,11 +907,7 @@ class ForeignAbsenceProbeDetector(
 ):
     """`other.attr is None` or `is not None` on an object that is not the method's own."""
 
-    module_projection_families = (
-        ForeignAbsenceSiteFamily,
-        CompactModuleClassProjectionFamily,
-        ModuleReferenceFamily,
-    )
+    module_projection_families = (ForeignAbsenceSiteFamily, CompactModuleClassProjectionFamily, ModuleReferenceFamily)
 
     compact_shared_group_context_builder = staticmethod(_probe_owner_context_from_files)
     compact_class_projection_fact = ModuleClassTypingProjection
@@ -1158,33 +923,17 @@ class ForeignAbsenceProbeDetector(
     def prefers_in_process_execution(cls) -> bool:
         return True
 
-    restated = RestatedFact(
-        fact="Each probe restates a state of the other object's type, a second copy of that type's state that the type does not declare.",
-        owner="The owner is the other object's type: its states as subclasses, or a null member.",
-        factoring="Split the probed class into nominal state subclasses (for example `ActiveGoal` and `PausedGoal`, or present/absent members) decided once at construction, and move the consumer's domain operation onto those subclasses. Never keep the flat `T | None` attribute and wrap `if self.<field> is None` in a `resolve_*(cb)` / `with_*(fn)` callback trampoline: NRA flags those as `optional_field_trampoline`.",
-        operations=(
-            RouteOptionalAstFieldProbesOperation,
-            PushForeignAbsenceBranchOperation,
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.FOREIGN_ABSENCE_PROBE,
-        "Absence probes on another object restate its type's states",
-        "the other type's states declared as subclasses or a null member, and consumers calling a method",
-        "an attribute of an object that is neither the method's own nor an imported module compared with None",
-        (),
-        (ObservationTag.ATTRIBUTE_PROBE,),
-    )
+    restated = RestatedFact(fact="Each probe restates a state of the other object's type, a second copy of that type's state that the type does not declare.", owner="The owner is the other object's type: its states as subclasses, or a null member.", factoring="Split the probed class into nominal state subclasses (for example `ActiveGoal` and `PausedGoal`, or present/absent members) decided once at construction, and move the consumer's domain operation onto those subclasses. Never keep the flat `T | None` attribute and wrap `if self.<field> is None` in a `resolve_*(cb)` / `with_*(fn)` callback trampoline: NRA flags those as `optional_field_trampoline`.", operations=(RouteOptionalAstFieldProbesOperation, PushForeignAbsenceBranchOperation))
+    finding_spec = restated.spec(PatternId.FOREIGN_ABSENCE_PROBE, "Absence probes on another object restate its type's states", "the other type's states declared as subclasses or a null member, and consumers calling a method", "an attribute of an object that is neither the method's own nor an imported module compared with None", (), (ObservationTag.ATTRIBUTE_PROBE,))
 
     @classmethod
     def prebuild_in_memory_shared_context(cls, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: MutableMapping[Hashable, object], config: DetectorConfig) -> None:
         """Build the AST-free probe query once in the parent, warming stub caches
-                before fork without reading disk source files."""
+                    before fork without reading disk source files."""
         families = cls.compact_projection_families()
         if not all((family in projections_by_family for family in families)):
             return
-        key = CompactProjectionGroupContextCacheKey(ProbeOwnerQuery.of)
-        if key not in shared_contexts:
+        if (key := CompactProjectionGroupContextCacheKey(ProbeOwnerQuery.of)) not in shared_contexts:
             shared_contexts[key] = ProbeOwnerQuery.of({family: projections_by_family[family] for family in families})
 
     def detect_with_prepared_projections(self, modules: ParsedModuleSet, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: Mapping[Hashable, object], config: DetectorConfig) -> list[RefactorFinding]:
@@ -1271,20 +1020,8 @@ class LegacyPathMarkerDetector(
     """A declaration, parameter, import alias or warning that says it is the old path."""
 
     module_projection_families = (LegacyMarkerSiteFamily, ModuleReferenceFamily)
-    restated = RestatedFact(
-        fact="The path declares itself legacy, compatibility or deprecated, so it restates behaviour its replacement already owns.",
-        owner="The owner is the replacement; the old path has nothing left to own.",
-        factoring="Move the consumers listed onto the replacement, then delete the old path.",
-        operations=(EraseDeadCompatibilityOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.LEGACY_PATH_MARKER,
-        "A legacy path is kept beside its replacement",
-        "the old path deleted once its consumers use the replacement",
-        "a function, class, parameter, assignment, import alias or warning that names itself legacy, compatibility, deprecated, backward or shim",
-        (),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact='The path declares itself legacy, compatibility or deprecated, so it restates behaviour its replacement already owns.', owner='The owner is the replacement; the old path has nothing left to own.', factoring='Move the consumers listed onto the replacement, then delete the old path.', operations=(EraseDeadCompatibilityOperation,))
+    finding_spec = restated.spec(PatternId.LEGACY_PATH_MARKER, 'A legacy path is kept beside its replacement', 'the old path deleted once its consumers use the replacement', 'a function, class, parameter, assignment, import alias or warning that names itself legacy, compatibility, deprecated, backward or shim', (), (ObservationTag.PARTIAL_VIEW,))
 
     compact_shared_group_context_builder = staticmethod(_reference_index)
 
@@ -1301,94 +1038,33 @@ class LegacyPathMarkerDetector(
         where = _listed((f'{path}:{line}' for path, line in consumers))
         return f"`{site.symbol}` ({kind}, {why}) is the old path; {(f'{len(consumers)} module(s) still use the identifier `{site.group}`: {where}.' if consumers else f'no scanned module uses the identifier `{site.group}`.')}"
 
-    def evidence(
-        self, sites: Sequence[RestatingSite], context: ReferenceIndex
-    ) -> tuple[SourceLocation, ...]:
-        return (
-            *super().evidence(sites, context),
-            *(
-                SourceLocation(path, line, f"uses {sites[0].group}")
-                for path, line in self.consumers(sites, context)[:EVIDENCED_CONSUMERS]
-            ),
-        )
+    def evidence(self, sites: Sequence[RestatingSite], context: ReferenceIndex) -> tuple[SourceLocation, ...]:
+        return (*super().evidence(sites, context), *(SourceLocation(path, line, f'uses {sites[0].group}') for path, line in self.consumers(sites, context)[:EVIDENCED_CONSUMERS]))
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None:
-            return self.rejected_evaluation(
-                "legacy path erasure requires source context and a primary witness",
-                (NeededInput.PROOF,),
-            )
-        targets = [
-            context.source_index.target_by_id[target_id]
-            for target_id in SourceIndexTargetSelector(
-                node_kinds=(
-                    AstTargetNodeKind.FUNCTION,
-                    AstTargetNodeKind.METHOD,
-                    AstTargetNodeKind.CLASS,
-                ),
-                file_paths=(evidence.file_path,),
-                qualnames=(evidence.symbol,),
-            ).target_ids(context)
-        ]
-        targets = [target for target in targets if target.line == evidence.line]
-        if len(targets) != 1:
-            return self.rejected_evaluation(
-                f"`{evidence.symbol}` at line {evidence.line} is not a function or "
-                "class declaration, so only a reader can retire it",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        (target,) = targets
+            return self.rejected_evaluation('legacy path erasure requires source context and a primary witness', (NeededInput.PROOF,))
+        targets = [context.source_index.target_by_id[target_id] for target_id in SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.FUNCTION, AstTargetNodeKind.METHOD, AstTargetNodeKind.CLASS), file_paths=(evidence.file_path,), qualnames=(evidence.symbol,)).target_ids(context)]
+        if len((targets := [target for target in targets if target.line == evidence.line])) != 1:
+            return self.rejected_evaluation(f'`{evidence.symbol}` at line {evidence.line} is not a function or class declaration, so only a reader can retire it', (NeededInput.SOURCE_CHANGE,))
+        target, = targets
         snapshot = context.execution_snapshot()
-        consumers = snapshot.reference_index.consumers_of(
-            target.name, (target.file_path, target.line)
-        )
-        if consumers:
-            where = ", ".join(f"{path}:{line}" for path, line in consumers[:4])
-            return self.stopped_evaluation(
-                NeedsInput(
-                    f"`{target.qualname}` still has {len(consumers)} consumer(s) "
-                    f"({where}); migrate them onto the replacement before erasing it",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            )
-        outside = EnclosingProjectConsumers.outside_scan(
-            snapshot, target.file_path, target.name
-        )
-        if outside:
-            where = ", ".join(f"{path}:{line}" for path, line in outside[:4])
-            return self.stopped_evaluation(
-                NeedsInput(
-                    f"`{target.qualname}` still has {len(outside)} consumer(s) outside "
-                    f"the scanned path ({where}); migrate them or scan the repository "
-                    "root before erasing it",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            )
-        operation = EraseDeadCompatibilityOperation(
-            target=SourceRewriteTarget(target_id=target.target_id),
-            forbidden_call_names=(target.name,),
-            rationale="Delete the path that declares itself legacy.",
-        )
+        if (consumers := snapshot.reference_index.consumers_of(target.name, (target.file_path, target.line))):
+            where = ', '.join((f'{path}:{line}' for path, line in consumers[:4]))
+            return self.stopped_evaluation(NeedsInput(f'`{target.qualname}` still has {len(consumers)} consumer(s) ({where}); migrate them onto the replacement before erasing it', NeededInput.SOURCE_CHANGE))
+        if (outside := EnclosingProjectConsumers.outside_scan(snapshot, target.file_path, target.name)):
+            where = ', '.join((f'{path}:{line}' for path, line in outside[:4]))
+            return self.stopped_evaluation(NeedsInput(f'`{target.qualname}` still has {len(outside)} consumer(s) outside the scanned path ({where}); migrate them or scan the repository root before erasing it', NeededInput.SOURCE_CHANGE))
+        operation = EraseDeadCompatibilityOperation(target=SourceRewriteTarget(target_id=target.target_id), forbidden_call_names=(target.name,), rationale='Delete the path that declares itself legacy.')
         try:
             operation.source_edits(context)
         except ValueError as error:
             return self.stopped_evaluation(error)
-        return self.executable_evaluation(
-            RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-erase-legacy-path",
-                reason="Erase the legacy path once its consumers use the replacement.",
-            ).with_operation(operation)
-        )
+        return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-erase-legacy-path', reason='Erase the legacy path once its consumers use the replacement.').with_operation(operation))
 
 
-def _class_family_index(
-    projections_by_family: CompactProjectionGroups,
-) -> CompactClassFamilyIndex:
+def _class_family_index(projections_by_family: CompactProjectionGroups) -> CompactClassFamilyIndex:
     return CompactClassFamilyIndex.from_projection_groups(projections_by_family)
 
 
@@ -1405,33 +1081,14 @@ class ForwardingFacadeDetector(
     class (a different fact, owned by the held class).
     """
 
-    module_projection_families = (
-        ForwardingFacadeSiteFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    module_projection_families = (ForwardingFacadeSiteFamily, CompactModuleClassProjectionFamily)
     compact_shared_group_context_builder = staticmethod(_class_family_index)
-    restated = RestatedFact(
-        fact="The forwarding members restate the held class's attribute and method set, so they silently go stale when the held class changes.",
-        owner="The owner is the held class: consumers read it directly, or the facade is-a held class and inherits it.",
-        factoring="Either consumers read the held object directly and the forwards are deleted, or, when the facade is-a the held thing, the held class becomes a parent and the forwards are deleted; never keep forwards for API compatibility.",
-        operations=(InlineForwarderOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.FORWARDING_FACADE,
-        "A facade forwards members to the object it holds",
-        "consumers reading the held class directly, or the held class as a parent, with the forwards deleted",
-        "a class holding an object in an attribute with two or more members that only forward to it: properties returning the held attribute's attribute, and methods returning the held attribute's method called with the member's own parameters",
-        (CapabilityTag.NOMINAL_IDENTITY,),
-        (ObservationTag.PROJECTION_HELPER,),
-    )
+    restated = RestatedFact(fact="The forwarding members restate the held class's attribute and method set, so they silently go stale when the held class changes.", owner='The owner is the held class: consumers read it directly, or the facade is-a held class and inherits it.', factoring='Either consumers read the held object directly and the forwards are deleted, or, when the facade is-a the held thing, the held class becomes a parent and the forwards are deleted; never keep forwards for API compatibility.', operations=(InlineForwarderOperation,))
+    finding_spec = restated.spec(PatternId.FORWARDING_FACADE, 'A facade forwards members to the object it holds', 'consumers reading the held class directly, or the held class as a parent, with the forwards deleted', "a class holding an object in an attribute with two or more members that only forward to it: properties returning the held attribute's attribute, and methods returning the held attribute's method called with the member's own parameters", (CapabilityTag.NOMINAL_IDENTITY,), (ObservationTag.PROJECTION_HELPER,))
 
     @staticmethod
     def forwards(sites: Sequence[RestatingSite]) -> list[RestatingSite]:
-        return [
-            site
-            for site in sites
-            if site.detail[0] != ForwardingFacadeSiteFamily.CLASS_SITE
-        ]
+        return [site for site in sites if site.detail[0] != ForwardingFacadeSiteFamily.CLASS_SITE]
 
     def restates(self, site: RestatingSite, context: CompactClassFamilyIndex) -> bool:
         """A member that overrides an ancestor or is overridden by any descendant
@@ -1462,18 +1119,15 @@ class ForwardingFacadeDetector(
             ),
         )
 
-    def finding_context(
-        self, sites: Sequence[RestatingSite], context: CompactClassFamilyIndex
-    ) -> dict[str, object]:
-        return {"metrics": ForwardingFacadeMetrics(len(self.forwards(sites)))}
+    def finding_context(self, sites: Sequence[RestatingSite], context: CompactClassFamilyIndex) -> dict[str, object]:
+        return {'metrics': ForwardingFacadeMetrics(len(self.forwards(sites)))}
 
 
 def _participates_in_dispatch(index: CompactClassFamilyIndex, file_path: str, qualname: str, member: str) -> bool:
     """Whether the member overrides a declaration the class inherits or is
     overridden by any descendant in its subclass hierarchy; a class the index
     does not know is not proven free of dispatch."""
-    symbol = index.symbol_for(file_path=file_path, qualname=qualname)
-    if symbol is None or index.overridden_declarations(symbol, member):
+    if (symbol := index.symbol_for(file_path=file_path, qualname=qualname)) is None or index.overridden_declarations(symbol, member):
         return True
     classes = index.classes_by_symbol
     return any(((descendant := classes.get(desc_symbol)) is not None and member in descendant.member_binding_names for desc_symbol in index.descendant_symbols(symbol)))
@@ -1489,33 +1143,13 @@ class DeadModuleDetector(
 
     module_projection_families = (DeadModuleSiteFamily, ModuleReferenceFamily)
     supports_focused_report_scope = True
-    restated = RestatedFact(
-        fact="No scanned module imports or names this module, so whatever it holds is a second copy of what its readers use instead, or nothing.",
-        owner="The owner of its behaviour is the module the scan already imports; the dead module owns nothing.",
-        factoring=(
-            "Delete the module if internal; if it is a public library module for downstream "
-            "consumers, export it from a cycle-free package above its dependencies or list it "
-            "in [tool.nominal-refactor-advisor] public-modules (or pyproject entry points)."
-        ),
-        operations=(DissolveModuleOperation,),
-    )
-    finding_spec = restated.spec(
-        PatternId.DEAD_MODULE,
-        "A module nothing imports",
-        "the module deleted if internal, exported from a cycle-free package above its dependencies, or declared in [tool.nominal-refactor-advisor] public-modules / entry points",
-        "a scanned module no other scanned module imports or names, that is not __init__ or __main__, is declared by no pyproject entry point, is listed by no package-enumerating loader, and has no main guard",
-        (),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact='No scanned module imports or names this module, so whatever it holds is a second copy of what its readers use instead, or nothing.', owner='The owner of its behaviour is the module the scan already imports; the dead module owns nothing.', factoring='Delete the module if internal; if it is a public library module for downstream consumers, export it from a cycle-free package above its dependencies or list it in [tool.nominal-refactor-advisor] public-modules (or pyproject entry points).', operations=(DissolveModuleOperation,))
+    finding_spec = restated.spec(PatternId.DEAD_MODULE, 'A module nothing imports', 'the module deleted if internal, exported from a cycle-free package above its dependencies, or declared in [tool.nominal-refactor-advisor] public-modules / entry points', 'a scanned module no other scanned module imports or names, that is not __init__ or __main__, is declared by no pyproject entry point, is listed by no package-enumerating loader, and has no main guard', (), (ObservationTag.PARTIAL_VIEW,))
 
     compact_shared_group_context_builder = staticmethod(_unreached_modules)
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_modules = tuple((m for m in modules if includes_path(m.path)))
-        if not target_modules:
-            return []
-        target_sites = [site for m in target_modules for item in collect_family_items(m, DeadModuleSiteFamily) for site in item.sites]
-        if not target_sites:
+        if not (target_modules := tuple((m for m in modules if includes_path(m.path)))) or not (target_sites := [site for m in target_modules for item in collect_family_items(m, DeadModuleSiteFamily) for site in item.sites]):
             return []
         remaining = set({site.group for site in target_sites})
         leaf_by_name = {name: name.rsplit('.', 1)[-1] for name in remaining}
@@ -1534,13 +1168,11 @@ class DeadModuleDetector(
                                 if alias.name in remaining and alias.name != other_mod:
                                     remaining.discard(alias.name)
                         case ast.ImportFrom(module=raw_mod, level=level, names=aliases):
-                            resolved = other.module_path_identity.resolve_import_from_module(imported_module=raw_mod, level=level)
-                            if resolved:
+                            if (resolved := other.module_path_identity.resolve_import_from_module(imported_module=raw_mod, level=level)):
                                 if resolved in remaining and resolved != other_mod:
                                     remaining.discard(resolved)
                                 for alias in aliases:
-                                    cand = f'{resolved}.{alias.name}'
-                                    if cand in remaining and cand != other_mod:
+                                    if (cand := f'{resolved}.{alias.name}') in remaining and cand != other_mod:
                                         remaining.discard(cand)
         if not remaining:
             return []
@@ -1561,14 +1193,8 @@ class DeadModuleDetector(
     def admits(self, sites: Sequence[RestatingSite], context: UnreachedModules) -> bool:
         return sites[0].group in context.module_names
 
-    def describe(
-        self, sites: Sequence[RestatingSite], context: UnreachedModules
-    ) -> str:
-        return (
-            f"`{sites[0].group}` ({sites[0].file_path}) is imported by no scanned "
-            "module, named by no string, listed by no module loader, declared by no "
-            "entry point, and has no main guard."
-        )
+    def describe(self, sites: Sequence[RestatingSite], context: UnreachedModules) -> str:
+        return f'`{sites[0].group}` ({sites[0].file_path}) is imported by no scanned module, named by no string, listed by no module loader, declared by no entry point, and has no main guard.'
 
     def evaluate_recipe_for_finding(
         self,
@@ -1613,129 +1239,9 @@ class DeadModuleDetector(
         )
 
 
-_NON_STATE_BASE_NAMES: frozenset[str] = frozenset(
-    {
-        "builtins.object",
-        "object",
-        "abc.ABC",
-        "ABC",
-        "typing.Generic",
-        "Generic",
-        "typing.Protocol",
-        "Protocol",
-    }
-)
+_NON_STATE_BASE_NAMES: frozenset[str] = frozenset({'builtins.object', 'object', 'abc.ABC', 'ABC', 'typing.Generic', 'Generic', 'typing.Protocol', 'Protocol'})
 
-_GENERIC_EXTERNAL_METHODS: frozenset[str] = frozenset(
-    {
-        "add",
-        "addWidget",
-        "append",
-        "apply",
-        "as_posix",
-        "backward",
-        "bfloat16",
-        "blockSignals",
-        "children",
-        "clear",
-        "clone",
-        "close",
-        "connect",
-        "copy",
-        "count",
-        "cpu",
-        "cuda",
-        "decode",
-        "deleteLater",
-        "detach",
-        "difference",
-        "discard",
-        "disconnect",
-        "double",
-        "emit",
-        "encode",
-        "endswith",
-        "eval",
-        "exists",
-        "extend",
-        "findChild",
-        "findChildren",
-        "float",
-        "flush",
-        "format",
-        "get",
-        "glob",
-        "half",
-        "hide",
-        "index",
-        "insert",
-        "intersection",
-        "isChecked",
-        "items",
-        "iterdir",
-        "join",
-        "keys",
-        "layout",
-        "load_state_dict",
-        "lower",
-        "mkdir",
-        "modules",
-        "move",
-        "named_children",
-        "named_modules",
-        "objectName",
-        "open",
-        "parent",
-        "pop",
-        "property",
-        "raise_",
-        "read",
-        "register_buffer",
-        "register_parameter",
-        "relative_to",
-        "remove",
-        "repaint",
-        "replace",
-        "requires_grad_",
-        "resize",
-        "resolve",
-        "reverse",
-        "rglob",
-        "seek",
-        "setChecked",
-        "setEnabled",
-        "setFocus",
-        "setLayout",
-        "setObjectName",
-        "setParent",
-        "setProperty",
-        "setStyleSheet",
-        "setText",
-        "setToolTip",
-        "setVisible",
-        "show",
-        "sort",
-        "split",
-        "startswith",
-        "state_dict",
-        "step",
-        "strip",
-        "text",
-        "to",
-        "to_empty",
-        "train",
-        "type",
-        "union",
-        "unlink",
-        "update",
-        "upper",
-        "values",
-        "with_name",
-        "with_suffix",
-        "write",
-        "zero_grad",
-    }
-)
+_GENERIC_EXTERNAL_METHODS: frozenset[str] = frozenset({'add', 'addWidget', 'append', 'apply', 'as_posix', 'backward', 'bfloat16', 'blockSignals', 'children', 'clear', 'clone', 'close', 'connect', 'copy', 'count', 'cpu', 'cuda', 'decode', 'deleteLater', 'detach', 'difference', 'discard', 'disconnect', 'double', 'emit', 'encode', 'endswith', 'eval', 'exists', 'extend', 'findChild', 'findChildren', 'float', 'flush', 'format', 'get', 'glob', 'half', 'hide', 'index', 'insert', 'intersection', 'isChecked', 'items', 'iterdir', 'join', 'keys', 'layout', 'load_state_dict', 'lower', 'mkdir', 'modules', 'move', 'named_children', 'named_modules', 'objectName', 'open', 'parent', 'pop', 'property', 'raise_', 'read', 'register_buffer', 'register_parameter', 'relative_to', 'remove', 'repaint', 'replace', 'requires_grad_', 'resize', 'resolve', 'reverse', 'rglob', 'seek', 'setChecked', 'setEnabled', 'setFocus', 'setLayout', 'setObjectName', 'setParent', 'setProperty', 'setStyleSheet', 'setText', 'setToolTip', 'setVisible', 'show', 'sort', 'split', 'startswith', 'state_dict', 'step', 'strip', 'text', 'to', 'to_empty', 'train', 'type', 'union', 'unlink', 'update', 'upper', 'values', 'with_name', 'with_suffix', 'write', 'zero_grad'})
 
 
 PartialPolicyBypassGroup = declare_record('PartialPolicyBypassGroup', [('family_root', 'str'), ('family_qualname', 'str'), ('raw_method', 'str'), ('policy_method', 'str'), ('policy_location', 'SourceLocation'), ('adopters', 'tuple[SourceLocation, ...]'), ('bypassers', 'tuple[SourceLocation, ...]')])
@@ -1753,18 +1259,15 @@ def _partial_policy_bypass_context(projections_by_family: CompactProjectionGroup
     candidate_families: list[tuple[str, CompactIndexedClass, frozenset[str], frozenset[str], list[str]]] = []
     candidate_family_symbols: set[str] = set()
     for root_sym in sorted(scanned):
-        descendants = frozenset((sym for sym in index.descendant_symbols(root_sym) if sym in scanned))
-        if not descendants:
+        if not (descendants := frozenset((sym for sym in index.descendant_symbols(root_sym) if sym in scanned))):
             continue
         root_indexed = scanned[root_sym]
         ancestors = frozenset((sym for sym in index.ancestor_symbols(root_sym) if sym in scanned))
         family = frozenset((root_sym, *descendants))
-        lineage = family | ancestors
-        if not _has_external_base(lineage):
+        if not _has_external_base((lineage := (family | ancestors))):
             continue
         ancestor_methods = frozenset((method_name for anc in ancestors for method_name in scanned[anc].method_names))
-        policy_methods = sorted((method_name for method_name in root_indexed.method_names if not method_name.startswith('_') and method_name not in ancestor_methods and (method_name not in _GENERIC_EXTERNAL_METHODS) and any((method_name in scanned[desc].method_names for desc in descendants))))
-        if not policy_methods:
+        if not (policy_methods := sorted((method_name for method_name in root_indexed.method_names if not method_name.startswith('_') and method_name not in ancestor_methods and (method_name not in _GENERIC_EXTERNAL_METHODS) and any((method_name in scanned[desc].method_names for desc in descendants))))):
             continue
         candidate_families.append((root_sym, root_indexed, family, lineage, policy_methods))
         candidate_family_symbols.update(family)
@@ -1811,13 +1314,7 @@ def _partial_policy_bypass_context(projections_by_family: CompactProjectionGroup
     active_policies_by_family_raw: dict[tuple[int, str], set[str]] = defaultdict(set)
     for mod_idx, mod in enumerate(call_modules):
         for site_idx, site in enumerate(mod.sites):
-            if not any((m in all_honoring_methods for m, _ in site.called_methods)):
-                continue
-            inst_syms = site.owner.instance_class_symbols(typing)
-            if not inst_syms:
-                continue
-            sym_set = frozenset(inst_syms)
-            if sym_set.isdisjoint(candidate_family_symbols):
+            if not any((m in all_honoring_methods for m, _ in site.called_methods)) or not (inst_syms := site.owner.instance_class_symbols(typing)) or (sym_set := frozenset(inst_syms)).isdisjoint(candidate_family_symbols):
                 continue
             resolved_honoring_sites[mod_idx, site_idx] = sym_set
             method_map = dict(site.called_methods)
@@ -1827,21 +1324,13 @@ def _partial_policy_bypass_context(projections_by_family: CompactProjectionGroup
                 matching_fam_indices.update(families_by_symbol.get(sym, ()))
             for fam_idx in matching_fam_indices:
                 _root_sym, _root_indexed, family, lineage, policy_methods, declared_members, honoring_by_policy, fam_honoring_set = family_metadata[fam_idx]
-                if not sym_set <= family or site.enclosing_class_symbol in lineage:
-                    continue
-                hit_honoring = fam_honoring_set.intersection(method_map)
-                if not hit_honoring:
+                if not sym_set <= family or site.enclosing_class_symbol in lineage or (not (hit_honoring := fam_honoring_set.intersection(method_map))):
                     continue
                 fn_honored_methods[fam_idx, fn_key].update(hit_honoring)
-                raw_methods = [method_name for method_name in method_map if method_name not in declared_members and method_name not in _GENERIC_EXTERNAL_METHODS]
-                if not raw_methods:
-                    continue
-                flow_pairs = frozenset(site.policy_flow_pairs)
-                if not flow_pairs:
+                if not (raw_methods := [method_name for method_name in method_map if method_name not in declared_members and method_name not in _GENERIC_EXTERNAL_METHODS]) or not (flow_pairs := frozenset(site.policy_flow_pairs)):
                     continue
                 for policy in policy_methods:
-                    honoring_hits = honoring_by_policy[policy].intersection(hit_honoring)
-                    if not honoring_hits:
+                    if not (honoring_hits := honoring_by_policy[policy].intersection(hit_honoring)):
                         continue
                     for raw_method in raw_methods:
                         if not any(((honored, raw_method) in flow_pairs for honored in honoring_hits)):
@@ -1860,10 +1349,8 @@ def _partial_policy_bypass_context(projections_by_family: CompactProjectionGroup
         for site_idx, site in enumerate(mod.sites):
             if not any((m in all_active_raw_methods for m, _ in site.called_methods)):
                 continue
-            sym_set_cached = resolved_honoring_sites.get((mod_idx, site_idx))
-            if sym_set_cached is None:
-                inst_syms = site.owner.instance_class_symbols(typing)
-                if not inst_syms:
+            if (sym_set_cached := resolved_honoring_sites.get((mod_idx, site_idx))) is None:
+                if not (inst_syms := site.owner.instance_class_symbols(typing)):
                     continue
                 sym_set_cached = frozenset(inst_syms)
             if sym_set_cached.isdisjoint(active_family_symbols):
@@ -1882,18 +1369,15 @@ def _partial_policy_bypass_context(projections_by_family: CompactProjectionGroup
                         continue
                     loc = SourceLocation(site.file_path, method_map[raw_method], site.symbol)
                     for policy in active_policies_by_family_raw[fam_idx, raw_method]:
-                        policy_honoring = honoring_by_policy[policy]
-                        if not policy_honoring.intersection(method_map) and (not policy_honoring.intersection(fn_honored)):
+                        if not (policy_honoring := honoring_by_policy[policy]).intersection(method_map) and (not policy_honoring.intersection(fn_honored)):
                             bypassers_by_triple[fam_idx, raw_method, policy].setdefault(fn_key, loc)
     groups: list[PartialPolicyBypassGroup] = []
     for fam_idx, (root_sym, root_indexed, _family, _lineage, policy_methods, _declared_members, _honoring_by_policy, _family_honoring) in enumerate(family_metadata):
-        fam_active_raws_opt = active_raw_methods_by_family.get(fam_idx)
-        if not fam_active_raws_opt:
+        if not (fam_active_raws_opt := active_raw_methods_by_family.get(fam_idx)):
             continue
         for raw_method in sorted(fam_active_raws_opt):
             for policy in policy_methods:
-                adopter_by_fn = adopters_by_triple.get((fam_idx, raw_method, policy))
-                if not adopter_by_fn:
+                if not (adopter_by_fn := adopters_by_triple.get((fam_idx, raw_method, policy))):
                     continue
                 bypasser_by_fn = dict(bypassers_by_triple.get((fam_idx, raw_method, policy), {}))
                 for fn_key in adopter_by_fn:
@@ -1909,36 +1393,10 @@ class PartialPolicyBypassDetector(
     """External consumers calling an external-base raw-state method on an owned
     family while bypassing a polymorphic policy method that peer consumers honor."""
 
-    module_projection_families = (
-        ReceiverMethodCallSiteFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    module_projection_families = (ReceiverMethodCallSiteFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
-    restated = RestatedFact(
-        fact=(
-            "These consumers reach around the family's polymorphic policy through an "
-            "external base escape hatch, so policy updates apply only to adopting sites "
-            "while bypassing sites silently use raw defaults."
-        ),
-        owner="The owned class family should expose one complete consumer entrypoint that bundles the raw state with its policy.",
-        factoring=(
-            "Declare one policy-complete method on the family root (or route every "
-            "consumer through the policy method) and replace every raw-state bypass."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.PARTIAL_POLICY_BYPASS,
-        "Consumers bypass an owned family's polymorphic policy via an external base method",
-        "one complete entrypoint on the owned family replacing every raw-state bypass",
-        (
-            "a scanned class family inheriting an external base with a polymorphic policy "
-            "method declared on >= 2 classes, where >= 1 external consumer pairs an "
-            "external-base method with that policy (or a delegator) while >= 2 other "
-            "external consumers call the external-base method without it"
-        ),
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.SHARED_ALGORITHM_AUTHORITY),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    restated = RestatedFact(fact="These consumers reach around the family's polymorphic policy through an external base escape hatch, so policy updates apply only to adopting sites while bypassing sites silently use raw defaults.", owner='The owned class family should expose one complete consumer entrypoint that bundles the raw state with its policy.', factoring='Declare one policy-complete method on the family root (or route every consumer through the policy method) and replace every raw-state bypass.')
+    finding_spec = restated.spec(PatternId.PARTIAL_POLICY_BYPASS, "Consumers bypass an owned family's polymorphic policy via an external base method", 'one complete entrypoint on the owned family replacing every raw-state bypass', 'a scanned class family inheriting an external base with a polymorphic policy method declared on >= 2 classes, where >= 1 external consumer pairs an external-base method with that policy (or a delegator) while >= 2 other external consumers call the external-base method without it', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.SHARED_ALGORITHM_AUTHORITY), (ObservationTag.CLASS_FAMILY,))
 
     compact_shared_group_context_builder = staticmethod(_partial_policy_bypass_context)
 
@@ -1952,17 +1410,14 @@ class PartialPolicyBypassDetector(
             return any(('.'.join(ref.resolved_parts) not in scanned and '.'.join(ref.resolved_parts) not in _NON_STATE_BASE_NAMES for sym in lineage if sym in scanned for ref in scanned[sym].base_references))
         candidate_families: list[tuple[str, frozenset[str], frozenset[str], list[str]]] = []
         for root_sym in sorted(scanned):
-            descendants = frozenset((sym for sym in index.descendant_symbols(root_sym) if sym in scanned))
-            if not descendants:
+            if not (descendants := frozenset((sym for sym in index.descendant_symbols(root_sym) if sym in scanned))):
                 continue
             ancestors = frozenset((sym for sym in index.ancestor_symbols(root_sym) if sym in scanned))
             family = frozenset((root_sym, *descendants))
-            lineage = family | ancestors
-            if not _has_external_base(lineage):
+            if not _has_external_base((lineage := (family | ancestors))):
                 continue
             ancestor_methods = frozenset((method_name for anc in ancestors for method_name in scanned[anc].method_names))
-            policy_methods = sorted((method_name for method_name in scanned[root_sym].method_names if not method_name.startswith('_') and method_name not in ancestor_methods and (method_name not in _GENERIC_EXTERNAL_METHODS) and any((method_name in scanned[desc].method_names for desc in descendants))))
-            if policy_methods:
+            if (policy_methods := sorted((method_name for method_name in scanned[root_sym].method_names if not method_name.startswith('_') and method_name not in ancestor_methods and (method_name not in _GENERIC_EXTERNAL_METHODS) and any((method_name in scanned[desc].method_names for desc in descendants))))):
                 candidate_families.append((root_sym, family, lineage, policy_methods))
         if not candidate_families:
             return {}
@@ -1977,8 +1432,7 @@ class PartialPolicyBypassDetector(
         owner_syms_cache: dict[object, frozenset[str]] = {}
         target_site_records: list[tuple[ReceiverMethodCallSite, frozenset[str], frozenset[str]]] = []
         for site, non_generic in candidate_target_sites:
-            cached_syms = owner_syms_cache.get(site.owner)
-            if cached_syms is None:
+            if (cached_syms := owner_syms_cache.get(site.owner)) is None:
                 inst_syms = site.owner.instance_class_symbols(target_typing)
                 cached_syms = frozenset(inst_syms) if inst_syms else frozenset()
                 owner_syms_cache[site.owner] = cached_syms
@@ -1989,14 +1443,12 @@ class PartialPolicyBypassDetector(
         has_active = False
         for root_sym, family, lineage, _policy_methods in candidate_families:
             declared_members = frozenset((member for sym in lineage for member in scanned[sym].member_binding_names))
-            target_raw_methods = frozenset((method_name for site, sym_set, called_names in target_site_records if sym_set <= family and site.enclosing_class_symbol not in lineage for method_name in called_names if method_name not in declared_members and method_name not in _GENERIC_EXTERNAL_METHODS))
-            if not target_raw_methods:
+            if not (target_raw_methods := frozenset((method_name for site, sym_set, called_names in target_site_records if sym_set <= family and site.enclosing_class_symbol not in lineage for method_name in called_names if method_name not in declared_members and method_name not in _GENERIC_EXTERNAL_METHODS))):
                 continue
             has_active = True
             watch_methods.update(target_raw_methods)
             for sym in lineage:
-                indexed = scanned.get(sym)
-                if indexed is not None:
+                if (indexed := scanned.get(sym)) is not None:
                     req_mods.add(indexed.module_name)
         if not has_active:
             return {}
@@ -2005,8 +1457,7 @@ class PartialPolicyBypassDetector(
         for mod_name in scope_context.modules_mentioning_identifiers(ident_methods) if len(ident_methods) == len(watch_methods) else scope_context.sources_by_mod.keys():
             if mod_name in req_mods:
                 continue
-            source = scope_context.sources_by_mod[mod_name]
-            if '(' in source and watch_pattern.search(source) is not None:
+            if '(' in (source := scope_context.sources_by_mod[mod_name]) and watch_pattern.search(source) is not None:
                 req_mods.add(mod_name)
         return {ReceiverMethodCallSiteFamily: frozenset(req_mods)}
 
@@ -2022,15 +1473,4 @@ class PartialPolicyBypassDetector(
         return findings
 
 
-__all__ = (
-    "AbsentAttributeProbeDetector",
-    "AttributeReach",
-    "DeadModuleDetector",
-    "ExactKeySetDetector",
-    "ForeignAbsenceProbeDetector",
-    "ForwardingFacadeDetector",
-    "LegacyPathMarkerDetector",
-    "NamedAttributeDetector",
-    "PartialPolicyBypassDetector",
-    "StringKindDispatchDetector",
-)
+__all__ = ('AbsentAttributeProbeDetector', 'AttributeReach', 'DeadModuleDetector', 'ExactKeySetDetector', 'ForeignAbsenceProbeDetector', 'ForwardingFacadeDetector', 'LegacyPathMarkerDetector', 'NamedAttributeDetector', 'PartialPolicyBypassDetector', 'StringKindDispatchDetector')

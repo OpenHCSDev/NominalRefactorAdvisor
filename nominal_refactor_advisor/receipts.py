@@ -64,8 +64,7 @@ class ScoredByReceipts:
     @property
     def refusals(self) -> tuple[Receipt, ...]:
         """The guards that fired: each names an input the move needs."""
-
-        return tuple(receipt for receipt in self.receipts if receipt.kind.guards)
+        return tuple((receipt for receipt in self.receipts if receipt.kind.guards))
 
     @json_report_property()
     def permitted(self) -> bool:
@@ -82,15 +81,7 @@ class ScoredByReceipts:
     @property
     def reordered(self) -> tuple[str, ...]:
         """The classes whose dataclass fields the move reorders."""
-
-        return tuple(
-            dict.fromkeys(
-                symbol
-                for receipt in self.receipts
-                if isinstance(receipt, ReorderingReceipt)
-                for symbol in receipt.reordered
-            )
-        )
+        return tuple(dict.fromkeys((symbol for receipt in self.receipts if isinstance(receipt, ReorderingReceipt) for symbol in receipt.reordered)))
 
 
 __all__ = ("KeywordCuredReceipt", "Receipt", "ReceiptKind", "ReorderingReceipt", "ScoredByReceipts")

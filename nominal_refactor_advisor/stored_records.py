@@ -45,49 +45,32 @@ class StoredRecords:
 
     @cached_property
     def resolver(self) -> CompactClassReferenceResolver:
-        return CompactClassReferenceResolver.from_index(
-            self.snapshot.compact_class_projections, self.snapshot.compact_class_index
-        )
+        return CompactClassReferenceResolver.from_index(self.snapshot.compact_class_projections, self.snapshot.compact_class_index)
 
     @cached_property
     def records(self) -> tuple[str, ...]:
         """Every scanned class whose values a stored row keeps: each class below a
-        declared durable base, and each class a stored class's field can hold, its
-        own or inherited, through every field that class holds in turn. A
-        `type[...]` field keeps a member's name, not its fields (`held_values`)."""
-
+            declared durable base, and each class a stored class's field can hold, its
+            own or inherited, through every field that class holds in turn. A
+            `type[...]` field keeps a member's name, not its fields (`held_values`)."""
         index = self.snapshot.compact_class_index
-        pending = [
-            record
-            for base in self.durable_bases
-            if base in index.classes_by_symbol
-            for record in index.descendant_symbols(base)
-        ]
+        pending = [record for base in self.durable_bases if base in index.classes_by_symbol for record in index.descendant_symbols(base)]
         stored: set[str] = set()
         while pending:
-            symbol = pending.pop()
-            if symbol in stored or symbol not in index.classes_by_symbol:
+            if (symbol := pending.pop()) in stored or symbol not in index.classes_by_symbol:
                 continue
             stored.add(symbol)
             pending.extend(index.descendant_symbols(symbol))
             for declaring in (symbol, *index.ancestor_symbols(symbol)):
                 if declaring in index.classes_by_symbol:
                     for _field, annotation in self.annotated_fields(declaring):
-                        pending.extend(
-                            self.named_classes(declaring, self.held_values(annotation))
-                        )
+                        pending.extend(self.named_classes(declaring, self.held_values(annotation)))
         return tuple(sorted(stored))
 
     def fields_holding(self, symbols: frozenset[str]) -> tuple[str, ...]:
         """Each `Record.field` whose annotation names one of `symbols`: its rows
-        can hold that class, or one of its members."""
-
-        return tuple(
-            f"{record}.{field}"
-            for record in self.records
-            for field, annotation in self.annotated_fields(record)
-            if not symbols.isdisjoint(self.named_classes(record, annotation))
-        )
+            can hold that class, or one of its members."""
+        return tuple((f'{record}.{field}' for record in self.records for field, annotation in self.annotated_fields(record) if not symbols.isdisjoint(self.named_classes(record, annotation))))
 
     def annotated_fields(self, record: str) -> Iterator[tuple[str, ast.expr]]:
         indexed = self.snapshot.compact_class_index.classes_by_symbol[record]
@@ -169,11 +152,5 @@ class StoredRecords:
 
     def require_unstored(self, symbols: frozenset[str], deleted: str) -> None:
         """Refuse a deletion whose meaning a stored field can still hold."""
-
-        holding = self.fields_holding(symbols)
-        if holding:
-            raise NeedsInput(
-                f"deleting {deleted} leaves stored rows naming it: {', '.join(holding)} "
-                "can hold it (durable-bases), so this is a data migration, not a refactor",
-                NeededInput.OPERATION,
-            )
+        if (holding := self.fields_holding(symbols)):
+            raise NeedsInput(f"deleting {deleted} leaves stored rows naming it: {', '.join(holding)} can hold it (durable-bases), so this is a data migration, not a refactor", NeededInput.OPERATION)

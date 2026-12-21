@@ -23,12 +23,8 @@ def _write_progress(progress: HeavyRunProgress) -> None:
     print(f'nra: {progress.label}: {progress.description}', file=sys.stderr, flush=True)
 
 
-_CONTEXT_PUBLISHER: ContextVar[Callable[[HeavyRunProgress], None] | None] = ContextVar(
-    "nra_progress_publisher", default=None
-)
-_CONTEXT_OBSERVER: ContextVar[Callable[[], None] | None] = ContextVar(
-    "nra_progress_observer", default=None
-)
+_CONTEXT_PUBLISHER: ContextVar[Callable[[HeavyRunProgress], None] | None] = ContextVar('nra_progress_publisher', default=None)
+_CONTEXT_OBSERVER: ContextVar[Callable[[], None] | None] = ContextVar('nra_progress_observer', default=None)
 
 
 @dataclass(frozen=True)
@@ -84,12 +80,9 @@ class HeavyRunProgress:
 
     @classmethod
     @contextmanager
-    def retaining_to(
-        cls, write: Callable[[HeavyRunProgress], object]
-    ) -> Iterator[None]:
+    def retaining_to(cls, write: Callable[[HeavyRunProgress], object]) -> Iterator[None]:
         """Retain this operation's updates while preserving its current display."""
-        previous = _CONTEXT_PUBLISHER.get()
-        if previous is None:
+        if (previous := _CONTEXT_PUBLISHER.get()) is None:
             previous = cls._publisher
         execution_pid = os.getpid()
         display_context = copy_context()
@@ -97,28 +90,22 @@ class HeavyRunProgress:
         def retain_and_publish(progress: HeavyRunProgress) -> None:
             if os.getpid() == execution_pid:
                 write(progress)
-                # Keep the selected display outside the body's stdio capture,
-                # without discarding the caller's own outer capture/context.
                 display_context.copy().run(previous, progress)
-
         with cls.scoped_publisher(retain_and_publish):
             yield
 
     def publish(self) -> None:
         """Publish partial progress, without completing or reaping the operation."""
-        observe = _CONTEXT_OBSERVER.get()
-        if observe is not None:
+        if (observe := _CONTEXT_OBSERVER.get()) is not None:
             observe()
         ExecutionCancelToken.check(self.label)
         self._deliver()
 
     def _deliver(self) -> None:
-        scoped = _CONTEXT_PUBLISHER.get()
-        if scoped is not None:
+        if (scoped := _CONTEXT_PUBLISHER.get()) is not None:
             scoped(self)
             return
-        owner_pid = HeavyRunProgress._publisher_pid
-        if owner_pid is not None and os.getpid() != owner_pid:
+        if (owner_pid := HeavyRunProgress._publisher_pid) is not None and os.getpid() != owner_pid:
             return
         HeavyRunProgress._publisher(self)
 
@@ -222,11 +209,7 @@ class ResidentQueuedProgress(QueuedProgress):
 
     @property
     def display_key(self) -> object:
-        return (
-            type(self), self.ahead, self.active_workers, self.worker_count,
-            self.lane, self.blocker.display_key, self.occupying,
-            self.memory_reservations,
-        )
+        return (type(self), self.ahead, self.active_workers, self.worker_count, self.lane, self.blocker.display_key, self.occupying, self.memory_reservations)
 
     @property
     def description(self) -> str:
@@ -245,16 +228,7 @@ class ResidentQueuedProgress(QueuedProgress):
         return f"Waiting for resident admission [{self.lane.lane_name}] ({'; '.join(parts)})"
 
     def summary(self) -> dict[str, object]:
-        return {
-            **super().summary(),
-            "lane": self.lane.lane_name,
-            "ahead": self.ahead,
-            "active_workers": self.active_workers,
-            "worker_count": self.worker_count,
-            **self.blocker.summary_fields(),
-            "occupying": [holder.summary() for holder in self.occupying],
-            "memory_reservations": [holder.summary() for holder in self.memory_reservations],
-        }
+        return {**super().summary(), 'lane': self.lane.lane_name, 'ahead': self.ahead, 'active_workers': self.active_workers, 'worker_count': self.worker_count, **self.blocker.summary_fields(), 'occupying': [holder.summary() for holder in self.occupying], 'memory_reservations': [holder.summary() for holder in self.memory_reservations]}
 
 
 @dataclass(frozen=True)

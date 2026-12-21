@@ -27,7 +27,6 @@ class SourceLineReference:
     @property
     def line_reference(self) -> SourceLineReference:
         """This file and line alone, apart from whatever else a subclass records."""
-
         return SourceLineReference(file_path=self.file_path, line=self.line)
 
     @classmethod

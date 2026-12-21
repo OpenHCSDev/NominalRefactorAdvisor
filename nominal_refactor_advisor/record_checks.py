@@ -52,31 +52,11 @@ class DeclaredAttributeCheckCollector(ClassFunctionStackNodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         assigned = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
         parameters = (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)
-        subjects = {}
-        for parameter in parameters:
-            if parameter.arg not in assigned:
-                for declared_annotation in declared_annotations(parameter):
-                    parts = NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_parts_or_none(
-                        declared_annotation
-                    )
-                    if parts is not None:
-                        subjects[parameter.arg] = parts
-        if (
-            self.class_stack
-            and not self.function_stack
-            and parameters
-            and parameters[0].arg == "self"
-            and "self" not in assigned
-            and not any(
-                isinstance(d, ast.Name) and d.id in {"staticmethod", "classmethod"}
-                for d in node.decorator_list
-            )
-        ):
-            subjects["self"] = (*self.class_stack,)
+        subjects = {parameter.arg: parts for parameter in parameters if parameter.arg not in assigned for declared_annotation in declared_annotations(parameter) if (parts := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_parts_or_none(declared_annotation)) is not None}
+        if self.class_stack and (not self.function_stack) and parameters and (parameters[0].arg == 'self') and ('self' not in assigned) and (not any((isinstance(d, ast.Name) and d.id in {'staticmethod', 'classmethod'} for d in node.decorator_list))):
+            subjects['self'] = (*self.class_stack,)
         self.subjects.append(subjects)
-        self.locals.append(
-            assigned | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node)
-        )
+        self.locals.append(assigned | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node))
         try:
             super().visit_FunctionDef(node)
         finally:
@@ -89,13 +69,7 @@ class DeclaredAttributeCheckCollector(ClassFunctionStackNodeVisitor):
         pass
 
     def visit_Call(self, node: ast.Call) -> None:
-        arguments = BuiltinCallName.isinstance_arguments(node)
-        if (
-            arguments is not None
-            and BuiltinCallName.ISINSTANCE.resolves_unshadowed(
-                node.func, self.module_bindings.resolves_unshadowed_builtin, self.locals
-            )
-        ):
+        if (arguments := BuiltinCallName.isinstance_arguments(node)) is not None and BuiltinCallName.ISINSTANCE.resolves_unshadowed(node.func, self.module_bindings.resolves_unshadowed_builtin, self.locals):
             self._record(node, *arguments)
         self.generic_visit(node)
 
@@ -180,12 +154,10 @@ class DeclaredAttributeContractResolver:
 
     def resolve(self, module_name: str, check: DeclaredAttributeCheck) -> tuple[SourceLocation, str] | None:
         symbol = self.class_resolver.symbol_for(module_name=module_name, reference_parts=check.subject_type, allow_unique_unqualified=False)
-        field = None if symbol is None else self.field(symbol, check.attribute)
-        if field is None:
+        if (field := (None if symbol is None else self.field(symbol, check.attribute))) is None:
             return None
         owner, member = field
-        parts = member.annotation_reference_parts
-        if parts is None:
+        if (parts := member.annotation_reference_parts) is None:
             return None
         declared = self.modules[owner.module_name].bindings.reference_for(parts)
         declared_symbol = self.class_resolver.symbol_for(module_name=owner.module_name, reference_parts=declared.resolved_parts, allow_unique_unqualified=False)

@@ -17,16 +17,7 @@ from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ImportBoundNameProjection
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-_NESTED_METHOD_SCOPES = (
-    ast.AsyncFunctionDef,
-    ast.ClassDef,
-    ast.DictComp,
-    ast.FunctionDef,
-    ast.GeneratorExp,
-    ast.Lambda,
-    ast.ListComp,
-    ast.SetComp,
-)
+_NESTED_METHOD_SCOPES = (ast.AsyncFunctionDef, ast.ClassDef, ast.DictComp, ast.FunctionDef, ast.GeneratorExp, ast.Lambda, ast.ListComp, ast.SetComp)
 
 
 ClassBehaviorProofContext = declare_record('ClassBehaviorProofContext', [('owner', 'IndexedClass'), ('class_bound_names', 'frozenset[str]'), ('source_lines', 'tuple[str, ...]'), ('scope', 'ClassBodyModuleScope')], namespace={'binding_snapshot': AliasProperty[ModuleNominalBindingSnapshot]('scope.declaration'), 'from_declaration': classmethod(lambda cls, parsed_module, owner: cls(owner=owner, class_bound_names=LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.node.body), source_lines=tuple(parsed_module.source.splitlines(keepends=True)), scope=ClassBodyModuleScope.for_lines(parsed_module, (owner.line,))[owner.line]))})
@@ -41,51 +32,24 @@ class ClassMethodBehaviorAuthority:
     normal_form: ClassBodyNormalForm = field(compare=False)
 
     @classmethod
-    def from_declaration(
-        cls,
-        context: ClassBehaviorProofContext,
-        method: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> ClassMethodBehaviorAuthority:
-        safety_profile = ClassMethodPromotionSafetyProfile.from_method(
-            method,
-            context.binding_snapshot,
-            context.class_bound_names,
-            source_lines=context.source_lines,
-        )
-        if safety_profile.hazards:
-            raise ValueError(
-                f"Method {context.owner.qualname}.{method.name} has "
-                "ownership-sensitive "
-                f"behavior: {tuple(hazard.value for hazard in safety_profile.hazards)!r}"
-            )
+    def from_declaration(cls, context: ClassBehaviorProofContext, method: ast.FunctionDef | ast.AsyncFunctionDef) -> ClassMethodBehaviorAuthority:
+        if (safety_profile := ClassMethodPromotionSafetyProfile.from_method(method, context.binding_snapshot, context.class_bound_names, source_lines=context.source_lines)).hazards:
+            raise ValueError(f'Method {context.owner.qualname}.{method.name} has ownership-sensitive behavior: {tuple((hazard.value for hazard in safety_profile.hazards))!r}')
         cls._require_flat_lexical_scope(method)
-        normal_form = ClassBodyNormalForm.of_method(
-            method, context.scope, context.class_bound_names
-        )
-        unbound = (
-            *normal_form.unresolved_names,
-            *(deferred.name for deferred in normal_form.deferred_names),
-        )
-        if unbound:
-            raise ValueError(
-                f"Method {context.owner.qualname}.{method.name} has unresolved global "
-                f"binding {unbound[0]!r}"
-            )
+        normal_form = ClassBodyNormalForm.of_method(method, context.scope, context.class_bound_names)
+        if (unbound := (*normal_form.unresolved_names, *(deferred.name for deferred in normal_form.deferred_names))):
+            raise ValueError(f'Method {context.owner.qualname}.{method.name} has unresolved global binding {unbound[0]!r}')
         return cls(normal_form.digest, normal_form)
 
     @staticmethod
-    def _require_flat_lexical_scope(
-        method: ast.FunctionDef | ast.AsyncFunctionDef,
-    ) -> None:
+    def _require_flat_lexical_scope(method: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for node in ast.walk(method):
             if node is method:
                 continue
             if isinstance(node, _NESTED_METHOD_SCOPES):
-                raise ValueError(f"Method {method.name!r} has a nested lexical scope")
+                raise ValueError(f'Method {method.name!r} has a nested lexical scope')
             if isinstance(node, (ast.Global, ast.Import, ast.ImportFrom, ast.Nonlocal)):
-                raise ValueError(
-                    f"Method {method.name!r} mutates its lexical binding surface"
-                )
+                raise ValueError(f'Method {method.name!r} mutates its lexical binding surface')
 
 
 ObsoleteClassAuthorityImport = declare_record('ObsoleteClassAuthorityImport', [('module_name', 'str'), ('imported_name', 'str')])
@@ -99,36 +63,18 @@ class ClassBaseBehaviorAuthority:
     qualified_name: str
 
     @classmethod
-    def from_declaration(
-        cls,
-        context: ClassBehaviorProofContext,
-    ) -> tuple[ClassBaseBehaviorAuthority, ...]:
+    def from_declaration(cls, context: ClassBehaviorProofContext) -> tuple[ClassBaseBehaviorAuthority, ...]:
         authorities: list[ClassBaseBehaviorAuthority] = []
         for base in context.owner.node.bases:
-            parts = ExpressionReference.decoded(base).attribute_chain
-            if parts is None:
-                raise ValueError(
-                    f"Class authority {context.owner.qualname!r} has parameterized or "
-                    "computed base mechanics"
-                )
-            binding = context.binding_snapshot.binding_for(parts[0])
-            if binding is not None:
-                qualified_name = ".".join((binding.qualified_name, *parts[1:]))
+            if (parts := ExpressionReference.decoded(base).attribute_chain) is None:
+                raise ValueError(f'Class authority {context.owner.qualname!r} has parameterized or computed base mechanics')
+            if (binding := context.binding_snapshot.binding_for(parts[0])) is not None:
+                qualified_name = '.'.join((binding.qualified_name, *parts[1:]))
             elif context.binding_snapshot.resolves_unshadowed_builtin(parts[0]):
-                qualified_name = ".".join(
-                    (f"{builtins.__name__}.{parts[0]}", *parts[1:])
-                )
+                qualified_name = '.'.join((f'{builtins.__name__}.{parts[0]}', *parts[1:]))
             else:
-                raise ValueError(
-                    f"Class authority {context.owner.qualname!r} has unresolved base "
-                    f"binding {parts[0]!r}"
-                )
-            authorities.append(
-                cls(
-                    syntax=ast.dump(base, include_attributes=False),
-                    qualified_name=qualified_name,
-                )
-            )
+                raise ValueError(f'Class authority {context.owner.qualname!r} has unresolved base binding {parts[0]!r}')
+            authorities.append(cls(syntax=ast.dump(base, include_attributes=False), qualified_name=qualified_name))
         return tuple(authorities)
 
 
@@ -143,71 +89,39 @@ class ClassAuthorityCollapseProofContext:
     direct_children: tuple[IndexedClass, ...]
 
     @classmethod
-    def require(
-        cls,
-        parsed_modules: tuple[ParsedModule, ...],
-        class_index: ClassFamilyIndex,
-        *,
-        displaced_symbol: str,
-        replacement_symbol: str,
-    ) -> ClassAuthorityCollapseProofContext:
+    def require(cls, parsed_modules: tuple[ParsedModule, ...], class_index: ClassFamilyIndex, *, displaced_symbol: str, replacement_symbol: str) -> ClassAuthorityCollapseProofContext:
         displaced = cls.required_class(class_index, displaced_symbol)
         replacement = cls.required_class(class_index, replacement_symbol)
         if displaced_symbol == replacement_symbol:
-            raise ValueError("Class-authority collapse requires distinct classes")
-        if "." in displaced.qualname or "." in replacement.qualname:
-            raise ValueError("Class-authority collapse requires top-level classes")
-        modules_by_path = {module.file_path: module for module in parsed_modules}
-        if len(modules_by_path) != len(parsed_modules):
-            raise ValueError("Class-authority proof requires unique source modules")
-        direct_children = tuple(
-            cls.required_class(class_index, child_symbol)
-            for child_symbol in class_index.children_by_symbol.get(
-                displaced_symbol,
-                (),
-            )
-        )
-        if not direct_children:
-            raise ValueError("Displaced class authority has no direct children")
-        context = cls(
-            modules_by_path=modules_by_path,
-            class_index=class_index,
-            displaced=displaced,
-            replacement=replacement,
-            direct_children=direct_children,
-        )
+            raise ValueError('Class-authority collapse requires distinct classes')
+        if '.' in displaced.qualname or '.' in replacement.qualname:
+            raise ValueError('Class-authority collapse requires top-level classes')
+        if len((modules_by_path := {module.file_path: module for module in parsed_modules})) != len(parsed_modules):
+            raise ValueError('Class-authority proof requires unique source modules')
+        if not (direct_children := tuple((cls.required_class(class_index, child_symbol) for child_symbol in class_index.children_by_symbol.get(displaced_symbol, ())))):
+            raise ValueError('Displaced class authority has no direct children')
+        context = cls(modules_by_path=modules_by_path, class_index=class_index, displaced=displaced, replacement=replacement, direct_children=direct_children)
         context.require_closed_local_children()
         context.require_reference_closure()
         return context
 
     @staticmethod
-    def required_class(
-        class_index: ClassFamilyIndex,
-        symbol: str,
-    ) -> IndexedClass:
-        indexed_class = class_index.class_for(symbol)
-        if indexed_class is None:
-            raise ValueError(f"Class authority {symbol!r} is unavailable")
+    def required_class(class_index: ClassFamilyIndex, symbol: str) -> IndexedClass:
+        if (indexed_class := class_index.class_for(symbol)) is None:
+            raise ValueError(f'Class authority {symbol!r} is unavailable')
         return indexed_class
 
     def required_module(self, indexed_class: IndexedClass) -> ParsedModule:
-        parsed_module = self.modules_by_path.get(indexed_class.file_path)
-        if parsed_module is None:
-            raise ValueError(
-                f"Source module {indexed_class.file_path!r} is unavailable"
-            )
+        if (parsed_module := self.modules_by_path.get(indexed_class.file_path)) is None:
+            raise ValueError(f'Source module {indexed_class.file_path!r} is unavailable')
         return parsed_module
 
     def require_closed_local_children(self) -> None:
         for child in self.direct_children:
-            if child.file_path != self.displaced.file_path or "." in child.qualname:
-                raise ValueError(
-                    "Class-authority collapse requires a local top-level child cohort"
-                )
+            if child.file_path != self.displaced.file_path or '.' in child.qualname:
+                raise ValueError('Class-authority collapse requires a local top-level child cohort')
             if child.node.keywords:
-                raise ValueError(
-                    f"Direct child {child.qualname!r} has class-creation semantics"
-                )
+                raise ValueError(f'Direct child {child.qualname!r} has class-creation semantics')
 
     def require_reference_closure(self) -> None:
         displaced = self.displaced
@@ -215,14 +129,12 @@ class ClassAuthorityCollapseProofContext:
         allowed_reference_node_ids: set[int] = set()
         for child in self.direct_children:
             resolver = resolvers_by_path[child.file_path]
-            matching_bases = tuple((base for base in child.node.bases if resolver.symbol_for_reference(base) == displaced.symbol))
-            if len(matching_bases) != 1:
+            if len((matching_bases := tuple((base for base in child.node.bases if resolver.symbol_for_reference(base) == displaced.symbol)))) != 1:
                 raise ValueError(f'Direct child {child.qualname!r} does not expose one exact displaced base reference')
             allowed_reference_node_ids.update((id(node) for node in ast.walk(matching_bases[0]) if resolver.symbol_for_reference(node) == displaced.symbol))
         target_strings = frozenset((displaced.simple_name, displaced.qualname, displaced.symbol))
         candidate_tokens: set[str] = {displaced.simple_name}
-        sample_resolver = next(iter(resolvers_by_path.values()), None)
-        if sample_resolver is not None and sample_resolver.reference_resolution.import_aliases_by_module_name:
+        if (sample_resolver := next(iter(resolvers_by_path.values()), None)) is not None and sample_resolver.reference_resolution.import_aliases_by_module_name:
             for mod_aliases in sample_resolver.reference_resolution.import_aliases_by_module_name.values():
                 for alias_name, alias_target in mod_aliases.items():
                     if alias_target == displaced.symbol or alias_target.endswith(f'.{displaced.simple_name}'):
@@ -263,8 +175,7 @@ class ClassAuthorityCollapseProofContext:
                 local_names_by_import.setdefault((module_name, alias.name), []).append(ImportBoundNameProjection(statement).alias_bound_name(alias))
         obsolete: list[ObsoleteClassAuthorityImport] = []
         for (module_name, imported_name), local_names in local_names_by_import.items():
-            removed_local_names = deleted_only_names.intersection(local_names)
-            if not removed_local_names:
+            if not (removed_local_names := deleted_only_names.intersection(local_names)):
                 continue
             if len(removed_local_names) != len(local_names):
                 raise ValueError('Class-authority collapse cannot partially clean a shared import binding')
@@ -317,18 +228,10 @@ class RedundantClassAuthorityCollapseProof:
                 raise ValueError(f'Class method {method_name!r} does not have equivalent behavior')
 
     @staticmethod
-    def _methods_by_name(
-        indexed_class: IndexedClass,
-    ) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
-        methods = tuple(
-            statement
-            for statement in FunctionDefinition.within(indexed_class.node.body)
-        )
-        methods_by_name = {method.name: method for method in methods}
-        if len(methods_by_name) != len(methods):
-            raise ValueError(
-                f"Class authority {indexed_class.qualname!r} rebinds a method"
-            )
+    def _methods_by_name(indexed_class: IndexedClass) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+        methods = tuple((statement for statement in FunctionDefinition.within(indexed_class.node.body)))
+        if len((methods_by_name := {method.name: method for method in methods})) != len(methods):
+            raise ValueError(f'Class authority {indexed_class.qualname!r} rebinds a method')
         return methods_by_name
 
 
@@ -341,8 +244,7 @@ class IntermediateClassAuthorityCollapseProof:
     @classmethod
     def require(cls, parsed_modules: tuple[ParsedModule, ...], class_index: ClassFamilyIndex, *, displaced_symbol: str, replacement_symbol: str) -> IntermediateClassAuthorityCollapseProof:
         context = ClassAuthorityCollapseProofContext.require(parsed_modules, class_index, displaced_symbol=displaced_symbol, replacement_symbol=replacement_symbol)
-        displaced = context.displaced
-        if displaced.file_path != context.replacement.file_path:
+        if (displaced := context.displaced).file_path != context.replacement.file_path:
             raise ValueError('Intermediate class-authority collapse requires one source module')
         if replacement_symbol not in displaced.resolved_base_symbols:
             raise ValueError('Intermediate class-authority replacement must be a direct ancestor')
@@ -354,7 +256,6 @@ class IntermediateClassAuthorityCollapseProof:
             raise ValueError(f'Intermediate class authority {displaced.qualname!r} still owns behavior or state')
         base_authorities = ClassBaseBehaviorAuthority.from_declaration(ClassBehaviorProofContext.from_declaration(context.required_module(displaced), displaced))
         permitted_base_symbols = frozenset((replacement_symbol, 'abc.ABC', 'builtins.object'))
-        unsupported_bases = tuple((authority.qualified_name for authority in base_authorities if authority.qualified_name not in permitted_base_symbols))
-        if unsupported_bases:
+        if (unsupported_bases := tuple((authority.qualified_name for authority in base_authorities if authority.qualified_name not in permitted_base_symbols))):
             raise ValueError(f'Intermediate class authority has non-neutral external bases {unsupported_bases!r}')
         return cls(obsolete_imports=context.obsolete_imports())

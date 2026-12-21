@@ -42,7 +42,6 @@ class ClassFamilyCollectionFactory(AttributedStrEnum):
 
     def is_shadowed(self, unavailable_builtin_names: frozenset[str]) -> bool:
         """Whether the module rebinds this factory's builtin name."""
-
         return self.value in unavailable_builtin_names
 
     def elements(self, value: ast.AST, unavailable_builtin_names: frozenset[str]) -> tuple[ast.expr, ...] | None:
@@ -75,12 +74,10 @@ def _class_object_family_symbols(elements: tuple[ast.expr, ...], resolver: Modul
 def _class_name_family_symbols(elements: tuple[ast.expr, ...], resolver: ModuleClassReferenceResolver, family_symbols: tuple[str, ...]) -> tuple[str, ...] | None:
     symbols_by_name: dict[str, str] = {}
     for symbol in family_symbols:
-        name = symbol.rsplit('.', 1)[-1]
-        if name in symbols_by_name:
+        if (name := symbol.rsplit('.', 1)[-1]) in symbols_by_name:
             return None
         symbols_by_name[name] = symbol
-    names = tuple((element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str)))
-    if len(names) != len(elements):
+    if len((names := tuple((element.value for element in elements if isinstance(element, ast.Constant) and isinstance(element.value, str))))) != len(elements):
         return None
     symbols = tuple((symbols_by_name.get(name) for name in names))
     return None if any((symbol is None for symbol in symbols)) else cast(tuple[str, ...], symbols)
@@ -92,32 +89,12 @@ class ClassFamilyCollectionElementProjection(AttributedStrEnum):
     _symbol_projector: Callable[[tuple[ast.expr, ...], ModuleClassReferenceResolver, tuple[str, ...]], tuple[str, ...] | None]
     _value_source_builder: Callable[[str, str], str]
 
-    CLASS_OBJECT = (
-        "class_object",
-        _class_object_family_symbols,
-        lambda factory_name, member_source: f"{factory_name}({member_source})",
-    )
-    CLASS_NAME = (
-        "class_name",
-        _class_name_family_symbols,
-        lambda factory_name, member_source: (
-            f"{factory_name}(member_type.__name__ for member_type in {member_source})"
-        ),
-    )
-
-    def projected_symbols(
-        self,
-        elements: tuple[ast.expr, ...],
-        resolver: ModuleClassReferenceResolver,
-        family_symbols: tuple[str, ...],
-    ) -> tuple[str, ...] | None:
+    CLASS_OBJECT = ('class_object', _class_object_family_symbols, lambda factory_name, member_source: f'{factory_name}({member_source})')
+    CLASS_NAME = ('class_name', _class_name_family_symbols, lambda factory_name, member_source: f'{factory_name}(member_type.__name__ for member_type in {member_source})')
+    def projected_symbols(self, elements: tuple[ast.expr, ...], resolver: ModuleClassReferenceResolver, family_symbols: tuple[str, ...]) -> tuple[str, ...] | None:
         return self._symbol_projector(elements, resolver, family_symbols)
 
-    def value_source(
-        self,
-        factory: ClassFamilyCollectionFactory,
-        member_source: str,
-    ) -> str:
+    def value_source(self, factory: ClassFamilyCollectionFactory, member_source: str) -> str:
         return self._value_source_builder(factory.value, member_source)
 
 
@@ -128,54 +105,16 @@ class ClassFamilyCollectionMembershipProjection(AttributedStrEnum):
     _member_symbol_projector: Callable[[ClassFamilyIndex, str], tuple[str, ...]]
     _value_source_builder: Callable[[str], str]
 
-    AUTOREGISTER_REGISTRY = (
-        "autoregister_registry",
-        lambda declares_autoregister, covers_family, _all_direct: (
-            declares_autoregister and covers_family
-        ),
-        lambda class_index, authority_symbol: class_index.descendant_symbols(
-            authority_symbol
-        ),
-        lambda authority_name: f"{authority_name}.__registry__.values()",
-    )
-    DIRECT_SUBCLASSES = (
-        "direct_subclasses",
-        lambda declares_autoregister, covers_family, all_direct: (
-            not declares_autoregister and covers_family and all_direct
-        ),
-        lambda class_index, authority_symbol: class_index.children_by_symbol.get(
-            authority_symbol, ()
-        ),
-        lambda authority_name: f"{authority_name}.__subclasses__()",
-    )
-
+    AUTOREGISTER_REGISTRY = ('autoregister_registry', lambda declares_autoregister, covers_family, _all_direct: declares_autoregister and covers_family, lambda class_index, authority_symbol: class_index.descendant_symbols(authority_symbol), lambda authority_name: f'{authority_name}.__registry__.values()')
+    DIRECT_SUBCLASSES = ('direct_subclasses', lambda declares_autoregister, covers_family, all_direct: not declares_autoregister and covers_family and all_direct, lambda class_index, authority_symbol: class_index.children_by_symbol.get(authority_symbol, ()), lambda authority_name: f'{authority_name}.__subclasses__()')
     @classmethod
-    def for_authority_declaration(
-        cls,
-        declares_autoregister_meta: bool,
-        covers_complete_family: bool,
-        all_members_are_direct: bool,
-    ) -> ClassFamilyCollectionMembershipProjection | None:
-        return single_item(
-            tuple(
-                projection
-                for projection in cls
-                if projection._authority_matcher(
-                    declares_autoregister_meta,
-                    covers_complete_family,
-                    all_members_are_direct,
-                )
-            )
-        )
+    def for_authority_declaration(cls, declares_autoregister_meta: bool, covers_complete_family: bool, all_members_are_direct: bool) -> ClassFamilyCollectionMembershipProjection | None:
+        return single_item(tuple((projection for projection in cls if projection._authority_matcher(declares_autoregister_meta, covers_complete_family, all_members_are_direct))))
 
     def value_source(self, authority_name: str) -> str:
         return self._value_source_builder(authority_name)
 
-    def member_symbols(
-        self,
-        class_index: ClassFamilyIndex,
-        authority_symbol: str,
-    ) -> tuple[str, ...]:
+    def member_symbols(self, class_index: ClassFamilyIndex, authority_symbol: str) -> tuple[str, ...]:
         return self._member_symbol_projector(class_index, authority_symbol)
 
 
@@ -188,42 +127,11 @@ class ClassFamilyCollectionProjection:
     projected_symbols: tuple[str, ...]
 
     @classmethod
-    def from_value(
-        cls,
-        value: ast.AST,
-        unavailable_builtin_names: frozenset[str],
-        resolver: ModuleClassReferenceResolver,
-        family_symbols: tuple[str, ...],
-    ) -> tuple[ClassFamilyCollectionProjection, ...]:
-        return tuple(
-            cls(
-                factory=factory,
-                element_projection=element_projection,
-                projected_symbols=projected_symbols,
-            )
-            for factory in ClassFamilyCollectionFactory
-            if (elements := factory.elements(value, unavailable_builtin_names))
-            is not None
-            for element_projection in ClassFamilyCollectionElementProjection
-            if (
-                projected_symbols := element_projection.projected_symbols(
-                    elements,
-                    resolver,
-                    family_symbols,
-                )
-            )
-            is not None
-        )
+    def from_value(cls, value: ast.AST, unavailable_builtin_names: frozenset[str], resolver: ModuleClassReferenceResolver, family_symbols: tuple[str, ...]) -> tuple[ClassFamilyCollectionProjection, ...]:
+        return tuple((cls(factory=factory, element_projection=element_projection, projected_symbols=projected_symbols) for factory in ClassFamilyCollectionFactory if (elements := factory.elements(value, unavailable_builtin_names)) is not None for element_projection in ClassFamilyCollectionElementProjection if (projected_symbols := element_projection.projected_symbols(elements, resolver, family_symbols)) is not None))
 
-    def value_source(
-        self,
-        authority_name: str,
-        membership_projection: ClassFamilyCollectionMembershipProjection,
-    ) -> str:
-        return self.element_projection.value_source(
-            self.factory,
-            membership_projection.value_source(authority_name),
-        )
+    def value_source(self, authority_name: str, membership_projection: ClassFamilyCollectionMembershipProjection) -> str:
+        return self.element_projection.value_source(self.factory, membership_projection.value_source(authority_name))
 
 
 ClassFamilyCollectionCandidate = declare_record('ClassFamilyCollectionCandidate', [('statement', 'ast.Assign | ast.AnnAssign'), ('collection', 'ClassFamilyCollectionProjection'), ('membership', 'ClassFamilyCollectionMembershipProjection')], namespace={'assignment_name': property(lambda self: SingleAssignmentAndValueNameProjection(self.statement).required_name)})
@@ -245,7 +153,6 @@ class ClassFamilyCollectionMiss:
     @staticmethod
     def nearest(misses: tuple[ClassFamilyCollectionMiss, ...]) -> ClassFamilyCollectionMiss | None:
         """A miss an input can close comes first: it is an offer, the rest are refusals."""
-
         return next((miss for miss in misses if miss.needs), next(iter(misses), None))
 
 
@@ -270,24 +177,11 @@ class ClassFamilyCollectionAuthorityProof:
         pair = SingleAssignmentAndValueNameProjection(statement).pair
         return () if pair is None or pair[0] == '__all__' else tuple((self.candidate_for_projection(cast(ast.Assign | ast.AnnAssign, statement), collection) for collection in ClassFamilyCollectionProjection.from_value(pair[1], self.reference.unavailable_builtin_names, self.reference.resolver, self.descendant_symbols)))
 
-    def candidate_for_statement(
-        self,
-        statement: ast.stmt,
-    ) -> ClassFamilyCollectionCandidate | None:
-        return single_item(
-            tuple(
-                outcome
-                for outcome in self.outcomes_for_statement(statement)
-                if isinstance(outcome, ClassFamilyCollectionCandidate)
-            )
-        )
+    def candidate_for_statement(self, statement: ast.stmt) -> ClassFamilyCollectionCandidate | None:
+        return single_item(tuple((outcome for outcome in self.outcomes_for_statement(statement) if isinstance(outcome, ClassFamilyCollectionCandidate))))
 
     def misses_for_statement(self, statement: ast.stmt) -> tuple[ClassFamilyCollectionMiss, ...]:
-        return tuple(
-            outcome
-            for outcome in self.outcomes_for_statement(statement)
-            if isinstance(outcome, ClassFamilyCollectionMiss)
-        )
+        return tuple((outcome for outcome in self.outcomes_for_statement(statement) if isinstance(outcome, ClassFamilyCollectionMiss)))
 
     @property
     def authority_name(self) -> str:
@@ -310,26 +204,17 @@ class ClassFamilyCollectionAuthorityProof:
         return ClassFamilyCollectionMiss(assignment_name, f'is an ordered {collection.factory.value} of members declared in more than one module, so declaration gives no one order to derive') if runtime_symbols is None else ClassFamilyCollectionMiss(assignment_name, f'lists the members out of declaration order, and a {collection.factory.value} keeps that order: the order is its own fact') if not collection.factory.preserves_member_sequence(collection.projected_symbols, runtime_symbols) else ClassFamilyCollectionCandidate(statement=statement, collection=collection, membership=membership)
 
     @staticmethod
-    def same_members(
-        left: tuple[str, ...],
-        right: tuple[str, ...],
-    ) -> bool:
+    def same_members(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
         return len(left) == len(right) and frozenset(left) == frozenset(right)
 
     def declared_before_holder(self, symbols: tuple[str, ...]) -> bool:
         """Whether the family view the holder's body evaluates already holds every
-        member: each is declared above the holder, or in another module the literal
-        imports, so loaded first."""
-
-        holder = self.class_index.class_for(self.holder_symbol) if self.holder_symbol else None
-        if holder is None:
+            member: each is declared above the holder, or in another module the literal
+            imports, so loaded first."""
+        if (holder := (self.class_index.class_for(self.holder_symbol) if self.holder_symbol else None)) is None:
             return True
-        members = tuple(self.class_index.class_for(symbol) for symbol in symbols)
-        return all(
-            member is not None
-            and (member.file_path != holder.file_path or member.line < holder.line)
-            for member in members
-        )
+        members = tuple((self.class_index.class_for(symbol) for symbol in symbols))
+        return all((member is not None and (member.file_path != holder.file_path or member.line < holder.line) for member in members))
 
 
 @dataclass(frozen=True)
@@ -344,75 +229,32 @@ class ClassFamilyCollectionSite:
     holder_node: ast.ClassDef | None
 
     @classmethod
-    def from_context(
-        cls,
-        context: CodemodSelectorContext,
-        authority_reference: SourceRewriteTarget,
-        projection_reference: SourceRewriteTarget,
-    ) -> ClassFamilyCollectionSite:
-        _authority_id, authority_digest, authority_node = (
-            context.target_node_for_rewrite_target(authority_reference)
-        )
-        if not authority_digest.node_kind.is_class or not isinstance(
-            authority_node, ast.ClassDef
-        ):
-            raise ValueError("Class-family collection authority must be a class")
-        if "." in authority_digest.qualname:
-            raise ValueError("Class-family collection authority must be top level")
+    def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget) -> ClassFamilyCollectionSite:
+        _authority_id, authority_digest, authority_node = context.target_node_for_rewrite_target(authority_reference)
+        if not authority_digest.node_kind.is_class or not isinstance(authority_node, ast.ClassDef):
+            raise ValueError('Class-family collection authority must be a class')
+        if '.' in authority_digest.qualname:
+            raise ValueError('Class-family collection authority must be top level')
         projection_id = projection_reference.required_target_id(context.source_index)
         projection_module = context.source_index.target_by_id[projection_id]
         holder_node = context.ast_target_nodes_by_id.get(projection_id)
         if projection_module.node_kind.is_module:
             holder_node = None
-        elif not (
-            projection_module.node_kind.is_class
-            and "." not in projection_module.qualname
-            and isinstance(holder_node, ast.ClassDef)
-        ):
-            raise ValueError(
-                "Class-family collection projection must target a module or a top-level class"
-            )
+        elif not (projection_module.node_kind.is_class and '.' not in projection_module.qualname and isinstance(holder_node, ast.ClassDef)):
+            raise ValueError('Class-family collection projection must target a module or a top-level class')
         authority = ResolvedClassTarget.from_digest(authority_digest, authority_node)
         class_index = context.required_class_family_index
-        reference_proof = ClassAuthorityReferenceProof.from_context(
-            context,
-            authority,
-            projection_module.file_path,
-        )
+        reference_proof = ClassAuthorityReferenceProof.from_context(context, authority, projection_module.file_path)
         authority_symbol = reference_proof.authority_symbol
-        authority_declaration = class_index.class_for(authority_symbol)
-        if authority_declaration is None:
-            raise ValueError("Class-family authority declaration is unavailable")
-        descendant_symbols = class_index.descendant_symbols(authority_symbol)
-        if not descendant_symbols:
-            raise ValueError("Class-family authority has no indexed descendants")
-        return cls(
-            authority=authority,
-            projection_module=projection_module,
-            proof=ClassFamilyCollectionAuthorityProof(
-                reference=reference_proof,
-                class_index=class_index,
-                authority_symbol=authority_symbol,
-                authority_declaration=authority_declaration,
-                descendant_symbols=descendant_symbols,
-                holder_symbol=(
-                    None
-                    if holder_node is None
-                    else reference_proof.resolver.symbol_for_reference(
-                        ast.Name(id=holder_node.name, ctx=ast.Load())
-                    )
-                ),
-            ),
-            holder_node=cast(ast.ClassDef | None, holder_node),
-        )
+        if (authority_declaration := class_index.class_for(authority_symbol)) is None:
+            raise ValueError('Class-family authority declaration is unavailable')
+        if not (descendant_symbols := class_index.descendant_symbols(authority_symbol)):
+            raise ValueError('Class-family authority has no indexed descendants')
+        return cls(authority=authority, projection_module=projection_module, proof=ClassFamilyCollectionAuthorityProof(reference=reference_proof, class_index=class_index, authority_symbol=authority_symbol, authority_declaration=authority_declaration, descendant_symbols=descendant_symbols, holder_symbol=None if holder_node is None else reference_proof.resolver.symbol_for_reference(ast.Name(id=holder_node.name, ctx=ast.Load()))), holder_node=cast(ast.ClassDef | None, holder_node))
 
     @property
     def statements(self) -> list[ast.stmt]:
-        return (
-            self.proof.reference.projection_module.module.body
-            if self.holder_node is None
-            else self.holder_node.body
-        )
+        return self.proof.reference.projection_module.module.body if self.holder_node is None else self.holder_node.body
 
 
 @dataclass(frozen=True)
@@ -423,46 +265,20 @@ class ClassFamilyCollectionDerivation(SemanticMirrorOperationTargets):
     import_source: str | None
 
     @classmethod
-    def from_context(
-        cls,
-        context: CodemodSelectorContext,
-        authority_reference: SourceRewriteTarget,
-        projection_reference: SourceRewriteTarget,
-    ) -> ClassFamilyCollectionDerivation:
-        site = ClassFamilyCollectionSite.from_context(
-            context, authority_reference, projection_reference
-        )
+    def from_context(cls, context: CodemodSelectorContext, authority_reference: SourceRewriteTarget, projection_reference: SourceRewriteTarget) -> ClassFamilyCollectionDerivation:
+        site = ClassFamilyCollectionSite.from_context(context, authority_reference, projection_reference)
         proof = site.proof
         projection_module = site.projection_module
         statements = site.statements
-        candidates = tuple(
-            candidate
-            for statement in statements
-            if (candidate := proof.candidate_for_statement(statement)) is not None
-        )
+        candidates = tuple((candidate for statement in statements if (candidate := proof.candidate_for_statement(statement)) is not None))
         if not candidates:
-            miss = ClassFamilyCollectionMiss.nearest(
-                tuple(miss for statement in statements for miss in proof.misses_for_statement(statement))
-            )
-            if miss is not None:
+            if (miss := ClassFamilyCollectionMiss.nearest(tuple((miss for statement in statements for miss in proof.misses_for_statement(statement))))) is not None:
                 raise miss.refusal()
-            raise ValueError(
-                f"`{projection_module.qualname or projection_module.file_path}` holds no "
-                f"builtin tuple, list, set or frozenset literal of `{proof.authority_name}` "
-                "classes: a constructed value or text it mirrors is each element's own fact"
-            )
+            raise ValueError(f"`{projection_module.qualname or projection_module.file_path}` holds no builtin tuple, list, set or frozenset literal of `{proof.authority_name}` classes: a constructed value or text it mirrors is each element's own fact")
         if len(candidates) != 1:
-            raise ValueError(
-                "Class-family authority and projection module must expose exactly "
-                f"one complete literal collection; found {len(candidates)}"
-            )
+            raise ValueError(f'Class-family authority and projection module must expose exactly one complete literal collection; found {len(candidates)}')
         require_none(context, candidates[0])
-        return cls(
-            authority=site.authority,
-            projection_module=projection_module,
-            candidate=candidates[0],
-            import_source=proof.reference.required_import_source(context),
-        )
+        return cls(authority=site.authority, projection_module=projection_module, candidate=candidates[0], import_source=proof.reference.required_import_source(context))
 
     def replacement_source(self) -> str:
         candidate = self.candidate
@@ -519,15 +335,8 @@ class DeriveClassFamilyCollectionOperation(SourceDerivedAuthorityProjectionOpera
         )
         return tuple(edits)
 
-    def required_derivation(
-        self,
-        context: CodemodSelectorContext,
-    ) -> ClassFamilyCollectionDerivation:
-        return ClassFamilyCollectionDerivation.from_context(
-            context,
-            self.target,
-            self.projection_target,
-        )
+    def required_derivation(self, context: CodemodSelectorContext) -> ClassFamilyCollectionDerivation:
+        return ClassFamilyCollectionDerivation.from_context(context, self.target, self.projection_target)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -562,34 +371,18 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(
     @cached_property
     def projection_target_id(self) -> str:
         """The top-level class whose body holds the finding's literal, else its module."""
-
         assert self.targets is not None
         module_target = self.targets.projection_module
         projection = self.finding.projection_evidence
         module = self.module_nodes_by_file_path.get(module_target.file_path)
-        holder = next(
-            (
-                statement
-                for statement in (module.body if module is not None else ())
-                if isinstance(statement, ast.ClassDef)
-                and projection is not None
-                and statement.lineno < projection.line <= (statement.end_lineno or statement.lineno)
-            ),
-            None,
-        )
-        if holder is None:
+        if (holder := next((statement for statement in (module.body if module is not None else ()) if isinstance(statement, ast.ClassDef) and projection is not None and (statement.lineno < projection.line <= (statement.end_lineno or statement.lineno))), None)) is None:
             return module_target.target_id
-        target_ids = SourceIndexTargetSelector(
-            node_kinds=(AstTargetNodeKind.CLASS,),
-            file_paths=(module_target.file_path,),
-            qualnames=(holder.name,),
-        ).target_ids(self)
+        target_ids = SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(module_target.file_path,), qualnames=(holder.name,)).target_ids(self)
         return target_ids[0] if len(target_ids) == 1 else module_target.target_id
 
     @cached_property
     def proven_operation(self) -> DeriveClassFamilyCollectionOperation | None:
-        operation = self.candidate_operation
-        if operation is None:
+        if (operation := self.candidate_operation) is None:
             return None
         try:
             operation.required_derivation(self)
@@ -603,12 +396,8 @@ class ClassFamilyCollectionSemanticMirrorRecipeBuilder(
 
     @cached_property
     def refusal(self) -> ValueError | None:
-        operation = self.candidate_operation
-        if operation is None:
-            return ValueError(
-                "semantic mirror finding does not resolve one class authority and "
-                "one projection module"
-            )
+        if (operation := self.candidate_operation) is None:
+            return ValueError('semantic mirror finding does not resolve one class authority and one projection module')
         try:
             operation.required_derivation(self)
         except ValueError as error:

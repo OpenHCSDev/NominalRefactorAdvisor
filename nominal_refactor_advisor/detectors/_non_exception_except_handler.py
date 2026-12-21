@@ -24,38 +24,14 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 
-_KNOWN_NON_EXCEPTION_BASES = frozenset(
-    {
-        "object",
-        "ABC",
-        "Protocol",
-        "Generic",
-        "Enum",
-        "IntEnum",
-        "StrEnum",
-        "Flag",
-        "IntFlag",
-        "NamedTuple",
-        "TypedDict",
-        "dict",
-        "list",
-        "tuple",
-        "set",
-        "frozenset",
-        "str",
-        "int",
-        "float",
-        "bytes",
-    }
-)
+_KNOWN_NON_EXCEPTION_BASES = frozenset({'object', 'ABC', 'Protocol', 'Generic', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'NamedTuple', 'TypedDict', 'dict', 'list', 'tuple', 'set', 'frozenset', 'str', 'int', 'float', 'bytes'})
 
 
 def _builtin_exception_names() -> frozenset[str]:
     names: set[str] = set()
     stack: list[type[BaseException]] = [BaseException]
     while stack:
-        current = stack.pop()
-        if current.__module__ == "builtins":
+        if (current := stack.pop()).__module__ == 'builtins':
             names.add(current.__name__)
         stack.extend(current.__subclasses__())
     return frozenset(names)
@@ -92,12 +68,7 @@ def _caught_names_probe(node: ast.AST) -> list[str]:
             _result.append(node.id)
             return _result
         case ast.Tuple():
-            _result: list[str] = []
-            for elt in node.elts:
-                name = ExpressionReference.decoded(elt).identifier
-                if name:
-                    _result.append(name)
-            return _result
+            return [name for elt in node.elts if (name := ExpressionReference.decoded(elt).identifier)]
         case _:
             return []
 
@@ -229,8 +200,7 @@ class NonExceptionExceptHandlerDetector(
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
         target_sites = tuple((site for item in scope_context.target_items_by_family.get(NonExceptionExceptHandlerSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))
-        frontier = {site.group for site in target_sites if site.group not in _BUILTIN_EXCEPTION_NAMES}
-        if not frontier:
+        if not (frontier := {site.group for site in target_sites if site.group not in _BUILTIN_EXCEPTION_NAMES}):
             return {}
         req_mods = set(scope_context.target_module_names)
         class_sources = tuple(((mod_name, source) for mod_name, source in scope_context.sources_by_mod.items() if 'class ' in source))
@@ -253,8 +223,7 @@ class NonExceptionExceptHandlerDetector(
                 matched_any = False
                 for match in class_pat.finditer(source):
                     matched_any = True
-                    bases_text = match.group(1)
-                    if bases_text:
+                    if (bases_text := match.group(1)):
                         for tok in re.findall('[A-Za-z_]\\w*', bases_text):
                             if tok not in resolved and tok not in _BUILTIN_EXCEPTION_NAMES and (tok not in _KNOWN_NON_EXCEPTION_BASES):
                                 next_frontier.add(tok)
@@ -272,30 +241,12 @@ class NonExceptionExceptHandlerDetector(
                 all_defs.setdefault(cls_name, []).append(bases)
         return _provably_non_exception_class_names(all_defs)
 
-    restated = RestatedFact(
-        fact="This `except` handler catches a scanned class whose closed inheritance hierarchy does not inherit `BaseException`: the first time the guarded block raises, Python crashes with `TypeError: catching classes that do not inherit from BaseException is not allowed` (BOUND-7 / IMPL-10).",
-        owner="Exception classes must inherit `Exception` / `BaseException`, and `except` clauses must catch real exception types rather than plain records or aliases.",
-        factoring=(
-            "Either inherit `Exception` on the caught class (`class MyError(Exception): ...`) "
-            "or replace the non-exception class in `except (...):` with the actual `BaseException` subclass raised by the `try` block."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.NON_EXCEPTION_EXCEPT_HANDLER,
-        "Except handler catches non-BaseException class",
-        "every `except` target inherits `BaseException`",
-        "`except` handler names a scanned class with a closed non-`BaseException` hierarchy",
-        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT),
-    )
+    restated = RestatedFact(fact='This `except` handler catches a scanned class whose closed inheritance hierarchy does not inherit `BaseException`: the first time the guarded block raises, Python crashes with `TypeError: catching classes that do not inherit from BaseException is not allowed` (BOUND-7 / IMPL-10).', owner='Exception classes must inherit `Exception` / `BaseException`, and `except` clauses must catch real exception types rather than plain records or aliases.', factoring='Either inherit `Exception` on the caught class (`class MyError(Exception): ...`) or replace the non-exception class in `except (...):` with the actual `BaseException` subclass raised by the `try` block.')
+    finding_spec = restated.spec(PatternId.NON_EXCEPTION_EXCEPT_HANDLER, 'Except handler catches non-BaseException class', 'every `except` target inherits `BaseException`', '`except` handler names a scanned class with a closed non-`BaseException` hierarchy', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
 
     def describe(self, sites: Sequence[RestatingSite], context: frozenset[str]) -> str:
         names = _listed((f'`{site.group}`' for site in sites))
         return f'{len(sites)} `except` handler(s) catch non-`BaseException` class(es) {names} — guaranteed `TypeError` crash the first time the `try` block raises.'
 
 
-__all__ = [
-    "ClassBaseHierarchyFacts",
-    "NonExceptionExceptHandlerDetector",
-    "NonExceptionExceptHandlerSiteFamily",
-]
+__all__ = ['ClassBaseHierarchyFacts', 'NonExceptionExceptHandlerDetector', 'NonExceptionExceptHandlerSiteFamily']

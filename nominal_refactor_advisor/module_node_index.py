@@ -19,16 +19,8 @@ _FUNCTION_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _COMPREHENSION_SCOPES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
-def _collect_import_statements(
-    statements: list[ast.stmt],
-    imports: list[ast.Import | ast.ImportFrom],
-    import_froms: list[ast.ImportFrom],
-    inner_imports: list[ast.Import | ast.ImportFrom],
-    *,
-    in_inner_scope: bool = False,
-) -> None:
+def _collect_import_statements(statements: list[ast.stmt], imports: list[ast.Import | ast.ImportFrom], import_froms: list[ast.ImportFrom], inner_imports: list[ast.Import | ast.ImportFrom], *, in_inner_scope: bool=False) -> None:
     """Collect every import statement in source order by walking statement blocks only."""
-
     for statement in statements:
         if isinstance(statement, ast.ImportFrom):
             imports.append(statement)
@@ -39,82 +31,25 @@ def _collect_import_statements(
             imports.append(statement)
             if in_inner_scope:
                 inner_imports.append(statement)
-        elif isinstance(
-            statement,
-            (
-                ast.FunctionDef,
-                ast.AsyncFunctionDef,
-                ast.ClassDef,
-            ),
-        ):
-            _collect_import_statements(
-                statement.body, imports, import_froms, inner_imports, in_inner_scope=True
-            )
+        elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            _collect_import_statements(statement.body, imports, import_froms, inner_imports, in_inner_scope=True)
         elif isinstance(statement, (ast.With, ast.AsyncWith)):
-            _collect_import_statements(
-                statement.body,
-                imports,
-                import_froms,
-                inner_imports,
-                in_inner_scope=in_inner_scope,
-            )
+            _collect_import_statements(statement.body, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
         elif isinstance(statement, (ast.If, ast.For, ast.AsyncFor, ast.While)):
-            _collect_import_statements(
-                statement.body,
-                imports,
-                import_froms,
-                inner_imports,
-                in_inner_scope=in_inner_scope,
-            )
+            _collect_import_statements(statement.body, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
             if statement.orelse:
-                _collect_import_statements(
-                    statement.orelse,
-                    imports,
-                    import_froms,
-                    inner_imports,
-                    in_inner_scope=in_inner_scope,
-                )
+                _collect_import_statements(statement.orelse, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
         elif isinstance(statement, (ast.Try, ast.TryStar)):
-            _collect_import_statements(
-                statement.body,
-                imports,
-                import_froms,
-                inner_imports,
-                in_inner_scope=in_inner_scope,
-            )
+            _collect_import_statements(statement.body, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
             for handler in statement.handlers:
-                _collect_import_statements(
-                    handler.body,
-                    imports,
-                    import_froms,
-                    inner_imports,
-                    in_inner_scope=in_inner_scope,
-                )
+                _collect_import_statements(handler.body, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
             if statement.orelse:
-                _collect_import_statements(
-                    statement.orelse,
-                    imports,
-                    import_froms,
-                    inner_imports,
-                    in_inner_scope=in_inner_scope,
-                )
+                _collect_import_statements(statement.orelse, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
             if statement.finalbody:
-                _collect_import_statements(
-                    statement.finalbody,
-                    imports,
-                    import_froms,
-                    inner_imports,
-                    in_inner_scope=in_inner_scope,
-                )
+                _collect_import_statements(statement.finalbody, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
         elif isinstance(statement, ast.Match):
             for match_case in statement.cases:
-                _collect_import_statements(
-                    match_case.body,
-                    imports,
-                    import_froms,
-                    inner_imports,
-                    in_inner_scope=in_inner_scope,
-                )
+                _collect_import_statements(match_case.body, imports, import_froms, inner_imports, in_inner_scope=in_inner_scope)
 
 
 @dataclass(frozen=True)
@@ -276,7 +211,6 @@ class ModuleNodeIndex(ParsedModuleFact):
 
     def module_scope_names(self, name: str) -> tuple[ast.Name, ...]:
         """The `name` nodes, loads and stores, that use the module's binding."""
-
         return self.uses_of(name, None)
 
     def module_scope_loads(self, name: str) -> int:
@@ -287,9 +221,8 @@ class ModuleNodeIndex(ParsedModuleFact):
 
     def uses_of(self, name: str, scope: ast.AST | None) -> tuple[ast.Name, ...]:
         """The `name` nodes that use the variable `scope` (`None`: the module)
-        holds: the innermost scope binding the name, from each use outward."""
-
-        return tuple(node for node in self.names(name) if self.binder_of(node, name) is scope)
+            holds: the innermost scope binding the name, from each use outward."""
+        return tuple((node for node in self.names(name) if self.binder_of(node, name) is scope))
 
     def bindings_in(self, name: str, scope: ast.AST | None) -> int:
         """How many statements bind `name` in `scope`'s own variable; every
@@ -310,11 +243,9 @@ class ModuleNodeIndex(ParsedModuleFact):
 
     def binding_scope(self, site: ast.AST, name: str) -> ast.AST | None:
         """The scope whose variable a binding of `name` at `site` sets."""
-
         scope = self.scope_of(site)
         while scope is not None:
-            declarations = self.scope_declarations[scope]
-            if name in declarations.global_names:
+            if name in (declarations := self.scope_declarations[scope]).global_names:
                 return None
             if name in declarations.nonlocal_names:
                 scope = self.scope_of(scope)
@@ -322,7 +253,7 @@ class ModuleNodeIndex(ParsedModuleFact):
                     if not isinstance(scope, ast.ClassDef) and name in self.scope_declarations[scope].local_names:
                         return scope
                     scope = self.scope_of(scope)
-                raise ValueError(f"No enclosing function binds nonlocal {name!r}")
+                raise ValueError(f'No enclosing function binds nonlocal {name!r}')
             if name in declarations.local_names:
                 return scope
             scope = self.scope_of(scope)
@@ -330,16 +261,13 @@ class ModuleNodeIndex(ParsedModuleFact):
 
     def binder_of(self, node: ast.AST, name: str) -> ast.AST | None:
         """The scope whose variable `name` at `node` reads or sets."""
-
-        reference = self.name_bindings.get(node)
-        if reference is not None:
+        if (reference := self.name_bindings.get(node)) is not None:
             reference.resolution.require_known(name)
             return reference.binding_scope
         return self.binding_scope(node, name)
 
     def local_names(self, scope: ast.AST) -> frozenset[str]:
         """The names `scope` binds itself, minus those it declares `global`."""
-
         return self.scope_declarations[scope].local_names
 
     @cached_property
@@ -369,10 +297,9 @@ class ModuleNodeIndex(ParsedModuleFact):
 
     def scope_of(self, node: ast.AST) -> ast.AST | None:
         """The innermost class, function, lambda or comprehension whose variables
-        `node` belongs to, or `None` for the module's. A function's decorators,
-        defaults and annotations, and a comprehension's first iterable, are
-        evaluated in the enclosing scope; its parameters belong to it."""
-
+            `node` belongs to, or `None` for the module's. A function's decorators,
+            defaults and annotations, and a comprehension's first iterable, are
+            evaluated in the enclosing scope; its parameters belong to it."""
         return self._scope_in(self.parents, node)
 
     def bound_once(self, read: ast.Name) -> bool:
@@ -398,10 +325,8 @@ class ModuleNodeIndex(ParsedModuleFact):
             elif isinstance(current, ast.ClassDef):
                 if child in current.body:
                     return current
-            elif isinstance(current, _COMPREHENSION_SCOPES):
-                first = current.generators[0]
-                if not (child is first and below is first.iter):
-                    return current
+            elif isinstance(current, _COMPREHENSION_SCOPES) and (not (child is (first := current.generators[0]) and below is first.iter)):
+                return current
             below, child, current = (child, current, parents.get(current))
         return None
 
@@ -426,44 +351,22 @@ class ScopedImportBindings(ParsedModuleFact):
         targets: dict[ast.AST, dict[str, set[str | None]]] = {}
         for name, sites in node_index.binding_sites.items():
             for site in sites:
-                scope = node_index.binding_scope(site, name)
-                if scope is None:
+                if (scope := node_index.binding_scope(site, name)) is None:
                     continue
-                targets.setdefault(scope, {}).setdefault(name, set()).update(
-                    (
-                        origin.qualified_name
-                        for origin in ImportBoundNameProjection(site).origins(
-                            parsed_module.module_path_identity
-                        )
-                        if origin.bound_name == name
-                    )
-                    if isinstance(site, ast.Import | ast.ImportFrom)
-                    else (None,)
-                )
-        return cls(
-            node_index=node_index,
-            imported_names={
-                scope: {
-                    name: next(iter(names)) if len(names) == 1 else None
-                    for name, names in names_by_name.items()
-                }
-                for scope, names_by_name in targets.items()
-            },
-        )
+                targets.setdefault(scope, {}).setdefault(name, set()).update((origin.qualified_name for origin in ImportBoundNameProjection(site).origins(parsed_module.module_path_identity) if origin.bound_name == name) if isinstance(site, ast.Import | ast.ImportFrom) else (None,))
+        return cls(node_index=node_index, imported_names={scope: {name: next(iter(names)) if len(names) == 1 else None for name, names in names_by_name.items()} for scope, names_by_name in targets.items()})
 
     @cached_property
     def inner_bound_names(self) -> frozenset[str]:
         """Every name some inner scope binds, however."""
-
-        return frozenset(name for names in self.imported_names.values() for name in names)
+        return frozenset((name for names in self.imported_names.values() for name in names))
 
     def aliases(self) -> Iterable[tuple[str, str]]:
         """Each inner-scope name and the qualified name its imports read."""
-
         for names in self.imported_names.values():
             for name, qualified_name in names.items():
                 if qualified_name is not None:
-                    yield name, qualified_name
+                    yield (name, qualified_name)
 
     @classmethod
     def inner_import_aliases(cls, parsed_module: ParsedModule) -> Iterable[tuple[str, str]]:

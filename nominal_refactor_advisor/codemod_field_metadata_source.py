@@ -35,19 +35,14 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
 
     @cached_property
     def field(self) -> ast.AnnAssign:
-        return DirectClassDeclarationAuthority(self, self.owner.node).annotated_field(
-            self.field_name
-        )
+        return DirectClassDeclarationAuthority(self, self.owner.node).annotated_field(self.field_name)
 
     @cached_property
     def bindings(self) -> ModuleNominalBindingAuthority:
-        return ModuleNominalBindingAuthority(
-            self.snapshot.parsed_module_for_source_path(self.owner.file_path)
-        )
+        return ModuleNominalBindingAuthority(self.snapshot.parsed_module_for_source_path(self.owner.file_path))
 
     def stable_name(self, reference: ast.expr) -> str | None:
-        root = nominal_reference_root_name(reference)
-        if root is None or root in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.owner.node.body):
+        if (root := nominal_reference_root_name(reference)) is None or root in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.owner.node.body):
             return None
         before = self.bindings.qualified_name_at(reference, line=self.owner.node.lineno)
         return before if before == self.bindings.qualified_name_at(reference, line=None) else None
@@ -69,32 +64,18 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
     @cached_property
     def call(self) -> ast.Call:
         symbol = self.snapshot.source_index.symbol_for_target(self.callee)
-        calls = tuple(
-            call for call in self.candidates() if self.stable_name(call.func) == symbol
-        )
-        if len(calls) != 1:
-            raise ValueError(
-                f"Expected one metadata call to {symbol!r}; found {len(calls)}"
-            )
+        if len((calls := tuple((call for call in self.candidates() if self.stable_name(call.func) == symbol)))) != 1:
+            raise ValueError(f'Expected one metadata call to {symbol!r}; found {len(calls)}')
         self.selection_count.require_actual_count(len(calls))
-        (call,) = calls
+        call, = calls
         if CallKeywords.of(call.keywords).splats:
-            raise ValueError(
-                "Expanded keyword arguments leave metadata removal ambiguous"
-            )
+            raise ValueError('Expanded keyword arguments leave metadata removal ambiguous')
         return call
 
     @cached_property
     def discarded(self) -> tuple[ast.keyword, ...]:
-        selected = tuple(
-            keyword
-            for keyword in self.call.keywords
-            if keyword.arg in self.keyword_names
-        )
-        if len(selected) != len(self.keyword_names) or {k.arg for k in selected} != set(
-            self.keyword_names
-        ):
-            raise ValueError("Requested metadata keywords must occur exactly once")
+        if len((selected := tuple((keyword for keyword in self.call.keywords if keyword.arg in self.keyword_names)))) != len(self.keyword_names) or {k.arg for k in selected} != set(self.keyword_names):
+            raise ValueError('Requested metadata keywords must occur exactly once')
         for keyword in selected:
             LiteralExpressionEffects(keyword.value).require_closed()
         return selected
@@ -104,11 +85,7 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
         return self.empty_call_replacements() if not self.call.args and len(discarded) == len(self.call.keywords) else self.keyword_replacements()
 
     def keyword_replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
-        return self.remove_separated_elements(
-            (*self.call.args, *self.call.keywords),
-            self.discarded,
-            self.call_argument_span(self.call),
-        )
+        return self.remove_separated_elements((*self.call.args, *self.call.keywords), self.discarded, self.call_argument_span(self.call))
 
     def empty_call_replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         """An empty constructor remains meaningful unless elision was explicitly selected."""

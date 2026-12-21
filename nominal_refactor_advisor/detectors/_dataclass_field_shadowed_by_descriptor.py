@@ -24,8 +24,7 @@ _CLASS_LEVEL_ANNOTATIONS = frozenset({"ClassVar", "InitVar"})
 
 
 def _decorator_called_name(decorator: ast.expr) -> str:
-    node_type = type(decorator)
-    if node_type is ast.Name:
+    if (node_type := type(decorator)) is ast.Name:
         assert isinstance(decorator, ast.Name)
         return decorator.id
     if node_type is ast.Attribute:
@@ -34,8 +33,7 @@ def _decorator_called_name(decorator: ast.expr) -> str:
     if node_type is ast.Call:
         assert isinstance(decorator, ast.Call)
         func = decorator.func
-        func_type = type(func)
-        if func_type is ast.Name:
+        if (func_type := type(func)) is ast.Name:
             assert isinstance(func, ast.Name)
             return func.id
         if func_type is ast.Attribute:
@@ -47,20 +45,17 @@ def _decorator_called_name(decorator: ast.expr) -> str:
 def _dataclass_owns_fields(decorators: list[ast.expr]) -> bool:
     """Whether `@dataclass(slots=True)` makes each field a slot descriptor the class owns: the
     class attribute is the slot, not a deleted default, so an ancestor's property never shows."""
-
     for decorator in decorators:
         if type(decorator) is not ast.Call:
             continue
         assert isinstance(decorator, ast.Call)
-        if _decorator_called_name(decorator) != "dataclass":
+        if _decorator_called_name(decorator) != 'dataclass':
             continue
         for keyword in decorator.keywords:
-            if keyword.arg == "slots":
-                val = keyword.value
-                if type(val) is ast.Constant:
-                    assert isinstance(val, ast.Constant)
-                    if val.value is True:
-                        return True
+            if keyword.arg == 'slots' and type((val := keyword.value)) is ast.Constant:
+                assert isinstance(val, ast.Constant)
+                if val.value is True:
+                    return True
     return False
 
 
@@ -68,8 +63,7 @@ def _annotation_leaf(node: ast.expr) -> str:
     current: ast.expr = node
     while isinstance(current, ast.Subscript):
         current = current.value
-    cur_type = type(current)
-    if cur_type is ast.Name:
+    if (cur_type := type(current)) is ast.Name:
         assert isinstance(current, ast.Name)
         return current.id
     if cur_type is ast.Attribute:
@@ -78,7 +72,7 @@ def _annotation_leaf(node: ast.expr) -> str:
     if cur_type is ast.Constant:
         assert isinstance(current, ast.Constant)
         if type(current.value) is str:
-            return current.value.partition("[")[0].rpartition(".")[2]
+            return current.value.partition('[')[0].rpartition('.')[2]
     return ExpressionReference.decoded(current).called_name
 
 
@@ -103,11 +97,9 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
         def site(name: str, line: int, *, unbound_field: bool, descriptor: bool) -> ClassBindingSite:
             return ClassBindingSite(file_path=parsed_module.file_path, lineno=line, symbol=f'{class_symbol}.{name}', group=class_symbol, detail=(name,), class_symbol=class_symbol, unbound_field=unbound_field, descriptor=descriptor)
         for statement in node.body:
-            stmt_type = type(statement)
-            if stmt_type is ast.AnnAssign:
+            if (stmt_type := type(statement)) is ast.AnnAssign:
                 assert isinstance(statement, ast.AnnAssign)
-                target = statement.target
-                if type(target) is ast.Name:
+                if type((target := statement.target)) is ast.Name:
                     assert isinstance(target, ast.Name)
                     name = target.id
                     if _annotation_leaf(statement.annotation) in _CLASS_LEVEL_ANNOTATIONS:
@@ -140,8 +132,7 @@ def _shadowed_fields(class_index: CompactClassFamilyIndex, binding_modules: Sequ
         if not field_site.unbound_field or (allowed_field_classes is not None and class_symbol not in allowed_field_classes) or class_symbol not in class_index.classes_by_symbol:
             continue
         for ancestor in authority.lookup_prefix(class_symbol)[1:]:
-            binding = bindings.get((ancestor.symbol, name))
-            if binding is None:
+            if (binding := bindings.get((ancestor.symbol, name))) is None:
                 continue
             if binding.descriptor:
                 yield ShadowedFieldSite(field_site, binding)
@@ -194,45 +185,14 @@ class DataclassFieldShadowedByDescriptorDetector(CompactClassIndexMultiProjectio
                 needed_symbols
             )
         }
-    module_projection_families = (
-        ClassBindingProjectionFamily,
-        CompactModuleClassProjectionFamily,
-    )
-    finding_spec = finding_spec_template(
-        PatternId.DATACLASS_FIELD_SHADOWED_BY_DESCRIPTOR,
-        "Dataclass field hidden by an inherited property or abstract member (FAIL-LOUD)",
-        "A dataclass field with no default leaves no class attribute, because `@dataclass` "
-        "deletes it, so an ancestor's property or abstract member under the same name is what "
-        "the class carries: construction fails on a setter-less property, or the class stays "
-        "abstract and cannot be instantiated.",
-        "declare the shared fact on the base as what every member is: a field (members "
-        "redeclare it as their own), or type the base's consumer by its receiver instead of "
-        "declaring an abstract property",
-        "dataclass member redeclaring as a no-default field a name its base declares as a "
-        "property or abstract member",
-        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    module_projection_families = (ClassBindingProjectionFamily, CompactModuleClassProjectionFamily)
+    finding_spec = finding_spec_template(PatternId.DATACLASS_FIELD_SHADOWED_BY_DESCRIPTOR, 'Dataclass field hidden by an inherited property or abstract member (FAIL-LOUD)', "A dataclass field with no default leaves no class attribute, because `@dataclass` deletes it, so an ancestor's property or abstract member under the same name is what the class carries: construction fails on a setter-less property, or the class stays abstract and cannot be instantiated.", "declare the shared fact on the base as what every member is: a field (members redeclare it as their own), or type the base's consumer by its receiver instead of declaring an abstract property", 'dataclass member redeclaring as a no-default field a name its base declares as a property or abstract member', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY,))
 
-    def _finding_for_shadowed_site(self, site: ShadowedFieldSite) -> RefactorFinding:
-        return self.build_finding(
-            f"`{site.field.symbol}` is a dataclass field with no default, so `@dataclass` "
-            f"deletes its class attribute and `{site.descriptor.symbol}`, a property or "
-            "abstract member, is what the class carries: construction assigns through a "
-            "setter-less property or the class stays abstract.",
-            (site.field.location, site.descriptor.location),
-        )
 
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
         class_index = CompactClassFamilyIndex.require(context)
         binding_modules = ClassBindingProjectionFamily.modules_in(projections_by_family)
-        return [self._finding_for_shadowed_site(site) for site in _shadowed_fields(class_index, binding_modules)]
+        return [self.build_finding(f'`{site.field.symbol}` is a dataclass field with no default, so `@dataclass` deletes its class attribute and `{site.descriptor.symbol}`, a property or abstract member, is what the class carries: construction assigns through a setter-less property or the class stays abstract.', (site.field.location, site.descriptor.location)) for site in _shadowed_fields(class_index, binding_modules)]
 
 
-__all__ = (
-    "ClassBindingModule",
-    "ClassBindingProjectionFamily",
-    "ClassBindingSite",
-    "DataclassFieldShadowedByDescriptorDetector",
-    "ShadowedFieldSite",
-)
+__all__ = ('ClassBindingModule', 'ClassBindingProjectionFamily', 'ClassBindingSite', 'DataclassFieldShadowedByDescriptorDetector', 'ShadowedFieldSite')

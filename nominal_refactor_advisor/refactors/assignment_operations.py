@@ -29,9 +29,7 @@ class AssignmentReplacementOperationABC(
         raise NotImplementedError
 
     @abstractmethod
-    def source_authority(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> AssignmentReplacementSource:
+    def source_authority(self, snapshot: CodemodSourceSnapshot) -> AssignmentReplacementSource:
         raise NotImplementedError
 
     def source_edits_from_snapshot(

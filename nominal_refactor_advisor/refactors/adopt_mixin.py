@@ -53,21 +53,14 @@ def _class_body_member_name_probe(node: ast.AST) -> str | None:
             return None
 
 
-_OBJECT_BASE_SPELLINGS = frozenset(
-    (NativeMroBase.OBJECT.value, NativeMroBase.OBJECT.python_type.__name__)
-)
+_OBJECT_BASE_SPELLINGS = frozenset((NativeMroBase.OBJECT.value, NativeMroBase.OBJECT.python_type.__name__))
 T = TypeVar("T")
 
 
 
 
 def _class_body_member_names(class_node: ast.ClassDef) -> frozenset[str]:
-    names: set[str] = set()
-    for stmt in class_node.body:
-        member_name = _class_body_member_name_probe(stmt)
-        if member_name is not None:
-            names.add(member_name)
-    return frozenset(names)
+    return frozenset((member_name for stmt in class_node.body if (member_name := _class_body_member_name_probe(stmt)) is not None))
 
 
 _DATACLASS_FIELD_FN_NAME = dataclass_field.__name__
@@ -102,8 +95,7 @@ def _class_field_specs_probe(class_node: ast.ClassDef) -> dict[str, _DeclaredFie
     def _visit(_node):
         match _node:
             case ast.AnnAssign() as node:
-                name = ExpressionReference.decoded(node.target).identifier
-                if name is not None:
+                if (name := ExpressionReference.decoded(node.target).identifier) is not None:
                     has_default, value_expr = next((_field_call_default_probe_fn(optional_value) for optional_value in optional_values(node)), (False, None))
                     specs[name] = _DeclaredFieldSpec(has_default=has_default, annotation=ast.unparse(node.annotation), value_expr=value_expr)
     for stmt in class_node.body:
@@ -142,69 +134,43 @@ def _installed_class_field_specs(
     return _QualnameClassFinder(anc_decl.qualname).collect_field_specs(tree)
 
 
-def _effective_dataclass_field_contracts(
-    snapshot: CodemodSourceSnapshot,
-    mro_order: tuple[str, ...],
-    *,
-    dropped_by_symbol: Mapping[str, frozenset[str]] | None = None,
-) -> tuple[_EffectiveDataclassField, ...] | None:
+def _effective_dataclass_field_contracts(snapshot: CodemodSourceSnapshot, mro_order: tuple[str, ...], *, dropped_by_symbol: Mapping[str, frozenset[str]] | None=None) -> tuple[_EffectiveDataclassField, ...] | None:
     """Return ordered effective dataclass field contracts along `mro_order`, or None if non-dataclass."""
     if not mro_order:
         return None
     compact_index = snapshot.compact_class_index
-    leaf_decl = compact_index.class_for(mro_order[0])
-    if leaf_decl is None:
+    if (leaf_decl := compact_index.class_for(mro_order[0])) is None:
         return None
     try:
-        leaf_decl.dataclass_declaration.require_standard("dataclass field contract check")
+        leaf_decl.dataclass_declaration.require_standard('dataclass field contract check')
     except NotStandardDataclass:
         return None
     dropped_map = dropped_by_symbol or {}
     family_classes = snapshot.required_class_family_index.classes_by_symbol
     contracts: dict[str, _EffectiveDataclassField] = {}
     for anc_sym in reversed(mro_order):
-        anc_decl = compact_index.class_for(anc_sym) or compact_index.installed_class_declaration(
-            anc_sym
-        )
-        if anc_decl is None:
+        if (anc_decl := (compact_index.class_for(anc_sym) or compact_index.installed_class_declaration(anc_sym))) is None:
             continue
         try:
-            anc_dc = anc_decl.dataclass_declaration.require_standard("dataclass field contract check")
+            anc_dc = anc_decl.dataclass_declaration.require_standard('dataclass field contract check')
         except NotStandardDataclass:
             continue
-        own_specs = (
-            _class_field_specs_probe(family_classes[anc_sym].node)
-            if anc_sym in family_classes
-            else _installed_class_field_specs(anc_decl)
-        )
+        own_specs = _class_field_specs_probe(family_classes[anc_sym].node) if anc_sym in family_classes else _installed_class_field_specs(anc_decl)
         dropped = dropped_map.get(anc_sym, frozenset())
         for fdecl in anc_dc.fields:
             if fdecl.name in dropped or not fdecl.role.contributes_semantic_field:
                 continue
             spec = own_specs.get(fdecl.name)
-            contracts[fdecl.name] = _EffectiveDataclassField(
-                name=fdecl.name,
-                role=str(fdecl.role),
-                binding=str(fdecl.binding),
-                annotation=spec.annotation if spec is not None else "",
-                value_expr=spec.value_expr if spec is not None else None,
-                has_default=spec.has_default if spec is not None else False,
-            )
+            contracts[fdecl.name] = _EffectiveDataclassField(name=fdecl.name, role=str(fdecl.role), binding=str(fdecl.binding), annotation=spec.annotation if spec is not None else '', value_expr=spec.value_expr if spec is not None else None, has_default=spec.has_default if spec is not None else False)
     return tuple(contracts.values())
 
 
 def dataclass_field_contract_violation(snapshot: CodemodSourceSnapshot, old_order: tuple[str, ...], new_order: tuple[str, ...], *, dropped_by_symbol: Mapping[str, frozenset[str]] | None=None) -> str | None:
     """Verify adopting/rebasing preserves dataclass field order, annotations, defaults, metadata, and kw-only."""
-    before = _effective_dataclass_field_contracts(snapshot, old_order)
-    if before is None:
-        return None
-    after = _effective_dataclass_field_contracts(snapshot, new_order, dropped_by_symbol=dropped_by_symbol)
-    if after is None or before == after:
+    if (before := _effective_dataclass_field_contracts(snapshot, old_order)) is None or (after := _effective_dataclass_field_contracts(snapshot, new_order, dropped_by_symbol=dropped_by_symbol)) is None or before == after:
         return None
     leaf_symbol = old_order[0]
-    before_names = tuple((f.name for f in before))
-    after_names = tuple((f.name for f in after))
-    if before_names != after_names:
+    if (before_names := tuple((f.name for f in before))) != (after_names := tuple((f.name for f in after))):
         missing = [n for n in before_names if n not in after_names]
         added = [n for n in after_names if n not in before_names]
         if missing or added:
@@ -231,12 +197,7 @@ def dataclass_field_contract_violation(snapshot: CodemodSourceSnapshot, old_orde
     return f'dataclass `{leaf_symbol}` field contract changes on ' + '; '.join(mismatches) if mismatches else None
 
 
-def dataclass_mro_inheritance_violation(
-    snapshot: CodemodSourceSnapshot,
-    mro_order: tuple[str, ...],
-    *,
-    dropped_by_symbol: Mapping[str, frozenset[str]] | None = None,
-) -> str | None:
+def dataclass_mro_inheritance_violation(snapshot: CodemodSourceSnapshot, mro_order: tuple[str, ...], *, dropped_by_symbol: Mapping[str, frozenset[str]] | None=None) -> str | None:
     """Validate Python `dataclasses` inheritance rules along `mro_order`:
     1. Frozenness agreement across all dataclass entries in `mro_order`.
     2. No non-default positional `init=True` field follows a defaulted positional `init=True` field.
@@ -246,35 +207,25 @@ def dataclass_mro_inheritance_violation(
         return None
     compact_index = snapshot.compact_class_index
     leaf_symbol = mro_order[0]
-    leaf_decl = compact_index.class_for(leaf_symbol)
-    if leaf_decl is None:
+    if (leaf_decl := compact_index.class_for(leaf_symbol)) is None:
         return None
     try:
-        leaf_dc = leaf_decl.dataclass_declaration.require_standard("dataclass inheritance check")
+        leaf_dc = leaf_decl.dataclass_declaration.require_standard('dataclass inheritance check')
     except NotStandardDataclass:
         return None
-
     dropped_map = dropped_by_symbol or {}
     family_classes = snapshot.required_class_family_index.classes_by_symbol
     frozenness_seen = [leaf_dc.frozenness]
     positional_defaults: dict[str, bool] = {}
-
     for anc_sym in reversed(mro_order):
-        anc_decl = compact_index.class_for(anc_sym) or compact_index.installed_class_declaration(
-            anc_sym
-        )
-        if anc_decl is None:
+        if (anc_decl := (compact_index.class_for(anc_sym) or compact_index.installed_class_declaration(anc_sym))) is None:
             continue
         try:
-            anc_dc = anc_decl.dataclass_declaration.require_standard("dataclass inheritance check")
+            anc_dc = anc_decl.dataclass_declaration.require_standard('dataclass inheritance check')
         except NotStandardDataclass:
             continue
         frozenness_seen.append(anc_dc.frozenness)
-        own_specs = (
-            _class_field_specs_probe(family_classes[anc_sym].node)
-            if anc_sym in family_classes
-            else _installed_class_field_specs(anc_decl)
-        )
+        own_specs = _class_field_specs_probe(family_classes[anc_sym].node) if anc_sym in family_classes else _installed_class_field_specs(anc_decl)
         dropped = dropped_map.get(anc_sym, frozenset())
         for fdecl in anc_dc.fields:
             if fdecl.name in dropped or not fdecl.role.contributes_semantic_field:
@@ -287,23 +238,15 @@ def dataclass_mro_inheritance_violation(
                 continue
             spec = own_specs.get(fdecl.name)
             positional_defaults[fdecl.name] = spec.has_default if spec is not None else False
-
     if not DataclassFrozenness.agree(frozenness_seen):
-        return (
-            f"dataclass `{leaf_symbol}` mixes frozen and mutable dataclass bases in its MRO "
-            f"(raises TypeError at import)"
-        )
+        return f'dataclass `{leaf_symbol}` mixes frozen and mutable dataclass bases in its MRO (raises TypeError at import)'
     first_default: str | None = None
     for field_name, has_default in positional_defaults.items():
         if has_default:
             if first_default is None:
                 first_default = field_name
         elif first_default is not None:
-            return (
-                f"dataclass `{leaf_symbol}` would place non-default positional field "
-                f"`{field_name}` after defaulted field `{first_default}` "
-                f"(raises TypeError at import unless `kw_only=True`)"
-            )
+            return f'dataclass `{leaf_symbol}` would place non-default positional field `{field_name}` after defaulted field `{first_default}` (raises TypeError at import unless `kw_only=True`)'
     return None
 
 
@@ -313,8 +256,7 @@ def _mixin_provides_member(snapshot: CodemodSourceSnapshot, mixin_class: Resolve
         return True
     verdicts = snapshot.class_overlap_verdicts
     for ancestor_symbol in snapshot.required_class_family_index.ancestor_symbols(mixin_symbol):
-        ancestor_body = verdicts.bodies.classes_by_symbol.get(ancestor_symbol)
-        if ancestor_body is None:
+        if (ancestor_body := verdicts.bodies.classes_by_symbol.get(ancestor_symbol)) is None:
             continue
         if member_name in ancestor_body.member_binding_names:
             return True
@@ -358,7 +300,6 @@ class MemberResolver:
 
     def own_members(self, symbol: str) -> frozenset[str]:
         """What the class itself declares."""
-
         return self._members(symbol) or frozenset()
 
     def _members(self, symbol: str) -> frozenset[str] | None:
@@ -368,23 +309,15 @@ class MemberResolver:
         return None if declared is None else declared.member_binding_names
 
     def offered_members(self, mixin_order: tuple[str, ...]) -> frozenset[str]:
-        return frozenset(
-            name
-            for symbol in mixin_order
-            if NativeMroBase.for_qualified_name(symbol) is None
-            for name in self._members(symbol) or ()
-        )
+        return frozenset((name for symbol in mixin_order if NativeMroBase.for_qualified_name(symbol) is None for name in self._members(symbol) or ()))
 
-    def answer(
-        self, member: str, order: tuple[str, ...], own_members: frozenset[str]
-    ) -> str | None:
+    def answer(self, member: str, order: tuple[str, ...], own_members: frozenset[str]) -> str | None:
         if member in own_members:
             return order[0]
         for symbol in order[1:]:
             if NativeMroBase.for_qualified_name(symbol) is not None:
                 continue
-            members = self._members(symbol)
-            if members is None or member in members:
+            if (members := self._members(symbol)) is None or member in members:
                 return symbol
         return None
 
@@ -499,14 +432,10 @@ def _parse_replace_members(
 _SelfAttributeRead = declare_record('_SelfAttributeRead', [('attr', 'str'), ('lineno', 'int')])
 
 
-_NON_INSTANCE_METHOD_DECORATORS = frozenset(
-    {"staticmethod", "classmethod", "abstractmethod"}
-)
+_NON_INSTANCE_METHOD_DECORATORS = frozenset({'staticmethod', 'classmethod', 'abstractmethod'})
 _DYNAMIC_GETATTR_MEMBERS = frozenset({"__getattr__", "__getattribute__"})
 _SELF_SETATTR_CALLEES = frozenset({"setattr", "object.__setattr__"})
-_ABSTRACT_BASE_SYMBOLS = frozenset(
-    {"abc.ABC", "typing.Protocol", "typing_extensions.Protocol"}
-)
+_ABSTRACT_BASE_SYMBOLS = frozenset({'abc.ABC', 'typing.Protocol', 'typing_extensions.Protocol'})
 
 
 class _DecoratorTargetProbe(ShallowAstNodeProbe):
@@ -590,14 +519,11 @@ def _method_self_access_collector(_roots: Iterable[ast.AST], self_name: str):
     def _visit(_node: ast.AST) -> None:
         match _node:
             case ast.Call():
-                if len(_node.args) >= 2 and ExpressionReference.decoded(_node.args[0]).identifier == _self_name:
-                    attr = _single_string_literal(_node.args[1])
-                    if attr is not None:
-                        callee = ExpressionReference.decoded(_node.func).qualified_name
-                        if callee == 'hasattr' and len(_node.args) == 2:
-                            guarded.add(attr)
-                        elif callee in _SELF_SETATTR_CALLEES:
-                            writes.add(attr)
+                if len(_node.args) >= 2 and ExpressionReference.decoded(_node.args[0]).identifier == _self_name and ((attr := _single_string_literal(_node.args[1])) is not None):
+                    if (callee := ExpressionReference.decoded(_node.func).qualified_name) == 'hasattr' and len(_node.args) == 2:
+                        guarded.add(attr)
+                    elif callee in _SELF_SETATTR_CALLEES:
+                        writes.add(attr)
                 _visit_children(_node)
             case ast.Attribute():
                 if ExpressionReference.decoded(_node.value).identifier == _self_name:
@@ -633,10 +559,9 @@ class _ClassBodyAttributesCollector(ShallowAstNodeProbe):
         self.methods[node.name] = node
         if node.name in _DYNAMIC_GETATTR_MEMBERS:
             self.has_dynamic_getattr = True
-        if any(_decorator_simple_name(dec) == "abstractmethod" for dec in node.decorator_list):
+        if any((_decorator_simple_name(dec) == 'abstractmethod' for dec in node.decorator_list)):
             self.has_abstractmethod = True
-        self_name = _self_parameter_name(node)
-        if self_name is not None:
+        if (self_name := _self_parameter_name(node)) is not None:
             _collector_guarded, _collector_reads, _collector_writes = _method_self_access_collector(node.body, self_name)
             self.provided.update(_collector_writes)
 
@@ -648,8 +573,7 @@ class _ClassBodyAttributesCollector(ShallowAstNodeProbe):
             self.provided.add(node.name)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        name = ExpressionReference.decoded(node.target).identifier
-        if name is not None and name not in self._excluded:
+        if (name := ExpressionReference.decoded(node.target).identifier) is not None and name not in self._excluded:
             self.provided.add(name)
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -670,20 +594,15 @@ class _ClassBodyAttributesCollector(ShallowAstNodeProbe):
 def _adopted_self_attribute_contract_class_node(_snapshot: CodemodSourceSnapshot, _class_nodes: dict[str, ast.ClassDef], symbol: str) -> ast.ClassDef | None:
     if symbol in _class_nodes:
         return _class_nodes[symbol]
-    indexed = _snapshot.required_class_family_index.classes_by_symbol.get(symbol)
-    if indexed is None:
+    if (indexed := _snapshot.required_class_family_index.classes_by_symbol.get(symbol)) is None:
         return None
-    node = ResolvedClassTarget.from_rewrite_target(
-        _snapshot,
-        SourceRewriteTarget.for_symbol(indexed.file_path, indexed.qualname),
-    ).node
+    node = ResolvedClassTarget.from_rewrite_target(_snapshot, SourceRewriteTarget.for_symbol(indexed.file_path, indexed.qualname)).node
     _class_nodes[symbol] = node
     return node
 
 
-def _adopted_self_attribute_contract_collect_class(_snapshot: CodemodSourceSnapshot, _class_nodes: dict[str, ast.ClassDef], symbol: str, *, excluded_members: frozenset[str] = frozenset()) -> _ClassBodyAttributesCollector | None:
-    node = _adopted_self_attribute_contract_class_node(_snapshot, _class_nodes, symbol)
-    if node is None:
+def _adopted_self_attribute_contract_collect_class(_snapshot: CodemodSourceSnapshot, _class_nodes: dict[str, ast.ClassDef], symbol: str, *, excluded_members: frozenset[str]=frozenset()) -> _ClassBodyAttributesCollector | None:
+    if (node := _adopted_self_attribute_contract_class_node(_snapshot, _class_nodes, symbol)) is None:
         return None
     collector = _ClassBodyAttributesCollector(excluded_members)
     for stmt in node.body:
@@ -699,16 +618,11 @@ def _adopted_self_attribute_contract_provided_for_order(_snapshot: CodemodSource
         if NativeMroBase.for_qualified_name(symbol) is not None:
             continue
         if symbol in classes:
-            collected = _adopted_self_attribute_contract_collect_class(_snapshot, _class_nodes, symbol, excluded_members=excluded_on_adopter if symbol == adopter_symbol else frozenset())
-            if collected is None or collected.has_dynamic_getattr:
+            if (collected := _adopted_self_attribute_contract_collect_class(_snapshot, _class_nodes, symbol, excluded_members=excluded_on_adopter if symbol == adopter_symbol else frozenset())) is None or collected.has_dynamic_getattr:
                 return None
             provided.update(collected.provided)
             continue
-        ancestry = installed_external_ancestry(symbol, _unscanned, _installed_cache)
-        if ancestry is None:
-            return None
-        contract = ancestry.self_attribute_contract(_DYNAMIC_GETATTR_MEMBERS)
-        if contract is None:
+        if (ancestry := installed_external_ancestry(symbol, _unscanned, _installed_cache)) is None or (contract := ancestry.self_attribute_contract(_DYNAMIC_GETATTR_MEMBERS)) is None:
             return None
         provided.update(contract)
     return frozenset(provided)
@@ -724,25 +638,14 @@ def _adopted_self_attribute_contract_is_abstract_class(_snapshot: CodemodSourceS
 def _adopted_self_attribute_contract_concrete_descendants_provide(_snapshot: CodemodSourceSnapshot, _class_nodes: dict[str, ast.ClassDef], _unscanned, _installed_cache: dict[str, InstalledAncestry | None], attr: str, adopter_symbol: str, overrides: dict[str, tuple[str, ...]]) -> bool:
     family_index = _snapshot.required_class_family_index
     verdicts = _snapshot.class_overlap_verdicts
-    concrete_descendants = [
-        descendant
-        for descendant in sorted(family_index.descendant_symbols(adopter_symbol))
-        if descendant in family_index.classes_by_symbol
-        and not _adopted_self_attribute_contract_is_abstract_class(_snapshot, _class_nodes, descendant)
-    ]
-    if not concrete_descendants:
+    if not (concrete_descendants := [descendant for descendant in sorted(family_index.descendant_symbols(adopter_symbol)) if descendant in family_index.classes_by_symbol and (not _adopted_self_attribute_contract_is_abstract_class(_snapshot, _class_nodes, descendant))]):
         return False
     for descendant in concrete_descendants:
         try:
             descendant_order = verdicts.linearized_with(descendant, overrides)
         except (NeedsInput, ValueError):
             return False
-        descendant_provided = _adopted_self_attribute_contract_provided_for_order(_snapshot, _class_nodes, _unscanned, _installed_cache, 
-            descendant_order,
-            adopter_symbol="",
-            excluded_on_adopter=frozenset(),
-        )
-        if descendant_provided is not None and attr not in descendant_provided:
+        if (descendant_provided := _adopted_self_attribute_contract_provided_for_order(_snapshot, _class_nodes, _unscanned, _installed_cache, descendant_order, adopter_symbol='', excluded_on_adopter=frozenset())) is not None and attr not in descendant_provided:
             return False
     return True
 
@@ -751,37 +654,24 @@ def _adopted_self_attribute_contract_missing_reads(_snapshot: CodemodSourceSnaps
     required_reads: list[tuple[str, str, str, str, int]] = []
     classes = _snapshot.required_class_family_index.classes_by_symbol
     for member in sorted(offered | drop_members):
-        provider = resolver.answer(member, new_order, own_after)
-        if provider is None or provider not in mixin_lineage or resolver.answer(member, old_order, own_before) == provider:
+        if (provider := resolver.answer(member, new_order, own_after)) is None or provider not in mixin_lineage or resolver.answer(member, old_order, own_before) == provider:
             continue
         provider_indexed = classes.get(provider)
         provider_collected = _adopted_self_attribute_contract_collect_class(_snapshot, _class_nodes, provider)
-        if provider_indexed is None or provider_collected is None:
-            continue
-        method_node = provider_collected.methods.get(member)
-        if method_node is None:
-            continue
-        self_name = _self_parameter_name(method_node)
-        if self_name is None:
+        if provider_indexed is None or provider_collected is None or (method_node := provider_collected.methods.get(member)) is None or ((self_name := _self_parameter_name(method_node)) is None):
             continue
         _access_guarded, _access_reads, _access_writes = _method_self_access_collector(method_node.body, self_name)
         for read in _access_reads:
             if read.attr in _access_guarded or read.attr in _access_writes:
                 continue
             required_reads.append((provider_indexed.qualname, provider_indexed.file_path, member, read.attr, read.lineno))
-    if not required_reads:
-        return ()
-    provided = _adopted_self_attribute_contract_provided_for_order(_snapshot, _class_nodes, _unscanned, _installed_cache, new_order, adopter_symbol=adopter_symbol, excluded_on_adopter=excluded_on_adopter)
-    if provided is None:
+    if not required_reads or (provided := _adopted_self_attribute_contract_provided_for_order(_snapshot, _class_nodes, _unscanned, _installed_cache, new_order, adopter_symbol=adopter_symbol, excluded_on_adopter=excluded_on_adopter)) is None:
         return ()
     adopter_is_abstract = _adopted_self_attribute_contract_is_abstract_class(_snapshot, _class_nodes, adopter_symbol, new_order)
     refusals: list[str] = []
     seen: set[tuple[str, str, str]] = set()
     for provider_qualname, provider_file, member, attr, lineno in required_reads:
-        if attr in provided or (adopter_is_abstract and _adopted_self_attribute_contract_concrete_descendants_provide(_snapshot, _class_nodes, _unscanned, _installed_cache, attr, adopter_symbol, overrides)):
-            continue
-        key = (provider_qualname, member, attr)
-        if key in seen:
+        if attr in provided or (adopter_is_abstract and _adopted_self_attribute_contract_concrete_descendants_provide(_snapshot, _class_nodes, _unscanned, _installed_cache, attr, adopter_symbol, overrides)) or (key := (provider_qualname, member, attr)) in seen:
             continue
         seen.add(key)
         refusals.append(f'adopted `{provider_qualname}.{member}` reads `self.{attr}` ({provider_file}:{lineno}), which `{adopter_symbol}` does not declare or assign')
@@ -793,15 +683,9 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
     drop or replace specified redundant overrides, and prune newly-unused imports atomically."""
 
     adopters: tuple[SourceRewriteTarget, ...]
-    drop_members: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec(), default=()
-    )
-    replace_members: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec(), default=()
-    )
-    allow_dispatch_change_members: tuple[str, ...] = codemod_payload_field(
-        StringArrayPayloadValueCodec(), default=()
-    )
+    drop_members: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
+    replace_members: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
+    allow_dispatch_change_members: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
 
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         snapshot = context.execution_snapshot()
@@ -810,9 +694,9 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
 
     def _proved_placements(self, snapshot: CodemodSourceSnapshot, *, mixin_symbol: str, adopters: tuple[tuple[ResolvedClassTarget, str, frozenset[str]], ...], drop_members: frozenset[str], replaced_old_members: frozenset[str]=frozenset()) -> dict[str, type[MixinPlacement]]:
         """Each adopter's mixin placement: the first one under which C3 holds for
-                the adopter and its descendants, every member the mixin's MRO declares
-                still resolves where it did or is read only from each class's own
-                namespace, and each dropped member resolves into the mixin's MRO."""
+                    the adopter and its descendants, every member the mixin's MRO declares
+                    still resolves where it did or is read only from each class's own
+                    namespace, and each dropped member resolves into the mixin's MRO."""
         verdicts = snapshot.class_overlap_verdicts
         family_index = snapshot.required_class_family_index
         mixin_order = verdicts.linearized(mixin_symbol)
@@ -823,8 +707,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         _self_attr_contract__installed_cache: dict[str, InstalledAncestry | None] = {}
         offered = resolver.offered_members(mixin_order)
         admitted_dispatch_changes = frozenset(self.allow_dispatch_change_members)
-        unknown_admitted = sorted(admitted_dispatch_changes - offered)
-        if unknown_admitted:
+        if (unknown_admitted := sorted(admitted_dispatch_changes - offered)):
             raise NeedsInput(f'allow_dispatch_change_members names member(s) not offered by {mixin_symbol!r}: ' + ', '.join((repr(name) for name in unknown_admitted)), NeededInput.PROOF)
         placements: dict[str, type[MixinPlacement]] = {}
         for adopter_class, adopter_symbol, own_members in adopters:
@@ -856,13 +739,11 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                     continue
                 kept_members = own_members - drop_members - replaced_old_members
                 moved = tuple((member for member in sorted(offered | drop_members) if not resolver.preserves(member, old_order=old_order, new_order=new_order, own_before=own_members, own_after=kept_members, dropped=member in drop_members, mixin_lineage=mixin_lineage)))
-                observed = tuple((member for member in moved if member in drop_members or (member not in admitted_dispatch_changes and _winner_reads_resolving(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member))))
-                if observed:
+                if (observed := tuple((member for member in moved if member in drop_members or (member not in admitted_dispatch_changes and _winner_reads_resolving(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member))))):
                     dispatch_change_refused = True
                     refusals.append(f'{placement.label}: changes which class answers ' + ', '.join((_winner_reads_described(snapshot, adopter_class, _reads__lineage, _reads__proofs, _reads__resolving, member, member in drop_members, _owner_transition(resolver.answer(member, old_order, own_members), resolver.answer(member, new_order, kept_members))) for member in observed)))
                     continue
-                missing_attrs = _adopted_self_attribute_contract_missing_reads(snapshot, _self_attr_contract__class_nodes, _self_attr_contract__unscanned, _self_attr_contract__installed_cache, adopter_symbol=adopter_symbol, old_order=old_order, new_order=new_order, overrides=overrides, own_before=own_members, own_after=kept_members, excluded_on_adopter=drop_members | replaced_old_members, offered=offered, drop_members=drop_members, mixin_lineage=mixin_lineage, resolver=resolver)
-                if missing_attrs:
+                if (missing_attrs := _adopted_self_attribute_contract_missing_reads(snapshot, _self_attr_contract__class_nodes, _self_attr_contract__unscanned, _self_attr_contract__installed_cache, adopter_symbol=adopter_symbol, old_order=old_order, new_order=new_order, overrides=overrides, own_before=own_members, own_after=kept_members, excluded_on_adopter=drop_members | replaced_old_members, offered=offered, drop_members=drop_members, mixin_lineage=mixin_lineage, resolver=resolver)):
                     refusals.append(f'{placement.label}: ' + '; '.join(missing_attrs))
                     continue
                 for member in moved:
@@ -906,16 +787,14 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         seen_adopter_symbols: set[str] = set()
         for adopter_target in self.adopters:
             adopter_class = ResolvedClassTarget.from_rewrite_target(snapshot, adopter_target)
-            adopter_symbol = adopter_class.required_symbol(snapshot)
-            if adopter_symbol in seen_adopter_symbols:
+            if (adopter_symbol := adopter_class.required_symbol(snapshot)) in seen_adopter_symbols:
                 continue
             seen_adopter_symbols.add(adopter_symbol)
             if adopter_symbol == mixin_symbol:
                 raise ValueError(f'Cannot adopt {mixin_symbol!r} onto itself')
             if adopter_symbol in mixin_ancestors:
                 raise ValueError(f'Adopting {mixin_symbol!r} onto its ancestor {adopter_symbol!r} would create an inheritance cycle')
-            already_inherits = mixin_symbol in family_index.ancestor_symbols(adopter_symbol)
-            if not already_inherits and (mixin_class.file_path == adopter_class.file_path and mixin_class.node.lineno > adopter_class.node.lineno):
+            if not (already_inherits := (mixin_symbol in family_index.ancestor_symbols(adopter_symbol))) and (mixin_class.file_path == adopter_class.file_path and mixin_class.node.lineno > adopter_class.node.lineno):
                 raise NeedsInput(f'Cannot adopt {mixin_class.qualname!r} (line {mixin_class.node.lineno}) onto {adopter_class.qualname!r} (line {adopter_class.node.lineno}) in {adopter_class.file_path!r} because {mixin_class.name!r} is declared below it', NeededInput.SOURCE_CHANGE)
             adopter_classes.append((adopter_class, adopter_symbol, already_inherits))
         placements = self._proved_placements(snapshot, mixin_symbol=mixin_symbol, adopters=tuple(((adopter, sym, _class_body_member_names(adopter.node)) for adopter, sym, already in adopter_classes if not already)), drop_members=drop_member_set, replaced_old_members=replaced_old_names)
@@ -931,8 +810,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
         geometries: dict[str, SourceTextGeometry] = {}
 
         def _geometry(file_path: str) -> SourceTextGeometry:
-            geom = geometries.get(file_path)
-            if geom is None:
+            if (geom := geometries.get(file_path)) is None:
                 geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
                 geometries[file_path] = geom
             return geom
@@ -941,14 +819,12 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
             for adopter_class, adopter_symbol, _already in adopter_classes:
                 stmt_by_name = {name: stmt for stmt in adopter_class.node.body if (name := _class_body_member_name_probe(stmt)) is not None}
                 for old_name, new_name in replace_pairs:
-                    declaration = stmt_by_name.get(old_name)
-                    if not isinstance(declaration, (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.Assign)):
+                    if not isinstance((declaration := stmt_by_name.get(old_name)), (ast.FunctionDef, ast.AsyncFunctionDef, ast.AnnAssign, ast.Assign)):
                         continue
                     if new_name in stmt_by_name and new_name not in drop_member_set:
                         raise NeedsInput(f'Cannot replace {adopter_symbol}.{old_name} with {new_name!r}: {adopter_class.qualname!r} already declares {new_name!r}', NeededInput.SOURCE_CHANGE)
                     renamed = RenamedMember(snapshot, adopter_class, declaration, old_name, new_name)
-                    unadopted = tuple((f'{fp}:{body.name}' for fp, body in renamed.declaring_bodies if (fp, body.name) not in adopter_keys))
-                    if unadopted:
+                    if (unadopted := tuple((f'{fp}:{body.name}' for fp, body in renamed.declaring_bodies if (fp, body.name) not in adopter_keys))):
                         raise NeedsInput(f'Replacing {adopter_symbol}.{old_name} -> {new_name!r} needs every subclass declaring it in --targets: ' + ', '.join(unadopted), NeededInput.SOURCE_CHANGE)
                     NeedsInput.every(renamed.require_dispatch_inside_family, renamed.require_no_name_strings)
                     try:
@@ -958,29 +834,23 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                     for use in uses:
                         end = _geometry(use.file_path).required_node_offsets(use.attribute)[1]
                         key = (use.file_path, end - len(old_name), end)
-                        existing = caller_spans.get(key)
-                        if existing is not None and existing != new_name:
+                        if (existing := caller_spans.get(key)) is not None and existing != new_name:
                             raise NeedsInput(f'Conflicting replacements at {use.file_path}:{key[1]}..{key[2]}: {existing!r} vs {new_name!r}', NeededInput.SOURCE_CHANGE)
                         caller_spans[key] = new_name
         for adopter_class, adopter_symbol, already_inherits in adopter_classes:
             adopter_source = snapshot.sources_by_file_path[adopter_class.file_path]
             if not already_inherits:
-                adopter_header = ClassHeaderSpanSourceAuthority(adopter_class.node, adopter_source)
-                if not adopter_header.can_rewrite:
+                if not (adopter_header := ClassHeaderSpanSourceAuthority(adopter_class.node, adopter_source)).can_rewrite:
                     raise ValueError(f'Class header for {adopter_class.qualname!r} is not reconstructible')
                 if adopter_class.file_path not in wired_import_files:
-                    import_source = ClassAuthorityReferenceProof.from_context(snapshot, mixin_class, adopter_class.file_path).required_import_source(snapshot)
-                    if import_source is not None and snapshot.module_import_graph.import_would_create_cycle(importing_file_path=adopter_class.file_path, imported_file_path=mixin_class.file_path):
+                    if (import_source := ClassAuthorityReferenceProof.from_context(snapshot, mixin_class, adopter_class.file_path).required_import_source(snapshot)) is not None and snapshot.module_import_graph.import_would_create_cycle(importing_file_path=adopter_class.file_path, imported_file_path=mixin_class.file_path):
                         raise ValueError(f'Adopting {mixin_symbol!r} onto {adopter_symbol!r} would create a runtime import cycle between {adopter_class.file_path!r} and {mixin_class.file_path!r}')
                     if import_source is not None:
                         import_edits.extend(self.required_import_mutations(adopter_class.file_path, import_source=import_source, default_rationale=f'Import adopted mixin {mixin_class.name!r}.'))
                     wired_import_files.add(adopter_class.file_path)
                 kept_base_items = tuple((item for item in adopter_header.base_items if item not in _OBJECT_BASE_SPELLINGS))
                 header_edits.extend(adopter_header.source_edits(adopter_header.with_base_items(placements[adopter_symbol].placed(mixin_class.name, kept_base_items)), file_path=adopter_class.file_path, rationale=self.rationale_text(f'Adopt mixin {mixin_class.name!r} on {adopter_class.qualname!r}.')))
-            if not removable_member_names:
-                continue
-            matched_stmts = tuple((stmt for stmt in adopter_class.node.body if _class_body_member_name_probe(stmt) in removable_member_names))
-            if not matched_stmts:
+            if not removable_member_names or not (matched_stmts := tuple((stmt for stmt in adopter_class.node.body if _class_body_member_name_probe(stmt) in removable_member_names))):
                 continue
             leaves_empty_body = len(matched_stmts) == len(adopter_class.node.body)
             geometry = _geometry(adopter_class.file_path)
@@ -1007,7 +877,6 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
             replace_rationale = self.rationale_text(f'Rewrite callers to inherited member(s) on {mixin_class.name!r}.')
             for file_path, file_replacements in sorted(replacements_by_file.items()):
                 caller_edits.extend(_geometry(file_path).physical_edits(file_path=file_path, replacements=file_replacements, rationale=replace_rationale))
-        all_edits = (*import_edits, *header_edits, *member_edits, *caller_edits, *prune_imports_for_removed_statements(snapshot, removed_statements, skip_files=frozenset((mixin_class.file_path,)), rationale_for_name=lambda bound_name: self.rationale_text(f'Remove unused import {bound_name!r} after adopting {mixin_class.name!r} and dropping redundant overrides.')))
-        if not all_edits:
+        if not (all_edits := (*import_edits, *header_edits, *member_edits, *caller_edits, *prune_imports_for_removed_statements(snapshot, removed_statements, skip_files=frozenset((mixin_class.file_path,)), rationale_for_name=lambda bound_name: self.rationale_text(f'Remove unused import {bound_name!r} after adopting {mixin_class.name!r} and dropping redundant overrides.')))):
             raise ValueError(f'All adopter targets already inherit {mixin_symbol!r} and have no matching members to drop')
         return all_edits

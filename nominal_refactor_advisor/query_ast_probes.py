@@ -16,14 +16,10 @@ from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionRe
 from nominal_refactor_advisor.query_records import ForeignValueAdapter
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 
-_PASSTHROUGH_ITER_FUNCS: frozenset[str] = frozenset(
-    {"enumerate", "reversed", "sorted", "iter", "tuple", "list", "set", "frozenset"}
-)
+_PASSTHROUGH_ITER_FUNCS: frozenset[str] = frozenset({'enumerate', 'reversed', 'sorted', 'iter', 'tuple', 'list', 'set', 'frozenset'})
 
 
-_ARGPARSE_DECL_CALL_NAMES: frozenset[str] = frozenset(
-    {"ArgumentParser", "add_argument", "add_parser", "add_mutually_exclusive_group"}
-)
+_ARGPARSE_DECL_CALL_NAMES: frozenset[str] = frozenset({'ArgumentParser', 'add_argument', 'add_parser', 'add_mutually_exclusive_group'})
 
 
 _COMMIT_PIN = re.compile(r"^[0-9a-f]{40}$")
@@ -98,8 +94,7 @@ class _NoneConstantAdapter(_ConstantValueAdapter):
 
 
 def _constant_str_probe(node: ast.AST) -> list[str]:
-    node = as_ast(node, ast.Constant)
-    if node is None:
+    if (node := as_ast(node, ast.Constant)) is None:
         return []
     _result: list[str] = []
     _result.extend(_ConstantValueAdapter.decode(node.value).as_str_tuple())
@@ -402,8 +397,7 @@ def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
 
 def _method_call(node: ast.expr) -> tuple[ast.Call, ast.expr, str] | None:
     """(the call, its receiver, the method) when `node` calls a method on a receiver."""
-    call = as_ast(node, ast.Call)
-    if call is None:
+    if (call := as_ast(node, ast.Call)) is None:
         return None
     probe = _AttrAccessProbe()
     probe.visit(call.func)
@@ -512,24 +506,15 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
 
     def include_target(self, target: ast.expr) -> None:
         """Register an inferred construction before the shared syntax walk starts."""
-        self._wanted.setdefault(type(target), {}).setdefault(
-            self._syntax_weight(target), set()
-        ).add(self.label(target))
+        self._wanted.setdefault(type(target), {}).setdefault(self._syntax_weight(target), set()).add(self.label(target))
 
     def _note(self, node: ast.expr, rank: int, member: str='', call: ast.Call | None=None) -> None:
-        wanted = self._wanted.get(type(node))
-        if wanted is None:
+        if (wanted := self._wanted.get(type(node))) is None:
             return
         labels: set[str] | None
-        labels = next(iter(wanted.values())) if _bare_name_id(node) else wanted.get(self._syntax_weight(node))
-        if labels is None:
+        if (labels := (next(iter(wanted.values())) if _bare_name_id(node) else wanted.get(self._syntax_weight(node)))) is None or (bound := self.label(node)) not in labels:
             return
-        bound = self.label(node)
-        if bound not in labels:
-            return
-        uses = self._uses.setdefault(bound, {})
-        position = (node.lineno, node.col_offset)
-        if rank > uses.get(position, (-1, '', False, 0, 0))[0]:
+        if rank > (uses := self._uses.setdefault(bound, {})).get((position := (node.lineno, node.col_offset)), (-1, '', False, 0, 0))[0]:
             uses[position] = (rank, member, call is not None and any((is_ast(arg, ast.Constant) for arg in (*call.args, *(keyword.value for keyword in call.keywords)))), self._fn_depth, self._loop_depth)
 
     def _visit_fn_scope(self, node: ast.AST) -> None:
@@ -568,16 +553,12 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
         self.generic_visit(node)
 
     def visit_Expr(self, node: ast.Expr) -> None:
-        call = _statement_call_probe(node.value)
-        if call is not None:
-            method = _method_call(call)
-            if method is not None:
-                self._note(method[1], 3, method[2], call)
+        if (call := _statement_call_probe(node.value)) is not None and (method := _method_call(call)) is not None:
+            self._note(method[1], 3, method[2], call)
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
-        method = _method_call(node)
-        if method is not None:
+        if (method := _method_call(node)) is not None:
             self._note(method[1], 2, method[2], node)
         super().visit_Call(node)
 
@@ -601,8 +582,7 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
                 raise ValueError('First-use indexing requires positioned parsed statements')
             start = (statement_start_line(first), first.col_offset)
             end = (last.end_lineno, last.end_col_offset)
-            offset = bisect_left(positions, start)
-            if offset < len(positions) and positions[offset] < end:
+            if (offset := bisect_left(positions, start)) < len(positions) and positions[offset] < end:
                 rank, member, literal, use_fn, use_loop = self._uses[bound][positions[offset]]
                 deferred = use_fn > ctor_fn or use_loop > ctor_loop
                 return (member, literal, deferred) if rank == 3 else (member, literal, True) if rank == 2 else ('', False, deferred) if rank == 1 else ('', False, True)
@@ -610,13 +590,11 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
 
 def _self_call(node: ast.expr, leading: str) -> str:
     """The method `node` calls on `self`/`cls` with `leading` as its first argument, or ""."""
-
-    method = _method_call(node)
-    if method is None:
-        return ""
+    if (method := _method_call(node)) is None:
+        return ''
     call, receiver, member = method
-    first = _bare_name_id(call.args[0]) if call.args else ""
-    return member if _bare_name_id(receiver) in {"self", "cls"} and first == leading else ""
+    first = _bare_name_id(call.args[0]) if call.args else ''
+    return member if _bare_name_id(receiver) in {'self', 'cls'} and first == leading else ''
 
 
 

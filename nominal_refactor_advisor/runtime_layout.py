@@ -102,24 +102,15 @@ class RuntimeRef:
         try:
             return RuntimeManifest.read(self.manifest_path)
         except FileNotFoundError as error:
-            error.add_note(
-                "NRA heavy execution needs this runtime manifest. "
-                "Use the published nra launcher. For checkout code, use "
-                "`nra --from CHECKOUT ...` instead of setting PYTHONPATH on "
-                "another application's Python."
-            )
+            error.add_note("NRA heavy execution needs this runtime manifest. Use the published nra launcher. For checkout code, use `nra --from CHECKOUT ...` instead of setting PYTHONPATH on another application's Python.")
             raise
 
     @cached_property
     def distribution(self) -> Distribution:
         """Read this runtime's installed metadata, not the caller's environment."""
-        sites = tuple((self.root / "lib").glob("python*/site-packages"))
-        candidates = tuple(
-            item for item in distributions(path=[str(site) for site in sites])
-            if item.metadata["Name"] == self.manifest.package
-        )
-        if len(candidates) != 1:
-            raise ValueError(f"{self.root}: expected one {self.manifest.package} distribution")
+        sites = tuple((self.root / 'lib').glob('python*/site-packages'))
+        if len((candidates := tuple((item for item in distributions(path=[str(site) for site in sites]) if item.metadata['Name'] == self.manifest.package)))) != 1:
+            raise ValueError(f'{self.root}: expected one {self.manifest.package} distribution')
         return candidates[0]
 
     @property
@@ -136,10 +127,7 @@ class RuntimeRef:
 
     @cached_property
     def command_names(self) -> tuple[str, ...]:
-        return tuple(
-            entry.name for entry in self.distribution.entry_points
-            if entry.group == "console_scripts"
-        )
+        return tuple((entry.name for entry in self.distribution.entry_points if entry.group == 'console_scripts'))
 
 
 class _HomePath:
@@ -154,9 +142,8 @@ class _HomePath:
     def __get__(self, instance: None, owner: type[RuntimeLayout]) -> _HomePath: ...
 
     @overload
-    def __get__(
-        self, instance: RuntimeLayout, owner: type[RuntimeLayout] | None = None,
-    ) -> Path: ...
+    def __get__(self, instance: RuntimeLayout, owner: type[RuntimeLayout] | None=None) -> Path:
+        ...
 
     def __get__(self, instance: RuntimeLayout | None, owner: type[RuntimeLayout] | None=None) -> Path | _HomePath:
         return self if instance is None else instance.home / self.name
@@ -212,9 +199,8 @@ class RuntimeLayout:
         return self.current / RuntimeRef.script_path(name)
 
     def current_ref(self) -> RuntimeRef:
-        root = self.current.resolve(strict=True)
-        if not root.is_relative_to(self.runtimes.resolve(strict=True)):
-            raise ValueError(f"{self.current} points outside {self.runtimes}")
+        if not (root := self.current.resolve(strict=True)).is_relative_to(self.runtimes.resolve(strict=True)):
+            raise ValueError(f'{self.current} points outside {self.runtimes}')
         ref = RuntimeRef(root)
         ref.manifest
         return ref
@@ -222,18 +208,15 @@ class RuntimeLayout:
     def prune_unreferenced_runtimes(self, writer: RuntimeWrite, *, keep_newest: int=2, journal_retention_seconds: float=3600.0) -> tuple[Path, ...]:
         """Remove retired runtime directories with zero live /proc or journal readers.
 
-            Preserves `current`, the `keep_newest` newest runtimes, the running
-            interpreter's own prefix, any runtime referenced by any process in
-            `/proc` (`exe`, `cwd`, `maps`, `fd`), any runtime referenced by
-            operation journal entries within `journal_retention_seconds` (pass
-            `math.inf` to retain all), and any directory containing a nested
-            mountpoint. Fails closed (deletes nothing) if `/proc` is absent.
-            """
+                    Preserves `current`, the `keep_newest` newest runtimes, the running
+                    interpreter's own prefix, any runtime referenced by any process in
+                    `/proc` (`exe`, `cwd`, `maps`, `fd`), any runtime referenced by
+                    operation journal entries within `journal_retention_seconds` (pass
+                    `math.inf` to retain all), and any directory containing a nested
+                    mountpoint. Fails closed (deletes nothing) if `/proc` is absent.
+                    """
         writer.require(self)
-        if not self.runtimes.is_dir():
-            return ()
-        proc_root = Path('/proc')
-        if not proc_root.is_dir():
+        if not self.runtimes.is_dir() or not (proc_root := Path('/proc')).is_dir():
             return ()
         runtimes_root = self.runtimes.resolve(strict=True)
         referenced = _referenced_runtime_names(proc_root, runtimes_root)
@@ -242,16 +225,12 @@ class RuntimeLayout:
         protected.update(_journal_referenced_runtime_names(self.operations, runtimes_root, max_age_seconds=journal_retention_seconds))
         if self.current.exists():
             try:
-                cur_resolved = self.current.resolve(strict=True)
-                if cur_resolved.is_relative_to(runtimes_root):
+                if (cur_resolved := self.current.resolve(strict=True)).is_relative_to(runtimes_root):
                     protected.add(cur_resolved.relative_to(runtimes_root).parts[0])
             except OSError:
                 return ()
-        running_prefix = Path(sys.prefix).resolve()
-        if running_prefix.is_relative_to(runtimes_root):
-            rel_parts = running_prefix.relative_to(runtimes_root).parts
-            if rel_parts:
-                protected.add(rel_parts[0])
+        if (running_prefix := Path(sys.prefix).resolve()).is_relative_to(runtimes_root) and (rel_parts := running_prefix.relative_to(runtimes_root).parts):
+            protected.add(rel_parts[0])
         candidates: list[tuple[int, Path]] = []
         for entry in runtimes_root.iterdir():
             if not entry.is_dir() or entry.is_symlink():
@@ -266,10 +245,7 @@ class RuntimeLayout:
             protected.add(entry.name)
         removed: list[Path] = []
         for _mtime, entry in candidates:
-            if entry.name in protected:
-                continue
-            resolved_entry = entry.resolve()
-            if not resolved_entry.is_relative_to(runtimes_root) or resolved_entry == runtimes_root or any((mp == resolved_entry or mp.is_relative_to(resolved_entry) for mp in mountpoints)):
+            if entry.name in protected or not (resolved_entry := entry.resolve()).is_relative_to(runtimes_root) or resolved_entry == runtimes_root or any((mp == resolved_entry or mp.is_relative_to(resolved_entry) for mp in mountpoints)):
                 continue
             try:
                 shutil.rmtree(resolved_entry)
@@ -293,12 +269,7 @@ def _operation_newest_mtime(operation_dir: Path) -> float | None:
     return newest
 
 
-def _journal_referenced_runtime_names(
-    operations_root: Path,
-    runtimes_root: Path,
-    *,
-    max_age_seconds: float,
-) -> set[str]:
+def _journal_referenced_runtime_names(operations_root: Path, runtimes_root: Path, *, max_age_seconds: float) -> set[str]:
     """Return runtime directory names still referenced by retained operation journals."""
     if not operations_root.is_dir():
         return set()
@@ -309,25 +280,20 @@ def _journal_referenced_runtime_names(
     except OSError:
         return names
     for entry in entries:
-        if not entry.is_dir():
+        if not entry.is_dir() or (newest := _operation_newest_mtime(entry)) is None or now - newest > max_age_seconds:
             continue
-        newest = _operation_newest_mtime(entry)
-        if newest is None or (now - newest) > max_age_seconds:
-            continue
-        for link_name in ("runtime", "source"):
+        for link_name in ('runtime', 'source'):
             try:
                 resolved = (entry / link_name).resolve(strict=True)
             except OSError:
                 continue
-            if resolved.is_relative_to(runtimes_root):
-                rel_parts = resolved.relative_to(runtimes_root).parts
-                if rel_parts:
-                    names.add(rel_parts[0])
+            if resolved.is_relative_to(runtimes_root) and (rel_parts := resolved.relative_to(runtimes_root).parts):
+                names.add(rel_parts[0])
     return names
 
 
 def _referenced_runtime_names(proc_root: Path, runtimes_root: Path) -> set[str]:
-    prefix = f"{runtimes_root}/"
+    prefix = f'{runtimes_root}/'
     referenced: set[str] = set()
     try:
         entries = os.listdir(proc_root)
@@ -337,48 +303,42 @@ def _referenced_runtime_names(proc_root: Path, runtimes_root: Path) -> set[str]:
         if not pid.isdigit():
             continue
         pid_dir = proc_root / pid
-        for link_name in ("exe", "cwd"):
+        for link_name in ('exe', 'cwd'):
             try:
                 target = os.readlink(pid_dir / link_name)
             except OSError:
                 continue
             if target.startswith(prefix):
-                referenced.add(target[len(prefix) :].split("/", 1)[0])
+                referenced.add(target[len(prefix):].split('/', 1)[0])
         try:
-            maps_text = (pid_dir / "maps").read_text(encoding="utf-8", errors="ignore")
+            maps_text = (pid_dir / 'maps').read_text(encoding='utf-8', errors='ignore')
         except OSError:
-            maps_text = ""
+            maps_text = ''
         if prefix in maps_text:
             for line in maps_text.splitlines():
-                idx = line.find(prefix)
-                if idx != -1:
-                    referenced.add(line[idx + len(prefix) :].split("/", 1)[0])
+                if (idx := line.find(prefix)) != -1:
+                    referenced.add(line[idx + len(prefix):].split('/', 1)[0])
         try:
-            fd_names = os.listdir(pid_dir / "fd")
+            fd_names = os.listdir(pid_dir / 'fd')
         except OSError:
             fd_names = []
         for fd_name in fd_names:
             try:
-                target = os.readlink(pid_dir / "fd" / fd_name)
+                target = os.readlink(pid_dir / 'fd' / fd_name)
             except OSError:
                 continue
             if target.startswith(prefix):
-                referenced.add(target[len(prefix) :].split("/", 1)[0])
+                referenced.add(target[len(prefix):].split('/', 1)[0])
     return referenced
 
 
 def _active_mountpoints(proc_root: Path) -> tuple[Path, ...]:
-    mountinfo = proc_root / "self" / "mountinfo"
+    mountinfo = proc_root / 'self' / 'mountinfo'
     try:
-        lines = mountinfo.read_text(encoding="utf-8", errors="ignore").splitlines()
+        lines = mountinfo.read_text(encoding='utf-8', errors='ignore').splitlines()
     except OSError:
         return ()
-    points: list[Path] = []
-    for line in lines:
-        fields = line.split(" ")
-        if len(fields) >= 5:
-            points.append(Path(fields[4].replace("\\040", " ")))
-    return tuple(points)
+    return tuple((Path(fields[4].replace('\\040', ' ')) for line in lines if len((fields := line.split(' '))) >= 5))
 
 
 @dataclass(frozen=True)

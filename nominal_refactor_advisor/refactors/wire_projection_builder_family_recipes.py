@@ -24,44 +24,20 @@ WireBoundaryCodecStandaloneSynthesizer = declare_member('WireBoundaryCodecStanda
 class ProjectionAndSchemaStandaloneSynthesizer(
     CollectionProjectionPropertyFamilyFindingRecipeSynthesizer
 ):
-    target_detector_names = (
-        "projection_property_family",
-        "projection_builder_authority",
-        "structural_observation_projection",
-        "schema_accessor_family",
-        "derived_query_index_surface",
-        "keyed_record_infrastructure",
-    )
+    target_detector_names = ('projection_property_family', 'projection_builder_authority', 'structural_observation_projection', 'schema_accessor_family', 'derived_query_index_surface', 'keyed_record_infrastructure')
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
             return super().evaluate_recipe_for_finding(finding, context)
         mapping_name = finding.metrics.plan_mapping_name
         source_name = finding.metrics.plan_source_name
-        if (
-            mapping_name is None
-            or source_name is None
-            or "." in mapping_name
-            or "." not in finding.evidence[0].symbol
-        ):
+        if mapping_name is None or source_name is None or '.' in mapping_name or ('.' not in finding.evidence[0].symbol):
             return super().evaluate_recipe_for_finding(finding, context)
-        class_name = finding.evidence[0].symbol.rsplit(".", 1)[0]
+        class_name = finding.evidence[0].symbol.rsplit('.', 1)[0]
         last_eval: FindingRecipeEvaluation | None = None
-        for coll in (part.strip() for part in source_name.split(",") if part.strip()):
-            adapted = MappingMetrics(
-                mapping_site_count=finding.metrics.mapping_sites,
-                field_count=len(finding.metrics.plan_field_names),
-                mapping_name=f"{class_name}.{coll}",
-                field_names=finding.metrics.plan_field_names,
-                source_name=source_name,
-                identity_field_names=finding.metrics.plan_identity_field_names,
-            )
-            ev = super().evaluate_recipe_for_finding(replace(finding, metrics=adapted), context)
-            if ev.candidate_recipes:
+        for coll in (part.strip() for part in source_name.split(',') if part.strip()):
+            adapted = MappingMetrics(mapping_site_count=finding.metrics.mapping_sites, field_count=len(finding.metrics.plan_field_names), mapping_name=f'{class_name}.{coll}', field_names=finding.metrics.plan_field_names, source_name=source_name, identity_field_names=finding.metrics.plan_identity_field_names)
+            if (ev := super().evaluate_recipe_for_finding(replace(finding, metrics=adapted), context)).candidate_recipes:
                 return ev
             last_eval = ev
         return last_eval if last_eval is not None else super().evaluate_recipe_for_finding(finding, context)
@@ -80,12 +56,7 @@ RepeatedExpressionAndFoldStandaloneSynthesizer = declare_member('RepeatedExpress
 
 
 class ExceptionAndPolicySafetyStandaloneSynthesizer(SilentExceptionFallbackFindingRecipeSynthesizer):
-    target_detector_names = (
-        "silent_except_fallback_swallow",
-        "non_exception_except_handler",
-        "partial_policy_bypass",
-        "borrowed_context_manager_entry",
-    )
+    target_detector_names = ('silent_except_fallback_swallow', 'non_exception_except_handler', 'partial_policy_bypass', 'borrowed_context_manager_entry')
 
 
 NominalIdentityAndImportStandaloneSynthesizer = declare_member('NominalIdentityAndImportStandaloneSynthesizer', (DeclarationReferenceFindingRecipeSynthesizer,), target_detector_names=('import_only_for_module_name', 'nominal_reflection_escape', 'nominal_instance_explicit_ordering', 'dynamic_self_field_selection', 'empty_literal_target_call', 'subclass_import_suitcase'))

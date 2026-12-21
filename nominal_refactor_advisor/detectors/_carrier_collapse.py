@@ -66,11 +66,8 @@ def _header_import_bindings_by_module(modules: ParsedModuleSet) -> dict[str, tup
     digest: str | None = None
     if resident:
         cache_dir = ParsedModule.first_family_cache_dir(modules.modules)
-        digest = CompactModuleClassHeader.headers_content_digest(modules.modules, cache_dir)
-        if digest is not None:
-            cached: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] | None = ResidentRepoStore.get_module_class_headers('import_bindings', digest)
-            if cached is not None:
-                return cached
+        if (digest := CompactModuleClassHeader.headers_content_digest(modules.modules, cache_dir)) is not None and (cached := ResidentRepoStore.get_module_class_headers('import_bindings', digest)) is not None:
+            return cached
     bindings = CompactProductFlowRepository.import_bindings_from_headers(headers, frozenset((m.module_name for m in modules)))
     if digest is not None:
         ResidentRepoStore.put_module_class_headers('import_bindings', digest, bindings)
@@ -85,15 +82,10 @@ class CarrierCollapseCandidateDetector(
 ):
     """Share product-flow authority and finding assembly across collapse forms."""
 
-    module_projection_families = (
-        CompactProductFlowModuleProjectionFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    module_projection_families = (CompactProductFlowModuleProjectionFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     include_return_factories: ClassVar[bool] = True
-    compact_shared_group_context_builder = staticmethod(
-        CompactProductFlowRepository.from_projection_groups
-    )
+    compact_shared_group_context_builder = staticmethod(CompactProductFlowRepository.from_projection_groups)
 
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
@@ -116,10 +108,7 @@ class CarrierCollapseCandidateDetector(
         return self._proven_components(ProductFlowRepository.require(context))
 
     @abstractmethod
-    def _proven_components(
-        self,
-        repository: ProductFlowRepository,
-    ) -> tuple[ClosedCarrierCollapseComponent, ...]:
+    def _proven_components(self, repository: ProductFlowRepository) -> tuple[ClosedCarrierCollapseComponent, ...]:
         raise NotImplementedError
 
     def _finding_for_candidate(
@@ -165,17 +154,13 @@ class CarrierCollapseCandidateDetector(
 
     @classmethod
     @abstractmethod
-    def carrier_collapse_operation(
-        cls,
-        target: SourceRewriteTarget,
-    ) -> CarrierCollapseOperationABC:
+    def carrier_collapse_operation(cls, target: SourceRewriteTarget) -> CarrierCollapseOperationABC:
         raise NotImplementedError
 
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None:
             return self.rejected_evaluation('carrier collapse requires source context', (NeededInput.PROOF,))
-        authority_location = finding.authority_evidence
-        if authority_location is None:
+        if (authority_location := finding.authority_evidence) is None:
             return self.rejected_evaluation('carrier-collapse finding lacks authority evidence', (NeededInput.PROOF,))
         try:
             authority_target = context.required_class_target_for_authority_evidence(authority_location)

@@ -22,8 +22,7 @@ def _dataclass_repr_field_names(cls: type) -> tuple[str, ...]:
 
 @lru_cache(maxsize=None)
 def _dataclass_values_getter(cls: type) -> Callable[[object], tuple[object, ...]]:
-    names = _dataclass_field_names(cls)
-    if not names:
+    if not (names := _dataclass_field_names(cls)):
         return lambda _value: ()
     if len(names) == 1:
         single = attrgetter(names[0])
@@ -311,8 +310,7 @@ class DataclassGraphNode(FastSlottedState, ABC):
         pending: list[object] = [self]
         seen: set[int] = set()
         while pending:
-            value = pending.pop()
-            if id(value) in seen:
+            if id((value := pending.pop())) in seen:
                 continue
             seen.add(id(value))
             if type(value) is tuple:
@@ -341,11 +339,7 @@ class DataclassGraphValue(DataclassGraphNode):
         pending = [(self, other, False)]
         complete: dict[tuple[int, int], tuple[object, object]] = {}
         active: set[tuple[int, int]] = set()
-        children_for = partial(
-            _children,
-            include_field=lambda declaration: declaration.compare,
-            inherits_operation=lambda cls: cls.__eq__ is DataclassGraphValue.__eq__,
-        )
+        children_for = partial(_children, include_field=lambda declaration: declaration.compare, inherits_operation=lambda cls: cls.__eq__ is DataclassGraphValue.__eq__)
         while pending:
             left, right, finishing = pending.pop()
             pair = (id(left), id(right))
@@ -356,9 +350,8 @@ class DataclassGraphValue(DataclassGraphNode):
             if left is right or pair in complete:
                 continue
             if pair in active:
-                raise ValueError("DataclassGraphValue requires an acyclic value graph")
-            children = children_for(left, root=self)
-            if children is None or type(left) is not type(right):
+                raise ValueError('DataclassGraphValue requires an acyclic value graph')
+            if (children := children_for(left, root=self)) is None or type(left) is not type(right):
                 if not left == right:
                     return False
                 complete[pair] = (left, right)
@@ -369,51 +362,26 @@ class DataclassGraphValue(DataclassGraphNode):
                 return False
             active.add(pair)
             pending.append((left, right, True))
-            pending.extend(
-                (
-                    (left_child, right_child, False)
-                    for left_child, right_child in reversed(
-                        tuple(zip(children, other_children))
-                    )
-                )
-            )
+            pending.extend(((left_child, right_child, False) for left_child, right_child in reversed(tuple(zip(children, other_children)))))
         return True
 
     def __hash__(self) -> int:
         pending: list[tuple[object, tuple[object, ...] | None]] = [(self, None)]
         derived: dict[int, tuple[object, int]] = {}
         active: set[int] = set()
-        children_for = partial(
-            _children,
-            include_field=lambda declaration: (
-                declaration.compare if declaration.hash is None else declaration.hash
-            ),
-            inherits_operation=lambda cls: cls.__hash__ is DataclassGraphValue.__hash__,
-            root=self,
-        )
+        children_for = partial(_children, include_field=lambda declaration: declaration.compare if declaration.hash is None else declaration.hash, inherits_operation=lambda cls: cls.__hash__ is DataclassGraphValue.__hash__, root=self)
         while pending:
             value, finishing_children = pending.pop()
             identity = id(value)
             if finishing_children is not None:
-                derived[identity] = (
-                    value,
-                    hash(
-                        tuple(
-                            (
-                                _HashValue(derived[id(child)][1])
-                                for child in finishing_children
-                            )
-                        )
-                    ),
-                )
+                derived[identity] = (value, hash(tuple((_HashValue(derived[id(child)][1]) for child in finishing_children))))
                 active.remove(identity)
                 continue
             if identity in derived:
                 continue
             if identity in active:
-                raise ValueError("DataclassGraphValue requires an acyclic value graph")
-            children = children_for(value)
-            if children is None:
+                raise ValueError('DataclassGraphValue requires an acyclic value graph')
+            if (children := children_for(value)) is None:
                 derived[identity] = (value, hash(value))
                 continue
             active.add(identity)

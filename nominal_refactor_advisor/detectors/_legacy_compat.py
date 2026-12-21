@@ -19,6 +19,7 @@ Shares one `AstFreeCollectedFamily` per-module projection (`LegacyCompatModuleFa
 """
 
 from __future__ import annotations
+from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 
 import ast
@@ -124,14 +125,7 @@ class _DictGetCallProbe(_FallbackCallProbe):
     """Decode `recv.get("key"[, default])` calls."""
 
     def visit_Call(self, node: ast.Call) -> None:
-        ref = ExpressionReference.decoded(node.func)
-        if not ref.attribute_chain or ref.terminal_name != 'get' or len(node.args) < 1 or (len(node.args) > 2):
-            return
-        key = _extract_str_key(node.args[0])
-        if not key:
-            return
-        receiver_chain = ref.attribute_chain[:-1]
-        if not receiver_chain:
+        if not (ref := ExpressionReference.decoded(node.func)).attribute_chain or ref.terminal_name != 'get' or len(node.args) < 1 or (len(node.args) > 2) or (not (key := _extract_str_key(node.args[0]))) or (not (receiver_chain := ref.attribute_chain[:-1])):
             return
         self.matched = True
         self.receiver_text = '.'.join(receiver_chain)
@@ -144,10 +138,7 @@ class _GetattrCallProbe(_FallbackCallProbe):
     """Decode 3-arg `getattr(obj, "attr", default)` calls."""
 
     def visit_Call(self, node: ast.Call) -> None:
-        if _bare_identifier(node.func) != "getattr" or len(node.args) != 3:
-            return
-        attr = _extract_str_key(node.args[1])
-        if not attr:
+        if _bare_identifier(node.func) != 'getattr' or len(node.args) != 3 or (not (attr := _extract_str_key(node.args[1]))):
             return
         self.matched = True
         self.receiver_text = ast.unparse(node.args[0])
@@ -155,32 +146,33 @@ class _GetattrCallProbe(_FallbackCallProbe):
         self.default_expr = node.args[2]
 
 
-class _UnionTypeNamesCollector(ast.NodeVisitor):
-    """Extract simple class names from `(A, B)` or `A | B` second argument of `isinstance`."""
+def _union_type_names_collector(_root):
+    (names): list[str] = []
+    saw_union = False
 
-    def __init__(self) -> None:
-        self.names: list[str] = []
-        self.saw_union = False
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        if len(node.elts) >= 2:
-            self.saw_union = True
-        for elt in node.elts:
-            self.visit(elt)
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        if is_ast(node.op, ast.BitOr):
-            self.saw_union = True
-            self.visit(node.left)
-            self.visit(node.right)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id and node.id[0].isupper():
-            self.names.append(node.id)
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr and node.attr[0].isupper():
-            self.names.append(node.attr)
+    def _visit(_node):
+        nonlocal saw_union
+        match _node:
+            case ast.Tuple() as node:
+                if len(node.elts) >= 2:
+                    saw_union = True
+                for elt in node.elts:
+                    _visit(elt)
+            case ast.BinOp() as node:
+                if is_ast(node.op, ast.BitOr):
+                    saw_union = True
+                    _visit(node.left)
+                    _visit(node.right)
+            case ast.Name() as node:
+                if node.id and node.id[0].isupper():
+                    names.append(node.id)
+            case ast.Attribute() as node:
+                if node.attr and node.attr[0].isupper():
+                    names.append(node.attr)
+            case _:
+                visit_children(_node, _visit)
+    _visit(_root)
+    return (names, saw_union)
 
 
 
@@ -207,32 +199,27 @@ def _compare_op_kind_probe(_root):
     return (is_in, is_eq)
 
 
-class _StringCollectionProbe(ShallowAstNodeProbe):
-    """Extract string literals from a literal set/tuple/list or `frozenset({...})`."""
+def _string_collection_probe(_root):
+    (values): list[str] = []
 
-    def __init__(self) -> None:
-        self.values: list[str] = []
-
-    def _collect_elts(self, elts: Sequence[ast.expr]) -> None:
+    def _collect_elts(elts: Sequence[ast.expr]) -> None:
         for elt in elts:
-            text = _extract_str_key(elt)
-            if text:
-                self.values.append(text)
+            if (text := _extract_str_key(elt)):
+                values.append(text)
 
-    def visit_Set(self, node: ast.Set) -> None:
-        self._collect_elts(node.elts)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._collect_elts(node.elts)
-
-    def visit_List(self, node: ast.List) -> None:
-        self._collect_elts(node.elts)
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if _bare_identifier(node.func) in ("frozenset", "set", "tuple") and len(
-            node.args
-        ) == 1:
-            self.visit(node.args[0])
+    def _visit(_node):
+        match _node:
+            case ast.Set() as node:
+                _collect_elts(node.elts)
+            case ast.Tuple() as node:
+                _collect_elts(node.elts)
+            case ast.List() as node:
+                _collect_elts(node.elts)
+            case ast.Call() as node:
+                if _bare_identifier(node.func) in ('frozenset', 'set', 'tuple') and len(node.args) == 1:
+                    _visit(node.args[0])
+    _visit(_root)
+    return values
 
 
 class _ImportStmtCollector(ShallowAstNodeProbe):
@@ -253,8 +240,7 @@ class _ImportStmtCollector(ShallowAstNodeProbe):
         return f'{prefix}.{base}' if prefix and base else prefix or base
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        mod = self._resolve_from_module(node)
-        if mod:
+        if (mod := self._resolve_from_module(node)):
             self.modules.append(mod)
         for alias in node.names:
             self.names.append(alias.asname or alias.name)
@@ -301,8 +287,7 @@ class _StubModuleClassifier(ShallowAstNodeProbe):
         if len(node.targets) != 1:
             self.has_non_stub_stmt = True
             return
-        target_name = _bare_identifier(node.targets[0])
-        if target_name == "__all__":
+        if (target_name := _bare_identifier(node.targets[0])) == '__all__':
             return
         if target_name and _bare_identifier(node.value):
             self.exported_count += 1
@@ -314,8 +299,7 @@ class _StubModuleClassifier(ShallowAstNodeProbe):
 
 
 def _subscript_key_probe(node: ast.AST):
-    node = as_ast(node, ast.Subscript)
-    if node is None:
+    if (node := as_ast(node, ast.Subscript)) is None:
         return ('', '')
     _r_var_name: str = ''
     _r_key: str = ''
@@ -333,8 +317,7 @@ def _match_case_string_collector(_root):
     def _visit(_node):
         match _node:
             case ast.MatchValue() as node:
-                text = _extract_str_key(node.value)
-                if text:
+                if (text := _extract_str_key(node.value)):
                     literals.append(text)
             case ast.MatchOr() as node:
                 for pat in node.patterns:
@@ -365,9 +348,7 @@ class _FunctionScopeState:
 
     symbol: str
     dict_reads: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(dict))
-    variant_branches: dict[str, dict[str, int]] = field(
-        default_factory=lambda: defaultdict(dict)
-    )
+    variant_branches: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(dict))
 
     def record_dict_read(self, var_name: str, key: str, lineno: int) -> None:
         if key not in self.dict_reads[var_name]:
@@ -397,8 +378,6 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.union_isinstance_checks: list[UnionIsInstanceRecord] = []
         self._in_compare_depth = 0
 
-    def _in_prod_function(self) -> bool:
-        return not self._is_test and bool(self._func_stack)
 
     def _current_symbol(self) -> str:
         return self._func_stack[-1].symbol if self._func_stack else f"{self._module.module_name}.{'.'.join(self._class_stack)}" if self._class_stack else self._module.module_name
@@ -406,22 +385,8 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def _qualname(self, name: str) -> str:
         return f"{self._module.module_name}.{('.'.join((*self._class_stack, name)) if self._class_stack else name)}"
 
-    def _record_chained(
-        self,
-        lineno: int,
-        shim_kind: str,
-        primary: _FallbackCallProbe,
-        fallback: _FallbackCallProbe,
-    ) -> None:
-        self.chained_lookups.append(
-            ChainedFallbackLookupRecord(
-                location=SourceLocation(self._module.file_path, lineno, self._current_symbol()),
-                shim_kind=shim_kind,
-                receiver_text=primary.receiver_text,
-                primary_key=primary.key_name,
-                fallback_key=fallback.key_name,
-            )
-        )
+    def _record_chained(self, lineno: int, shim_kind: str, primary: _FallbackCallProbe, fallback: _FallbackCallProbe) -> None:
+        self.chained_lookups.append(ChainedFallbackLookupRecord(location=SourceLocation(self._module.file_path, lineno, self._current_symbol()), shim_kind=shim_kind, receiver_text=primary.receiver_text, primary_key=primary.key_name, fallback_key=fallback.key_name))
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         collected = _ImportStmtCollector.collect(self._module.module_name, (node,))
@@ -432,31 +397,15 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.imported_modules.update(collected.modules)
 
     def visit_Try(self, node: ast.Try) -> None:
-        if not self._is_test:
-            try_imports = _ImportStmtCollector.collect(self._module.module_name, node.body)
-            if try_imports.modules:
-                for handler in node.handlers:
-                    if not handler.type:
-                        continue
-                    caught = _CaughtExceptionNamesProbe.names_of(handler.type)
-                    if not any(name in _IMPORT_ERROR_NAMES for name in caught):
-                        continue
-                    fb_imports = _ImportStmtCollector.collect(
-                        self._module.module_name, handler.body
-                    )
-                    if fb_imports.modules and try_imports.modules[0] != fb_imports.modules[0]:
-                        self.import_fallbacks.append(
-                            ImportFallbackRecord(
-                                location=SourceLocation(
-                                    self._module.file_path,
-                                    node.lineno,
-                                    self._current_symbol(),
-                                ),
-                                primary_module=try_imports.modules[0],
-                                fallback_module=fb_imports.modules[0],
-                                imported_names=tuple(dict.fromkeys(try_imports.names)),
-                            )
-                        )
+        if not self._is_test and (try_imports := _ImportStmtCollector.collect(self._module.module_name, node.body)).modules:
+            for handler in node.handlers:
+                if not handler.type:
+                    continue
+                caught = _CaughtExceptionNamesProbe.names_of(handler.type)
+                if not any((name in _IMPORT_ERROR_NAMES for name in caught)):
+                    continue
+                if (fb_imports := _ImportStmtCollector.collect(self._module.module_name, handler.body)).modules and try_imports.modules[0] != fb_imports.modules[0]:
+                    self.import_fallbacks.append(ImportFallbackRecord(location=SourceLocation(self._module.file_path, node.lineno, self._current_symbol()), primary_module=try_imports.modules[0], fallback_module=fb_imports.modules[0], imported_names=tuple(dict.fromkeys(try_imports.names))))
         self.generic_visit(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -464,28 +413,22 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         for stmt in node.body:
             self._record_class_field(stmt)
         for kw in node.keywords:
-            if kw.arg == "declared_name":
-                val = _extract_str_key(kw.value)
-                if val:
-                    self.written_variant_values.add(val)
+            if kw.arg == 'declared_name' and (val := _extract_str_key(kw.value)):
+                self.written_variant_values.add(val)
         self.generic_visit(node)
         self._class_stack.pop()
 
     def _record_class_field(self, stmt: ast.stmt) -> None:
-        field_probe = _class_field_probe(stmt)
-        if field_probe:
+        if (field_probe := _class_field_probe(stmt)):
             self.written_dict_keys.add(field_probe)
 
     def visit_Dict(self, node: ast.Dict) -> None:
         for key_expr, val_expr in zip(node.keys, node.values, strict=True):
-            if key_expr:
-                key_text = _extract_str_key(key_expr)
-                if key_text:
-                    self.written_dict_keys.add(key_text)
-            val_text = _extract_str_key(val_expr)
-            if val_text:
+            if key_expr and (key_text := _extract_str_key(key_expr)):
+                self.written_dict_keys.add(key_text)
+            if (val_text := _extract_str_key(val_expr)):
                 self.written_variant_values.add(val_text)
-                if key_expr and _string_constant(key_expr) == "wire_name":
+                if key_expr and _string_constant(key_expr) == 'wire_name':
                     self.written_dict_keys.add(val_text)
         self.generic_visit(node)
 
@@ -494,34 +437,28 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
             _, _sub_probe_key = _subscript_key_probe(target)
             if _sub_probe_key:
                 self.written_dict_keys.add(_sub_probe_key)
-        val_text = _extract_str_key(node.value)
-        if val_text:
+        if (val_text := _extract_str_key(node.value)):
             self.written_variant_values.add(val_text)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if node.value:
-            val_text = _extract_str_key(node.value)
-            if val_text:
-                self.written_variant_values.add(val_text)
+        if node.value and (val_text := _extract_str_key(node.value)):
+            self.written_variant_values.add(val_text)
         self.generic_visit(node)
 
     def visit_Return(self, node: ast.Return) -> None:
-        if node.value:
-            val_text = _extract_str_key(node.value)
-            if val_text:
-                self.written_variant_values.add(val_text)
+        if node.value and (val_text := _extract_str_key(node.value)):
+            self.written_variant_values.add(val_text)
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         if not self._is_test:
             # `Literal["v1", "v2"]` type annotations / type aliases
             if ExpressionReference.decoded(node.value).terminal_name == "Literal":
-                coll = _StringCollectionProbe()
-                coll.visit(node.slice)
-                if len(coll.values) >= 2:
+                _coll_values = _string_collection_probe(node.slice)
+                if len(_coll_values) >= 2:
                     unique_lits = tuple(
-                        (lit, node.lineno) for lit in dict.fromkeys(coll.values)
+                        (lit, node.lineno) for lit in dict.fromkeys(_coll_values)
                     )
                     self.variant_branch_groups.append(
                         VariantBranchGroupRecord(
@@ -543,34 +480,29 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         if not self._is_test and self._func_stack:
             or_probe = _OrOpProbe()
             or_probe.visit(node.op)
-            if or_probe.matched and len(node.values) >= 2:
-                first_get = _DictGetCallProbe.decode(node.values[0])
-                second_get = _DictGetCallProbe.decode(node.values[1])
-                if first_get.chains_to(second_get):
-                    self._record_chained(node.lineno, "chained_dict_get_or", first_get, second_get)
+            if or_probe.matched and len(node.values) >= 2 and (first_get := _DictGetCallProbe.decode(node.values[0])).chains_to((second_get := _DictGetCallProbe.decode(node.values[1]))):
+                self._record_chained(node.lineno, 'chained_dict_get_or', first_get, second_get)
         self.generic_visit(node)
 
     def visit_Compare(self, node: ast.Compare) -> None:
-        if self._in_prod_function() and len(node.ops) == 1:
+        if (not self._is_test and bool(self._func_stack)) and len(node.ops) == 1:
             scope = self._func_stack[-1]
             _op_probe_is_in, _op_probe_is_eq = _compare_op_kind_probe(node.ops[0])
             left_lit = _extract_str_key(node.left)
             right_lit = _extract_str_key(node.comparators[0])
             if _op_probe_is_in and left_lit:
-                var_name = _bare_identifier(node.comparators[0])
-                if var_name:
+                if (var_name := _bare_identifier(node.comparators[0])):
                     scope.record_dict_read(var_name, left_lit, node.lineno)
             elif _op_probe_is_eq:
-                if right_lit and not left_lit:
+                if right_lit and (not left_lit):
                     scope.record_variant(ast.unparse(node.left), right_lit, node.lineno)
-                elif left_lit and not right_lit:
+                elif left_lit and (not right_lit):
                     scope.record_variant(ast.unparse(node.comparators[0]), left_lit, node.lineno)
-            elif _op_probe_is_in and not left_lit:
-                coll = _StringCollectionProbe()
-                coll.visit(node.comparators[0])
-                if coll.values:
+            elif _op_probe_is_in and (not left_lit):
+                _coll_values = _string_collection_probe(node.comparators[0])
+                if _coll_values:
                     subj = ast.unparse(node.left)
-                    for lit in coll.values:
+                    for lit in _coll_values:
                         scope.record_variant(subj, lit, node.lineno)
         self._in_compare_depth += 1
         self.generic_visit(node)
@@ -589,25 +521,16 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
 
     def _scan_function_call_shims(self, node: ast.Call, ref: ExpressionReference) -> None:
         scope = self._func_stack[-1]
-        if ref.attribute_chain and ref.terminal_name in _DICT_READ_METHODS and node.args and (len(ref.attribute_chain) == 2):
-            key = _extract_str_key(node.args[0])
-            if key:
-                scope.record_dict_read(ref.attribute_chain[0], key, node.lineno)
-        outer_get = _DictGetCallProbe.decode(node)
-        if outer_get.matched and outer_get.default_expr:
-            inner_get = _DictGetCallProbe.decode(outer_get.default_expr)
-            if outer_get.chains_to(inner_get):
-                self._record_chained(node.lineno, 'chained_dict_get', outer_get, inner_get)
-        outer_ga = _GetattrCallProbe.decode(node)
-        if outer_ga.matched and outer_ga.default_expr:
-            inner_ga = _GetattrCallProbe.decode(outer_ga.default_expr)
-            if outer_ga.chains_to(inner_ga):
-                self._record_chained(node.lineno, 'chained_getattr', outer_ga, inner_ga)
+        if ref.attribute_chain and ref.terminal_name in _DICT_READ_METHODS and node.args and (len(ref.attribute_chain) == 2) and (key := _extract_str_key(node.args[0])):
+            scope.record_dict_read(ref.attribute_chain[0], key, node.lineno)
+        if (outer_get := _DictGetCallProbe.decode(node)).matched and outer_get.default_expr and outer_get.chains_to((inner_get := _DictGetCallProbe.decode(outer_get.default_expr))):
+            self._record_chained(node.lineno, 'chained_dict_get', outer_get, inner_get)
+        if (outer_ga := _GetattrCallProbe.decode(node)).matched and outer_ga.default_expr and outer_ga.chains_to((inner_ga := _GetattrCallProbe.decode(outer_ga.default_expr))):
+            self._record_chained(node.lineno, 'chained_getattr', outer_ga, inner_ga)
         if _bare_identifier(node.func) == 'isinstance' and len(node.args) == 2:
-            collector = _UnionTypeNamesCollector()
-            collector.visit(node.args[1])
-            unique_names = tuple(dict.fromkeys(collector.names))
-            if collector.saw_union and len(unique_names) >= 2:
+            _collector_names, _collector_saw_union = _union_type_names_collector(node.args[1])
+            unique_names = tuple(dict.fromkeys(_collector_names))
+            if _collector_saw_union and len(unique_names) >= 2:
                 self.union_isinstance_checks.append(UnionIsInstanceRecord(location=SourceLocation(self._module.file_path, node.lineno, scope.symbol), class_names=unique_names))
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -618,36 +541,27 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         if func_name and func_name[0].isupper():
             self.produced_type_names.add(func_name)
         elif ref.attribute_chain:
-            first_seg = ref.attribute_chain[0]
-            if first_seg and first_seg[0].isupper():
+            if (first_seg := ref.attribute_chain[0]) and first_seg[0].isupper():
                 self.produced_type_names.add(first_seg)
-            last_seg = ref.terminal_name or ''
-            if last_seg and last_seg[0].isupper():
+            if (last_seg := (ref.terminal_name or '')) and last_seg[0].isupper():
                 self.produced_type_names.add(last_seg)
-            if last_seg in _DICT_WRITE_METHODS and node.args:
-                key_text = _extract_str_key(node.args[0])
-                if key_text:
-                    self.written_dict_keys.add(key_text)
+            if last_seg in _DICT_WRITE_METHODS and node.args and (key_text := _extract_str_key(node.args[0])):
+                self.written_dict_keys.add(key_text)
         if func_name != 'isinstance' and func_name != 'issubclass':
             for arg in node.args:
-                arg_name = _bare_identifier(arg)
-                if arg_name and arg_name[0].isupper():
+                if (arg_name := _bare_identifier(arg)) and arg_name[0].isupper():
                     self.produced_type_names.add(arg_name)
-                else:
-                    arg_ref = ExpressionReference.decoded(arg)
-                    if arg_ref.terminal_name and arg_ref.terminal_name[0].isupper():
-                        self.produced_type_names.add(arg_ref.terminal_name)
+                elif (arg_ref := ExpressionReference.decoded(arg)).terminal_name and arg_ref.terminal_name[0].isupper():
+                    self.produced_type_names.add(arg_ref.terminal_name)
         if self._in_compare_depth == 0:
             for kw in node.keywords:
                 if kw.arg:
                     self.written_dict_keys.add(kw.arg)
-                val_text = _extract_str_key(kw.value)
-                if val_text:
+                if (val_text := _extract_str_key(kw.value)):
                     self.written_variant_values.add(val_text)
             if not (func_name in _NON_WRITER_BUILTINS or (ref.terminal_name or '') in _DICT_READ_METHODS):
                 for arg in node.args:
-                    val_text = _extract_str_key(arg)
-                    if val_text:
+                    if (val_text := _extract_str_key(arg)):
                         self.written_variant_values.add(val_text)
         self.generic_visit(node)
 
@@ -750,9 +664,8 @@ def _derived_class_variant_names(class_index: CompactClassFamilyIndex) -> frozen
         snake = _camel_to_snake(cls.simple_name)
         names.add(snake)
         names.add(cls.simple_name)
-        parts = snake.split("_")
-        if len(parts) >= 2:
-            names.add("_".join(parts[:-1]))
+        if len((parts := snake.split('_'))) >= 2:
+            names.add('_'.join(parts[:-1]))
     return frozenset(names)
 
 
@@ -760,37 +673,13 @@ class ReaderWithoutWriterDetector(_LegacyCompatDetector):
     """P162: Flag first-party dict-key reads, variant branches, and Literal[] tags with 0 prod writers."""
 
     detector_id = "reader_without_writer"
-    finding_spec = finding_spec_template(
-        PatternId.READER_WITHOUT_WRITER,
-        "Reader or variant branch handles a key/tag with zero production writers",
-        (
-            "A parser, loader, `Literal[...]` declaration, or dispatch branch on a first-party "
-            "record reads a dict key or variant literal that has zero production writers across "
-            "the repository (and `--with` sibling repos), while sibling keys/variants on the same "
-            "subject ARE written in production. That branch is a dead legacy/compatibility path "
-            "(TIME-1, TIME-2)."
-        ),
-        "delete the unwritten compatibility key/variant branch and its test-only fixtures",
-        (
-            "a dict variable reading >= 2 schema keys or a subject/Literal comparing >= 2 variant "
-            "literals where sibling peers have production writers (or unwritten values are written "
-            "in tests only) and the flagged key/variant has zero production writers"
-        ),
-        (CapabilityTag.PROVENANCE, CapabilityTag.CLOSED_FAMILY_DISPATCH),
-        (ObservationTag.BRANCH_DISPATCH, ObservationTag.LITERAL_BRANCH_DISPATCH),
-    )
+    finding_spec = finding_spec_template(PatternId.READER_WITHOUT_WRITER, 'Reader or variant branch handles a key/tag with zero production writers', 'A parser, loader, `Literal[...]` declaration, or dispatch branch on a first-party record reads a dict key or variant literal that has zero production writers across the repository (and `--with` sibling repos), while sibling keys/variants on the same subject ARE written in production. That branch is a dead legacy/compatibility path (TIME-1, TIME-2).', 'delete the unwritten compatibility key/variant branch and its test-only fixtures', 'a dict variable reading >= 2 schema keys or a subject/Literal comparing >= 2 variant literals where sibling peers have production writers (or unwritten values are written in tests only) and the flagged key/variant has zero production writers', (CapabilityTag.PROVENANCE, CapabilityTag.CLOSED_FAMILY_DISPATCH), (ObservationTag.BRANCH_DISPATCH, ObservationTag.LITERAL_BRANCH_DISPATCH))
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[LegacyCompatModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[LegacyCompatModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         prod_written_keys: set[str] = set()
         test_written_keys: set[str] = set()
         prod_written_vals: set[str] = set()
         test_written_vals: set[str] = set()
-
         for proj in projections:
             if proj.is_test:
                 test_written_keys.update(proj.written_dict_keys)
@@ -798,68 +687,33 @@ class ReaderWithoutWriterDetector(_LegacyCompatDetector):
             else:
                 prod_written_keys.update(proj.written_dict_keys)
                 prod_written_vals.update(proj.written_variant_values)
-
         derived_names = _derived_class_variant_names(class_index)
         all_prod_keys = prod_written_keys | derived_names
         all_prod_vals = prod_written_vals | prod_written_keys | derived_names
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
             if proj.is_test or not _in_scope(proj.file_path, in_scope_paths):
                 continue
-
             for group in proj.dict_read_groups:
                 written_peers = [k for k, _ln in group.keys if k in all_prod_keys]
-                unwritten = [(k, ln) for k, ln in group.keys if k not in all_prod_keys]
-                if not unwritten:
+                if not (unwritten := [(k, ln) for k, ln in group.keys if k not in all_prod_keys]) or not _has_peer_proof(written_peers, (test_only := [k for k, _ln in unwritten if k in test_written_keys])):
                     continue
-                test_only = [k for k, _ln in unwritten if k in test_written_keys]
-                if not _has_peer_proof(written_peers, test_only):
-                    continue
-                key_list = ", ".join(f"`{k}`" for k, _ln in unwritten[:4])
-                peer_preview = ", ".join(f"`{k}`" for k in written_peers[:3])
-                test_note = (
-                    f" (written in tests only: {', '.join(f'`{k}`' for k in test_only[:3])})"
-                    if test_only
-                    else ""
-                )
-                evidence = tuple(
-                    SourceLocation(proj.file_path, ln, group.location.symbol)
-                    for _k, ln in unwritten[:6]
-                )
-                summary = (
-                    f"`{group.location.symbol}` reads dict key(s) {key_list} on `{group.var_name}` "
-                    f"with 0 production writers across scanned repos (peer keys {peer_preview} "
-                    f"are produced in prod){test_note}; delete the dead legacy reader branch."
-                )
+                key_list = ', '.join((f'`{k}`' for k, _ln in unwritten[:4]))
+                peer_preview = ', '.join((f'`{k}`' for k in written_peers[:3]))
+                test_note = f" (written in tests only: {', '.join((f'`{k}`' for k in test_only[:3]))})" if test_only else ''
+                evidence = tuple((SourceLocation(proj.file_path, ln, group.location.symbol) for _k, ln in unwritten[:6]))
+                summary = f'`{group.location.symbol}` reads dict key(s) {key_list} on `{group.var_name}` with 0 production writers across scanned repos (peer keys {peer_preview} are produced in prod){test_note}; delete the dead legacy reader branch.'
                 matches.append((summary, evidence))
-
             for vgroup in proj.variant_branch_groups:
                 written_peers = [v for v, _ln in vgroup.literals if v in all_prod_vals]
-                unwritten = [(v, ln) for v, ln in vgroup.literals if v not in all_prod_vals]
-                if not unwritten:
+                if not (unwritten := [(v, ln) for v, ln in vgroup.literals if v not in all_prod_vals]) or not _has_peer_proof(written_peers, (test_only := [v for v, _ln in unwritten if v in test_written_vals])):
                     continue
-                test_only = [v for v, _ln in unwritten if v in test_written_vals]
-                if not _has_peer_proof(written_peers, test_only):
-                    continue
-                val_list = ", ".join(f"`{v!r}`" for v, _ln in unwritten[:4])
-                peer_preview = ", ".join(f"`{v!r}`" for v in written_peers[:3])
-                test_note = (
-                    f" (seen in tests only: {', '.join(f'`{v!r}`' for v in test_only[:3])})"
-                    if test_only
-                    else ""
-                )
-                evidence = tuple(
-                    SourceLocation(proj.file_path, ln, vgroup.location.symbol)
-                    for _v, ln in unwritten[:6]
-                )
-                summary = (
-                    f"`{vgroup.location.symbol}` handles `{vgroup.subject_text}` variant(s) "
-                    f"{val_list} with 0 production writers across scanned repos (peer variants "
-                    f"{peer_preview} are produced in prod){test_note}; remove the dead compat branch."
-                )
+                val_list = ', '.join((f'`{v!r}`' for v, _ln in unwritten[:4]))
+                peer_preview = ', '.join((f'`{v!r}`' for v in written_peers[:3]))
+                test_note = f" (seen in tests only: {', '.join((f'`{v!r}`' for v in test_only[:3]))})" if test_only else ''
+                evidence = tuple((SourceLocation(proj.file_path, ln, vgroup.location.symbol) for _v, ln in unwritten[:6]))
+                summary = f'`{vgroup.location.symbol}` handles `{vgroup.subject_text}` variant(s) {val_list} with 0 production writers across scanned repos (peer variants {peer_preview} are produced in prod){test_note}; remove the dead compat branch.'
                 matches.append((summary, evidence))
-
         return matches
 
 
@@ -867,41 +721,13 @@ class FirstPartyDefensiveShimDetector(_LegacyCompatDetector):
     """P163: Flag first-party ImportError fallbacks, chained lookups, dead union types, and re-export stubs."""
 
     detector_id = "first_party_defensive_shim"
-    finding_spec = finding_spec_template(
-        PatternId.FIRST_PARTY_DEFENSIVE_SHIM,
-        "First-party defensive compatibility shim keeps leftover migration glue alive",
-        (
-            "Defensive compatibility glue against your own repository or `--with` sibling "
-            "packages — `try: from pkg.new ... except ImportError: from pkg.old ...`, chained "
-            "`getattr`/`dict.get` key fallbacks, `isinstance(x, New | Old)` where `Old` has zero "
-            "production producers, or pure re-export stub modules — preserves dead migration paths "
-            "(TIME-1, TIME-2, TIME-3)."
-        ),
-        "migrate remaining callers and delete the compatibility shim",
-        (
-            "a first-party ImportError fallback, chained getattr/dict.get fallback across two "
-            "distinct keys, isinstance union containing an unproduced concrete class, or a pure "
-            "first-party re-export stub module"
-        ),
-        (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.BRANCH_DISPATCH, ObservationTag.CLASS_FAMILY),
-    )
+    finding_spec = finding_spec_template(PatternId.FIRST_PARTY_DEFENSIVE_SHIM, 'First-party defensive compatibility shim keeps leftover migration glue alive', 'Defensive compatibility glue against your own repository or `--with` sibling packages — `try: from pkg.new ... except ImportError: from pkg.old ...`, chained `getattr`/`dict.get` key fallbacks, `isinstance(x, New | Old)` where `Old` has zero production producers, or pure re-export stub modules — preserves dead migration paths (TIME-1, TIME-2, TIME-3).', 'migrate remaining callers and delete the compatibility shim', 'a first-party ImportError fallback, chained getattr/dict.get fallback across two distinct keys, isinstance union containing an unproduced concrete class, or a pure first-party re-export stub module', (CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.BRANCH_DISPATCH, ObservationTag.CLASS_FAMILY))
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[LegacyCompatModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
-        first_party_pkgs = frozenset(
-            _root_package(proj.module_name)
-            for proj in projections
-            if not proj.is_test and proj.module_name
-        )
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[LegacyCompatModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        first_party_pkgs = frozenset((_root_package(proj.module_name) for proj in projections if not proj.is_test and proj.module_name))
         prod_produced_types: set[str] = set()
         test_produced_types: set[str] = set()
         prod_importers_by_mod: dict[str, set[str]] = defaultdict(set)
-
         for proj in projections:
             if proj.is_test:
                 test_produced_types.update(proj.produced_type_names)
@@ -909,7 +735,6 @@ class FirstPartyDefensiveShimDetector(_LegacyCompatDetector):
                 prod_produced_types.update(proj.produced_type_names)
                 for imp in proj.imported_modules:
                     prod_importers_by_mod[imp].add(proj.module_name)
-
         concrete_by_name: dict[str, list[str]] = defaultdict(list)
         concrete_subclasses_by_name: dict[str, int] = defaultdict(int)
         for sym, cls in class_index.classes_by_symbol.items():
@@ -918,93 +743,39 @@ class FirstPartyDefensiveShimDetector(_LegacyCompatDetector):
             if not cls.is_abstract:
                 concrete_by_name[cls.simple_name].append(sym)
             for anc_sym in class_index.ancestor_symbols(sym):
-                anc = class_index.classes_by_symbol.get(anc_sym)
-                if anc and not cls.is_abstract:
+                if (anc := class_index.classes_by_symbol.get(anc_sym)) and (not cls.is_abstract):
                     concrete_subclasses_by_name[anc.simple_name] += 1
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for proj in sorted(projections, key=lambda item: item.file_path):
             if proj.is_test or not _in_scope(proj.file_path, in_scope_paths):
                 continue
-
-            # (2a) First-party ImportError fallback
             for fb in proj.import_fallbacks:
-                if (
-                    _root_package(fb.primary_module) in first_party_pkgs
-                    and _root_package(fb.fallback_module) in first_party_pkgs
-                ):
-                    summary = (
-                        f"First-party ImportError fallback in `{proj.module_name}` tries "
-                        f"`{fb.primary_module}` then falls back to `{fb.fallback_module}`; "
-                        "import directly from the one canonical module and delete the shim."
-                    )
+                if _root_package(fb.primary_module) in first_party_pkgs and _root_package(fb.fallback_module) in first_party_pkgs:
+                    summary = f'First-party ImportError fallback in `{proj.module_name}` tries `{fb.primary_module}` then falls back to `{fb.fallback_module}`; import directly from the one canonical module and delete the shim.'
                     matches.append((summary, (fb.location,)))
-
-            # (2b) Chained fallback lookups (`getattr` / `dict.get`)
             for lookup in proj.chained_lookups:
-                summary = (
-                    f"`{lookup.location.symbol}` chains fallback lookup ({lookup.shim_kind}) on "
-                    f"`{lookup.receiver_text}` from `{lookup.primary_key}` to "
-                    f"`{lookup.fallback_key}`; migrate producers to one canonical field/key and "
-                    "delete the fallback."
-                )
+                summary = f'`{lookup.location.symbol}` chains fallback lookup ({lookup.shim_kind}) on `{lookup.receiver_text}` from `{lookup.primary_key}` to `{lookup.fallback_key}`; migrate producers to one canonical field/key and delete the fallback.'
                 matches.append((summary, (lookup.location,)))
-
-            # (2c) isinstance(x, NewType | OldType) where OldType has 0 prod producers/subclasses
             for check in proj.union_isinstance_checks:
-                known = [n for n in check.class_names if n in concrete_by_name]
-                if len(known) < 2:
+                if len((known := [n for n in check.class_names if n in concrete_by_name])) < 2:
                     continue
-                live = [
-                    n
-                    for n in known
-                    if n in prod_produced_types or concrete_subclasses_by_name.get(n, 0) > 0
-                ]
-                dead = [
-                    n
-                    for n in known
-                    if n not in prod_produced_types
-                    and concrete_subclasses_by_name.get(n, 0) == 0
-                ]
+                live = [n for n in known if n in prod_produced_types or concrete_subclasses_by_name.get(n, 0) > 0]
+                dead = [n for n in known if n not in prod_produced_types and concrete_subclasses_by_name.get(n, 0) == 0]
                 if not live or not dead:
                     continue
-                test_note = (
-                    f" (instantiated in tests only: {', '.join(f'`{n}`' for n in dead if n in test_produced_types)})"
-                    if any(n in test_produced_types for n in dead)
-                    else ""
-                )
-                dead_list = ", ".join(f"`{n}`" for n in dead)
-                live_list = ", ".join(f"`{n}`" for n in live)
-                summary = (
-                    f"`{check.location.symbol}` checks `isinstance` union including unproduced "
-                    f"type(s) {dead_list} beside live {live_list} (0 production constructors/"
-                    f"subclasses across scanned repos){test_note}; remove the dead compatibility type."
-                )
+                test_note = f" (instantiated in tests only: {', '.join((f'`{n}`' for n in dead if n in test_produced_types))})" if any((n in test_produced_types for n in dead)) else ''
+                dead_list = ', '.join((f'`{n}`' for n in dead))
+                live_list = ', '.join((f'`{n}`' for n in live))
+                summary = f'`{check.location.symbol}` checks `isinstance` union including unproduced type(s) {dead_list} beside live {live_list} (0 production constructors/subclasses across scanned repos){test_note}; remove the dead compatibility type.'
                 matches.append((summary, (check.location,)))
-
-            # (2d) Pure first-party re-export stub module
-            stub = proj.reexport_stub
-            if stub and all(
-                _root_package(target) in first_party_pkgs for target in stub.target_modules
-            ):
-                importers = sorted(
-                    imp
-                    for imp in prod_importers_by_mod.get(stub.module_name, ())
-                    if imp != stub.module_name
-                )
-                targets_str = ", ".join(f"`{t}`" for t in stub.target_modules[:3])
+            if (stub := proj.reexport_stub) and all((_root_package(target) in first_party_pkgs for target in stub.target_modules)):
+                importers = sorted((imp for imp in prod_importers_by_mod.get(stub.module_name, ()) if imp != stub.module_name))
+                targets_str = ', '.join((f'`{t}`' for t in stub.target_modules[:3]))
                 if not importers:
-                    action = "0 live production importers — delete the stub module directly."
+                    action = '0 live production importers — delete the stub module directly.'
                 else:
-                    preview = ", ".join(f"`{imp}`" for imp in importers[:3])
-                    action = (
-                        f"{len(importers)} production importer(s) ({preview}) — migrate callers "
-                        "to the canonical module and delete the stub."
-                    )
-                summary = (
-                    f"`{stub.module_name}` is a pure first-party re-export stub aliasing "
-                    f"{stub.exported_count} symbol(s) from {targets_str}; {action}"
-                )
+                    preview = ', '.join((f'`{imp}`' for imp in importers[:3]))
+                    action = f'{len(importers)} production importer(s) ({preview}) — migrate callers to the canonical module and delete the stub.'
+                summary = f'`{stub.module_name}` is a pure first-party re-export stub aliasing {stub.exported_count} symbol(s) from {targets_str}; {action}'
                 matches.append((summary, (stub.location,)))
-
         return matches

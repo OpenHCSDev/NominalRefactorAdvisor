@@ -99,15 +99,8 @@ class ForgottenResults(ResultMemo):
     def peek_many[Value](self, keys: Sequence[ReuseKey[Value]]) -> dict[ReuseKey[Value], Value]:
         return {}
 
-    def recall_many[Value](
-        self,
-        keys: Sequence[ReuseKey[Value]],
-        compute_missing: Callable[
-            [tuple[ReuseKey[Value], ...]], Mapping[ReuseKey[Value], Value]
-        ],
-    ) -> dict[ReuseKey[Value], Value]:
-        unique_keys = tuple(dict.fromkeys(keys))
-        if not unique_keys:
+    def recall_many[Value](self, keys: Sequence[ReuseKey[Value]], compute_missing: Callable[[tuple[ReuseKey[Value], ...]], Mapping[ReuseKey[Value], Value]]) -> dict[ReuseKey[Value], Value]:
+        if not (unique_keys := tuple(dict.fromkeys(keys))):
             return {}
         computed = compute_missing(unique_keys)
         return {key: computed[key] for key in unique_keys}
@@ -146,8 +139,7 @@ class KeptResults(ResultMemo):
     def recall[Value](self, key: ReuseKey[Value], compute: Callable[[], Value]) -> Value:
         stored = cast(ReuseKey[object], key)
         with self._lock:
-            first = stored not in self._results
-            if first:
+            if (first := (stored not in self._results)):
                 self._results[stored] = Future()
             self._results.move_to_end(stored)
             result = cast(Future[Value], self._results[stored])
@@ -174,29 +166,20 @@ class KeptResults(ResultMemo):
         with self._lock:
             for key in dict.fromkeys(keys):
                 stored = cast(ReuseKey[object], key)
-                kept = self._results.get(stored)
-                if kept is None or not kept.done() or kept.cancelled() or (kept.exception() is not None):
+                if (kept := self._results.get(stored)) is None or not kept.done() or kept.cancelled() or (kept.exception() is not None):
                     continue
                 self._results.move_to_end(stored)
                 found[key] = key.reused(cast(Value, kept.result()))
         return found
 
-    def recall_many[Value](
-        self,
-        keys: Sequence[ReuseKey[Value]],
-        compute_missing: Callable[
-            [tuple[ReuseKey[Value], ...]], Mapping[ReuseKey[Value], Value]
-        ],
-    ) -> dict[ReuseKey[Value], Value]:
-        unique_keys = tuple(dict.fromkeys(keys))
-        if not unique_keys:
+    def recall_many[Value](self, keys: Sequence[ReuseKey[Value]], compute_missing: Callable[[tuple[ReuseKey[Value], ...]], Mapping[ReuseKey[Value], Value]]) -> dict[ReuseKey[Value], Value]:
+        if not (unique_keys := tuple(dict.fromkeys(keys))):
             return {}
         claimed: list[tuple[ReuseKey[Value], ReuseKey[object], Future[Value]]] = []
         waiting: list[tuple[ReuseKey[Value], Future[Value]]] = []
         with self._lock:
             for key in unique_keys:
-                stored = cast(ReuseKey[object], key)
-                if stored not in self._results:
+                if (stored := cast(ReuseKey[object], key)) not in self._results:
                     fresh: Future[object] = Future()
                     self._results[stored] = fresh
                     self._results.move_to_end(stored)
@@ -206,7 +189,7 @@ class KeptResults(ResultMemo):
                     waiting.append((key, cast(Future[Value], self._results[stored])))
         results: dict[ReuseKey[Value], Value] = {}
         if claimed:
-            missing_keys = tuple(key for key, _, _ in claimed)
+            missing_keys = tuple((key for key, _, _ in claimed))
             try:
                 computed = compute_missing(missing_keys)
                 claimed_values = [(key, stored, future, computed[key]) for key, stored, future in claimed]
@@ -240,12 +223,7 @@ class KeptResults(ResultMemo):
             self._produced.clear()
         return entries
 
-    def _store_entries(
-        self,
-        entries: Sequence[tuple[ReuseKey[object], object]],
-        *,
-        record_produced: bool,
-    ) -> None:
+    def _store_entries(self, entries: Sequence[tuple[ReuseKey[object], object]], *, record_produced: bool) -> None:
         with self._lock:
             for key, value in entries:
                 already_kept = key in self._results
@@ -253,7 +231,7 @@ class KeptResults(ResultMemo):
                 kept.set_result(value)
                 self._results[key] = kept
                 self._results.move_to_end(key)
-                if record_produced and not already_kept:
+                if record_produced and (not already_kept):
                     self._produced.append((key, value))
             self._trim_locked()
 
@@ -309,10 +287,7 @@ class ResultReuse:
 
     @classmethod
     def produced(cls) -> ProducedReuse:
-        return ProducedReuse(
-            reports=cls.reports.produced(),
-            baselines=cls.baselines.produced(),
-        )
+        return ProducedReuse(reports=cls.reports.produced(), baselines=cls.baselines.produced())
 
     @classmethod
     def clear(cls) -> int:

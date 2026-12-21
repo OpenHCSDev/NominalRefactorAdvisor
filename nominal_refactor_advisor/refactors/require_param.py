@@ -53,7 +53,6 @@ class _NoneTest(ForeignAdapter):
 
     def absent_when_true(self, name: str) -> bool | None:
         """Whether the test is true exactly when `name` is None; None when it is no such test."""
-
         return None
 
     @property
@@ -65,8 +64,7 @@ class _ComparisonTest(_NoneTest):
     adapts = ast.Compare
 
     def absent_when_true(self, name: str) -> bool | None:
-        compare = cast(ast.Compare, self.node)
-        if len(compare.ops) != 1 or ExpressionReference.decoded(compare.left).identifier != name or (not spells_none(compare.comparators[0])):
+        if len((compare := cast(ast.Compare, self.node)).ops) != 1 or ExpressionReference.decoded(compare.left).identifier != name or (not spells_none(compare.comparators[0])):
             return None
         operator = _IdentityOperator.decoded(compare.ops[0])
         return None if operator is None else operator.absent_when_true
@@ -87,16 +85,11 @@ class _Guard(ForeignAdapter):
 
     def absent_when_true(self, name: str) -> bool | None:
         """How the conditional's test reads the parameter; None when it is no guard."""
-
         return None
 
-    def edit(
-        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks,
-        absent_when_true: bool, rationale: str,
-    ) -> NominalSourceEdit:
+    def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit:
         """The edit keeping only the branch where the parameter is present."""
-
-        raise NeedsInput(f"{file_path}: only conditionals are guards", NeededInput.OPERATION)
+        raise NeedsInput(f'{file_path}: only conditionals are guards', NeededInput.OPERATION)
 
     def test_node(self) -> ast.expr | None:
         return None
@@ -112,10 +105,8 @@ class _ConditionalGuard(_Guard):
         return cast(ast.If, self.node).test
 
     @abstractmethod
-    def edit(
-        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks,
-        absent_when_true: bool, rationale: str,
-    ) -> NominalSourceEdit: ...
+    def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit:
+        ...
 
 
 class _IfStatementGuard(_ConditionalGuard):
@@ -148,21 +139,13 @@ class _IfStatementGuard(_ConditionalGuard):
 class _ConditionalExpressionGuard(_ConditionalGuard):
     adapts = ast.IfExp
 
-    def edit(
-        self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks,
-        absent_when_true: bool, rationale: str,
-    ) -> NominalSourceEdit:
-        guard = cast(ast.IfExp, self.node)
-        if guard.lineno != guard.end_lineno:
-            raise NeedsInput(f"{file_path}:{guard.lineno} needs the conditional on one line", NeededInput.SOURCE_CHANGE)
+    def edit(self, file_path: str, source: str, geometry: SourceTextGeometry, blocks: StatementBlocks, absent_when_true: bool, rationale: str) -> NominalSourceEdit:
+        if (guard := cast(ast.IfExp, self.node)).lineno != guard.end_lineno:
+            raise NeedsInput(f'{file_path}:{guard.lineno} needs the conditional on one line', NeededInput.SOURCE_CHANGE)
         kept = guard.orelse if absent_when_true else guard.body
         text = ast.get_source_segment(source, kept) or ast.unparse(kept)
         line = source.splitlines(keepends=True)[guard.lineno - 1]
-        return SourceSpanEdit.from_replacement_lines(
-            file_path=file_path, start_line=guard.lineno, end_line=guard.lineno,
-            replacement_lines=(line[: guard.col_offset] + text + line[guard.end_col_offset :],),
-            rationale=rationale,
-        )
+        return SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=guard.lineno, end_line=guard.lineno, replacement_lines=(line[:guard.col_offset] + text + line[guard.end_col_offset:],), rationale=rationale)
 
 
 class _NotAGuard(_Guard):
@@ -280,20 +263,16 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
 
     parameter_name: str
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         _target_id, target, node = self.target_node_from_context(snapshot)
-        function = next(FunctionDefinition.within((node,)), None)
-        if function is None:
-            raise NeedsInput(f"{target.qualname!r} is not a function", NeededInput.SOURCE_CHANGE)
-        where = f"{target.file_path}:{function.lineno} `{target.qualname}`"
+        if (function := next(FunctionDefinition.within((node,)), None)) is None:
+            raise NeedsInput(f'{target.qualname!r} is not a function', NeededInput.SOURCE_CHANGE)
+        where = f'{target.file_path}:{function.lineno} `{target.qualname}`'
         slot, argument, default = self._located(function, where)
         source = snapshot.sources_by_file_path[target.file_path]
         geometry = SourceTextGeometry(source)
         blocks = StatementBlocks.of(cast(ast.AST, function))
-        rationale = self.rationale_text(f"`{self.parameter_name}` is never None: keep its present branch.")
+        rationale = self.rationale_text(f'`{self.parameter_name}` is never None: keep its present branch.')
         edits: list[NominalSourceEdit] = [self._signature_edit(target.file_path, source, argument, default)]
         for guard, absent_when_true in self._guards(function, where):
             edits.append(guard.edit(target.file_path, source, geometry, blocks, absent_when_true, rationale))
@@ -337,28 +316,21 @@ class RequireParameterOperation(RepositorySourceReprovedOperation):
 
     def _guards(self, function: FunctionDefinition, where: str) -> tuple[tuple[_Guard, bool], ...]:
         """Every conditional testing the parameter against None; any other read of its
-        absence, or a rebinding of it, refuses."""
-
+                absence, or a rebinding of it, refuses."""
         guards: list[tuple[_Guard, bool]] = []
         tests: set[int] = set()
         nodes = tuple(ast.walk(cast(ast.AST, function)))
         for node in nodes:
             guard = cast(_Guard, _Guard.decoded(node))
-            absent = guard.absent_when_true(self.parameter_name)
-            if absent is not None:
+            if (absent := guard.absent_when_true(self.parameter_name)) is not None:
                 guards.append((guard, absent))
                 tests.add(id(guard.test_node()))
         for node in nodes:
-            test = _none_test(node)
-            if test.absent_when_true(self.parameter_name) is not None and id(node) not in tests:
-                raise NeedsInput(
-                    f"{where} line {test.line} reads whether {self.parameter_name!r} is None "
-                    "outside an `if`; rewrite it first",
-                    NeededInput.SOURCE_CHANGE,
-                )
+            if (test := _none_test(node)).absent_when_true(self.parameter_name) is not None and id(node) not in tests:
+                raise NeedsInput(f'{where} line {test.line} reads whether {self.parameter_name!r} is None outside an `if`; rewrite it first', NeededInput.SOURCE_CHANGE)
         for name in parameter_body_names(cast(ast.FunctionDef, function), self.parameter_name):
             if not LoadContextProbe.is_load_context(name.ctx):
-                raise NeedsInput(f"{where} line {name.lineno} rebinds {self.parameter_name!r}", NeededInput.SOURCE_CHANGE)
+                raise NeedsInput(f'{where} line {name.lineno} rebinds {self.parameter_name!r}', NeededInput.SOURCE_CHANGE)
         return tuple(guards)
 
     def _require_every_call_passes(self, snapshot: CodemodSourceSnapshot, file_path: str, qualname: str, function: FunctionDefinition, slot: _Slot) -> None:

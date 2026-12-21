@@ -52,35 +52,15 @@ _HOLDER_SHARE_DENOMINATOR = 3
 
 
 def _is_family_base(indexed: CompactIndexedClass) -> bool:
-    return (
-        "." not in indexed.qualname
-        and not indexed.simple_name.startswith("_")
-        and not PythonSourcePathPolicy.is_test_path(Path(indexed.file_path))
-    )
+    return '.' not in indexed.qualname and (not indexed.simple_name.startswith('_')) and (not PythonSourcePathPolicy.is_test_path(Path(indexed.file_path)))
 
 
-def _family_members(
-    class_index: CompactClassFamilyIndex,
-    base_symbol: str,
-    members_cache: dict[str, tuple[str, ...]] | None = None,
-) -> tuple[str, ...]:
+def _family_members(class_index: CompactClassFamilyIndex, base_symbol: str, members_cache: dict[str, tuple[str, ...]] | None=None) -> tuple[str, ...]:
     """The concrete leaves under `base_symbol`, outside tests."""
-
-    if members_cache is not None:
-        cached = members_cache.get(base_symbol)
-        if cached is not None:
-            return cached
+    if members_cache is not None and (cached := members_cache.get(base_symbol)) is not None:
+        return cached
     classes = class_index.classes_by_symbol
-    result = tuple(
-        sorted(
-            symbol
-            for symbol in class_index.descendant_symbols(base_symbol)
-            if symbol in classes
-            and not class_index.descendant_symbols(symbol)
-            and not classes[symbol].is_abstract
-            and not PythonSourcePathPolicy.is_test_path(Path(classes[symbol].file_path))
-        )
-    )
+    result = tuple(sorted((symbol for symbol in class_index.descendant_symbols(base_symbol) if symbol in classes and (not class_index.descendant_symbols(symbol)) and (not classes[symbol].is_abstract) and (not PythonSourcePathPolicy.is_test_path(Path(classes[symbol].file_path))))))
     if members_cache is not None:
         members_cache[base_symbol] = result
     return result
@@ -90,23 +70,11 @@ def _lineage(class_index: CompactClassFamilyIndex, symbol: str) -> frozenset[str
     return frozenset((symbol, *class_index.ancestor_symbols(symbol)))
 
 
-def _non_dunder_names_for_symbol(
-    classes: dict[str, CompactIndexedClass],
-    symbol: str,
-    non_dunder_cache: dict[str, frozenset[str]] | None = None,
-) -> frozenset[str]:
-    if non_dunder_cache is not None:
-        cached = non_dunder_cache.get(symbol)
-        if cached is not None:
-            return cached
+def _non_dunder_names_for_symbol(classes: dict[str, CompactIndexedClass], symbol: str, non_dunder_cache: dict[str, frozenset[str]] | None=None) -> frozenset[str]:
+    if non_dunder_cache is not None and (cached := non_dunder_cache.get(symbol)) is not None:
+        return cached
     indexed = classes.get(symbol)
-    result = (
-        frozenset()
-        if indexed is None
-        else frozenset(
-            name for name in _class_member_names(indexed) if not is_dunder(name)
-        )
-    )
+    result = frozenset() if indexed is None else frozenset((name for name in _class_member_names(indexed) if not is_dunder(name)))
     if non_dunder_cache is not None:
         non_dunder_cache[symbol] = result
     return result
@@ -136,28 +104,22 @@ class CapabilityRefusal:
     @classmethod
     def of(cls, class_index: CompactClassFamilyIndex, member_symbol: str, base_lineage: frozenset[str], mixin_lineage: frozenset[str], *, capability_names: frozenset[str] | None=None, non_dunder_cache: dict[str, frozenset[str]] | None=None) -> CapabilityRefusal | None:
         """Why `member_symbol`, which lacks the capability, refuses it, or None when it
-            merely forgot it."""
+                merely forgot it."""
         classes = class_index.classes_by_symbol
         member_lineage = _lineage(class_index, member_symbol)
         shared_lineage = mixin_lineage & member_lineage
-        alternatives = sorted((classes[symbol].simple_name for symbol in shared_lineage - base_lineage if symbol in classes and classes[symbol].simple_name != DeclaredFamily.__name__))
-        if alternatives:
+        if (alternatives := sorted((classes[symbol].simple_name for symbol in shared_lineage - base_lineage if symbol in classes and classes[symbol].simple_name != DeclaredFamily.__name__))):
             joined = ', '.join((f'`{name}`' for name in alternatives))
             return cls(classes[member_symbol], f'takes another branch of {joined}')
-        overlap = (capability_names if capability_names is not None else _declared_names(class_index, mixin_lineage - base_lineage, non_dunder_cache)) & _declared_names(class_index, member_lineage - base_lineage - mixin_lineage, non_dunder_cache)
-        if not overlap:
+        if not (overlap := ((capability_names if capability_names is not None else _declared_names(class_index, mixin_lineage - base_lineage, non_dunder_cache)) & _declared_names(class_index, member_lineage - base_lineage - mixin_lineage, non_dunder_cache))):
             return None
-        refused = sorted(overlap - (_declared_names(class_index, shared_lineage, non_dunder_cache) if shared_lineage else frozenset()))
-        if refused:
+        if (refused := sorted(overlap - (_declared_names(class_index, shared_lineage, non_dunder_cache) if shared_lineage else frozenset()))):
             joined = ', '.join((f'`{name}`' for name in refused))
             return cls(classes[member_symbol], f'declares {joined}')
         return None
 
     def describe(self) -> str:
-        return (
-            f"`{self.member.simple_name}` ({Path(self.member.file_path).name}:"
-            f"{self.member.line}) {self.reason}"
-        )
+        return f'`{self.member.simple_name}` ({Path(self.member.file_path).name}:{self.member.line}) {self.reason}'
 
 
 @dataclass(frozen=True)
@@ -174,18 +136,12 @@ class ForgottenCapabilityCandidate:
 
     @property
     def compression_certificate(self) -> CompressionCertificate:
-        return CompressionCertificate.from_object_family(
-            manual_object_count=len(self.covered) + len(self.forgetters),
-            replacement_shape=ObjectFamilyShape(
-                shared_objects=("hoisted_capability_base",),
-            ),
-            semantic_axes=(self.mixin.simple_name,),
-        )
+        return CompressionCertificate.from_object_family(manual_object_count=len(self.covered) + len(self.forgetters), replacement_shape=ObjectFamilyShape(shared_objects=('hoisted_capability_base',)), semantic_axes=(self.mixin.simple_name,))
 
     @classmethod
     def for_pair(cls, class_index: CompactClassFamilyIndex, base_symbol: str, mixin_symbol: str, *, members_cache: dict[str, tuple[str, ...]] | None=None, non_dunder_cache: dict[str, frozenset[str]] | None=None, is_discriminated: Callable[[str], bool] | None=None) -> ForgottenCapabilityCandidate | None:
         """The forgotten-capability relation between family `base_symbol` and capability
-                `mixin_symbol`, or None when it does not hold."""
+                        `mixin_symbol`, or None when it does not hold."""
         classes = class_index.classes_by_symbol
         base = classes.get(base_symbol)
         mixin = classes.get(mixin_symbol)
@@ -193,10 +149,7 @@ class ForgottenCapabilityCandidate:
             return None
         base_lineage = _lineage(class_index, base_symbol)
         mixin_lineage = _lineage(class_index, mixin_symbol)
-        if mixin_symbol in base_lineage or base_symbol in mixin_lineage or (not _is_family_base(base)) or (not _is_hoistable_mixin(mixin)) or _shares_domain_ancestor(class_index, mixin_symbol, base_symbol):
-            return None
-        capability_names = _declared_names(class_index, mixin_lineage - base_lineage, non_dunder_cache)
-        if not capability_names:
+        if mixin_symbol in base_lineage or base_symbol in mixin_lineage or (not _is_family_base(base)) or (not _is_hoistable_mixin(mixin)) or _shares_domain_ancestor(class_index, mixin_symbol, base_symbol) or (not (capability_names := _declared_names(class_index, mixin_lineage - base_lineage, non_dunder_cache))):
             return None
         members = _family_members(class_index, base_symbol, members_cache)
         if not frozenset(_family_members(class_index, mixin_symbol, members_cache)) <= frozenset(members):
@@ -208,8 +161,7 @@ class ForgottenCapabilityCandidate:
             if mixin_symbol in _lineage(class_index, member):
                 holders.append(member)
                 continue
-            refusal = CapabilityRefusal.of(class_index, member, base_lineage, mixin_lineage, capability_names=capability_names, non_dunder_cache=non_dunder_cache)
-            if refusal is None:
+            if (refusal := CapabilityRefusal.of(class_index, member, base_lineage, mixin_lineage, capability_names=capability_names, non_dunder_cache=non_dunder_cache)) is None:
                 forgetters.append(member)
             else:
                 refusals.append(refusal)
@@ -217,10 +169,7 @@ class ForgottenCapabilityCandidate:
             return None
         holders_set = frozenset(holders)
         members_set = frozenset(members)
-        if any((sub_symbol in classes and _is_family_base(classes[sub_symbol]) and (holders_set <= (sub_members := frozenset(_family_members(class_index, sub_symbol, members_cache)))) and (sub_members < members_set) for sub_symbol in class_index.descendant_symbols(base_symbol))):
-            return None
-        candidate = cls(base=base, mixin=mixin, holders=tuple((classes[symbol] for symbol in holders)), forgetters=tuple((classes[symbol] for symbol in forgetters)), refusals=tuple(refusals), covered=tuple((classes[symbol] for symbol in sorted(class_index.descendant_symbols(base_symbol)) if symbol in classes and mixin_symbol in classes[symbol].resolved_base_symbols)))
-        if not candidate.establishes_forgetting:
+        if any((sub_symbol in classes and _is_family_base(classes[sub_symbol]) and (holders_set <= (sub_members := frozenset(_family_members(class_index, sub_symbol, members_cache)))) and (sub_members < members_set) for sub_symbol in class_index.descendant_symbols(base_symbol))) or not (candidate := cls(base=base, mixin=mixin, holders=tuple((classes[symbol] for symbol in holders)), forgetters=tuple((classes[symbol] for symbol in forgetters)), refusals=tuple(refusals), covered=tuple((classes[symbol] for symbol in sorted(class_index.descendant_symbols(base_symbol)) if symbol in classes and mixin_symbol in classes[symbol].resolved_base_symbols)))).establishes_forgetting:
             return None
         covered_symbols = frozenset((cls_item.symbol for cls_item in candidate.covered))
         return None if not (_detector_hoist_mro_is_sound(class_index, base_symbol, mixin_symbol, covered_symbols, prepend=True) or _detector_hoist_mro_is_sound(class_index, base_symbol, mixin_symbol, covered_symbols, prepend=False)) or (is_discriminated is not None and is_discriminated(mixin.simple_name)) else candidate
@@ -228,7 +177,6 @@ class ForgottenCapabilityCandidate:
     @property
     def holders_are_default(self) -> bool:
         """Enough members hold the capability, and more hold it than refuse it."""
-
         return len(self.holders) >= _MIN_HOLDERS and len(self.holders) > len(self.refusals)
 
     @property
@@ -244,13 +192,8 @@ class ForgottenCapabilityCandidate:
     @property
     def establishes_forgetting(self) -> bool:
         """The capability is the family default, restated at several classes, and the
-        forgetters are exceptions to it: a per-member memory test some member failed."""
-
-        return (
-            self.holders_are_default
-            and self.forgetters_are_exceptions
-            and len(self.covered) >= _MIN_RESTATEMENTS
-        )
+            forgetters are exceptions to it: a per-member memory test some member failed."""
+        return self.holders_are_default and self.forgetters_are_exceptions and (len(self.covered) >= _MIN_RESTATEMENTS)
 
     @property
     def holder_symbols(self) -> frozenset[str]:
@@ -282,37 +225,25 @@ class ForgottenCapabilityCandidate:
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:
-        return (
-            SourceLocation(self.base.file_path, self.base.line, self.base.qualname),
-            SourceLocation(self.mixin.file_path, self.mixin.line, self.mixin.qualname),
-            *(
-                SourceLocation(leaf.file_path, leaf.line, leaf.qualname)
-                for leaf in self.forgetters
-            ),
-        )
+        return (SourceLocation(self.base.file_path, self.base.line, self.base.qualname), SourceLocation(self.mixin.file_path, self.mixin.line, self.mixin.qualname), *(SourceLocation(leaf.file_path, leaf.line, leaf.qualname) for leaf in self.forgetters))
 
 
 def _pair_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Callable[[Path], bool] | None=None, focused_symbols: frozenset[str] | None=None, is_discriminated: Callable[[str], bool] | None=None) -> Iterator[ForgottenCapabilityCandidate]:
     classes = class_index.classes_by_symbol
     in_scope_paths: frozenset[str] | None = None
     if focused_symbols is not None:
-        if not focused_symbols:
-            return
-        in_scope_paths = frozenset((classes[sym].file_path for sym in focused_symbols if sym in classes))
-        if not in_scope_paths:
+        if not focused_symbols or not (in_scope_paths := frozenset((classes[sym].file_path for sym in focused_symbols if sym in classes))):
             return
     elif includes_path is not None:
         unique_paths = {c.file_path for c in classes.values()}
-        in_scope_paths = frozenset((p for p in unique_paths if includes_path(Path(p))))
-        if not in_scope_paths:
+        if not (in_scope_paths := frozenset((p for p in unique_paths if includes_path(Path(p))))):
             return
     members_cache: dict[str, tuple[str, ...]] = {}
     non_dunder_cache: dict[str, frozenset[str]] = {}
     hoistable_cache: dict[str, bool] = {}
 
     def _mixin_is_hoistable(sym: str) -> bool:
-        cached = hoistable_cache.get(sym)
-        if cached is not None:
+        if (cached := hoistable_cache.get(sym)) is not None:
             return cached
         mixin_cls = classes.get(sym)
         val = mixin_cls is not None and _is_hoistable_mixin(mixin_cls)
@@ -326,16 +257,9 @@ def _pair_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Cal
         for member in members:
             for ancestor in class_index.ancestor_symbols(member):
                 holder_counts[ancestor] += 1
-        found: list[ForgottenCapabilityCandidate] = []
-        for mixin_symbol in sorted(candidate_mixins):
-            if _MIN_HOLDERS <= holder_counts[mixin_symbol] < len(members) and _mixin_is_hoistable(mixin_symbol):
-                candidate = ForgottenCapabilityCandidate.for_pair(class_index, base_symbol, mixin_symbol, members_cache=members_cache, non_dunder_cache=non_dunder_cache, is_discriminated=is_discriminated)
-                if candidate is not None:
-                    found.append(candidate)
-        return found
+        return [candidate for mixin_symbol in sorted(candidate_mixins) if _MIN_HOLDERS <= holder_counts[mixin_symbol] < len(members) and _mixin_is_hoistable(mixin_symbol) if (candidate := ForgottenCapabilityCandidate.for_pair(class_index, base_symbol, mixin_symbol, members_cache=members_cache, non_dunder_cache=non_dunder_cache, is_discriminated=is_discriminated)) is not None]
     if in_scope_paths is not None:
-        in_scope_syms = {sym for sym, cls_decl in classes.items() if cls_decl.file_path in in_scope_paths}
-        if not in_scope_syms:
+        if not (in_scope_syms := {sym for sym, cls_decl in classes.items() if cls_decl.file_path in in_scope_paths}):
             return
         touching_bases: set[str] = set(in_scope_syms)
         for sym in in_scope_syms:
@@ -348,15 +272,10 @@ def _pair_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Cal
         for base_symbol in sorted(touching_bases):
             seen_bases.add(base_symbol)
             base_cls = classes[base_symbol]
-            descendants = class_index.descendant_symbols(base_symbol)
-            if len(descendants) <= _MIN_HOLDERS or not _is_family_base(base_cls):
-                continue
-            members = _family_members(class_index, base_symbol, members_cache)
-            if len(members) <= _MIN_HOLDERS:
+            if len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base(base_cls) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS:
                 continue
             listed = frozenset((listed_base for symbol in descendants if symbol in classes for listed_base in classes[symbol].resolved_base_symbols))
-            found = _candidates_for_base(base_symbol, members, listed)
-            if found:
+            if (found := _candidates_for_base(base_symbol, members, listed)):
                 touching_results.extend(found)
                 for cand in found:
                     supersession_mixins.add(cand.mixin.symbol)
@@ -367,15 +286,10 @@ def _pair_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Cal
         extra_results: list[ForgottenCapabilityCandidate] = []
         for base_symbol in sorted(extra_bases):
             base_cls = classes[base_symbol]
-            descendants = class_index.descendant_symbols(base_symbol)
-            if len(descendants) <= _MIN_HOLDERS or not _is_family_base(base_cls):
-                continue
-            members = _family_members(class_index, base_symbol, members_cache)
-            if len(members) <= _MIN_HOLDERS:
+            if len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base(base_cls) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS:
                 continue
             listed = frozenset((listed_base for symbol in descendants if symbol in classes for listed_base in classes[symbol].resolved_base_symbols))
-            candidate_mixins = listed & supersession_mixins
-            if candidate_mixins:
+            if (candidate_mixins := (listed & supersession_mixins)):
                 extra_results.extend(_candidates_for_base(base_symbol, members, candidate_mixins))
         if not extra_results:
             yield from touching_results
@@ -385,11 +299,7 @@ def _pair_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Cal
         return
     for base_symbol in sorted(classes):
         base_cls = classes[base_symbol]
-        descendants = class_index.descendant_symbols(base_symbol)
-        if len(descendants) <= _MIN_HOLDERS or not _is_family_base(base_cls):
-            continue
-        members = _family_members(class_index, base_symbol, members_cache)
-        if len(members) <= _MIN_HOLDERS:
+        if len((descendants := class_index.descendant_symbols(base_symbol))) <= _MIN_HOLDERS or not _is_family_base(base_cls) or len((members := _family_members(class_index, base_symbol, members_cache))) <= _MIN_HOLDERS:
             continue
         listed = frozenset((listed_base for symbol in descendants if symbol in classes for listed_base in classes[symbol].resolved_base_symbols))
         yield from _candidates_for_base(base_symbol, members, listed)
@@ -423,11 +333,4 @@ HoistForgottenCapabilityOperation = declare_member('HoistForgottenCapabilityOper
 
 
 
-__all__ = (
-    "CapabilityRefusal",
-    "ForgottenCapabilityCandidate",
-    "ForgottenCapabilityFindingRecipeSynthesizer",
-    "ForgottenCapabilityHoistProof",
-    "HoistForgottenCapabilityOperation",
-    "forgotten_capability_candidates",
-)
+__all__ = ('CapabilityRefusal', 'ForgottenCapabilityCandidate', 'ForgottenCapabilityFindingRecipeSynthesizer', 'ForgottenCapabilityHoistProof', 'HoistForgottenCapabilityOperation', 'forgotten_capability_candidates')

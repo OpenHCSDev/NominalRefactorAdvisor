@@ -76,41 +76,21 @@ def _make_message_normalizer(relocated_symbols: Mapping[str, str]) -> Callable[[
     return lambda message: pattern.sub(lambda match: relocated_symbols[match.group(0)], _LINE_IN_MESSAGE.sub('line N', message))
 
 
-def _format_introduced_type_errors(
-    head: TypeErrors,
-    built: TypeErrors,
-    repo_root: Path,
-    renamed: Mapping[str, str],
-    relocated_symbols: Mapping[str, str] = {},
-) -> tuple[TypeErrorsWritten, ...]:
+def _format_introduced_type_errors(head: TypeErrors, built: TypeErrors, repo_root: Path, renamed: Mapping[str, str], relocated_symbols: Mapping[str, str]={}) -> tuple[TypeErrorsWritten, ...]:
     head_key = {str(Path(path).resolve()): path for path in head.by_file}
-    moved = {
-        str((repo_root / old).resolve()): head_key.get(
-            str((repo_root / new).resolve()), str((repo_root / new).resolve())
-        )
-        for old, new in renamed.items()
-    }
-    base = TypeErrors(
-        {moved.get(str(Path(path).resolve()), path): errors for path, errors in built.by_file.items()}
-    )
+    moved = {str((repo_root / old).resolve()): head_key.get(str((repo_root / new).resolve()), str((repo_root / new).resolve())) for old, new in renamed.items()}
+    base = TypeErrors({moved.get(str(Path(path).resolve()), path): errors for path, errors in built.by_file.items()})
     normalize_message = _make_message_normalizer(relocated_symbols)
-    gone_messages = Counter(
-        normalize_message(error.message)
-        for error in base.introduced_since(head)
-    )
+    gone_messages = Counter((normalize_message(error.message) for error in base.introduced_since(head)))
     by_line: defaultdict[tuple[str, int], list[CheckerSite]] = defaultdict(list)
     for error in head.introduced_since(base):
-        if any(artifact in error.message for artifact in UNANALYZED_BASE_ARTIFACTS):
+        if any((artifact in error.message for artifact in UNANALYZED_BASE_ARTIFACTS)):
             continue
-        norm_message = normalize_message(error.message)
-        if gone_messages[norm_message]:
+        if gone_messages[(norm_message := normalize_message(error.message))]:
             gone_messages[norm_message] -= 1
             continue
-        by_line[(Path(error.path).resolve().as_posix(), error.line)].append(error)
-    return tuple(
-        TypeErrorsWritten(path, line, tuple(errors))
-        for (path, line), errors in sorted(by_line.items())
-    )
+        by_line[Path(error.path).resolve().as_posix(), error.line].append(error)
+    return tuple((TypeErrorsWritten(path, line, tuple(errors)) for (path, line), errors in sorted(by_line.items())))
 
 
 @dataclass(frozen=True)

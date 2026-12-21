@@ -71,24 +71,11 @@ class ExtractMixinOperation(CreateMixinOperation):
     def _partial_candidates(self) -> tuple[SourceRewriteTarget, ...]:
         return self.extracted_from
 
-    def _with_partial_subset(
-        self, subset: tuple[SourceRewriteTarget, ...]
-    ) -> ExtractMixinOperation:
-        return ExtractMixinOperation.from_sources(
-            sources=subset,
-            member_names=self.member_names,
-            mixin_name=self.mixin_name,
-            docstring=self.docstring,
-            home_module=self.home_module,
-            kwargify_callers=self.kwargify_callers,
-            partial=False,
-        )
+    def _with_partial_subset(self, subset: tuple[SourceRewriteTarget, ...]) -> ExtractMixinOperation:
+        return ExtractMixinOperation.from_sources(sources=subset, member_names=self.member_names, mixin_name=self.mixin_name, docstring=self.docstring, home_module=self.home_module, kwargify_callers=self.kwargify_callers, partial=False)
 
     def creation(self, snapshot: CodemodSourceSnapshot) -> MixinCreation:
-        return snapshot.retained_operation_derivation(
-            (self, ExtractMixinOperation.creation),
-            lambda: self.proved_creation(snapshot),
-        )
+        return snapshot.retained_operation_derivation((self, ExtractMixinOperation.creation), lambda: self.proved_creation(snapshot))
 
     def proved_creation(self, snapshot: CodemodSourceSnapshot) -> MixinCreation:
         """Prove the anchor's movement and every additional source's equivalence."""

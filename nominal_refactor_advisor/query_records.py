@@ -62,59 +62,16 @@ def _walk(pending: list[str]) -> Iterator[str]:
 
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
-_STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(
-    sys.builtin_module_names
-)
+_STDLIB_ROOTS: frozenset[str] = frozenset(sys.stdlib_module_names) | frozenset(sys.builtin_module_names)
 _TOKEN_SPLIT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|\d+")
 _WORDS_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _WORDS_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
-_NON_CLASS_TYPE_NAMES: frozenset[str] = frozenset(
-    {
-        "Any",
-        "Callable",
-        "ClassVar",
-        "Final",
-        "Generic",
-        "Iterable",
-        "Iterator",
-        "Literal",
-        "Mapping",
-        "MutableMapping",
-        "MutableSequence",
-        "MutableSet",
-        "None",
-        "Optional",
-        "Protocol",
-        "Self",
-        "Sequence",
-        "Type",
-        "TypeVar",
-        "Union",
-        "bool",
-        "bytes",
-        "dict",
-        "float",
-        "frozenset",
-        "int",
-        "list",
-        "object",
-        "set",
-        "str",
-        "tuple",
-        "type",
-    }
-)
-_TYPE_WRAPPER_NAMES: frozenset[str] = frozenset(
-    {"Annotated", "ClassVar", "Final", "Optional", "Type", "type"}
-)
-_MAPPING_VALUE_WRAPPERS: frozenset[str] = frozenset(
-    {"ChainMap", "DefaultDict", "Dict", "Mapping", "MutableMapping", "OrderedDict", "defaultdict", "dict"}
-)
+_NON_CLASS_TYPE_NAMES: frozenset[str] = frozenset({'Any', 'Callable', 'ClassVar', 'Final', 'Generic', 'Iterable', 'Iterator', 'Literal', 'Mapping', 'MutableMapping', 'MutableSequence', 'MutableSet', 'None', 'Optional', 'Protocol', 'Self', 'Sequence', 'Type', 'TypeVar', 'Union', 'bool', 'bytes', 'dict', 'float', 'frozenset', 'int', 'list', 'object', 'set', 'str', 'tuple', 'type'})
+_TYPE_WRAPPER_NAMES: frozenset[str] = frozenset({'Annotated', 'ClassVar', 'Final', 'Optional', 'Type', 'type'})
+_MAPPING_VALUE_WRAPPERS: frozenset[str] = frozenset({'ChainMap', 'DefaultDict', 'Dict', 'Mapping', 'MutableMapping', 'OrderedDict', 'defaultdict', 'dict'})
 """Mappings: subscripting or `.values()` / `.items()` yields the value type, their second argument."""
 _CALLABLE_MEMBER_KINDS: frozenset[str] = frozenset({"classmethod", "method", "staticmethod"})
-_SIGNATURE_KEEPING_DECORATORS: frozenset[str] = frozenset(
-    {"abstractmethod", "cached_property", "classmethod", "override", "property", "staticmethod"}
-)
+_SIGNATURE_KEEPING_DECORATORS: frozenset[str] = frozenset({'abstractmethod', 'cached_property', 'classmethod', 'override', 'property', 'staticmethod'})
 """Decorators that leave a function's parameters as written; any other may wrap them."""
 """Member kinds whose plain attribute read is a callable, not the value its call returns."""
 SELF_TYPE_SENTINEL = "Self"
@@ -136,86 +93,16 @@ def iterated_type(elem: str) -> str:
 
 _MAPPING_VALUE_VIEWS: frozenset[str] = frozenset({"items", "values"})
 """Mapping methods whose iteration carries the mapping's value type (`.items()` in its second slot)."""
-_CONTAINER_ELEMENT_WRAPPERS: frozenset[str] = frozenset(
-    {
-        "AbstractSet",
-        "Collection",
-        "FrozenSet",
-        "Iterable",
-        "Iterator",
-        "List",
-        "MutableSequence",
-        "Sequence",
-        "Set",
-        "Tuple",
-        "deque",
-        "frozenset",
-        "list",
-        "set",
-        "tuple",
-    }
-)
-_ENUM_BASE_NAMES: frozenset[str] = frozenset(
-    {"Enum", "Flag", "IntEnum", "IntFlag", "StrEnum"}
-)
-_EXTERNAL_BASE_SKIP_NAMES: frozenset[str] = frozenset(
-    {
-        "ABC",
-        "BaseException",
-        "Enum",
-        "Exception",
-        "Flag",
-        "Generic",
-        "IntEnum",
-        "IntFlag",
-        "NamedTuple",
-        "Protocol",
-        "StrEnum",
-        "TypedDict",
-        "dict",
-        "frozenset",
-        "int",
-        "list",
-        "object",
-        "set",
-        "str",
-        "tuple",
-    }
-)
-_CLASS_FACTORY_METHOD_PREFIXES: tuple[str, ...] = (
-    "from_",
-    "for_",
-    "of",
-    "member_named",
-    "member_or_default",
-    "recorded_member",
-)
-_FAMILY_ITER_METHOD_NAMES: frozenset[str] = frozenset(
-    {"members", "members_with", "all_members", "concrete_members", "subclasses"}
-)
+_CONTAINER_ELEMENT_WRAPPERS: frozenset[str] = frozenset({'AbstractSet', 'Collection', 'FrozenSet', 'Iterable', 'Iterator', 'List', 'MutableSequence', 'Sequence', 'Set', 'Tuple', 'deque', 'frozenset', 'list', 'set', 'tuple'})
+_ENUM_BASE_NAMES: frozenset[str] = frozenset({'Enum', 'Flag', 'IntEnum', 'IntFlag', 'StrEnum'})
+_EXTERNAL_BASE_SKIP_NAMES: frozenset[str] = frozenset({'ABC', 'BaseException', 'Enum', 'Exception', 'Flag', 'Generic', 'IntEnum', 'IntFlag', 'NamedTuple', 'Protocol', 'StrEnum', 'TypedDict', 'dict', 'frozenset', 'int', 'list', 'object', 'set', 'str', 'tuple'})
+_CLASS_FACTORY_METHOD_PREFIXES: tuple[str, ...] = ('from_', 'for_', 'of', 'member_named', 'member_or_default', 'recorded_member')
+_FAMILY_ITER_METHOD_NAMES: frozenset[str] = frozenset({'members', 'members_with', 'all_members', 'concrete_members', 'subclasses'})
 _MEMBER_ROSTER_ATTR_NAMES: frozenset[str] = frozenset({"declared_name", "value"})
 _MAX_ROSTER_LITERAL_ITEMS = 64
 _CLI_FLAG_RE = re.compile(r"(?:^|[\s'\"=,(])(--[a-zA-Z][a-zA-Z0-9_-]{1,})")
-_CLI_SCRIPT_RE = re.compile(
-    r"(?:[A-Za-z0-9_./-]+\.py\b|-m\s+[A-Za-z_][A-Za-z0-9_.]*)"
-)
-_CLI_RUNNER_TOKENS: frozenset[str] = frozenset(
-    {
-        "agent-comms",
-        "bash",
-        "docker",
-        "gh",
-        "git",
-        "nra",
-        "pytest",
-        "python",
-        "python3",
-        "rsync",
-        "sh",
-        "ssh",
-        "uv",
-    }
-)
+_CLI_SCRIPT_RE = re.compile('(?:[A-Za-z0-9_./-]+\\.py\\b|-m\\s+[A-Za-z_][A-Za-z0-9_.]*)')
+_CLI_RUNNER_TOKENS: frozenset[str] = frozenset({'agent-comms', 'bash', 'docker', 'gh', 'git', 'nra', 'pytest', 'python', 'python3', 'rsync', 'sh', 'ssh', 'uv'})
 
 # Compact tuple aliases stored inside the incremental pickle cache so warm
 # loads deserialize in tens of milliseconds instead of constructing tens of
@@ -277,18 +164,15 @@ ArgvBuilderTuple = tuple[int, str, str, tuple[str, ...], tuple[str, ...], str]
 
 def extract_cli_flags(text: str) -> tuple[str, ...]:
     """Extract unique sorted `--<flag>` tokens from CLI command text."""
-
     return tuple(sorted(set(_CLI_FLAG_RE.findall(text))))
 
 
 def extract_cli_scripts(text: str) -> tuple[str, ...]:
     """Extract unique sorted `*.py` script paths or `-m <module>` tokens from CLI text."""
-
     found: list[str] = []
     seen: set[str] = set()
     for match in _CLI_SCRIPT_RE.findall(text):
-        cleaned = " ".join(match.split())
-        if cleaned and cleaned not in seen:
+        if (cleaned := ' '.join(match.split())) and cleaned not in seen:
             seen.add(cleaned)
             found.append(cleaned)
     return tuple(found)
@@ -310,10 +194,7 @@ def is_public_concrete_callable(member_name: str, *, is_abs: bool, is_callable: 
 
 def _declared_words(stem: str) -> str:
     """Derive `DeclaredFamily` snake_case wire name from a class stem."""
-
-    return _WORDS_BOUNDARY_RE.sub(
-        r"\1_\2", _WORDS_ACRONYM_RE.sub(r"\1_\2", stem)
-    ).lower()
+    return _WORDS_BOUNDARY_RE.sub('\\1_\\2', _WORDS_ACRONYM_RE.sub('\\1_\\2', stem)).lower()
 
 
 def _looks_like_class_identifier(name: str) -> bool:
@@ -325,19 +206,12 @@ def _name_tokens(text: str) -> frozenset[str]:
     return frozenset(tok.lower() for tok in _TOKEN_SPLIT_RE.findall(text))
 
 
-def _suggest_close_names(
-    query: str,
-    candidates: Iterable[str],
-    *,
-    limit: int = 8,
-) -> tuple[str, ...]:
+def _suggest_close_names(query: str, candidates: Iterable[str], *, limit: int=8) -> tuple[str, ...]:
     """Rank suggestions, pruning impossible fuzzy matches before edit matching."""
-
-    cleaned_query = query.strip()
-    if not cleaned_query or limit <= 0:
+    if not (cleaned_query := query.strip()) or limit <= 0:
         return ()
     q_low = cleaned_query.lower()
-    q_tail = q_low.rsplit(".", 1)[-1]
+    q_tail = q_low.rsplit('.', 1)[-1]
     q_tokens = _name_tokens(cleaned_query)
     minimum_similarity = 0.55
     scored: list[tuple[int, float, int, str]] = []
@@ -347,60 +221,34 @@ def _suggest_close_names(
             continue
         seen.add(cand)
         c_low = cand.lower()
-        c_tail = c_low.rsplit(".", 1)[-1]
+        c_tail = c_low.rsplit('.', 1)[-1]
         if c_low == q_low or c_tail == q_tail:
             scored.append((0, -1.0, len(cand), cand))
             continue
         c_tokens = _name_tokens(cand)
         overlap = len(q_tokens & c_tokens)
         token_coverage = overlap / max(len(q_tokens), 1) if q_tokens else 0.0
-        token_jaccard = (
-            overlap / max(len(q_tokens | c_tokens), 1)
-            if (q_tokens and c_tokens)
-            else 0.0
-        )
-        substring_match = len(q_tail) >= 3 and (
-            q_tail in c_tail
-            or (len(c_tail) >= max(6, len(q_tail) // 2) and c_tail in q_tail)
-        )
+        token_jaccard = overlap / max(len(q_tokens | c_tokens), 1) if q_tokens and c_tokens else 0.0
+        substring_match = len(q_tail) >= 3 and (q_tail in c_tail or (len(c_tail) >= max(6, len(q_tail) // 2) and c_tail in q_tail))
         token_match = overlap >= 2 and token_coverage >= 0.5
-        matchers = tuple(
-            difflib.SequenceMatcher(None, left, right)
-            for left, right in dict.fromkeys(((q_low, c_low), (q_tail, c_tail)))
-        )
-        # Both quick methods bound ratio from above. Lexically admitted names
-        # still need their exact ratios for ranking, regardless of the bound.
-        if not (substring_match or token_match) and not any(
-            matcher.real_quick_ratio() >= minimum_similarity
-            and matcher.quick_ratio() >= minimum_similarity
-            for matcher in matchers
-        ):
+        matchers = tuple((difflib.SequenceMatcher(None, left, right) for left, right in dict.fromkeys(((q_low, c_low), (q_tail, c_tail)))))
+        if not (substring_match or token_match) and (not any((matcher.real_quick_ratio() >= minimum_similarity and matcher.quick_ratio() >= minimum_similarity for matcher in matchers))):
             continue
-        ratio = max(matcher.ratio() for matcher in matchers)
+        ratio = max((matcher.ratio() for matcher in matchers))
         if substring_match:
-            scored.append(
-                (1, -(ratio + token_jaccard), abs(len(cand) - len(cleaned_query)), cand)
-            )
+            scored.append((1, -(ratio + token_jaccard), abs(len(cand) - len(cleaned_query)), cand))
         elif token_match or ratio >= minimum_similarity:
-            scored.append(
-                (
-                    2,
-                    -(token_coverage + token_jaccard + ratio),
-                    abs(len(cand) - len(cleaned_query)),
-                    cand,
-                )
-            )
-    return tuple(item[3] for item in nsmallest(limit, scored))
+            scored.append((2, -(token_coverage + token_jaccard + ratio), abs(len(cand) - len(cleaned_query)), cand))
+    return tuple((item[3] for item in nsmallest(limit, scored)))
 
 
 def normalize_subtree_prefixes(subtrees: Sequence[str]) -> tuple[str, ...]:
     normalized: list[str] = []
     for raw in subtrees:
-        cleaned = raw.strip().replace("\\", "/")
-        while cleaned.startswith("./"):
+        cleaned = raw.strip().replace('\\', '/')
+        while cleaned.startswith('./'):
             cleaned = cleaned[2:]
-        cleaned = cleaned.strip("/")
-        if cleaned:
+        if (cleaned := cleaned.strip('/')):
             normalized.append(cleaned)
     return tuple(dict.fromkeys(normalized))
 
@@ -545,15 +393,9 @@ class ForeignValueAdapter(ForeignTypeRegistration, ABC, metaclass=AutoRegisterMe
     value: object
 
     @classmethod
-    def decode_with_fallback(
-        cls,
-        value: object,
-        registry: Mapping[type, type[Self]],
-        fallback: type[Self],
-    ) -> Self:
+    def decode_with_fallback(cls, value: object, registry: Mapping[type, type[Self]], fallback: type[Self]) -> Self:
         for foreign in type(value).__mro__:
-            adapter_cls = registry.get(foreign)
-            if adapter_cls is not None:
+            if (adapter_cls := registry.get(foreign)) is not None:
                 return adapter_cls(value)
         return fallback(value)
 

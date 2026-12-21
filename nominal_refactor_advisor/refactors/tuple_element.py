@@ -33,11 +33,7 @@ class ReturnedTupleSourceAuthority:
 
     @cached_property
     def source_globals(self) -> frozenset[ast.Name]:
-        return frozenset(
-            ModuleLexicalDependencyProjection.from_module(
-                ast.Module(body=[self.binding_frame], type_ignores=[])
-            ).external_name_references
-        )
+        return frozenset(ModuleLexicalDependencyProjection.from_module(ast.Module(body=[self.binding_frame], type_ignores=[])).external_name_references)
 
     @cached_property
     def source_parameter_roots(self) -> frozenset[ast.Name]:
@@ -61,8 +57,7 @@ class ReturnedTupleSourceAuthority:
             raise ValueError('Tuple source and destination must be distinct functions')
         if type(self.source.node) is not type(destination.node):
             raise ValueError('Tuple copy requires the same coroutine function kind')
-        dependencies = ClassScopeDependency.from_node(expression)
-        if dependencies:
+        if (dependencies := ClassScopeDependency.from_node(expression)):
             raise ValueError('Tuple element depends on its original class scope: ' + ', '.join(dependencies))
         placeholder = destination.required_placeholder()
         projected_expression = copy.deepcopy(expression)
@@ -110,82 +105,29 @@ class CopyReturnedTupleElementsOperation(SourceReprovedOperation):
     destinations: tuple[SourceRewriteTarget, ...]
     return_line: int
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[PhysicalSourceEdit, ...]:
-        source = FunctionReturnProjectionTarget.from_return_location(
-            snapshot,
-            source_path=self.target.file_path,
-            function_qualname=self.target.qualname,
-            line=self.return_line,
-        )
-        if source is None:
-            raise ValueError("Tuple source must select one exact function return")
-        expressions = source.required_tuple_elements()
-        if not expressions or len(expressions) != len(self.destinations):
-            raise ValueError(
-                "Each nonempty tuple element needs one ordered destination"
-            )
-        destinations = tuple(
-            self.destination_return(snapshot, target) for target in self.destinations
-        )
-        if len({destination.target.target_id for destination in destinations}) != len(
-            destinations
-        ):
-            raise ValueError("Tuple destinations must be distinct declarations")
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
+        if (source := FunctionReturnProjectionTarget.from_return_location(snapshot, source_path=self.target.file_path, function_qualname=self.target.qualname, line=self.return_line)) is None:
+            raise ValueError('Tuple source must select one exact function return')
+        if not (expressions := source.required_tuple_elements()) or len(expressions) != len(self.destinations):
+            raise ValueError('Each nonempty tuple element needs one ordered destination')
+        destinations = tuple((self.destination_return(snapshot, target) for target in self.destinations))
+        if len({destination.target.target_id for destination in destinations}) != len(destinations):
+            raise ValueError('Tuple destinations must be distinct declarations')
         authority = self.source_authority(snapshot, source, destinations)
         expressions = authority.source.required_tuple_elements()
         geometry = SourceTextGeometry(snapshot.sources_by_file_path[source.source_path])
-        return geometry.physical_edits(
-            file_path=source.source_path,
-            replacements=tuple(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=authority.expression_source(
-                        expression, destination
-                    ),
-                )
-                for expression, destination in zip(
-                    expressions, destinations, strict=True
-                )
-                for start, end in (
-                    geometry.required_node_offsets(destination.required_placeholder()),
-                )
-            ),
-            rationale=self.rationale
-            or f"Copy returned tuple elements from {source.function_qualname}.",
-        )
+        return geometry.physical_edits(file_path=source.source_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=authority.expression_source(expression, destination)) for expression, destination in zip(expressions, destinations, strict=True) for start, end in (geometry.required_node_offsets(destination.required_placeholder()),))), rationale=self.rationale or f'Copy returned tuple elements from {source.function_qualname}.')
 
     @staticmethod
-    def destination_return(
-        snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget
-    ) -> FunctionReturnProjectionTarget:
-        function = ResolvedFunctionProjectionTarget.from_rewrite_target(
-            snapshot, target
-        )
-        returned = FunctionReturnProjectionTarget.from_return_location(
-            snapshot,
-            source_path=function.source_path,
-            function_qualname=function.function_qualname,
-            line=function.node.body[-1].lineno,
-        )
-        if returned is None:
-            raise ValueError(
-                "Tuple destination must end in an explicit `return ...` placeholder"
-            )
+    def destination_return(snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget) -> FunctionReturnProjectionTarget:
+        function = ResolvedFunctionProjectionTarget.from_rewrite_target(snapshot, target)
+        if (returned := FunctionReturnProjectionTarget.from_return_location(snapshot, source_path=function.source_path, function_qualname=function.function_qualname, line=function.node.body[-1].lineno)) is None:
+            raise ValueError('Tuple destination must end in an explicit `return ...` placeholder')
         returned.required_placeholder()
         return returned
 
-    def source_authority(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        source: FunctionReturnProjectionTarget,
-        destinations: tuple[ResolvedFunctionProjectionTarget, ...],
-    ) -> ReturnedTupleSourceAuthority:
-        return ReturnedTupleSourceAuthority(
-            source, snapshot.sources_by_file_path[source.source_path]
-        )
+    def source_authority(self, snapshot: CodemodSourceSnapshot, source: FunctionReturnProjectionTarget, destinations: tuple[ResolvedFunctionProjectionTarget, ...]) -> ReturnedTupleSourceAuthority:
+        return ReturnedTupleSourceAuthority(source, snapshot.sources_by_file_path[source.source_path])
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -216,8 +158,7 @@ class CopyProjectedReturnedTupleElementsOperation(CopyReturnedTupleElementsOpera
         rendered = SourceTargetEditor(snapshot.sources_by_file_path, source.target).replacement_source(NominalEditBatch(snapshot, edits).windows)
         frame_source = f'if True:\n{rendered}' if source.node.col_offset else rendered
         outer = ast.parse(frame_source).body[0]
-        frame = outer.body[0] if isinstance(outer, ast.If) else outer
-        if not isinstance(frame, ast.FunctionDef | ast.AsyncFunctionDef):
+        if not isinstance((frame := (outer.body[0] if isinstance(outer, ast.If) else outer)), ast.FunctionDef | ast.AsyncFunctionDef):
             raise ValueError('Rendered binding projection must remain a function declaration')
         original_returns = tuple((node for node in walk_function_body_nodes(source.node.body) if isinstance(node, ast.Return)))
         projected_returns = tuple((node for node in walk_function_body_nodes(frame.body) if isinstance(node, ast.Return)))

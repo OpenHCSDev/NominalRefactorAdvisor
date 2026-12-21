@@ -17,10 +17,7 @@ from nominal_refactor_advisor.repeated_measurement import MeasurementGraph, coll
 
 class RepeatedMeasurementsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = "repeated-measurements"
-    help_text = (
-        "Pure measurements (inference-mode forward passes) reached twice in one function on the "
-        "same unchanged arguments, each with the measurement to memoize"
-    )
+    help_text = 'Pure measurements (inference-mode forward passes) reached twice in one function on the same unchanged arguments, each with the measurement to memoize'
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:

@@ -129,20 +129,8 @@ def _class_has_abc_contract(cls_node: ast.ClassDef) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _make_site(
-    file_path: str,
-    lineno: int,
-    symbol: str,
-    group: str,
-    detail: tuple[str, ...],
-) -> RestatingSite:
-    return RestatingSite(
-        file_path=file_path,
-        lineno=lineno,
-        symbol=symbol,
-        group=group,
-        detail=detail,
-    )
+def _make_site(file_path: str, lineno: int, symbol: str, group: str, detail: tuple[str, ...]) -> RestatingSite:
+    return RestatingSite(file_path=file_path, lineno=lineno, symbol=symbol, group=group, detail=detail)
 
 
 class PseudoAbstractMethodSiteFamily(RestatingSiteFamily):
@@ -160,11 +148,7 @@ class PseudoAbstractMethodSiteFamily(RestatingSiteFamily):
             has_abc = _class_has_abc_contract(cls_node)
             concrete_only_bases = True if not cls_node.bases else all((_leaf_name(base) in _KNOWN_CONCRETE_BASES for base in cls_node.bases))
             for method in _class_methods(cls_node):
-                body = [stmt for stmt in method.body if not _is_docstring_stmt(stmt)]
-                if len(body) != 1 or not _is_not_implemented_raise(body[0]):
-                    continue
-                has_abstract_dec = 'abstractmethod' in {_leaf_name(d) for d in method.decorator_list}
-                if has_abstract_dec and (has_abc or not concrete_only_bases):
+                if len((body := [stmt for stmt in method.body if not _is_docstring_stmt(stmt)])) != 1 or not _is_not_implemented_raise(body[0]) or ((has_abstract_dec := ('abstractmethod' in {_leaf_name(d) for d in method.decorator_list})) and (has_abc or not concrete_only_bases)):
                     continue
                 reason = 'missing @abstractmethod' if not has_abstract_dec else 'decorated @abstractmethod on non-ABC class'
                 yield _make_site(parsed_module.file_path, method.lineno, f'{qual}.{method.name}', reason, (f'{qual}.{method.name}: {reason}',))
@@ -175,29 +159,8 @@ class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
 
     module_projection_family = PseudoAbstractMethodSiteFamily
 
-    restated = RestatedFact(
-        fact=(
-            "This method raises `NotImplementedError` without an enforced `ABC` + `@abstractmethod` "
-            "contract: concrete subclasses that forget to override it instantiate cleanly and only "
-            "crash later at runtime."
-        ),
-        owner=(
-            "Inherit from `abc.ABC` (or `metaclass=ABCMeta`) and decorate the abstract method with "
-            "`@abstractmethod` so missing overrides fail immediately on instantiation."
-        ),
-        factoring=(
-            "Add `ABC` to the base class list and `@abstractmethod` on the method declaration "
-            "(keeping `@property` / `@classmethod` / `@staticmethod` outermost)."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.PSEUDO_ABSTRACT_METHOD,
-        "Pseudo-abstract method without enforced ABC + @abstractmethod",
-        "enforced `ABC` base with `@abstractmethod`",
-        "method body only raises `NotImplementedError` without `ABC` + `@abstractmethod`",
-        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact='This method raises `NotImplementedError` without an enforced `ABC` + `@abstractmethod` contract: concrete subclasses that forget to override it instantiate cleanly and only crash later at runtime.', owner='Inherit from `abc.ABC` (or `metaclass=ABCMeta`) and decorate the abstract method with `@abstractmethod` so missing overrides fail immediately on instantiation.', factoring='Add `ABC` to the base class list and `@abstractmethod` on the method declaration (keeping `@property` / `@classmethod` / `@staticmethod` outermost).')
+    finding_spec = restated.spec(PatternId.PSEUDO_ABSTRACT_METHOD, 'Pseudo-abstract method without enforced ABC + @abstractmethod', 'enforced `ABC` base with `@abstractmethod`', 'method body only raises `NotImplementedError` without `ABC` + `@abstractmethod`', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         return f'`{sites[0].symbol}` raises `NotImplementedError` ({_listed((site.group for site in sites))}) — missing overrides will not fail at instantiation time.'
@@ -217,9 +180,7 @@ def _is_init_false_call(expr: ast.expr) -> bool:
 
 _DC_FIELD_FN = dataclasses.field.__name__
 _DC_DEFAULT_KWS: frozenset[str] = frozenset(dataclasses.field.__code__.co_varnames[:2])
-_DC_NON_FIELD_TYPES: frozenset[str] = frozenset(
-    (str(typing.ClassVar).rsplit(".", 1)[-1], dataclasses.InitVar.__name__)
-)
+_DC_NON_FIELD_TYPES: frozenset[str] = frozenset((str(typing.ClassVar).rsplit('.', 1)[-1], dataclasses.InitVar.__name__))
 
 
 def _is_dc_field_call(expr: ast.Call) -> bool:
@@ -250,15 +211,12 @@ def _is_classvar_or_initvar(ann: ast.expr) -> bool:
 def _record_dataclass_field(stmt: ast.stmt, required: list[str], defaulted: list[str]) -> None:
     match stmt:
         case ast.AnnAssign():
-            name = _leaf_name(stmt.target)
-            if not name or _is_classvar_or_initvar(stmt.annotation):
+            if not (name := _leaf_name(stmt.target)) or _is_classvar_or_initvar(stmt.annotation):
                 return
-            values = optional_values(stmt)
-            if not values:
+            if not (values := optional_values(stmt)):
                 required.append(name)
                 return
-            val = values[0]
-            if _is_init_false_call(val):
+            if _is_init_false_call((val := values[0])):
                 return
             if _field_has_default(val):
                 defaulted.append(name)
@@ -307,13 +265,7 @@ class DataclassFactoryOmitsDefaultedFieldSiteFamily(RestatingSiteFamily):
                 for stmt in method.body:
                     _collect_same_type_calls(stmt, cls_node.name, calls)
                 for call in calls:
-                    if call.args or not all((kw.arg for kw in call.keywords)):
-                        continue
-                    provided = {kw.arg for kw in call.keywords if kw.arg}
-                    if not provided:
-                        continue
-                    omitted = sorted(defaulted_set - provided)
-                    if not omitted:
+                    if call.args or not all((kw.arg for kw in call.keywords)) or (not (provided := {kw.arg for kw in call.keywords if kw.arg})) or (not (omitted := sorted(defaulted_set - provided))):
                         continue
                     yield _make_site(parsed_module.file_path, call.lineno, f'{qual}.{method.name}', ', '.join(omitted), (f"omits {', '.join(omitted)}",))
 
@@ -323,29 +275,8 @@ class DataclassFactoryOmitsDefaultedFieldDetector(SingleFamilyRestatedFactDetect
 
     module_projection_family = DataclassFactoryOmitsDefaultedFieldSiteFamily
 
-    restated = RestatedFact(
-        fact=(
-            "This same-type `@dataclass` factory or transform constructs the class by keyword "
-            "arguments while silently omitting one or more declared defaulted fields, reverting "
-            "them to defaults and risking invariant drift."
-        ),
-        owner=(
-            "Same-type dataclass builders and transforms should explicitly pass every declared "
-            "field or derive from `self` via `dataclasses.replace(self, ...)`."
-        ),
-        factoring=(
-            "Pass the omitted defaulted field(s) explicitly in the `cls(...)` / `Class(...)` call, "
-            "or use `dataclasses.replace(self, ...)` for instance transforms."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.DATACLASS_FACTORY_OMITS_DEFAULTED_FIELD,
-        "Same-type dataclass factory silently omits defaulted field(s)",
-        "explicit forwarding of all dataclass fields or `dataclasses.replace(...)`",
-        "same-type keyword constructor omits declared defaulted field(s)",
-        (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.AUTHORITATIVE_DISPATCH),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact='This same-type `@dataclass` factory or transform constructs the class by keyword arguments while silently omitting one or more declared defaulted fields, reverting them to defaults and risking invariant drift.', owner='Same-type dataclass builders and transforms should explicitly pass every declared field or derive from `self` via `dataclasses.replace(self, ...)`.', factoring='Pass the omitted defaulted field(s) explicitly in the `cls(...)` / `Class(...)` call, or use `dataclasses.replace(self, ...)` for instance transforms.')
+    finding_spec = restated.spec(PatternId.DATACLASS_FACTORY_OMITS_DEFAULTED_FIELD, 'Same-type dataclass factory silently omits defaulted field(s)', 'explicit forwarding of all dataclass fields or `dataclasses.replace(...)`', 'same-type keyword constructor omits declared defaulted field(s)', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.AUTHORITATIVE_DISPATCH), (ObservationTag.PARTIAL_VIEW,))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         return f'`{sites[0].symbol}` constructs its own dataclass while omitting defaulted field(s) {_listed((site.group for site in sites))} — this silently drops those fields back to defaults.'
@@ -421,18 +352,10 @@ class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
         classes: list[tuple[str, ast.ClassDef]] = []
         _collect_class_defs(parsed_module.module, (), classes)
         for qual, cls_node in classes:
-            candidates: list[tuple[_FunctionNode, set[tuple[str, str, str]]]] = []
-            for method in _class_methods(cls_node):
-                if method.name.startswith('__') and method.name.endswith('__') or (method.end_lineno or method.lineno) - method.lineno + 1 < _MIN_SIBLING_LINES or _method_statement_count(method) < _MIN_SIBLING_STMTS:
-                    continue
-                shingles = _method_shape_shingles(method)
-                if len(shingles) < _MIN_SIBLING_SHARED_SHINGLES:
-                    continue
-                candidates.append((method, shingles))
+            candidates: list[tuple[_FunctionNode, set[tuple[str, str, str]]]] = [(method, shingles) for method in _class_methods(cls_node) if not (method.name.startswith('__') and method.name.endswith('__')) if not (method.end_lineno or method.lineno) - method.lineno + 1 < _MIN_SIBLING_LINES if not _method_statement_count(method) < _MIN_SIBLING_STMTS if not len((shingles := _method_shape_shingles(method))) < _MIN_SIBLING_SHARED_SHINGLES]
             for idx, (m_a, sh_a) in enumerate(candidates):
                 for m_b, sh_b in candidates[idx + 1:]:
-                    union_len = len(sh_a | sh_b)
-                    if union_len == 0:
+                    if (union_len := len(sh_a | sh_b)) == 0:
                         continue
                     shared = len(sh_a & sh_b)
                     jaccard = shared / union_len
@@ -448,28 +371,8 @@ class IntraClassNearDuplicateSiblingDetector(SingleFamilyRestatedFactDetector):
 
     module_projection_family = IntraClassNearDuplicateSiblingSiteFamily
 
-    restated = RestatedFact(
-        fact=(
-            "These sibling methods on the same class execute near-identical multi-step control "
-            "flow and attribute operations, so fixes to one branch silently drift from the other."
-        ),
-        owner=(
-            "Parameterize the shared state machine into one private helper on the class and let "
-            "each sibling supply only the varying step or input adapter."
-        ),
-        factoring=(
-            "Extract the shared multi-step body into one helper method on the class and delegate "
-            "both sibling methods to it."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.INTRA_CLASS_NEAR_DUPLICATE_SIBLING_METHODS,
-        "Intra-class near-duplicate sibling methods",
-        "single parameterized helper method on the class",
-        "two substantial sibling methods share >=72% structural AST shape",
-        (CapabilityTag.AUTHORITATIVE_DISPATCH, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact='These sibling methods on the same class execute near-identical multi-step control flow and attribute operations, so fixes to one branch silently drift from the other.', owner='Parameterize the shared state machine into one private helper on the class and let each sibling supply only the varying step or input adapter.', factoring='Extract the shared multi-step body into one helper method on the class and delegate both sibling methods to it.')
+    finding_spec = restated.spec(PatternId.INTRA_CLASS_NEAR_DUPLICATE_SIBLING_METHODS, 'Intra-class near-duplicate sibling methods', 'single parameterized helper method on the class', 'two substantial sibling methods share >=72% structural AST shape', (CapabilityTag.AUTHORITATIVE_DISPATCH, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         return f'`{sites[0].symbol}` duplicates the control-flow body of sibling method(s) {_listed((site.group for site in sites))} — parameterize the shared state machine into one helper.'
@@ -493,45 +396,30 @@ def _bound_source_pair(expr: ast.AST) -> tuple[str, str] | None:
 def _record_bound_binding(stmt: ast.AST, bindings: dict[str, tuple[str, str]]) -> None:
     match stmt:
         case ast.Assign():
-            pair = _bound_source_pair(stmt.value)
-            if pair is None:
+            if (pair := _bound_source_pair(stmt.value)) is None:
                 return
             for target in stmt.targets:
-                name = _leaf_name(target)
-                if name:
+                if (name := _leaf_name(target)):
                     bindings[name] = pair
         case ast.AnnAssign():
-            values = optional_values(stmt)
-            if not values:
+            if not (values := optional_values(stmt)) or (pair := _bound_source_pair(values[0])) is None:
                 return
-            pair = _bound_source_pair(values[0])
-            if pair is None:
-                return
-            name = _leaf_name(stmt.target)
-            if name:
+            if (name := _leaf_name(stmt.target)):
                 bindings[name] = pair
     return None
 
 
-def _collect_bound_sources_in_expr(
-    expr: ast.AST,
-    bindings: dict[str, tuple[str, str]],
-    order_aliases: dict[str, tuple[tuple[str, str], ...]],
-    out: dict[str, set[str]],
-) -> None:
+def _collect_bound_sources_in_expr(expr: ast.AST, bindings: dict[str, tuple[str, str]], order_aliases: dict[str, tuple[tuple[str, str], ...]], out: dict[str, set[str]]) -> None:
     for node in ast.walk(expr):
-        pair = _bound_source_pair(node)
-        if pair is not None:
+        if (pair := _bound_source_pair(node)) is not None:
             recv, attr = pair
             out[recv].add(attr)
-        else:
-            name = _leaf_name(node)
-            if name and name in bindings:
-                recv, attr = bindings[name]
+        elif (name := _leaf_name(node)) and name in bindings:
+            recv, attr = bindings[name]
+            out[recv].add(attr)
+        elif name and name in order_aliases:
+            for recv, attr in order_aliases[name]:
                 out[recv].add(attr)
-            elif name and name in order_aliases:
-                for recv, attr in order_aliases[name]:
-                    out[recv].add(attr)
 
 
 def _is_order_compare(node: ast.AST) -> bool:
@@ -541,15 +429,9 @@ def _is_order_compare(node: ast.AST) -> bool:
     return False
 
 
-def _contains_order_compare(
-    expr: ast.AST,
-    order_aliases: dict[str, tuple[tuple[str, str], ...]],
-) -> bool:
+def _contains_order_compare(expr: ast.AST, order_aliases: dict[str, tuple[tuple[str, str], ...]]) -> bool:
     for node in ast.walk(expr):
-        if _is_order_compare(node):
-            return True
-        name = _leaf_name(node)
-        if name and name in order_aliases:
+        if _is_order_compare(node) or ((name := _leaf_name(node)) and name in order_aliases):
             return True
     return False
 
@@ -561,12 +443,10 @@ def _record_order_alias(stmt: ast.AST, bindings: dict[str, tuple[str, str]], ord
                 return
             by_recv: dict[str, set[str]] = defaultdict(set)
             _collect_bound_sources_in_expr(stmt.value, bindings, order_aliases, by_recv)
-            pairs = tuple(((recv, attr) for recv, attrs in sorted(by_recv.items()) for attr in sorted(attrs)))
-            if not pairs:
+            if not (pairs := tuple(((recv, attr) for recv, attrs in sorted(by_recv.items()) for attr in sorted(attrs)))):
                 return
             for target in stmt.targets:
-                name = _leaf_name(target)
-                if name:
+                if (name := _leaf_name(target)):
                     order_aliases[name] = pairs
     return None
 
@@ -574,8 +454,7 @@ def _record_order_alias(stmt: ast.AST, bindings: dict[str, tuple[str, str]], ord
 def _collect_compound_predicates(node: ast.AST, bindings: dict[str, tuple[str, str]], order_aliases: dict[str, tuple[tuple[str, str], ...]], out: list[tuple[int, str, tuple[str, ...]]]) -> None:
     match node:
         case ast.BoolOp():
-            order_branches = [val for val in node.values if _contains_order_compare(val, order_aliases)]
-            if len(order_branches) >= 2:
+            if len((order_branches := [val for val in node.values if _contains_order_compare(val, order_aliases)])) >= 2:
                 by_recv: dict[str, set[str]] = defaultdict(set)
                 for branch_expr in order_branches:
                     _collect_bound_sources_in_expr(branch_expr, bindings, order_aliases, by_recv)
@@ -647,40 +526,11 @@ class SplitPredicateFeatureEnvyDetector(SingleFamilyRestatedFactDetector):
 
     module_projection_family = SplitPredicateFeatureEnvySiteFamily
 
-    restated = RestatedFact(
-        fact=(
-            "Multiple callers pull the same scalar bounds out of one owner object and re-implement "
-            "the same compound comparison inline instead of asking the owner via one predicate."
-        ),
-        owner=(
-            "Move the compound bound check into a single predicate method on the owner type so "
-            "new invariants (such as a second cap dimension) apply everywhere automatically."
-        ),
-        factoring=(
-            "Add one predicate method on the owner object (e.g. `caps.exceeds(...)` / `caps.fits(...)`) "
-            "and replace each inline compound comparison across callers with a call to it."
-        ),
-    )
-    finding_spec = restated.spec(
-        PatternId.SPLIT_PREDICATE_FEATURE_ENVY,
-        "Split-predicate / feature-envy invariant check across callers",
-        "single predicate method on the bound-owning object",
-        "multiple callers extract >=2 scalar bounds from one receiver and re-implement compound comparison",
-        (CapabilityTag.AUTHORITATIVE_DISPATCH, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.PARTIAL_VIEW,),
-    )
+    restated = RestatedFact(fact='Multiple callers pull the same scalar bounds out of one owner object and re-implement the same compound comparison inline instead of asking the owner via one predicate.', owner='Move the compound bound check into a single predicate method on the owner type so new invariants (such as a second cap dimension) apply everywhere automatically.', factoring='Add one predicate method on the owner object (e.g. `caps.exceeds(...)` / `caps.fits(...)`) and replace each inline compound comparison across callers with a call to it.')
+    finding_spec = restated.spec(PatternId.SPLIT_PREDICATE_FEATURE_ENVY, 'Split-predicate / feature-envy invariant check across callers', 'single predicate method on the bound-owning object', 'multiple callers extract >=2 scalar bounds from one receiver and re-implement compound comparison', (CapabilityTag.AUTHORITATIVE_DISPATCH, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.PARTIAL_VIEW,))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         return f'`{sites[0].symbol}` re-implements a compound bound predicate inline over {_listed((site.group for site in sites))} — move the check to one predicate method on the owner.'
 
 
-__all__ = [
-    "DataclassFactoryOmitsDefaultedFieldDetector",
-    "DataclassFactoryOmitsDefaultedFieldSiteFamily",
-    "IntraClassNearDuplicateSiblingDetector",
-    "IntraClassNearDuplicateSiblingSiteFamily",
-    "PseudoAbstractMethodDetector",
-    "PseudoAbstractMethodSiteFamily",
-    "SplitPredicateFeatureEnvyDetector",
-    "SplitPredicateFeatureEnvySiteFamily",
-]
+__all__ = ['DataclassFactoryOmitsDefaultedFieldDetector', 'DataclassFactoryOmitsDefaultedFieldSiteFamily', 'IntraClassNearDuplicateSiblingDetector', 'IntraClassNearDuplicateSiblingSiteFamily', 'PseudoAbstractMethodDetector', 'PseudoAbstractMethodSiteFamily', 'SplitPredicateFeatureEnvyDetector', 'SplitPredicateFeatureEnvySiteFamily']

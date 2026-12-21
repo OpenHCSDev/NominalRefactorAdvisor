@@ -46,7 +46,6 @@ def _classes(body: Iterable[ast.AST]) -> Iterator[ast.ClassDef]:
 
 def _expressions(slots: Iterable[ast.expr | None]) -> Iterator[ast.expr]:
     """The filled slots of optional expression fields (defaults, annotations)."""
-
     return cast(Iterator[ast.expr], Expression.within(slots))
 
 
@@ -73,8 +72,7 @@ class _CapturedReferences(ast.NodeVisitor):
 
     def _binds(self, line: int, *names: str | None) -> None:
         """Bindings no `ast.Name` carries; an empty optional AST name slot binds nothing."""
-
-        self.unwritable.extend((line, name) for name in filter(None, names) if self.live(name))
+        self.unwritable.extend(((line, name) for name in filter(None, names) if self.live(name)))
 
     def visit_Name(self, node: ast.Name) -> None:
         if self.live(node.id):
@@ -169,7 +167,6 @@ class _CapturedReferences(ast.NodeVisitor):
 
     def own(self) -> Iterator[_Reference]:
         """The references in the visited scope itself, not in a scope nested in it."""
-
         return (reference for reference in self.found if not reference.nested)
 
 
@@ -186,11 +183,9 @@ class _Closure:
 
     @classmethod
     def of(cls, node: _Function, enclosing_locals: frozenset[str], where: str) -> _Closure:
-        own = FunctionBindingProjection.from_function(node)
-        if 'self' in own.local_names:
+        if 'self' in (own := FunctionBindingProjection.from_function(node)).local_names:
             raise NeedsInput(f'{where}:{node.lineno} closure `{node.name}` binds `self` itself', NeededInput.SOURCE_CHANGE)
-        outside = own.nonlocal_names - enclosing_locals
-        if outside:
+        if (outside := (own.nonlocal_names - enclosing_locals)):
             raise NeedsInput(f'{where}:{node.lineno} closure `{node.name}` rebinds {sorted(outside)} of a scope above the method', NeededInput.SOURCE_CHANGE)
         for reference in _CapturedReferences.under(_expressions((*node.decorator_list, *node.args.defaults, *node.args.kw_defaults)), enclosing_locals).found:
             raise NeedsInput(f"{where}:{reference.name.lineno} closure `{node.name}`'s decorator or default reads the local `{reference.name.id}`, which a method's header cannot see", NeededInput.SOURCE_CHANGE)
@@ -216,12 +211,10 @@ class _Enclosure(ABC):
 
     def attribute(self, name: str) -> str:
         """The owner attribute standing for an enclosing local."""
-
         return name
 
     def annotation(self, name: str) -> str | None:
         """The annotation this enclosure gives the local `name`, when it knows one."""
-
         return None
 
 
@@ -278,16 +271,11 @@ class _Carve:
     @property
     def mark(self) -> tuple[int, int]:
         """Where the owner is built: references from here on go through it."""
-
         return (self.first_use.lineno, self.first_use.col_offset)
 
     @cached_property
     def references(self) -> _CapturedReferences:
-        return _CapturedReferences.under(
-            self.enclosing.body,
-            frozenset(self.fields) | self.closure_names,
-            frozenset(closure.node for closure in self.closures),
-        )
+        return _CapturedReferences.under(self.enclosing.body, frozenset(self.fields) | self.closure_names, frozenset((closure.node for closure in self.closures)))
 
     @property
     def fields(self) -> tuple[str, ...]:
@@ -326,12 +314,10 @@ class _Carve:
 
     def _prove(self) -> None:
         references, mark = (self.references, self.mark)
-        attributes = [self.member(name) for name in (*self.fields, *sorted(self.closure_names))]
-        if 'self' in attributes or len(set(attributes)) != len(attributes):
+        if 'self' in (attributes := [self.member(name) for name in (*self.fields, *sorted(self.closure_names))]) or len(set(attributes)) != len(attributes):
             raise NeedsInput(f"{self.where}:{self.enclosing.lineno} the owner's attributes {attributes} collide", NeededInput.SOURCE_CHANGE)
         bound_before = _parameter_names(self.enclosing) | {reference.name.id for reference in references.own() if reference.binds and reference.before(mark)}
-        unbound = frozenset(self.fields) - bound_before
-        if unbound:
+        if (unbound := (frozenset(self.fields) - bound_before)):
             readers = '; '.join((f'`{closure.name}` reads {sorted(closure.reads & unbound)}' for closure in self.closures if closure.reads & unbound))
             raise NeedsInput(f'{self.where}:{mark[0]} the owner is built here, at the first use of a closure, but `{self.enclosing.name}` binds {sorted(unbound)} later ({readers}); carve those closures as a separate owner, or bind the names first', NeededInput.SOURCE_CHANGE)
         early = [reference.name for reference in references.own() if reference.before(mark) and reference.name.id in self.closure_names]
@@ -370,12 +356,8 @@ class _Carve:
     def _annotated(self, name: str) -> str:
         attribute = self.member(name)
         known = self.enclosure.annotation(name) or _annotation_text(self.source, self.enclosing, name)
-        return f"{attribute}: {self._evaluable(known)}" if known else attribute
+        return f"""{attribute}: {(known if self.postponed_annotations or known.startswith(("'", '"')) else repr(known) if '"' in known else f'"{known}"')}""" if known else attribute
 
-    def _evaluable(self, annotation: str) -> str:
-        """The annotation as the owner can state it: the owner is declared above the names it
-            reads, so without postponed evaluation the annotation is quoted."""
-        return annotation if self.postponed_annotations or annotation.startswith(("'", '"')) else repr(annotation) if '"' in annotation else f'"{annotation}"'
 
     def _method(self, geometry: SourceTextGeometry, closure: _Closure) -> str:
         node = closure.node
@@ -388,8 +370,7 @@ class _Carve:
         for statement in _own_nonlocals(node):
             statement_start, statement_end = geometry.required_node_offsets(statement)
             local.append((_line_start(self.source, statement_start) - start, (self.source.find('\n', statement_end) + 1 or len(self.source)) - start, ''))
-        header = re.search(f'def\\s+{re.escape(node.name)}\\s*\\(', self.source[start:end])
-        if header is None:
+        if (header := re.search(f'def\\s+{re.escape(node.name)}\\s*\\(', self.source[start:end])) is None:
             raise NeedsInput(f"{self.where}:{node.lineno} cannot locate `{node.name}`'s parameter list", NeededInput.SOURCE_CHANGE)
         local.append((header.end(), header.end(), 'self, ' if _parameter_names(node) else 'self'))
         name_start = header.start() + header.group(0).index(node.name)
@@ -459,13 +440,12 @@ def _binding_order(node: _Function) -> Iterator[str]:
 
 def _own_definitions(node: ast.AST) -> Iterator[tuple[_Function, list[ast.stmt]]]:
     """The functions declared in `node`'s own scope, at any block depth, each with the block holding it."""
-
     for _field, value in ast.iter_fields(node):
         children = value if isinstance(value, list) else [value]
         for function in _functions(children):
-            yield function, children
+            yield (function, children)
         for child in children:
-            if isinstance(child, ast.AST) and not any(NestedScope.within((child,))):
+            if isinstance(child, ast.AST) and (not any(NestedScope.within((child,)))):
                 yield from _own_definitions(child)
 
 
@@ -499,8 +479,7 @@ class ClosureToOwnerOperation(RepositorySourceReprovedOperation):
     owner: str
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        qualname = self.target.qualname
-        if qualname is None:
+        if (qualname := self.target.qualname) is None:
             raise NeedsInput('closure_to_owner needs a Class.method or function target', NeededInput.OPERATION)
         if not self.closures:
             raise NeedsInput('closure_to_owner needs at least one closure', NeededInput.OPERATION)
@@ -514,8 +493,7 @@ class ClosureToOwnerOperation(RepositorySourceReprovedOperation):
             raise NeedsInput(f'{source_path}:{enclosing.lineno} `{qualname}` already binds `{snake_case(self.owner)}`', NeededInput.OPERATION)
         declared_in = {function.name: (function, block) for function, block in _own_definitions(enclosing)}
         definitions = {name: function for name, (function, _block) in declared_in.items()}
-        missing = [name for name in self.closures if name not in definitions]
-        if missing:
+        if (missing := [name for name in self.closures if name not in definitions]):
             raise NeedsInput(f'{source_path}:{enclosing.lineno} `{qualname}` declares no closure {missing} in its own body', NeededInput.OPERATION)
         closures = tuple((_Closure.of(definitions[name], enclosing_locals, source_path) for name in self.closures))
         if len({id(declared_in[name][1]) for name in self.closures}) != 1:
@@ -555,19 +533,16 @@ class ClosureToOwnerOperation(RepositorySourceReprovedOperation):
 
 def _enclosing(module: ast.Module, qualname: str, where: str) -> tuple[_Enclosure, _Function]:
     """The enclosure and function `Class.method` or `function` names at module level."""
-
-    match qualname.split("."):
+    match qualname.split('.'):
         case [class_name, method_name]:
-            enclosing_class = next((node for node in _classes(module.body) if node.name == class_name), None)
-            if enclosing_class is None:
-                raise NeedsInput(f"{where} declares no class `{class_name}` at module level", NeededInput.OPERATION)
+            if (enclosing_class := next((node for node in _classes(module.body) if node.name == class_name), None)) is None:
+                raise NeedsInput(f'{where} declares no class `{class_name}` at module level', NeededInput.OPERATION)
             enclosure: _Enclosure = _ClassEnclosure(enclosing_class)
-            scope, name = enclosing_class.body, method_name
+            scope, name = (enclosing_class.body, method_name)
         case [function_name]:
-            enclosure, scope, name = _ModuleEnclosure(), module.body, function_name
+            enclosure, scope, name = (_ModuleEnclosure(), module.body, function_name)
         case _:
-            raise NeedsInput(f"closure_to_owner takes `Class.method` or `function`, not {qualname!r}", NeededInput.OPERATION)
-    function = next((node for node in _functions(scope) if node.name == name), None)
-    if function is None:
-        raise NeedsInput(f"{where} declares no `{qualname}`", NeededInput.OPERATION)
-    return enclosure, function
+            raise NeedsInput(f'closure_to_owner takes `Class.method` or `function`, not {qualname!r}', NeededInput.OPERATION)
+    if (function := next((node for node in _functions(scope) if node.name == name), None)) is None:
+        raise NeedsInput(f'{where} declares no `{qualname}`', NeededInput.OPERATION)
+    return (enclosure, function)

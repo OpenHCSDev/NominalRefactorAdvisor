@@ -35,9 +35,7 @@ def _return_annotation_names_type(signature: str, type_short_name: str) -> bool:
 
 class ProducersQueryVerb(SubtreeScoped):
     verb_name = "producers"
-    help_text = (
-        "List every factory/sampler producing a domain type and group callers by consumer module"
-    )
+    help_text = 'List every factory/sampler producing a domain type and group callers by consumer module'
 
     @classmethod
     def configure_parser(cls, parser: argparse.ArgumentParser) -> None:
@@ -48,8 +46,7 @@ class ProducersQueryVerb(SubtreeScoped):
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        matches = index.find_classes(args.target)
-        if not matches:
+        if not (matches := index.find_classes(args.target)):
             return QueryResult.not_found('class', args.target, index.root, suggestions=index.suggest_classes(args.target))
         if len(matches) > 1:
             return QueryResult.ambiguous_classes(index, args.target, matches, exit_code=1)
@@ -63,8 +60,7 @@ class ProducersQueryVerb(SubtreeScoped):
         seen_factory_names: set[str] = set()
         factory_meta: list[tuple[str, str, str, str, str]] = []
         for anc_fqn in index.c3_mro(target.fqn):
-            anc_rec = classes_by_fqn.get(anc_fqn)
-            if not anc_rec:
+            if not (anc_rec := classes_by_fqn.get(anc_fqn)):
                 continue
             anc_mod = modules_by_name.get(anc_rec.owner_module)
             anc_rel = index.relpath(anc_mod.source_path) if anc_mod else anc_rec.owner_module
@@ -91,8 +87,7 @@ class ProducersQueryVerb(SubtreeScoped):
                     continue
                 if callee_leaf in seen_factory_names:
                     owner_part = dotted.rsplit('.', 1)[0] if '.' in dotted else ''
-                    owner_tail = owner_part.rsplit('.', 1)[-1] if owner_part else ''
-                    if owner_tail in family_short_names or _is_receiver_param_name(owner_tail):
+                    if (owner_tail := (owner_part.rsplit('.', 1)[-1] if owner_part else '')) in family_short_names or _is_receiver_param_name(owner_tail):
                         if _is_receiver_param_name(owner_tail) and mod.import_name != target.owner_module:
                             continue
                         factory_caller_modules[callee_leaf][rel_path] += 1

@@ -24,10 +24,7 @@ class LocalOperationCancellation:
 
     @property
     def config(self) -> ZMQConfig:
-        return ZMQConfig(
-            app_name="nra-local-operation",
-            ipc_socket_prefix=self.operation.hex,
-        )
+        return ZMQConfig(app_name='nra-local-operation', ipc_socket_prefix=self.operation.hex)
 
     @property
     def address(self) -> str:
@@ -52,24 +49,20 @@ class LocalOperationCancellation:
     def request(self, seconds: float) -> bool:
         """Request cancellation once and bound the acknowledgment wait.
 
-        A retained terminal receipt remains authoritative if completion won the
-        connection race. The caller must check that receipt even after an ACK.
-        """
-        deadline = OperationDeadline.from_remaining_seconds(
-            seconds, operation=f"cancel local operation {self.operation.hex}"
-        )
+            A retained terminal receipt remains authoritative if completion won the
+            connection race. The caller must check that receipt even after an ACK.
+            """
+        deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'cancel local operation {self.operation.hex}')
         socket: zmq.Socket = zmq.Context.instance().socket(zmq.DEALER)
         try:
             socket.connect(self.address)
             socket.send_json(CancelRequest(execution_id=self.operation.hex).to_dict())
             if not socket.poll(deadline.remaining_milliseconds(), zmq.POLLIN):
                 return False
-            payload: object = socket.recv_json()
-            if not isinstance(payload, Mapping):
-                raise TypeError("Local cancellation response is not a mapping")
-            response = CancelResponse.from_dict(payload)
-            if response.status is not ResponseType.OK:
-                raise RuntimeError(f"Local cancellation failed: {response.error}")
+            if not isinstance((payload := socket.recv_json()), Mapping):
+                raise TypeError('Local cancellation response is not a mapping')
+            if (response := CancelResponse.from_dict(payload)).status is not ResponseType.OK:
+                raise RuntimeError(f'Local cancellation failed: {response.error}')
             return True
         finally:
             socket.close(linger=0)
@@ -95,8 +88,7 @@ class LocalOperationCancelEvent(Event):
             peer, payload = self.socket.recv_multipart(flags=zmq.NOBLOCK)
         except zmq.Again:
             return super().is_set()
-        value: object = json.loads(payload)
-        if not isinstance(value, Mapping):
+        if not isinstance((value := json.loads(payload)), Mapping):
             raise TypeError('Local cancellation request is not a mapping')
         if CancelRequest.from_dict(value).execution_id != self.operation.hex:
             response = CancelResponse(status=ResponseType.ERROR, workers_killed=0, error='The cancellation request belongs to another operation')

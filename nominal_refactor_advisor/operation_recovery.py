@@ -41,8 +41,7 @@ class OriginalOperationClient(HeavyRunClient):
 
     @staticmethod
     def original_record(response: WireResponse, execution_id: str) -> ExecutionRecord:
-        snapshot = ExecutionStatusSnapshot.from_dict(response)
-        if snapshot.status is not ResponseType.OK or snapshot.execution is None:
+        if (snapshot := ExecutionStatusSnapshot.from_dict(response)).status is not ResponseType.OK or snapshot.execution is None:
             raise RuntimeError(f'Cannot observe original execution {execution_id}: {response}')
         if snapshot.execution.execution_id != execution_id:
             raise ValueError('The observer received another execution identity')
@@ -51,51 +50,23 @@ class OriginalOperationClient(HeavyRunClient):
     def terminal_record(self, execution_id: str, deadline: OperationDeadline) -> ExecutionRecord:
         if not self.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
             raise ConnectionError(f'The original server for execution {execution_id} is unavailable; not starting one')
-        # Subscribe before the single status read, closing the completion/registration race.
         self._ensure_progress_subscription(timeout_ms=deadline.remaining_milliseconds())
-        record = self.original_record(
-            self.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id,
-        )
-        if ExecutionStatus(record.status).is_terminal:
+        if ExecutionStatus((record := self.original_record(self.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id)).status).is_terminal:
             return record
-        print(
-            f'nra: observing original execution {execution_id}; server status {record.status}',
-            file=sys.stderr,
-            flush=True,
-        )
-        response = self._wait_for_terminal(execution_id, deadline.remaining_seconds())
-        if response is None:
-            raise TimeoutError(
-                f'No terminal notification for original execution {execution_id} before the observation deadline; '
-                'this is an observation timeout, not a source-check verdict'
-            )
+        print(f'nra: observing original execution {execution_id}; server status {record.status}', file=sys.stderr, flush=True)
+        if (response := self._wait_for_terminal(execution_id, deadline.remaining_seconds())) is None:
+            raise TimeoutError(f'No terminal notification for original execution {execution_id} before the observation deadline; this is an observation timeout, not a source-check verdict')
         return self.original_record(response, execution_id)
 
     _endpoint_scan_timeout_ms: ClassVar[int] = 2_000
 
     @classmethod
     @contextmanager
-    def at_original_endpoint(
-        cls, request: HeavyRequest, deadline: OperationDeadline,
-    ) -> Iterator[OriginalOperationClient]:
-        # Old requests retain the endpoint fingerprint but not the original launch root.
-        # One read of that endpoint supplies the root; cwd and the source archive do not.
-        config = HeavyRunConfig(code=request.code)
-        if not config.socket_root().exists():
-            raise ConnectionError(
-                f'The original endpoint for operation {request.operation.hex} has no readable launch root; '
-                'its outcome remains UNKNOWN and no server will be started'
-            )
-        endpoints: list[PongResponse] = cls.scan_servers(
-            (config.default_port,),
-            config=config,
-            timeout_ms=min(deadline.remaining_milliseconds(), cls._endpoint_scan_timeout_ms),
-        )
-        if len(endpoints) != 1 or endpoints[0].launch is None:
-            raise ConnectionError(
-                f'The original endpoint for operation {request.operation.hex} has no readable launch root; '
-                'its outcome remains UNKNOWN and no server will be started'
-            )
+    def at_original_endpoint(cls, request: HeavyRequest, deadline: OperationDeadline) -> Iterator[OriginalOperationClient]:
+        if not (config := HeavyRunConfig(code=request.code)).socket_root().exists():
+            raise ConnectionError(f'The original endpoint for operation {request.operation.hex} has no readable launch root; its outcome remains UNKNOWN and no server will be started')
+        if len((endpoints := cls.scan_servers((config.default_port,), config=config, timeout_ms=min(deadline.remaining_milliseconds(), cls._endpoint_scan_timeout_ms)))) != 1 or endpoints[0].launch is None:
+            raise ConnectionError(f'The original endpoint for operation {request.operation.hex} has no readable launch root; its outcome remains UNKNOWN and no server will be started')
         client = cls.for_operation(request, code_root=Path(endpoints[0].launch.code_root))
         try:
             yield client
@@ -108,8 +79,7 @@ class OriginalOperationClient(HeavyRunClient):
         with cls.at_original_endpoint(request, deadline) as client:
             if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
                 raise ConnectionError('The original capacity endpoint is unavailable; no server will be started')
-            endpoint = client.get_server_info_snapshot()
-            if endpoint.process_identity is None:
+            if (endpoint := client.get_server_info_snapshot()).process_identity is None:
                 raise RuntimeError('The original endpoint supplied no process identity')
             return OriginalCapacity.observed(request, client.original_record(client.poll_status(execution_id, timeout_ms=deadline.remaining_milliseconds()), execution_id), endpoint.process_identity)
 
@@ -121,18 +91,12 @@ class OriginalOperationClient(HeavyRunClient):
             yield client.terminal_record(execution_id, deadline)
 
     @classmethod
-    def cancel_original(
-        cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float, execution_id: str,
-    ) -> RunReceipt:
+    def cancel_original(cls, request: HeavyRequest, journal: ReceiptJournal, seconds: float, execution_id: str) -> RunReceipt:
         deadline = OperationDeadline.from_remaining_seconds(seconds, operation=f'cancel original execution {execution_id}')
         with cls.at_original_endpoint(request, deadline) as client:
             if not client.connect(timeout=deadline.remaining_seconds(), operation_deadline=deadline):
                 raise ConnectionError('The original cancellation endpoint is unavailable; no server will be started')
-            response = client.cancel_execution_reply(
-                execution_id,
-                timeout_ms=deadline.remaining_milliseconds(),
-            )
-            if response.status is not ResponseType.OK:
+            if (response := client.cancel_execution_reply(execution_id, timeout_ms=deadline.remaining_milliseconds())).status is not ResponseType.OK:
                 raise RuntimeError(f'The original cancellation failed: {response.error}')
             retained = journal.read(request.operation)
             retained.require_reaped()
@@ -150,8 +114,7 @@ class OriginalOperationClient(HeavyRunClient):
 
 
 def _wait_seconds(value: str) -> float:
-    seconds = float(value)
-    if not math.isfinite(seconds) or seconds <= 0:
+    if not math.isfinite((seconds := float(value))) or seconds <= 0:
         raise argparse.ArgumentTypeError('wait seconds must be finite and positive')
     return seconds
 
@@ -172,8 +135,7 @@ def main(argv: Sequence[str] | None=None) -> int:
     wait_requested = args.wait is not None
     wait_seconds = args.wait if wait_requested else HeavyRunClient.connect_seconds
     journal = ReceiptJournal(args.receipt_home)
-    binding = journal.recorded_runtime(args.operation)
-    if binding.needs_reexec():
+    if (binding := journal.recorded_runtime(args.operation)).needs_reexec():
         arguments = [args.operation.hex, '--receipt-home', str(args.receipt_home)]
         if args.show_output:
             arguments.append('--show-output')

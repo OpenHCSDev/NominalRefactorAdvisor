@@ -104,17 +104,15 @@ class FunctionReturnProjectionTarget(ResolvedFunctionProjectionTarget):
 
     def required_tuple_elements(self) -> tuple[ast.expr, ...]:
         """Select fixed literal elements, never positions after runtime unpacking."""
-        value = self.return_node.value
-        if not isinstance(value, ast.Tuple):
-            raise ValueError("Return projection requires a literal tuple")
-        if any(isinstance(element, ast.Starred) for element in value.elts):
-            raise ValueError("Return tuple unpacking has no fixed element positions")
+        if not isinstance((value := self.return_node.value), ast.Tuple):
+            raise ValueError('Return projection requires a literal tuple')
+        if any((isinstance(element, ast.Starred) for element in value.elts)):
+            raise ValueError('Return tuple unpacking has no fixed element positions')
         return tuple(value.elts)
 
     @staticmethod
     def from_return_location(context: CodemodSelectorContext, *, source_path: str, function_qualname: str, line: int) -> FunctionReturnProjectionTarget | None:
-        function = ResolvedFunctionProjectionTarget.from_function_identity(context, source_path=source_path, function_qualname=function_qualname)
-        if function is None:
+        if (function := ResolvedFunctionProjectionTarget.from_function_identity(context, source_path=source_path, function_qualname=function_qualname)) is None:
             return None
         matches = tuple((child for child in walk_function_body_nodes(function.node.body) if isinstance(child, ast.Return) and child.lineno == line))
         return None if len(matches) != 1 else FunctionReturnProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, return_node=matches[0])
@@ -135,9 +133,7 @@ ReturnKeyValueSequenceFieldValue = declare_record('ReturnKeyValueSequenceFieldVa
 ReturnKeyValueSequenceProjectionTarget = declare_record('ReturnKeyValueSequenceProjectionTarget', [('sequence_node', 'ast.Tuple | ast.List'), ('field_values', 'tuple[ReturnKeyValueSequenceFieldValue, ...]')], _bases=(FunctionReturnProjectionTarget,))
 
 
-ReturnCollectionProjectionTarget: TypeAlias = (
-    DictProjectionTarget | ReturnKeyValueSequenceProjectionTarget
-)
+ReturnCollectionProjectionTarget: TypeAlias = DictProjectionTarget | ReturnKeyValueSequenceProjectionTarget
 
 
 class ReturnDictFieldValueExtractor:
@@ -146,10 +142,7 @@ class ReturnDictFieldValueExtractor:
     finding: RefactorFinding
 
     def field_values(self, dict_node: ast.Dict) -> tuple[ReturnDictFieldValue, ...]:
-        return return_dict_projection_target_authority_field_values(
-            dict_node,
-            self.finding.metrics.plan_field_names,
-        )
+        return return_dict_projection_target_authority_field_values(dict_node, self.finding.metrics.plan_field_names)
 
     @staticmethod
     def string_key_value(node: ast.expr | None) -> str | None:
@@ -168,8 +161,7 @@ def return_dict_projection_target_authority_from_return_node(function: ResolvedF
     return None if frozenset((field.field_name for field in field_values)) != frozenset(field_names) else ReturnDictProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, statement_node=return_node, return_node=return_node, dict_node=dict_node, field_values=field_values)
 
 def from_assigned_dict_location(context: CodemodSelectorContext, *, source_path: str, line: int, field_names: tuple[str, ...]) -> DictProjectionTarget | None:
-    function = ResolvedFunctionProjectionTarget.from_source_line(context, source_path=source_path, line=line)
-    if function is None:
+    if (function := ResolvedFunctionProjectionTarget.from_source_line(context, source_path=source_path, line=line)) is None:
         return None
     statement = assigned_dict_statement_at_line(function, line)
     return None if statement is None else from_statement_node(function, statement, field_names)
@@ -187,22 +179,9 @@ def from_statement_node(function: ResolvedFunctionProjectionTarget, statement: a
     field_values = return_dict_projection_target_authority_field_values(dict_node, field_names)
     return None if frozenset((field.field_name for field in field_values)) != frozenset(field_names) else DictProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, statement_node=statement, dict_node=dict_node, field_values=field_values)
 
-def return_dict_projection_target_authority_field_values(
-    dict_node: ast.Dict,
-    field_names: tuple[str, ...],
-) -> tuple[ReturnDictFieldValue, ...]:
+def return_dict_projection_target_authority_field_values(dict_node: ast.Dict, field_names: tuple[str, ...]) -> tuple[ReturnDictFieldValue, ...]:
     selected_field_names = frozenset(field_names)
-    values: list[ReturnDictFieldValue] = []
-    for key_node, value_node in zip(dict_node.keys, dict_node.values, strict=True):
-        field_name = return_dict_projection_target_authority_string_key_value(key_node)
-        if field_name in selected_field_names:
-            values.append(
-                ReturnDictFieldValue(
-                    field_name=field_name,
-                    value_node=value_node,
-                )
-            )
-    return tuple(values)
+    return tuple((ReturnDictFieldValue(field_name=field_name, value_node=value_node) for key_node, value_node in zip(dict_node.keys, dict_node.values, strict=True) if (field_name := return_dict_projection_target_authority_string_key_value(key_node)) in selected_field_names))
 
 def return_dict_projection_target_authority_string_key_value(node: ast.expr | None) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
@@ -219,20 +198,9 @@ def from_return_node(function: ResolvedFunctionProjectionTarget, return_node: as
     field_values = return_key_value_sequence_projection_target_authority_field_values(sequence_node, field_names)
     return None if frozenset((field.field_name for field in field_values)) != frozenset(field_names) else ReturnKeyValueSequenceProjectionTarget(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, return_node=return_node, sequence_node=sequence_node, field_values=field_values)
 
-def return_key_value_sequence_projection_target_authority_field_values(
-    sequence_node: ast.Tuple | ast.List,
-    field_names: tuple[str, ...],
-) -> tuple[ReturnKeyValueSequenceFieldValue, ...]:
+def return_key_value_sequence_projection_target_authority_field_values(sequence_node: ast.Tuple | ast.List, field_names: tuple[str, ...]) -> tuple[ReturnKeyValueSequenceFieldValue, ...]:
     selected_field_names = frozenset(field_names)
-    values: list[ReturnKeyValueSequenceFieldValue] = []
-    for element in sequence_node.elts:
-        field_value = return_key_value_sequence_projection_target_authority_field_value(element)
-        if (
-            field_value is not None
-            and field_value.field_name in selected_field_names
-        ):
-            values.append(field_value)
-    return tuple(values)
+    return tuple((field_value for element in sequence_node.elts if (field_value := return_key_value_sequence_projection_target_authority_field_value(element)) is not None and field_value.field_name in selected_field_names))
 
 def return_key_value_sequence_projection_target_authority_field_value(element: ast.expr) -> ReturnKeyValueSequenceFieldValue | None:
     if not isinstance(element, ast.Tuple | ast.List) or len(element.elts) != 2:

@@ -23,7 +23,7 @@ from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
-from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, finding_spec_template
+from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
@@ -35,62 +35,13 @@ from nominal_refactor_advisor.semantic_match import base_simple_name as _base_si
 _DECLARED_FAMILY_NAME = "DeclaredFamily"
 _NULL_MEMBER_NAME = "NullMember"
 _LOOKUP_METHODS = frozenset({"member_named", "member_or_default"})
-_SOURCE_PREFILTER_TOKENS = (
-    _DECLARED_FAMILY_NAME,
-    "declared_name",
-    _NULL_MEMBER_NAME,
-    "member_named",
-    "member_or_default",
-)
+_SOURCE_PREFILTER_TOKENS = (_DECLARED_FAMILY_NAME, 'declared_name', _NULL_MEMBER_NAME, 'member_named', 'member_or_default')
 _WRAPPER_ANNOTATION_NAMES = frozenset({"Optional", "type", "Type"})
-_WIRE_DISCRIMINATOR_ATTRS = frozenset(
-    {
-        "action",
-        "code",
-        "command",
-        "event",
-        "kind",
-        "method",
-        "op",
-        "raw",
-        "tag",
-        "type",
-        "value",
-    }
-)
-_WIRE_FRAME_NAME_MARKERS = (
-    "Envelope",
-    "Frame",
-    "Header",
-    "Message",
-    "Notification",
-    "Packet",
-    "Payload",
-    "Protocol",
-    "Request",
-    "Rpc",
-)
+_WIRE_DISCRIMINATOR_ATTRS = frozenset({'action', 'code', 'command', 'event', 'kind', 'method', 'op', 'raw', 'tag', 'type', 'value'})
+_WIRE_FRAME_NAME_MARKERS = ('Envelope', 'Frame', 'Header', 'Message', 'Notification', 'Packet', 'Payload', 'Protocol', 'Request', 'Rpc')
 _OPEN_EXTENSION_KEYWORDS = frozenset({"open_extension", "extensible"})
 _OPEN_EXTENSION_NAME_MARKERS = ("Extension", "Plugin", "Hook")
-_POLICY_CAPABILITY_NAME_MARKERS = (
-    "Policy",
-    "Limit",
-    "Capability",
-    "Guard",
-    "Budget",
-    "Quota",
-    "Throttle",
-    "Constraint",
-    "Enforcement",
-    "Override",
-    "Compaction",
-    "Retention",
-    "Timeout",
-    "Retry",
-    "RateLimit",
-    "Safety",
-    "Permission",
-)
+_POLICY_CAPABILITY_NAME_MARKERS = ('Policy', 'Limit', 'Capability', 'Guard', 'Budget', 'Quota', 'Throttle', 'Constraint', 'Enforcement', 'Override', 'Compaction', 'Retention', 'Timeout', 'Retry', 'RateLimit', 'Safety', 'Permission')
 _MAX_NARROW_SHADOW_LEAVES = 2
 
 
@@ -153,23 +104,17 @@ class DeclaredFamilyMetaAnalysis:
 
 
 def _extract_string_annotation_name(raw_text: str) -> str:
-    raw = raw_text.strip()
-    if not raw:
-        return ""
-    for part in raw.split("|"):
-        candidate = part.strip()
-        if not candidate or candidate == "None":
+    if not (raw := raw_text.strip()):
+        return ''
+    for part in raw.split('|'):
+        if not (candidate := part.strip()) or candidate == 'None':
             continue
-        if "[" in candidate:
-            outer, _, inner = candidate.partition("[")
-            outer_name = outer.rsplit(".", 1)[-1].strip()
-            candidate = (
-                inner.rstrip("]").strip()
-                if outer_name in _WRAPPER_ANNOTATION_NAMES
-                else outer_name
-            )
-        return candidate.rsplit(".", 1)[-1]
-    return ""
+        if '[' in candidate:
+            outer, _, inner = candidate.partition('[')
+            outer_name = outer.rsplit('.', 1)[-1].strip()
+            candidate = inner.rstrip(']').strip() if outer_name in _WRAPPER_ANNOTATION_NAMES else outer_name
+        return candidate.rsplit('.', 1)[-1]
+    return ''
 
 
 def _extract_str_constant(expr: ast.expr) -> str:
@@ -178,8 +123,7 @@ def _extract_str_constant(expr: ast.expr) -> str:
 
 def _extract_annotated_class_name(annotation: ast.expr) -> str:
     """Return the simple class name from a parameter type annotation, or empty string."""
-    str_ann = _extract_str_constant(annotation)
-    if str_ann:
+    if (str_ann := _extract_str_constant(annotation)):
         return _extract_string_annotation_name(str_ann)
     if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
         left = _extract_annotated_class_name(annotation.left)
@@ -200,8 +144,7 @@ def _param_attr_pair(expr: ast.expr, params: Mapping[str, str]) -> tuple[str, st
 
 
 def _lookup_receiver(call: ast.Call) -> tuple[str, bool, str] | None:
-    func = call.func
-    if not isinstance(func, ast.Attribute) or func.attr not in _LOOKUP_METHODS or (not call.args):
+    if not isinstance((func := call.func), ast.Attribute) or func.attr not in _LOOKUP_METHODS or (not call.args):
         return None
     receiver = func.value
     return (receiver.id, receiver.id == 'cls', func.attr) if isinstance(receiver, ast.Name) else (receiver.attr, False, func.attr) if isinstance(receiver, ast.Attribute) else None
@@ -233,37 +176,22 @@ def _collect_var_sources(func: ast.FunctionDef | ast.AsyncFunctionDef, params: M
     var_sources: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for node in ast.walk(func):
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-            if isinstance(target, ast.Name):
-                pair = _param_attr_pair(node.value, params)
-                if pair is not None:
-                    var_sources[target.id].append(pair)
+            if isinstance((target := node.targets[0]), ast.Name) and (pair := _param_attr_pair(node.value, params)) is not None:
+                var_sources[target.id].append(pair)
         elif isinstance(node, ast.For) and isinstance(node.target, ast.Name) and isinstance(node.iter, (ast.Tuple, ast.List)):
             for elt in node.iter.elts:
-                pair = _param_attr_pair(elt, params)
-                if pair is not None:
+                if (pair := _param_attr_pair(elt, params)) is not None:
                     var_sources[node.target.id].append(pair)
     return var_sources
 
 
 def _collect_function_lookups(func: ast.FunctionDef | ast.AsyncFunctionDef, *, file_path: str, enclosing_class_symbol: str) -> tuple[list[NominalMemberLookupRecord], list[FamilyLookupSiteRecord]]:
-    params: dict[str, str] = {}
-    for arg in list(func.args.posonlyargs) + list(func.args.args) + list(func.args.kwonlyargs):
-        if arg.arg in {'self', 'cls'}:
-            continue
-        annotation = arg.annotation
-        if annotation:
-            type_name = _extract_annotated_class_name(annotation)
-            if type_name:
-                params[arg.arg] = type_name
+    params: dict[str, str] = {arg.arg: type_name for arg in list(func.args.posonlyargs) + list(func.args.args) + list(func.args.kwonlyargs) if arg.arg not in {'self', 'cls'} if (annotation := arg.annotation) if (type_name := _extract_annotated_class_name(annotation))}
     var_sources = _collect_var_sources(func, params) if params else {}
     lookups: list[NominalMemberLookupRecord] = []
     lookup_sites: list[FamilyLookupSiteRecord] = []
     for node in ast.walk(func):
-        if not isinstance(node, ast.Call):
-            continue
-        receiver = _lookup_receiver(node)
-        if receiver is None:
+        if not isinstance(node, ast.Call) or (receiver := _lookup_receiver(node)) is None:
             continue
         target_family_name, target_is_cls, method_name = receiver
         if target_is_cls and (not enclosing_class_symbol):
@@ -274,8 +202,7 @@ def _collect_function_lookups(func: ast.FunctionDef | ast.AsyncFunctionDef, *, f
             continue
         arg0 = node.args[0]
         pairs: list[tuple[str, str]] = []
-        direct_pair = _param_attr_pair(arg0, params)
-        if direct_pair is not None:
+        if (direct_pair := _param_attr_pair(arg0, params)) is not None:
             pairs.append(direct_pair)
         elif isinstance(arg0, ast.Name) and arg0.id in var_sources:
             pairs.extend(var_sources[arg0.id])
@@ -371,16 +298,13 @@ def _analyze_declared_families(class_index: CompactClassFamilyIndex, projections
         roots_by_member_symbol[root_symbol].append(root_symbol)
         for desc_symbol in descendants:
             roots_by_member_symbol[desc_symbol].append(root_symbol)
-            rec = member_records_by_symbol.get(desc_symbol)
-            if rec is not None and rec.is_null_member:
+            if (rec := member_records_by_symbol.get(desc_symbol)) is not None and rec.is_null_member:
                 null_members_by_root[root_symbol].append(rec)
                 continue
-            desc_cls = class_index.classes_by_symbol.get(desc_symbol)
-            if desc_cls is None or desc_cls.is_abstract:
+            if (desc_cls := class_index.classes_by_symbol.get(desc_symbol)) is None or desc_cls.is_abstract:
                 continue
             concrete_members_by_root[root_symbol].append(desc_cls)
-            sub_descendants = class_index.descendant_symbols(desc_symbol)
-            if not sub_descendants:
+            if not (sub_descendants := class_index.descendant_symbols(desc_symbol)):
                 concrete_leaves_by_root[root_symbol].append(desc_cls)
             if rec is not None and rec.declared_name:
                 declared_names_by_root[root_symbol].add(rec.declared_name)
@@ -392,13 +316,7 @@ def _analyze_declared_families(class_index: CompactClassFamilyIndex, projections
             lookup_sites_by_root[root_symbol].append(site)
     redecodes_by_root: dict[str, list[tuple[NominalMemberLookupRecord, CompactIndexedClass]]] = defaultdict(list)
     for lookup in all_lookups:
-        if False if not lookup.attr_names or not all((attr in _WIRE_DISCRIMINATOR_ATTRS for attr in lookup.attr_names)) else any((marker in lookup.param_type_name for marker in _WIRE_FRAME_NAME_MARKERS)):
-            continue
-        param_symbols = class_index.symbols_by_simple_name.get(lookup.param_type_name, ())
-        if not param_symbols:
-            continue
-        param_cls = class_index.classes_by_symbol.get(param_symbols[0])
-        if param_cls is None:
+        if (False if not lookup.attr_names or not all((attr in _WIRE_DISCRIMINATOR_ATTRS for attr in lookup.attr_names)) else any((marker in lookup.param_type_name for marker in _WIRE_FRAME_NAME_MARKERS))) or not (param_symbols := class_index.symbols_by_simple_name.get(lookup.param_type_name, ())) or (param_cls := class_index.classes_by_symbol.get(param_symbols[0])) is None:
             continue
         for root_symbol in lookup.resolved_root_symbols(roots_by_member_symbol, family_roots_by_simple_name):
             if param_cls.symbol == root_symbol or param_cls.symbol in descendants_by_root.get(root_symbol, frozenset()):
@@ -413,8 +331,7 @@ def _analyze_declared_families(class_index: CompactClassFamilyIndex, projections
         for other_symbol, other_names in frozen_names_by_root.items():
             if other_symbol == root_symbol or other_symbol in descendants_by_root.get(root_symbol, frozenset()) or root_symbol in descendants_by_root.get(other_symbol, frozenset()):
                 continue
-            matched = _matching_foreign_keys(sorted(own_names), other_names)
-            if matched and (best_overlap is None or len(matched) > len(best_overlap.overlapping_keys)):
+            if (matched := _matching_foreign_keys(sorted(own_names), other_names)) and (best_overlap is None or len(matched) > len(best_overlap.overlapping_keys)):
                 best_overlap = NarrowShadowOverlap(foreign_family=family_roots[other_symbol], overlapping_keys=matched)
         if best_overlap is not None:
             foreign_overlap_by_root[root_symbol] = best_overlap
@@ -428,44 +345,22 @@ def _analyze_declared_families(class_index: CompactClassFamilyIndex, projections
 
 
 class _DeclaredFamilyMetaInvariantDetector(
-    CompactClassIndexMultiProjectionDetector,
+    SingleProjectionSpecDetector[ShadowDeclaredFamilyModuleProjection],
     SourceDesignLeadRecipeSynthesizer,
 ):
     """Shared projection and focused-scope substrate for `DeclaredFamily` meta-invariants."""
 
-    supports_focused_report_scope = True
-    module_projection_families = (
-        ShadowDeclaredFamilyModuleFamily,
-        CompactModuleClassProjectionFamily,
-    )
+    primary_projection_family = ShadowDeclaredFamilyModuleFamily
 
     @abstractmethod
-    def _match_analysis(
-        self, analysis: DeclaredFamilyMetaAnalysis
-    ) -> tuple[str, tuple[SourceLocation, ...]] | None:
+    def _match_analysis(self, analysis: DeclaredFamilyMetaAnalysis) -> tuple[str, tuple[SourceLocation, ...]] | None:
         raise NotImplementedError
 
-    def _findings_from_analyses(
-        self, analyses: Sequence[DeclaredFamilyMetaAnalysis]
-    ) -> list[RefactorFinding]:
-        findings: list[RefactorFinding] = []
-        for analysis in analyses:
-            matched = self._match_analysis(analysis)
-            if matched is not None:
-                summary, evidence = matched
-                findings.append(self.build_finding(summary, evidence))
-        return findings
-
-    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
-        return self._findings_from_analyses(_analyze_declared_families(CompactClassFamilyIndex.require(context), ShadowDeclaredFamilyModuleFamily.modules_in(projections_by_family)))
-
-    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        in_scope_paths = frozenset((module.file_path for module in modules if includes_path(module.path)))
-        if not in_scope_paths:
-            return []
-        class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        projections = tuple((projection for module in modules.modules for projection in collect_family_items(module, ShadowDeclaredFamilyModuleFamily)))
-        return self._findings_from_analyses(tuple((analysis for analysis in _analyze_declared_families(class_index, projections) if analysis.touches_scope(in_scope_paths))))
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[ShadowDeclaredFamilyModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+        analyses = _analyze_declared_families(class_index, projections)
+        if in_scope_paths:
+            analyses = tuple((analysis for analysis in analyses if analysis.touches_scope(in_scope_paths)))
+        return [matched for analysis in analyses if (matched := self._match_analysis(analysis)) is not None]
 
 
 class ShadowDeclaredFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
@@ -473,24 +368,9 @@ class ShadowDeclaredFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
 
     detector_id = "shadow_declared_family_side_table"
 
-    source_change_reason = (
-        "delete the parallel `DeclaredFamily` side-table and lift the capability as a "
-        "mixin or method onto the existing higher-blast-radius parent class / nominal hierarchy"
-    )
+    source_change_reason = 'delete the parallel `DeclaredFamily` side-table and lift the capability as a mixin or method onto the existing higher-blast-radius parent class / nominal hierarchy'
 
-    finding_spec = finding_spec_template(
-        PatternId.SHADOW_DECLARED_FAMILY_SIDE_TABLE,
-        "Parallel DeclaredFamily side-table re-decodes an existing nominal hierarchy",
-        "Re-decoding string attributes off an already-nominal domain object via "
-        "`member_named(...)` / `member_or_default(...)` builds a parallel shadow dispatch table "
-        "that avoids updating the real parent hierarchy. Delete the side-table and lift the "
-        "capability as a mixin or method onto the existing higher-blast-radius parent class.",
-        "a capability mixin or method lifted onto the existing nominal parent hierarchy",
-        "a `DeclaredFamily` lookup (`member_named` / `member_or_default`) whose key expression "
-        "is extracted from an attribute of an already-nominal repository-declared class",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = finding_spec_template(PatternId.SHADOW_DECLARED_FAMILY_SIDE_TABLE, 'Parallel DeclaredFamily side-table re-decodes an existing nominal hierarchy', 'Re-decoding string attributes off an already-nominal domain object via `member_named(...)` / `member_or_default(...)` builds a parallel shadow dispatch table that avoids updating the real parent hierarchy. Delete the side-table and lift the capability as a mixin or method onto the existing higher-blast-radius parent class.', 'a capability mixin or method lifted onto the existing nominal parent hierarchy', 'a `DeclaredFamily` lookup (`member_named` / `member_or_default`) whose key expression is extracted from an attribute of an already-nominal repository-declared class', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION), (ObservationTag.CLASS_FAMILY,))
 
     def _match_analysis(self, analysis: DeclaredFamilyMetaAnalysis) -> tuple[str, tuple[SourceLocation, ...]] | None:
         if not analysis.nominal_redecodes:
@@ -509,25 +389,9 @@ class LowCardinalityDeclaredFamilyDetector(_DeclaredFamilyMetaInvariantDetector)
 
     detector_id = "low_cardinality_declared_family"
 
-    source_change_reason = (
-        "reject low-blast-radius 1-leaf or narrow shadow `DeclaredFamily` wrappers and fold "
-        "the behavior into a capability mixin or default method on the parent class"
-    )
+    source_change_reason = 'reject low-blast-radius 1-leaf or narrow shadow `DeclaredFamily` wrappers and fold the behavior into a capability mixin or default method on the parent class'
 
-    finding_spec = finding_spec_template(
-        PatternId.LOW_CARDINALITY_DECLARED_FAMILY,
-        "Low-cardinality DeclaredFamily disguises a narrow special-case branch",
-        "A keyed/lookup `DeclaredFamily` with fewer than two genuine non-null concrete members "
-        "(or 1-2 concrete leaves plus `NullMember` mirroring another `DeclaredFamily`'s keys) "
-        "disguises a narrow `if` branch behind a registry wrapper. Fold the behavior into a "
-        "capability mixin or default method on the shared parent class.",
-        "a capability mixin or default method on the shared parent class (or >= 2 genuine "
-        "non-null concrete members on an independent axis)",
-        "a non-extensible lookup/sentinel `DeclaredFamily` with < 2 concrete non-null members, "
-        "or 1-2 concrete leaves plus `NullMember` re-keying another `DeclaredFamily`",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = finding_spec_template(PatternId.LOW_CARDINALITY_DECLARED_FAMILY, 'Low-cardinality DeclaredFamily disguises a narrow special-case branch', "A keyed/lookup `DeclaredFamily` with fewer than two genuine non-null concrete members (or 1-2 concrete leaves plus `NullMember` mirroring another `DeclaredFamily`'s keys) disguises a narrow `if` branch behind a registry wrapper. Fold the behavior into a capability mixin or default method on the shared parent class.", 'a capability mixin or default method on the shared parent class (or >= 2 genuine non-null concrete members on an independent axis)', 'a non-extensible lookup/sentinel `DeclaredFamily` with < 2 concrete non-null members, or 1-2 concrete leaves plus `NullMember` re-keying another `DeclaredFamily`', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION), (ObservationTag.CLASS_FAMILY,))
 
     def _match_analysis(self, analysis: DeclaredFamilyMetaAnalysis) -> tuple[str, tuple[SourceLocation, ...]] | None:
         if analysis.is_open_extension:
@@ -561,24 +425,9 @@ class InvertedNullPolicyFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
 
     detector_id = "inverted_null_policy_family"
 
-    source_change_reason = (
-        "enforce global-default plus explicit-exception polarity on the parent hierarchy "
-        "so newly added or unmentioned siblings cannot silently opt out via `NullMember`"
-    )
+    source_change_reason = 'enforce global-default plus explicit-exception polarity on the parent hierarchy so newly added or unmentioned siblings cannot silently opt out via `NullMember`'
 
-    finding_spec = finding_spec_template(
-        PatternId.INVERTED_NULL_POLICY_FAMILY,
-        "Inverted NullMember silent opt-out on a policy or capability DeclaredFamily",
-        "A policy, limit, or capability `DeclaredFamily` that falls back to a `NullMember` "
-        "no-op silently exempts every unmentioned or newly added sibling from the invariant. "
-        "Enforce global-default plus explicit-exception polarity on the parent hierarchy so "
-        "the shared parent provides the fleet default and only genuine exceptions opt out.",
-        "global-default plus explicit-exception polarity on the shared parent hierarchy",
-        "a policy/limit/capability `DeclaredFamily` declaring a `NullMember` fallback over "
-        "an existing domain hierarchy or lookup table",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = finding_spec_template(PatternId.INVERTED_NULL_POLICY_FAMILY, 'Inverted NullMember silent opt-out on a policy or capability DeclaredFamily', 'A policy, limit, or capability `DeclaredFamily` that falls back to a `NullMember` no-op silently exempts every unmentioned or newly added sibling from the invariant. Enforce global-default plus explicit-exception polarity on the parent hierarchy so the shared parent provides the fleet default and only genuine exceptions opt out.', 'global-default plus explicit-exception polarity on the shared parent hierarchy', 'a policy/limit/capability `DeclaredFamily` declaring a `NullMember` fallback over an existing domain hierarchy or lookup table', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.CLASS_FAMILY,))
 
     def _match_analysis(self, analysis: DeclaredFamilyMetaAnalysis) -> tuple[str, tuple[SourceLocation, ...]] | None:
         if not analysis.null_members or not analysis.is_policy_or_capability_family or (not any((analysis.nominal_redecodes, analysis.foreign_overlaps, analysis.lookup_sites, analysis.has_sentinel_null_member))):
@@ -595,15 +444,4 @@ class InvertedNullPolicyFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
         return (f"`{analysis.family_root.simple_name}` uses an inverted `NullMember` fallback ({null_names}){(f' over {target_names}' if target_names else '')} for a policy/capability family, letting unmentioned or newly added siblings silently opt out of the invariant: enforce global-default plus explicit-exception polarity on the parent hierarchy so the parent provides the fleet default and only genuine exceptions override/opt out.", tuple(locations))
 
 
-__all__ = (
-    "DeclaredFamilyMemberRecord",
-    "DeclaredFamilyMetaAnalysis",
-    "FamilyLookupSiteRecord",
-    "InvertedNullPolicyFamilyDetector",
-    "LowCardinalityDeclaredFamilyDetector",
-    "NarrowShadowOverlap",
-    "NominalMemberLookupRecord",
-    "ShadowDeclaredFamilyDetector",
-    "ShadowDeclaredFamilyModuleFamily",
-    "ShadowDeclaredFamilyModuleProjection",
-)
+__all__ = ('DeclaredFamilyMemberRecord', 'DeclaredFamilyMetaAnalysis', 'FamilyLookupSiteRecord', 'InvertedNullPolicyFamilyDetector', 'LowCardinalityDeclaredFamilyDetector', 'NarrowShadowOverlap', 'NominalMemberLookupRecord', 'ShadowDeclaredFamilyDetector', 'ShadowDeclaredFamilyModuleFamily', 'ShadowDeclaredFamilyModuleProjection')

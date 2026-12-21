@@ -23,30 +23,19 @@ class RefactorConcept(ABC):
     @classmethod
     def trajectory_depth(cls, target_count: int, declared: int) -> int:
         """The stage budget a goal run proves within; the declared one by default."""
-
         return declared
 
     @classmethod
     def declaration_types(cls) -> tuple[type[RefactorConcept], ...]:
         """Return pure concept declarations without cataloging execution classes."""
-
         descendants = frozenset(loaded_nominal_descendants(cls))
         declarations: set[type[RefactorConcept]] = {cls}
         while True:
-            discovered = {
-                candidate
-                for candidate in descendants
-                if candidate not in declarations
-                and all(base in declarations for base in candidate.__bases__)
-            }
-            if not discovered:
+            if not (discovered := {candidate for candidate in descendants if candidate not in declarations and all((base in declarations for base in candidate.__bases__))}):
                 break
             declarations.update(discovered)
-        declarations_by_key = UniqueIdentityIndexAuthority.declarations_by_handle(
-            declarations,
-            lambda declaration: declaration.concept_key(),
-        )
-        return tuple(declarations_by_key[key] for key in sorted(declarations_by_key))
+        declarations_by_key = UniqueIdentityIndexAuthority.declarations_by_handle(declarations, lambda declaration: declaration.concept_key())
+        return tuple((declarations_by_key[key] for key in sorted(declarations_by_key)))
 
     @classmethod
     def declaration_for_key(cls, key: str) -> type[RefactorConcept]:
@@ -62,28 +51,10 @@ class RefactorConcept(ABC):
             raise ValueError(f"Unknown refactor concept {key!r}") from error
 
     @classmethod
-    def leaf_concept_for_declaration(
-        cls,
-        declaration_type: type[RefactorConcept],
-    ) -> type[RefactorConcept]:
-        concepts = tuple(
-            concept
-            for concept in cls.declaration_types()
-            if issubclass(declaration_type, concept)
-        )
-        leaves = tuple(
-            concept
-            for concept in concepts
-            if not any(
-                other is not concept and issubclass(other, concept)
-                for other in concepts
-            )
-        )
-        if len(leaves) != 1:
-            raise TypeError(
-                f"{declaration_type.__name__} must inherit exactly one leaf "
-                "RefactorConcept"
-            )
+    def leaf_concept_for_declaration(cls, declaration_type: type[RefactorConcept]) -> type[RefactorConcept]:
+        concepts = tuple((concept for concept in cls.declaration_types() if issubclass(declaration_type, concept)))
+        if len((leaves := tuple((concept for concept in concepts if not any((other is not concept and issubclass(other, concept) for other in concepts)))))) != 1:
+            raise TypeError(f'{declaration_type.__name__} must inherit exactly one leaf RefactorConcept')
         return leaves[0]
 
 

@@ -41,8 +41,7 @@ def _mixin_body_summary_probe(_roots: Iterable[ast.AST]):
             case ast.Assign():
                 has_assign = True
             case ast.AnnAssign():
-                name = ExpressionReference.decoded(_node.target).identifier
-                if not name:
+                if not (name := ExpressionReference.decoded(_node.target).identifier):
                     continue
                 if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar':
                     instance_fields.append(name)
@@ -76,22 +75,10 @@ class SingleFieldMarkerMixinDetector(
 
     module_projection_family = SingleFieldMarkerMixinSiteFamily
     recipe_reason = "Fold single-field marker mixin into its sole concrete owner."
-    restated = RestatedFact(
-        fact="The `*Mixin` carries zero behavior and only a single field, shredding a cohesive record schema into one-field micro-mixins that add base-list noise without factoring shared behavior or cohesive field groups.",
-        owner="The owner is either a cohesive domain base record grouping fields that evolve together (or carrying shared behavior over those fields), or the concrete record class declaring the field directly.",
-        factoring="Fold single-field `*Mixin` bags into the cohesive domain record base (or attach the shared behavior operating on that field to the mixin) and delete empty one-field field-shredding mixins.",
-        operations=(CollapseSingleConsumerMixinOperation,),
-    )
+    restated = RestatedFact(fact='The `*Mixin` carries zero behavior and only a single field, shredding a cohesive record schema into one-field micro-mixins that add base-list noise without factoring shared behavior or cohesive field groups.', owner='The owner is either a cohesive domain base record grouping fields that evolve together (or carrying shared behavior over those fields), or the concrete record class declaring the field directly.', factoring='Fold single-field `*Mixin` bags into the cohesive domain record base (or attach the shared behavior operating on that field to the mixin) and delete empty one-field field-shredding mixins.', operations=(CollapseSingleConsumerMixinOperation,))
 
     collapse_operation_type = CollapseSingleConsumerMixinOperation
-    finding_spec = restated.spec(
-        PatternId.SINGLE_FIELD_MARKER_MIXIN,
-        "Zero-method `*Mixin` declares only a single field",
-        "cohesive domain record base or behavior-bearing mixin instead of one-field `*Mixin` bags",
-        "a class whose name ends with `Mixin` with zero non-neutral bases, zero class keywords, zero methods, zero descriptor bindings, and exactly one annotated instance field",
-        (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = restated.spec(PatternId.SINGLE_FIELD_MARKER_MIXIN, 'Zero-method `*Mixin` declares only a single field', 'cohesive domain record base or behavior-bearing mixin instead of one-field `*Mixin` bags', 'a class whose name ends with `Mixin` with zero non-neutral bases, zero class keywords, zero methods, zero descriptor bindings, and exactly one annotated instance field', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
         site = sites[0]
@@ -99,7 +86,4 @@ class SingleFieldMarkerMixinDetector(
         return f'`{site.symbol}` is a zero-method, zero-base `*Mixin` declaring only a single field `{field_name}`.'
 
 
-__all__ = (
-    "SingleFieldMarkerMixinDetector",
-    "SingleFieldMarkerMixinSiteFamily",
-)
+__all__ = ('SingleFieldMarkerMixinDetector', 'SingleFieldMarkerMixinSiteFamily')

@@ -54,16 +54,11 @@ def _required_string(row: JsonObject, key: str) -> str:
 
 
 def _source_location(row: JsonObject) -> SourceLocation:
-    if "line" not in row:
+    if 'line' not in row:
         raise LeanExportError("Lean evidence is missing 'line'")
-    line = row["line"]
-    if not isinstance(line, int) or isinstance(line, bool):
-        raise LeanExportError("evidence line must be an integer")
-    return SourceLocation(
-        _required_string(row, "file_path"),
-        line,
-        _required_string(row, "symbol"),
-    )
+    if not isinstance((line := row['line']), int) or isinstance(line, bool):
+        raise LeanExportError('evidence line must be an integer')
+    return SourceLocation(_required_string(row, 'file_path'), line, _required_string(row, 'symbol'))
 
 
 def _evidence(row: JsonObject) -> tuple[SourceLocation, ...]:
@@ -75,25 +70,7 @@ def _evidence(row: JsonObject) -> tuple[SourceLocation, ...]:
     )
 
 
-_LEAN_REPEATED_STRUCTURAL_SIGNATURE_SPEC = high_confidence_spec(
-    PatternId.NOMINAL_INTERFACE_WITNESS,
-    "Repeated Lean declaration signature should use a semantic abstraction",
-    (
-        "Exact Lean signature orbits indicate proof declarations are "
-        "structurally confusable without a named semantic owner."
-    ),
-    (
-        "named Lean structure, typeclass, theorem schema, or bridge object "
-        "that owns the repeated signature"
-    ),
-    "Lean environment declaration-signature orbit",
-    (
-        CapabilityTag.SHARED_ALGORITHM_AUTHORITY,
-        CapabilityTag.PROVENANCE,
-        CapabilityTag.NOMINAL_IDENTITY,
-    ),
-    (ObservationTag.NORMALIZED_AST,),
-)
+_LEAN_REPEATED_STRUCTURAL_SIGNATURE_SPEC = high_confidence_spec(PatternId.NOMINAL_INTERFACE_WITNESS, 'Repeated Lean declaration signature should use a semantic abstraction', 'Exact Lean signature orbits indicate proof declarations are structurally confusable without a named semantic owner.', 'named Lean structure, typeclass, theorem schema, or bridge object that owns the repeated signature', 'Lean environment declaration-signature orbit', (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.NORMALIZED_AST,))
 
 
 class LeanFindingAdapter(ABC, metaclass=AutoRegisterMeta):
@@ -120,31 +97,21 @@ class LeanRepeatedStructuralSignatureAdapter(LeanFindingAdapter):
 
     @classmethod
     def build_finding(cls, row: JsonObject) -> RefactorFinding:
-        evidence = _evidence(row)
-        if len(evidence) < 2:
-            raise LeanExportError(
-                f"{cls.detector_id!r} requires at least two evidence declarations"
-            )
-        return cls.finding_spec.build(
-            cls.detector_id,
-            _required_string(row, "summary"),
-            evidence,
-        )
+        if len((evidence := _evidence(row))) < 2:
+            raise LeanExportError(f'{cls.detector_id!r} requires at least two evidence declarations')
+        return cls.finding_spec.build(cls.detector_id, _required_string(row, 'summary'), evidence)
 
 
 def _adapter_for_detector(detector_id: str) -> type[LeanFindingAdapter]:
     try:
         return LeanFindingAdapter.__registry__[detector_id]
     except KeyError as error:
-        raise LeanExportError(
-            f"Unknown Lean finding detector_id: {detector_id!r}"
-        ) from error
+        raise LeanExportError(f'Unknown Lean finding detector_id: {detector_id!r}') from error
 
 
 def findings_from_lean_export_payload(payload: JsonObject) -> list[RefactorFinding]:
     """Convert a parsed Lean advisor export into standard advisor findings."""
-    schema = _required_string(payload, 'schema')
-    if schema != LEAN_EXPORT_SCHEMA:
+    if (schema := _required_string(payload, 'schema')) != LEAN_EXPORT_SCHEMA:
         raise LeanExportError(f'Unsupported Lean advisor export schema: {schema!r}')
     if 'findings' not in payload:
         raise LeanExportError("Lean export is missing 'findings'")

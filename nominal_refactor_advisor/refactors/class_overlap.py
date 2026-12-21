@@ -66,26 +66,21 @@ from nominal_refactor_advisor.semantic_match import has_future_annotations as _h
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
-TYPING_SELF_QUALIFIED_NAMES: frozenset[str] = frozenset(
-    {"typing.Self", "typing_extensions.Self"}
-)
+TYPING_SELF_QUALIFIED_NAMES: frozenset[str] = frozenset({'typing.Self', 'typing_extensions.Self'})
 
 
 def is_typing_self_qualified_name(qualified_name: str) -> bool:
     """Whether `qualified_name` resolves to `typing.Self` or `typing_extensions.Self`."""
-
     return qualified_name in TYPING_SELF_QUALIFIED_NAMES
 
 
 def _dataclass_field_default_probe(node: ast.AST):
-    node = as_ast(node, ast.Call)
-    if node is None:
+    if (node := as_ast(node, ast.Call)) is None:
         return True
     _result = True
     if ExpressionReference.decoded(node.func).terminal_name != 'field':
         return _result
-    keywords = CallKeywords.of(node.keywords)
-    if keywords.splats:
+    if (keywords := CallKeywords.of(node.keywords)).splats:
         return _result
     named_names = frozenset(keywords.names)
     return bool(node.args or 'default' in named_names or 'default_factory' in named_names)
@@ -96,8 +91,7 @@ def _ann_assign_defaults_probe(_roots: Iterable[ast.AST]):
     for _node in _roots:
         match _node:
             case ast.AnnAssign():
-                name = ExpressionReference.decoded(_node.target).identifier
-                if name is None:
+                if (name := ExpressionReference.decoded(_node.target).identifier) is None:
                     continue
                 has_default = False
                 for value in optional_values(_node):
@@ -106,35 +100,19 @@ def _ann_assign_defaults_probe(_roots: Iterable[ast.AST]):
     return defaults_by_name
 
 
-def _dataclass_mro_breaks_default_order(
-    snapshot: CodemodSourceSnapshot,
-    mro: tuple[str, ...],
-    composer: OverlapClass,
-    moved_set: frozenset[str],
-) -> bool:
+def _dataclass_mro_breaks_default_order(snapshot: CodemodSourceSnapshot, mro: tuple[str, ...], composer: OverlapClass, moved_set: frozenset[str]) -> bool:
     """Simulate Python `dataclasses` reverse-MRO field collection and report whether any
     positional non-default field ends up after a positional defaulted field."""
-
     class_index = snapshot.class_overlap_verdicts.class_index
     field_specs: dict[str, tuple[bool, bool]] = {}
     for symbol in reversed(mro):
-        if class_index.class_for(symbol) is None:
-            continue
-        ancestor = (
-            composer
-            if symbol == composer.symbol
-            else OverlapClass.for_symbol(snapshot, symbol)
-        )
-        if not ancestor.dataclass_options_key:
+        if class_index.class_for(symbol) is None or not (ancestor := (composer if symbol == composer.symbol else OverlapClass.for_symbol(snapshot, symbol))).dataclass_options_key:
             continue
         defaults_probe = _ann_assign_defaults_probe(ancestor.node.body)
         for declared_field in ancestor.facts.dataclass_declaration.fields:
             if symbol == composer.symbol and declared_field.name in moved_set:
                 continue
-            field_specs[declared_field.name] = (
-                declared_field.binding.allows_positional,
-                defaults_probe.get(declared_field.name, False),
-            )
+            field_specs[declared_field.name] = (declared_field.binding.allows_positional, defaults_probe.get(declared_field.name, False))
     seen_positional_default = False
     for allows_positional, has_default in field_specs.values():
         if not allows_positional:
@@ -190,21 +168,17 @@ class OverlapClass(ResolvedClassTarget):
         return PlainOverlapClass(target_id=target.target_id, file_id=target.file_id, file_path=target.file_path, node_kind=target.node_kind, name=target.name, qualname=target.qualname, line=target.line, end_line=target.end_line, parameters=target.parameters, decorators=target.decorators, base_names=target.base_names, node=target.node, facts=facts) if options is None else DataclassOverlapClass(target_id=target.target_id, file_id=target.file_id, file_path=target.file_path, node_kind=target.node_kind, name=target.name, qualname=target.qualname, line=target.line, end_line=target.end_line, parameters=target.parameters, decorators=target.decorators, base_names=target.base_names, node=target.node, facts=facts, options=options)
 
     @classmethod
-    def require(
-        cls, snapshot: CodemodSourceSnapshot, reference: SourceRewriteTarget
-    ) -> OverlapClass:
+    def require(cls, snapshot: CodemodSourceSnapshot, reference: SourceRewriteTarget) -> OverlapClass:
         target = ResolvedClassTarget.from_rewrite_target(snapshot, reference)
         symbol = target.required_symbol(snapshot)
-        facts = snapshot.class_overlap_verdicts.class_index.class_for(symbol)
-        if facts is None:
-            raise ValueError(f"Class {target.qualname!r} has no compact class facts")
+        if (facts := snapshot.class_overlap_verdicts.class_index.class_for(symbol)) is None:
+            raise ValueError(f'Class {target.qualname!r} has no compact class facts')
         return cls.of(target, facts)
 
     @classmethod
     def for_symbol(cls, snapshot: CodemodSourceSnapshot, symbol: str) -> OverlapClass:
-        facts = snapshot.class_overlap_verdicts.class_index.class_for(symbol)
-        if facts is None:
-            raise ValueError(f"Class {symbol!r} has no compact class facts")
+        if (facts := snapshot.class_overlap_verdicts.class_index.class_for(symbol)) is None:
+            raise ValueError(f'Class {symbol!r} has no compact class facts')
         return cls.require(snapshot, source_rewrite_target(facts))
 
     symbol = AliasProperty[str]('facts.symbol')
@@ -212,7 +186,6 @@ class OverlapClass(ResolvedClassTarget):
     @property
     def header_line(self) -> int:
         """First line of this class declaration, including any leading decorators."""
-
         return Include.start_line(self.node)
 
     def header_indentation(self, source: str) -> str:
@@ -221,54 +194,26 @@ class OverlapClass(ResolvedClassTarget):
         header = source.splitlines(keepends=True)[self.header_line - 1]
         return header[: len(header) - len(header.lstrip())]
 
-    def declaration(
-        self, snapshot: CodemodSourceSnapshot, name: str
-    ) -> ProvedClassBodyDeclaration:
+    def declaration(self, snapshot: CodemodSourceSnapshot, name: str) -> ProvedClassBodyDeclaration:
         """The class's own declaration of `name`, as the class-body index sees it."""
+        if (declaration := snapshot.class_overlap_verdicts.bodies.declarations_of(self.symbol).get(name)) is None:
+            raise ValueError(f'`{self.qualname}` does not declare `{name}` itself')
+        return declaration.require_proved(f'`{self.qualname}.{name}`')
 
-        declaration = snapshot.class_overlap_verdicts.bodies.declarations_of(
-            self.symbol
-        ).get(name)
-        if declaration is None:
-            raise ValueError(f"`{self.qualname}` does not declare `{name}` itself")
-        return declaration.require_proved(f"`{self.qualname}.{name}`")
-
-    def resolved_declaration(
-        self, snapshot: CodemodSourceSnapshot, name: str
-    ) -> ProvedClassBodyDeclaration:
+    def resolved_declaration(self, snapshot: CodemodSourceSnapshot, name: str) -> ProvedClassBodyDeclaration:
         """The class's resolved declaration of `name` (own or inherited)."""
+        if (own := snapshot.class_overlap_verdicts.bodies.declarations_of(self.symbol).get(name)) is not None:
+            return own.require_proved(f'`{self.qualname}.{name}`')
+        if (resolved := snapshot.class_overlap_verdicts.resolved_declarations(self.symbol).get(name)) is None:
+            raise ValueError(f'`{self.qualname}` does not resolve `{name}`')
+        return resolved.declaration.require_proved(f'`{self.qualname}.{name}`')
 
-        own = snapshot.class_overlap_verdicts.bodies.declarations_of(self.symbol).get(
-            name
-        )
-        if own is not None:
-            return own.require_proved(f"`{self.qualname}.{name}`")
-        resolved = snapshot.class_overlap_verdicts.resolved_declarations(
-            self.symbol
-        ).get(name)
-        if resolved is None:
-            raise ValueError(f"`{self.qualname}` does not resolve `{name}`")
-        return resolved.declaration.require_proved(f"`{self.qualname}.{name}`")
-
-    def resolved_dataclass_field_names(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[str, ...]:
+    def resolved_dataclass_field_names(self, snapshot: CodemodSourceSnapshot) -> tuple[str, ...]:
         """Dataclass fields contributed by this class and its scanned dataclass
-        ancestors in Python's reverse-MRO collection order."""
-
+            ancestors in Python's reverse-MRO collection order."""
         verdicts = snapshot.class_overlap_verdicts
         class_index = verdicts.class_index
-        fields: list[str] = []
-        for symbol in reversed(verdicts.linearized(self.symbol)):
-            if class_index.class_for(symbol) is None:
-                continue
-            ancestor = (
-                self
-                if symbol == self.symbol
-                else OverlapClass.for_symbol(snapshot, symbol)
-            )
-            if ancestor.dataclass_options_key:
-                fields.extend(ancestor.own_field_names)
+        fields: list[str] = [_item for symbol in reversed(verdicts.linearized(self.symbol)) if class_index.class_for(symbol) is not None if (ancestor := (self if symbol == self.symbol else OverlapClass.for_symbol(snapshot, symbol))).dataclass_options_key for _item in ancestor.own_field_names]
         return tuple(dict.fromkeys(fields))
 
     def attribute_docstring(self, statement: ast.stmt) -> ast.Expr | None:
@@ -296,96 +241,56 @@ class OverlapClass(ResolvedClassTarget):
 
     def statements_declaring(self, names: Iterable[str]) -> tuple[ast.stmt, ...]:
         """The body statements that declare exactly these names, each wholly."""
-
         wanted = frozenset(names)
         statements: list[ast.stmt] = []
         found: set[str] = set()
         for statement in self.node.body:
-            bound = declared_names(statement)
-            if not bound & wanted:
+            if not (bound := declared_names(statement)) & wanted:
                 continue
             if not bound <= wanted:
-                raise NeedsInput(
-                    f"`{self.qualname}` binds {sorted(bound - wanted)} in the same "
-                    "statement as a moved declaration", NeededInput.SOURCE_CHANGE
-                )
+                raise NeedsInput(f'`{self.qualname}` binds {sorted(bound - wanted)} in the same statement as a moved declaration', NeededInput.SOURCE_CHANGE)
             statements.append(statement)
             found |= bound
         if found != wanted:
-            raise ValueError(
-                f"`{self.qualname}` has no statement for {sorted(wanted - found)}"
-            )
+            raise ValueError(f'`{self.qualname}` has no statement for {sorted(wanted - found)}')
         return tuple(statements)
 
     @property
     def own_field_names(self) -> tuple[str, ...]:
         """The class's own dataclass fields in declaration order; ClassVars excluded."""
-
-        names = self.facts.own_dataclass_field_names
-        if names is None:
-            unplaced = [
-                field.name
-                for field in self.facts.dataclass_declaration.fields
-                if not field.role.has_known_field_position
-            ]
-            raise NeedsInput(
-                f"`{self.qualname}` has {unplaced} with no known field position", NeededInput.PROOF
-            )
+        if (names := self.facts.own_dataclass_field_names) is None:
+            unplaced = [field.name for field in self.facts.dataclass_declaration.fields if not field.role.has_known_field_position]
+            raise NeedsInput(f'`{self.qualname}` has {unplaced} with no known field position', NeededInput.PROOF)
         return names
 
     def _require_single_decorator(self) -> None:
-        decorators = self.node.decorator_list
-        if len(decorators) > 1:
-            raise NeedsInput(f"`{self.qualname}` has {len(decorators)} decorators", NeededInput.PROOF)
+        if len((decorators := self.node.decorator_list)) > 1:
+            raise NeedsInput(f'`{self.qualname}` has {len(decorators)} decorators', NeededInput.PROOF)
 
     @property
     def lays_out_instance_dict(self) -> bool:
         """Its instances get a `__dict__` from it: it neither declares
-        `__slots__` nor is a slotted dataclass."""
-
-        return self.option("slots") != "True" and not any(
-            isinstance(statement, ast.Assign)
-            and any(isinstance(target, ast.Name) and target.id == "__slots__" for target in statement.targets)
-            for statement in self.node.body
-        )
+            `__slots__` nor is a slotted dataclass."""
+        return self.option('slots') != 'True' and (not any((isinstance(statement, ast.Assign) and any((isinstance(target, ast.Name) and target.id == '__slots__' for target in statement.targets)) for statement in self.node.body)))
 
     def require_dataclass_base(self, base: OverlapClass, moved: Iterable[str]) -> None:
         """Composing `base` for the `moved` declarations leaves this class's
-        generated methods, its frozenness and its instance layout as they were.
+            generated methods, its frozenness and its instance layout as they were.
 
-        A dataclass collects fields and generated methods only from dataclass
-        bases, so a plain base serves any class, dataclass or not, unless the
-        move takes one of the class's own fields into it: that field would stop
-        being one.
-        """
-
-        layout_changes = base.lays_out_instance_dict and not self.lays_out_instance_dict
+            A dataclass collects fields and generated methods only from dataclass
+            bases, so a plain base serves any class, dataclass or not, unless the
+            move takes one of the class's own fields into it: that field would stop
+            being one.
+            """
+        layout_changes = base.lays_out_instance_dict and (not self.lays_out_instance_dict)
         if not base.dataclass_options_key:
-            taken = (
-                sorted(frozenset(moved) & frozenset(self.own_field_names))
-                if self.dataclass_options_key
-                else ()
-            )
-            if taken:
-                raise NeedsInput(
-                    f"`{base.qualname}` is no dataclass, so moving {taken} into it ends "
-                    f"them as fields of `{self.qualname}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
+            if (taken := (sorted(frozenset(moved) & frozenset(self.own_field_names)) if self.dataclass_options_key else ())):
+                raise NeedsInput(f'`{base.qualname}` is no dataclass, so moving {taken} into it ends them as fields of `{self.qualname}`', NeededInput.SOURCE_CHANGE)
             if layout_changes:
-                raise NeedsInput(
-                    f"`{base.qualname}` gives slotted `{self.qualname}` an instance `__dict__`",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'`{base.qualname}` gives slotted `{self.qualname}` an instance `__dict__`', NeededInput.SOURCE_CHANGE)
             return
-        if not self.dataclass_options_key or any(
-            not role.base_serves(base.option(name), self.option(name))
-            for name, role in DATACLASS_OPTION_ROLES.items()
-        ) or layout_changes:
-            raise NeedsInput(
-                f"`{base.qualname}` and `{self.qualname}` differ as dataclasses",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if not self.dataclass_options_key or any((not role.base_serves(base.option(name), self.option(name)) for name, role in DATACLASS_OPTION_ROLES.items())) or layout_changes:
+            raise NeedsInput(f'`{base.qualname}` and `{self.qualname}` differ as dataclasses', NeededInput.SOURCE_CHANGE)
 
     def preserves_dataclass_kw_only_from(self, snapshot: CodemodSourceSnapshot, owners: tuple[OverlapClass, ...], moved_fields: tuple[str, ...]) -> bool:
         """Whether composing `owners` preserves this dataclass's keyword-only contract
@@ -414,11 +319,9 @@ class OverlapClass(ResolvedClassTarget):
         raise NotImplementedError
 
     @abstractmethod
-    def keyword_only_composed_by(
-        self, composition: ClassComposition
-    ) -> KeywordOnlyComposition | None:
+    def keyword_only_composed_by(self, composition: ClassComposition) -> KeywordOnlyComposition | None:
         """The keyword-only proof composing this class needs; a plain class has
-        no field order, so it needs none."""
+            no field order, so it needs none."""
         raise NotImplementedError
 
     @abstractmethod
@@ -439,9 +342,7 @@ class OverlapClass(ResolvedClassTarget):
         raise NotImplementedError
 
     @abstractmethod
-    def decorator_edits_for(
-        self, fold: BaseFold, indentation: str, rationale: str
-    ) -> tuple[NominalSourceEdit, ...]:
+    def decorator_edits_for(self, fold: BaseFold, indentation: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
         """The edits that make this fold base a dataclass, if it is not one."""
         raise NotImplementedError
 
@@ -554,9 +455,7 @@ class DataclassOverlapClass(OverlapClass):
 
 
 def source_rewrite_target(indexed_class: CompactIndexedClass) -> SourceRewriteTarget:
-    return SourceRewriteTarget(
-        file_path=indexed_class.file_path, qualname=indexed_class.qualname
-    )
+    return SourceRewriteTarget(file_path=indexed_class.file_path, qualname=indexed_class.qualname)
 
 
 class DataclassOptionRole(ABC):
@@ -611,22 +510,10 @@ class SharedOption(DataclassOptionRole):
 OwnLayoutOption = declare_member('OwnLayoutOption', (DataclassOptionRole,), base_serves=lambda self, base_value, composer_value: True, mixin_value=lambda self, name, values: DATACLASS_OPTION_DEFAULTS[name])
 
 
-DATACLASS_OPTION_DEFAULTS: dict[str, str] = {
-    name: repr(parameter.default)
-    for name, parameter in inspect.signature(dataclass).parameters.items()
-    if parameter.kind is parameter.KEYWORD_ONLY
-}
+DATACLASS_OPTION_DEFAULTS: dict[str, str] = {name: repr(parameter.default) for name, parameter in inspect.signature(dataclass).parameters.items() if parameter.kind is parameter.KEYWORD_ONLY}
 """Each `dataclass` option with the value its own signature gives an unwritten one."""
 
-DATACLASS_OPTION_ROLES: dict[str, DataclassOptionRole] = {
-    name: {
-        "frozen": SharedOption(),
-        "kw_only": OwnLayoutOption(),
-        "slots": OwnLayoutOption(),
-        "weakref_slot": OwnLayoutOption(),
-    }.get(name, GeneratedMethodOption())
-    for name in DATACLASS_OPTION_DEFAULTS
-}
+DATACLASS_OPTION_ROLES: dict[str, DataclassOptionRole] = {name: {'frozen': SharedOption(), 'kw_only': OwnLayoutOption(), 'slots': OwnLayoutOption(), 'weakref_slot': OwnLayoutOption()}.get(name, GeneratedMethodOption()) for name in DATACLASS_OPTION_DEFAULTS}
 
 
 @dataclass(frozen=True)
@@ -643,8 +530,7 @@ class RestatedDeclarations:
 
     @classmethod
     def require(cls, snapshot: CodemodSourceSnapshot, source: OverlapClass, restating: OverlapClass, names: Iterable[str]) -> Self:
-        names = tuple(names)
-        if not names:
+        if not (names := tuple(names)):
             raise ValueError('A restatement needs at least one declaration')
         for name in names:
             if name.startswith('__') and (not name.endswith('__')):
@@ -656,9 +542,8 @@ class RestatedDeclarations:
     @cached_property
     def deleted_names(self) -> tuple[str, ...]:
         """The restated names the restating class stops declaring: all but the
-        ones class creation reads from each class's own body."""
-
-        return tuple(name for name in self.names if name not in PER_CLASS_NAMES)
+            ones class creation reads from each class's own body."""
+        return tuple((name for name in self.names if name not in PER_CLASS_NAMES))
 
     @cached_property
     def statements(self) -> tuple[ast.stmt, ...]:
@@ -667,14 +552,8 @@ class RestatedDeclarations:
     @cached_property
     def written_statements(self) -> tuple[ast.stmt, ...]:
         """The statements as written: each field followed by the docstring after it,
-        which moves and goes with the field."""
-
-        return tuple(
-            written
-            for statement in self.statements
-            for written in (statement, self.restating.attribute_docstring(statement))
-            if written is not None
-        )
+            which moves and goes with the field."""
+        return tuple((written for statement in self.statements for written in (statement, self.restating.attribute_docstring(statement)) if written is not None))
 
     def member_sources(
         self, snapshot: CodemodSourceSnapshot, indentation: str, documentation: KeptDocumentation
@@ -723,19 +602,7 @@ class RestatedDeclarations:
         indentation = rendered[start][: len(rendered[start]) - len(rendered[start].lstrip())]
         return "".join((*rendered[:start], *(() if rest else (f"{indentation}...\n",)), *rendered[end:]))
 
-    _NO_SET_NAME_BASES: ClassVar[frozenset[str]] = frozenset(
-        (
-            "typing.NamedTuple",
-            "builtins.object",
-            "builtins.tuple",
-            "builtins.int",
-            "builtins.float",
-            "builtins.str",
-            "builtins.bytes",
-            "builtins.frozenset",
-            "builtins.bool",
-        )
-    )
+    _NO_SET_NAME_BASES: ClassVar[frozenset[str]] = frozenset(('typing.NamedTuple', 'builtins.object', 'builtins.tuple', 'builtins.int', 'builtins.float', 'builtins.str', 'builtins.bytes', 'builtins.frozenset', 'builtins.bool'))
 
     @staticmethod
     def _class_ast_node(snapshot: CodemodSourceSnapshot, indexed: CompactIndexedClass) -> ast.ClassDef:
@@ -747,8 +614,7 @@ class RestatedDeclarations:
         returns: list[ast.Return] = []
         pending: list[ast.AST] = list(function.body)
         while pending:
-            current = pending.pop()
-            if isinstance(current, NestedScope.members):
+            if isinstance((current := pending.pop()), NestedScope.members):
                 continue
             if isinstance(current, ast.Return):
                 returns.append(current)
@@ -758,13 +624,9 @@ class RestatedDeclarations:
     @classmethod
     def _is_self_constructing_classmethod(cls, snapshot: CodemodSourceSnapshot, owner: CompactIndexedClass, method_name: str) -> bool:
         """Whether `owner.method_name` is a `@classmethod` whose every return in its own
-            scope constructs and returns `cls(...)` without rebinding `cls`."""
+                    scope constructs and returns `cls(...)` without rebinding `cls`."""
         class_def = cls._class_ast_node(snapshot, owner)
-        method = next((stmt for stmt in class_def.body if isinstance(stmt, ast.FunctionDef) and stmt.name == method_name), None)
-        if method is None or not any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in method.decorator_list)):
-            return False
-        params = (*method.args.posonlyargs, *method.args.args)
-        if not params:
+        if (method := next((stmt for stmt in class_def.body if isinstance(stmt, ast.FunctionDef) and stmt.name == method_name), None)) is None or not any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in method.decorator_list)) or (not (params := (*method.args.posonlyargs, *method.args.args))):
             return False
         cls_param = params[0].arg
         for node in ast.walk(method):
@@ -774,27 +636,11 @@ class RestatedDeclarations:
         return False if not returns else all((isinstance(ret.value, ast.Call) and isinstance(ret.value.func, ast.Name) and (ret.value.func.id == cls_param) for ret in returns))
 
     @classmethod
-    def _constructed_class_symbol(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        resolver,
-        callee: ast.AST,
-    ) -> str | None:
+    def _constructed_class_symbol(cls, snapshot: CodemodSourceSnapshot, resolver, callee: ast.AST) -> str | None:
         """Resolve the class symbol whose instance `callee(...)` constructs: either a direct
-        scanned/installed class call or a `@classmethod` constructor returning `cls(...)`."""
+                scanned/installed class call or a `@classmethod` constructor returning `cls(...)`."""
         verdicts = snapshot.class_overlap_verdicts
-        direct = resolver.symbol_for_node(callee) or resolver.imported_name_for_node(callee)
-        if direct is not None and (
-            verdicts.ancestor(direct) is not None or native_root_type(direct) is not None
-        ):
-            return direct
-        if isinstance(callee, ast.Attribute):
-            owner_symbol = resolver.symbol_for_node(callee.value) or resolver.imported_name_for_node(callee.value)
-            if owner_symbol is not None:
-                owner = verdicts.ancestor(owner_symbol)
-                if owner is not None and cls._is_self_constructing_classmethod(snapshot, owner, callee.attr):
-                    return owner.symbol
-        return None
+        return direct if (direct := (resolver.symbol_for_node(callee) or resolver.imported_name_for_node(callee))) is not None and (verdicts.ancestor(direct) is not None or native_root_type(direct) is not None) else owner.symbol if isinstance(callee, ast.Attribute) and (owner_symbol := (resolver.symbol_for_node(callee.value) or resolver.imported_name_for_node(callee.value))) is not None and ((owner := verdicts.ancestor(owner_symbol)) is not None) and cls._is_self_constructing_classmethod(snapshot, owner, callee.attr) else None
 
     @classmethod
     def _require_class_has_no_set_name(cls, snapshot: CodemodSourceSnapshot, symbol: str) -> None:
@@ -803,68 +649,47 @@ class RestatedDeclarations:
         pending = [symbol]
         seen: set[str] = set()
         while pending:
-            current = pending.pop()
-            if current in seen:
+            if (current := pending.pop()) in seen:
                 continue
             seen.add(current)
             if current in cls._NO_SET_NAME_BASES:
                 continue
-            native = native_root_type(current)
-            if native is not None:
-                if hasattr(native, "__set_name__"):
-                    raise NeedsInput(
-                        f"`{symbol}` learns its owner class through `__set_name__`", NeededInput.PROOF
-                    )
+            if (native := native_root_type(current)) is not None:
+                if hasattr(native, '__set_name__'):
+                    raise NeedsInput(f'`{symbol}` learns its owner class through `__set_name__`', NeededInput.PROOF)
                 continue
-            indexed = verdicts.ancestor(current)
-            if indexed is None or not indexed.base_references_are_complete:
-                raise NeedsInput(f"`{symbol}` has an open MRO", NeededInput.PROOF)
+            if (indexed := verdicts.ancestor(current)) is None or not indexed.base_references_are_complete:
+                raise NeedsInput(f'`{symbol}` has an open MRO', NeededInput.PROOF)
             if not indexed.class_decorators_are_promotion_safe:
-                raise NeedsInput(f"`{symbol}` has a class decorator NRA cannot prove free of `__set_name__`", NeededInput.PROOF)
-            if any(
-                declaration.name == "__set_name__"
-                for declaration in indexed.body_declarations
-            ):
-                raise NeedsInput(
-                    f"`{symbol}` learns its owner class through `__set_name__`", NeededInput.PROOF
-                )
+                raise NeedsInput(f'`{symbol}` has a class decorator NRA cannot prove free of `__set_name__`', NeededInput.PROOF)
+            if any((declaration.name == '__set_name__' for declaration in indexed.body_declarations)):
+                raise NeedsInput(f'`{symbol}` learns its owner class through `__set_name__`', NeededInput.PROOF)
             for ref in indexed.base_references:
                 pending.append(ref.qualified_name)
 
     def require_no_owner_bound_values(self, snapshot: CodemodSourceSnapshot) -> None:
         """A value built by a class with `__set_name__` learns the class it sits in.
 
-        Moving it changes which class that hook receives, so a moved value that
-        calls anything is admitted only when the callee constructs a class (directly
-        or via a `@classmethod` returning `cls(...)`) whose whole ancestor graph is
-        closed (scanned, installed, or known builtin/NamedTuple base) and declares no
-        `__set_name__`. `dataclasses.field` is also admitted: the dataclass decorator
-        consumes its `Field`, whose own `__set_name__` only forwards to its `default`,
-        and a default that calls anything is a call this walk checks.
-        """
-
-        resolver = snapshot.class_reference_resolver_for_source_path(
-            self.restating.file_path
-        ).reference_resolution
+            Moving it changes which class that hook receives, so a moved value that
+            calls anything is admitted only when the callee constructs a class (directly
+            or via a `@classmethod` returning `cls(...)`) whose whole ancestor graph is
+            closed (scanned, installed, or known builtin/NamedTuple base) and declares no
+            `__set_name__`. `dataclasses.field` is also admitted: the dataclass decorator
+            consumes its `Field`, whose own `__set_name__` only forwards to its `default`,
+            and a default that calls anything is a call this walk checks.
+            """
+        resolver = snapshot.class_reference_resolver_for_source_path(self.restating.file_path).reference_resolution
         for statement in self.statements:
             assigned = AssignmentStatement.decoded(statement)
             value = None if assigned is None else assigned.value
             for call in () if value is None else ast.walk(value):
                 if not isinstance(call, ast.Call):
                     continue
-                callee = (
-                    call.func.value if isinstance(call.func, ast.Subscript) else call.func
-                )
-                if DataclassRuntimeDeclaration.FIELD.matches(
-                    resolver.imported_name_for_node(callee)
-                ):
+                callee = call.func.value if isinstance(call.func, ast.Subscript) else call.func
+                if DataclassRuntimeDeclaration.FIELD.matches(resolver.imported_name_for_node(callee)):
                     continue
-                symbol = self._constructed_class_symbol(snapshot, resolver, callee)
-                if symbol is None:
-                    raise NeedsInput(
-                        f"`{ast.unparse(call.func)}` builds a moved value; "
-                        "its callee is no indexed class", NeededInput.PROOF
-                    )
+                if (symbol := self._constructed_class_symbol(snapshot, resolver, callee)) is None:
+                    raise NeedsInput(f'`{ast.unparse(call.func)}` builds a moved value; its callee is no indexed class', NeededInput.PROOF)
                 self._require_class_has_no_set_name(snapshot, symbol)
 
 
@@ -890,7 +715,6 @@ class KeptDocumentation:
     @classmethod
     def composing(cls, restated: RestatedDeclarations) -> Self:
         """The restating class composes the existing class it restates, which keeps its copy."""
-
         return cls((restated.restating,), restated.deleted_names, restated.source)
 
     def kept(self, name: str) -> str | None:
@@ -901,20 +725,10 @@ class KeptDocumentation:
 
     @cached_property
     def dropped(self) -> tuple[str, ...]:
-        return tuple(
-            f"{copy.qualname}.{name}"
-            for name in self.names
-            for copy in self.copies
-            if (text := copy.documentation(name)) is not None and text != self.kept(name)
-        )
+        return tuple((f'{copy.qualname}.{name}' for name in self.names for copy in self.copies if (text := copy.documentation(name)) is not None and text != self.kept(name)))
 
     def rationale(self, rationale: str) -> str:
-        return " ".join(
-            (
-                rationale,
-                *(f"Drops the docstring of `{qualname}`, which the kept copy does not carry." for qualname in self.dropped),
-            )
-        )
+        return ' '.join((rationale, *(f'Drops the docstring of `{qualname}`, which the kept copy does not carry.' for qualname in self.dropped)))
 
 
 ClassReferenceSite = declare_record('ClassReferenceSite', [('source', 'ReadSource'), ('node', 'ast.expr'), ('parent', 'ast.AST | None'), ('role', 'ClassReferenceRole'), ('is_annotation', 'bool'), ('is_base', 'bool'), ('symbol', 'str'), ('tested_subclass', 'str | None')], namespace={'file_path': AliasProperty[str]('source.file_path'), 'location': property(lambda self: f'{self.file_path}:{self.source.line_of(self.node)}'), 'enclosing_statement': property(lambda self: self.source.parsed_module.syntax_index.enclosing_statement(self.node))})
@@ -937,13 +751,7 @@ class KeywordBinders:
     DEPTH: ClassVar[int] = 8
     SUPER: ClassVar[str] = f"{builtins.__name__}.{super.__name__}"
     """`super(C, obj)` reads `C`'s MRO to look names up; it never calls `C`."""
-    DATACLASS_READERS: ClassVar[frozenset[str]] = frozenset(
-        (
-            f"{dataclasses.__name__}.{dataclasses.fields.__name__}",
-            f"{dataclasses.__name__}.{dataclasses.is_dataclass.__name__}",
-            f"{typing.__name__}.{typing.get_type_hints.__name__}",
-        )
-    )
+    DATACLASS_READERS: ClassVar[frozenset[str]] = frozenset((f'{dataclasses.__name__}.{dataclasses.fields.__name__}', f'{dataclasses.__name__}.{dataclasses.is_dataclass.__name__}', f'{typing.__name__}.{typing.get_type_hints.__name__}'))
     """Stdlib introspection functions that inspect `C` without constructing it."""
     DATACLASS_FIELD: ClassVar[str] = f"{dataclasses.__name__}.{dataclasses.field.__name__}"
     """`dataclasses.field(default_factory=C)` invokes `C()` with zero arguments."""
@@ -967,17 +775,9 @@ class KeywordBinders:
 
     def _is_unreferenced_module_alias(self, site: ClassReferenceSite) -> bool:
         """True when `site` is the RHS of a top-level `Alias = Cls` statement whose
-        alias name has no read, attribute lookup, or import anywhere in the scanned tree."""
-
+            alias name has no read, attribute lookup, or import anywhere in the scanned tree."""
         module = site.source.parsed_module
-        parent = module.syntax_index.parent_index.get(site.node)
-        if not (
-            isinstance(parent, ast.Assign)
-            and parent.value is site.node
-            and len(parent.targets) == 1
-            and isinstance(parent.targets[0], ast.Name)
-            and parent in module.module.body
-        ):
+        if not (isinstance((parent := module.syntax_index.parent_index.get(site.node)), ast.Assign) and parent.value is site.node and (len(parent.targets) == 1) and isinstance(parent.targets[0], ast.Name) and (parent in module.module.body)):
             return False
         alias_name = parent.targets[0].id
         for parsed in self.snapshot.parsed_modules:
@@ -990,13 +790,9 @@ class KeywordBinders:
                     case ast.Attribute(attr=attr) if attr == alias_name:
                         return False
                     case ast.ImportFrom(names=names):
-                        if any(imported.name in (alias_name, "*") for imported in names):
+                        if any((imported.name in (alias_name, '*') for imported in names)):
                             return False
-                    case ast.Constant(value=val) if (
-                        parsed.file_path == module.file_path
-                        and isinstance(val, str)
-                        and val == alias_name
-                    ):
+                    case ast.Constant(value=val) if parsed.file_path == module.file_path and isinstance(val, str) and (val == alias_name):
                         return False
         return True
 
@@ -1020,11 +816,7 @@ class KeywordBinders:
         )
 
     def _method_declaration_node(self, declaring_symbol: str, method_name: str) -> tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef] | None:
-        declaring_class = self.snapshot.class_overlap_verdicts.class_index.class_for(declaring_symbol)
-        if declaring_class is None:
-            return None
-        declaring_module = self._parsed_by_path.get(declaring_class.file_path)
-        if declaring_module is None:
+        if (declaring_class := self.snapshot.class_overlap_verdicts.class_index.class_for(declaring_symbol)) is None or (declaring_module := self._parsed_by_path.get(declaring_class.file_path)) is None:
             return None
         class_node = next((node for node in ast.walk(declaring_module.module) if isinstance(node, ast.ClassDef) and node.name == declaring_class.simple_name and (node.lineno == declaring_class.line)), None)
         return None if class_node is None else next(((declaring_module, statement) for statement in class_node.body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == method_name), None)
@@ -1032,33 +824,26 @@ class KeywordBinders:
     @staticmethod
     def _is_transparent_decorator(decorator: ast.expr) -> str | None:
         match decorator:
-            case ast.Name(id=name) if name in (
-                "classmethod",
-                "staticmethod",
-                "abstractmethod",
-                "override",
-                "cache",
-                "lru_cache",
-            ):
+            case ast.Name(id=name) if name in ('classmethod', 'staticmethod', 'abstractmethod', 'override', 'cache', 'lru_cache'):
                 return name
-            case ast.Attribute(value=ast.Name(id="abc"), attr="abstractmethod"):
-                return "abstractmethod"
-            case ast.Attribute(value=ast.Name(id="typing"), attr="override"):
-                return "override"
-            case ast.Attribute(value=ast.Name(id="functools"), attr=attr) if attr in ("cache", "lru_cache"):
+            case ast.Attribute(value=ast.Name(id='abc'), attr='abstractmethod'):
+                return 'abstractmethod'
+            case ast.Attribute(value=ast.Name(id='typing'), attr='override'):
+                return 'override'
+            case ast.Attribute(value=ast.Name(id='functools'), attr=attr) if attr in ('cache', 'lru_cache'):
                 return attr
-            case ast.Call(func=ast.Name(id="lru_cache")):
-                return "lru_cache"
-            case ast.Call(func=ast.Attribute(value=ast.Name(id="functools"), attr="lru_cache")):
-                return "lru_cache"
+            case ast.Call(func=ast.Name(id='lru_cache')):
+                return 'lru_cache'
+            case ast.Call(func=ast.Attribute(value=ast.Name(id='functools'), attr='lru_cache')):
+                return 'lru_cache'
             case _:
                 return None
 
     def _scanned_callable(self, qualified_name: str) -> tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool, str | None] | None:
         """Resolve a scanned top-level function or classmethod/staticmethod.
 
-            Returns `(declaring_module, function_node, skips_first_parameter, owner_class)`.
-            """
+                    Returns `(declaring_module, function_node, skips_first_parameter, owner_class)`.
+                    """
         owner, _, name = qualified_name.rpartition('.')
         if not owner or not name:
             return None
@@ -1068,49 +853,27 @@ class KeywordBinders:
                     if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == name:
                         return None if any((self._is_transparent_decorator(dec) is None for dec in statement.decorator_list)) else (parsed, statement, False, None)
                 break
-        class_index = self.snapshot.class_overlap_verdicts.class_index
-        if class_index.class_for(owner) is None:
-            return None
-        declaring = class_index.declared_member(owner, name).answer(DeclaringClass())
-        if len(declaring) != 1:
-            return None
-        method_decl = self._method_declaration_node(declaring[0], name)
-        if method_decl is None:
+        if (class_index := self.snapshot.class_overlap_verdicts.class_index).class_for(owner) is None or len((declaring := class_index.declared_member(owner, name).answer(DeclaringClass()))) != 1 or (method_decl := self._method_declaration_node(declaring[0], name)) is None:
             return None
         declaring_module, statement = method_decl
         decorator_kinds: set[str] = set()
         for dec in statement.decorator_list:
-            kind = self._is_transparent_decorator(dec)
-            if kind is None:
+            if (kind := self._is_transparent_decorator(dec)) is None:
                 return None
             decorator_kinds.add(kind)
         return (declaring_module, statement, True, owner) if classmethod.__name__ in decorator_kinds else (declaring_module, statement, False, None) if staticmethod.__name__ in decorator_kinds else None
 
-    def _scanned_instance_methods(
-        self, module: ParsedModule, call: ast.Call
-    ) -> tuple[tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool], ...] | None:
+    def _scanned_instance_methods(self, module: ParsedModule, call: ast.Call) -> tuple[tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool], ...] | None:
         """Resolve every concrete scanned implementation of `receiver.method(...)`."""
-
-        if not isinstance(call.func, ast.Attribute):
-            return None
-        method_name = call.func.attr
-        if method_name not in self._scanned_method_names:
+        if not isinstance(call.func, ast.Attribute) or (method_name := call.func.attr) not in self._scanned_method_names:
             return None
         class_index = self.snapshot.class_overlap_verdicts.class_index
         receiver_classes: tuple[str, ...] = ()
-        if isinstance(call.func.value, ast.Call):
-            ctor_witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
-                module, call.func.value.func, line=len(module.source.splitlines()) + 1
-            )
-            if (
-                ctor_witness is not None
-                and class_index.class_for(ctor_witness.qualified_name) is not None
-            ):
-                receiver_classes = (ctor_witness.qualified_name,)
+        if isinstance(call.func.value, ast.Call) and (ctor_witness := self.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, call.func.value.func, line=len(module.source.splitlines()) + 1)) is not None and (class_index.class_for(ctor_witness.qualified_name) is not None):
+            receiver_classes = (ctor_witness.qualified_name,)
         if not receiver_classes:
             span = ReceiverSpan.of(module.file_path, call.func.value)
-            answer = self.snapshot.type_checker.receiver_types((span,)).get(span)
-            if answer is None:
+            if (answer := self.snapshot.type_checker.receiver_types((span,)).get(span)) is None:
                 return None
             receiver_classes = answer.inferred_instance_classes()
         if not receiver_classes:
@@ -1121,30 +884,19 @@ class KeywordBinders:
             if class_index.class_for(receiver_sym) is None:
                 return None
             for target_sym in (receiver_sym, *class_index.descendant_symbols(receiver_sym)):
-                if class_index.class_for(target_sym) is None:
+                if class_index.class_for(target_sym) is None or len((declaring := class_index.declared_member(target_sym, method_name).answer(DeclaringClass()))) != 1:
                     return None
-                declaring = class_index.declared_member(target_sym, method_name).answer(
-                    DeclaringClass()
-                )
-                if len(declaring) != 1:
-                    return None
-                declaring_sym = declaring[0]
-                if declaring_sym not in seen_declaring:
+                if (declaring_sym := declaring[0]) not in seen_declaring:
                     seen_declaring.add(declaring_sym)
                     declaring_symbols.append(declaring_sym)
-        implementations: list[
-            tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool]
-        ] = []
+        implementations: list[tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef, bool]] = []
         for declaring_sym in declaring_symbols:
-            method_decl = self._method_declaration_node(declaring_sym, method_name)
-            if method_decl is None:
+            if (method_decl := self._method_declaration_node(declaring_sym, method_name)) is None:
                 return None
             declaring_module, statement = method_decl
             if statement.decorator_list:
-                decorator_kinds = [
-                    self._is_transparent_decorator(dec) for dec in statement.decorator_list
-                ]
-                if any(kind is None for kind in decorator_kinds):
+                decorator_kinds = [self._is_transparent_decorator(dec) for dec in statement.decorator_list]
+                if any((kind is None for kind in decorator_kinds)):
                     return None
                 skips_first = staticmethod.__name__ not in decorator_kinds
             else:
@@ -1152,101 +904,54 @@ class KeywordBinders:
             implementations.append((declaring_module, statement, skips_first))
         return tuple(implementations) if implementations else None
 
-    def _function_binds_parameter_by_keyword(
-        self,
-        reader: ParsedModule,
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        call: ast.Call,
-        argument: ast.expr,
-        *,
-        skips_first: bool,
-        depth: int,
-        owner_class: str | None = None,
-        seen_dataclass_fields: frozenset[tuple[str, str]] = frozenset(),
-    ) -> bool:
-        parameter = self.parameter(
-            function, call, argument, skip_first_positional=skips_first
-        )
-        if parameter is None:
+    def _function_binds_parameter_by_keyword(self, reader: ParsedModule, function: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, argument: ast.expr, *, skips_first: bool, depth: int, owner_class: str | None=None, seen_dataclass_fields: frozenset[tuple[str, str]]=frozenset()) -> bool:
+        if (parameter := self.parameter(function, call, argument, skip_first_positional=skips_first)) is None:
             return False
-        cls_param = (
-            function.args.args[0].arg
-            if owner_class is not None and skips_first and function.args.args
-            else None
-        )
+        cls_param = function.args.args[0].arg if owner_class is not None and skips_first and function.args.args else None
         parents = reader.syntax_index.parent_index
         for node in ast.walk(function):
             if not (isinstance(node, ast.Name) and node.id == parameter):
                 continue
             if not isinstance(node.ctx, ast.Load):
                 return False
-            parent = parents.get(node)
-            if isinstance(parent, ast.keyword) and isinstance(parents.get(parent), ast.Call):
+            if isinstance((parent := parents.get(node)), ast.keyword) and isinstance(parents.get(parent), ast.Call):
                 parent = parents.get(parent)
             match parent:
                 case ast.arg() | ast.Compare():
                     continue
-                case ast.Attribute(value=value, attr=attr, ctx=ast.Load()) if (
-                    value is node
-                    and attr not in ("__init__", "__new__", "__call__")
-                ):
-                    grandparent = parents.get(parent)
-                    if isinstance(grandparent, ast.Call) and grandparent.func is parent:
+                case ast.Attribute(value=value, attr=attr, ctx=ast.Load()) if value is node and attr not in ('__init__', '__new__', '__call__'):
+                    if isinstance((grandparent := parents.get(parent)), ast.Call) and grandparent.func is parent:
                         if self._target_classmethod_safe(attr, depth + 1, seen_dataclass_fields):
                             continue
                         return False
                     continue
-                case ast.Call(func=ast.Name(id="isinstance" | "issubclass")):
+                case ast.Call(func=ast.Name(id='isinstance' | 'issubclass')):
                     continue
-                # Built by name alone: no position for a reordered field to shift.
                 case ast.Call(func=func, args=[]) if func is node:
                     continue
-                case ast.Call() if self.call_binds_by_keyword(
-                    reader,
-                    parent,
-                    node,
-                    depth + 1,
-                    owner_class=owner_class,
-                    cls_param=cls_param,
-                    seen_dataclass_fields=seen_dataclass_fields,
-                ):
+                case ast.Call() if self.call_binds_by_keyword(reader, parent, node, depth + 1, owner_class=owner_class, cls_param=cls_param, seen_dataclass_fields=seen_dataclass_fields):
                     continue
             return False
         return True
 
-    def _dataclass_field_for_argument(
-        self, class_symbol: str, call: ast.Call, argument: ast.expr
-    ) -> str | None:
+    def _dataclass_field_for_argument(self, class_symbol: str, call: ast.Call, argument: ast.expr) -> str | None:
         for keyword in call.keywords:
             if keyword.value is argument and keyword.arg is not None:
                 return keyword.arg
-        if argument in call.args:
-            position = call.args.index(argument)
-            params = self.snapshot.class_overlap_verdicts.class_index.construction_parameters(
-                class_symbol
-            )
-            if position < len(params):
-                return params[position]
-        return None
+        return params[position] if argument in call.args and (position := call.args.index(argument)) < len((params := self.snapshot.class_overlap_verdicts.class_index.construction_parameters(class_symbol))) else None
 
     def _dataclass_stores_without_positional_call(self, class_symbol: str, call: ast.Call, argument: ast.expr, depth: int, seen_dataclass_fields: frozenset[tuple[str, str]]) -> bool:
         """Prove a scanned `@dataclass` constructor stores `argument` in a field that is never
-                called positionally or handed to an unproved callee."""
+                        called positionally or handed to an unproved callee."""
         class_index = self.snapshot.class_overlap_verdicts.class_index
-        indexed = class_index.class_for(class_symbol)
-        if indexed is None or indexed.dataclass_declaration is None:
+        if (indexed := class_index.class_for(class_symbol)) is None or indexed.dataclass_declaration is None:
             return False
         mro = self.snapshot.class_overlap_verdicts.linearized(class_symbol)
-        if any(((cls_facts := class_index.class_for(sym)) is not None and any((member in cls_facts.method_names for member in ('__init__', '__new__'))) for sym in mro)):
+        if any(((cls_facts := class_index.class_for(sym)) is not None and any((member in cls_facts.method_names for member in ('__init__', '__new__'))) for sym in mro)) or (field_name := self._dataclass_field_for_argument(class_symbol, call, argument)) is None:
             return False
-        field_name = self._dataclass_field_for_argument(class_symbol, call, argument)
-        if field_name is None:
-            return False
-        cache_key = (class_symbol, field_name)
-        if cache_key in seen_dataclass_fields:
+        if (cache_key := (class_symbol, field_name)) in seen_dataclass_fields:
             return True
-        cached = self._dataclass_field_cache.get(cache_key)
-        if cached is not None:
+        if (cached := self._dataclass_field_cache.get(cache_key)) is not None:
             return cached
         next_seen = seen_dataclass_fields | {cache_key}
         related_symbols = frozenset((sym for sym in mro if sym in class_index.classes_by_symbol)) | frozenset(class_index.descendant_symbols(class_symbol))
@@ -1273,13 +978,8 @@ class KeywordBinders:
                         cur = parents.get(cur)
                     if enclosing_cls is not None and f'{parsed.module_name}.{enclosing_cls.name}' not in related_symbols:
                         continue
-                parent = parents.get(attr_node)
-                if isinstance(parent, ast.Compare) or (isinstance(parent, ast.Call) and parent.func is attr_node and (not parent.args)):
+                if isinstance((parent := parents.get(attr_node)), ast.Compare) or (isinstance(parent, ast.Call) and parent.func is attr_node and (not parent.args)) or (isinstance(parent, ast.Attribute) and parent.value is attr_node and isinstance(parent.ctx, ast.Load) and (parent.attr not in ('__init__', '__new__', '__call__')) and (not (isinstance((grandparent := parents.get(parent)), ast.Call) and grandparent.func is parent))):
                     continue
-                if isinstance(parent, ast.Attribute) and parent.value is attr_node and isinstance(parent.ctx, ast.Load) and (parent.attr not in ('__init__', '__new__', '__call__')):
-                    grandparent = parents.get(parent)
-                    if not (isinstance(grandparent, ast.Call) and grandparent.func is parent):
-                        continue
                 suspect_sites.append((parsed, attr_node, parent, ReceiverSpan.of(parsed.file_path, attr_node.value)))
         if not suspect_sites:
             return True
@@ -1288,15 +988,12 @@ class KeywordBinders:
         known_related_attr_set: set[str] = set()
         for sym in related_symbols:
             known_related_attr_set.update(class_index.construction_parameters(sym))
-            cls_info = class_index.class_for(sym)
-            if cls_info is not None:
+            if (cls_info := class_index.class_for(sym)) is not None:
                 known_related_attr_set.update(cls_info.member_binding_names)
         known_related_attrs = frozenset(known_related_attr_set)
         for parsed, attr_node, parent, span in suspect_sites:
-            answer = receiver_answers.get(span)
-            if isinstance(answer, InferredReceiverType):
-                candidates = (*answer.classes, *answer.families)
-                if candidates and (not any((sym in related_symbols for sym in candidates))) or (not candidates and answer.spelled and (not any((tok in answer.spelled for tok in ('Any', 'Unknown', 'object'))))):
+            if isinstance((answer := receiver_answers.get(span)), InferredReceiverType):
+                if (candidates := (*answer.classes, *answer.families)) and (not any((sym in related_symbols for sym in candidates))) or (not candidates and answer.spelled and (not any((tok in answer.spelled for tok in ('Any', 'Unknown', 'object'))))):
                     continue
                 if not candidates and (not has_dynamic_getattr) and isinstance(attr_node.value, ast.Name):
                     parents = parsed.syntax_index.parent_index
@@ -1305,17 +1002,13 @@ class KeywordBinders:
                         scope = parents.get(scope)
                     if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         var_name = attr_node.value.id
-                        param_ann = next((arg.annotation for arg in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs) if arg.arg == var_name and arg.annotation is not None), None)
-                        if param_ann is not None:
-                            ann_text = ast.unparse(param_ann)
-                            if not related_name_pattern.search(ann_text) and (not re.search('\\b(?:Any|object|Protocol|TypeVar)\\b', ann_text)):
-                                continue
+                        if (param_ann := next((arg.annotation for arg in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs) if arg.arg == var_name and arg.annotation is not None), None)) is not None and (not related_name_pattern.search((ann_text := ast.unparse(param_ann)))) and (not re.search('\\b(?:Any|object|Protocol|TypeVar)\\b', ann_text)):
+                            continue
                         accessed = {node.attr for node in ast.walk(scope) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id == var_name)}
                         if any((a not in known_related_attrs and (not a.startswith('__')) for a in accessed)):
                             continue
             parents = parsed.syntax_index.parent_index
-            call_parent = parent
-            if isinstance(call_parent, ast.keyword) and isinstance(parents.get(call_parent), ast.Call):
+            if isinstance((call_parent := parent), ast.keyword) and isinstance(parents.get(call_parent), ast.Call):
                 call_parent = parents.get(call_parent)
             if isinstance(call_parent, ast.Call):
                 if call_parent.func is attr_node:
@@ -1328,8 +1021,7 @@ class KeywordBinders:
             if isinstance(parent, ast.Compare) and all((isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq, ast.In, ast.NotIn)) for op in parent.ops)):
                 continue
             if isinstance(parent, ast.Attribute) and parent.value is attr_node and (parent.attr not in ('__init__', '__new__', '__call__')):
-                grandparent = parents.get(parent)
-                if isinstance(grandparent, ast.Call) and grandparent.func is parent:
+                if isinstance((grandparent := parents.get(parent)), ast.Call) and grandparent.func is parent:
                     if self._target_classmethod_safe(parent.attr, depth + 1, next_seen):
                         continue
                     return False
@@ -1350,8 +1042,7 @@ class KeywordBinders:
                 if decl_sym in seen_decl:
                     continue
                 seen_decl.add(decl_sym)
-                method_decl = self._method_declaration_node(decl_sym, method_name)
-                if method_decl is None:
+                if (method_decl := self._method_declaration_node(decl_sym, method_name)) is None:
                     continue
                 mod, fn = method_decl
                 kinds = [self._is_transparent_decorator(d) for d in fn.decorator_list]
@@ -1370,8 +1061,7 @@ class KeywordBinders:
             for node in ast.walk(fn):
                 if not (isinstance(node, ast.Name) and node.id == cls_name and isinstance(node.ctx, ast.Load)):
                     continue
-                parent = parents.get(node)
-                if isinstance(parent, ast.Call) and parent.func is node and parent.args:
+                if isinstance((parent := parents.get(node)), ast.Call) and parent.func is node and parent.args:
                     return False
         return True
 
@@ -1385,13 +1075,10 @@ class KeywordBinders:
         if owner_class is not None and cls_param is not None:
             if isinstance(call.func, ast.Name) and call.func.id == cls_param:
                 return self._dataclass_stores_without_positional_call(owner_class, call, argument, depth, seen_dataclass_fields)
-            if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == cls_param):
-                resolved_cls_method = self._scanned_callable(f'{owner_class}.{call.func.attr}')
-                if resolved_cls_method is not None:
-                    reader, function, skips_first, method_owner = resolved_cls_method
-                    return self._function_binds_parameter_by_keyword(reader, function, call, argument, skips_first=skips_first, depth=depth, owner_class=method_owner, seen_dataclass_fields=seen_dataclass_fields)
-        witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, call.func, line=len(module.source.splitlines()) + 1)
-        if witness is None:
+            if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and (call.func.value.id == cls_param) and ((resolved_cls_method := self._scanned_callable(f'{owner_class}.{call.func.attr}')) is not None):
+                reader, function, skips_first, method_owner = resolved_cls_method
+                return self._function_binds_parameter_by_keyword(reader, function, call, argument, skips_first=skips_first, depth=depth, owner_class=method_owner, seen_dataclass_fields=seen_dataclass_fields)
+        if (witness := self.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, call.func, line=len(module.source.splitlines()) + 1)) is None:
             instance_methods = self._scanned_instance_methods(module, call)
             return instance_methods is not None and all((self._function_binds_parameter_by_keyword(reader, function, call, argument, skips_first=skips_first, depth=depth, seen_dataclass_fields=seen_dataclass_fields) for reader, function, skips_first in instance_methods))
         if witness.qualified_name == self.SUPER and call.args[:1] == [argument]:
@@ -1400,8 +1087,7 @@ class KeywordBinders:
             return self.call_binds_by_keyword(module, forwarded, argument, depth + 1, owner_class=owner_class, cls_param=cls_param, seen_dataclass_fields=seen_dataclass_fields)
         if witness.qualified_name in self.DATACLASS_READERS and (call.args[:1] == [argument] or any((kw.arg in ('class_or_instance', 'obj') and kw.value is argument for kw in call.keywords))) or (witness.qualified_name == self.DATACLASS_FIELD and any((kw.arg == 'default_factory' and kw.value is argument for kw in call.keywords))) or (witness.qualified_name == self.DEFAULTDICT and (call.args[:1] == [argument] or any((kw.arg == 'default_factory' and kw.value is argument for kw in call.keywords)))) or (witness.qualified_name in self.KEYWORD_DECODERS and (call.args[:1] == [argument] or any((kw.arg == 'target' and kw.value is argument for kw in call.keywords)))) or self.declared_binder(module, call.func, witness.qualified_name):
             return True
-        resolved = self._scanned_callable(witness.qualified_name)
-        if resolved is None:
+        if (resolved := self._scanned_callable(witness.qualified_name)) is None:
             return self._dataclass_stores_without_positional_call(witness.qualified_name, call, argument, depth, seen_dataclass_fields)
         reader, function, skips_first, method_owner = resolved
         return self._function_binds_parameter_by_keyword(reader, function, call, argument, skips_first=skips_first, depth=depth, owner_class=method_owner, seen_dataclass_fields=seen_dataclass_fields)
@@ -1420,18 +1106,10 @@ class KeywordBinders:
         return names
 
     def names_a_function(self, name: str) -> bool:
-        owner, _, attribute = name.rpartition(".")
-        class_index = self.snapshot.class_overlap_verdicts.class_index
-        if class_index.class_for(owner) is not None:
+        owner, _, attribute = name.rpartition('.')
+        if (class_index := self.snapshot.class_overlap_verdicts.class_index).class_for(owner) is not None:
             return bool(class_index.declared_member(owner, attribute).answer(DeclaringClass()))
-        if any(
-            parsed.module_name == owner
-            and any(
-                isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == attribute
-                for statement in parsed.module.body
-            )
-            for parsed in self.snapshot.parsed_modules
-        ):
+        if any((parsed.module_name == owner and any((isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == attribute for statement in parsed.module.body)) for parsed in self.snapshot.parsed_modules)):
             return True
         try:
             return callable(getattr(import_module(owner), attribute))
@@ -1440,18 +1118,16 @@ class KeywordBinders:
 
     def declared_binder(self, module: ParsedModule, func: ast.expr, qualified_name: str) -> bool:
         """Whether the repository declares this callee a keyword binder: by its
-        own name, or, for a method looked up on a scanned class, by the name of
-        the class that declares the method."""
-
-        readers = self.declared(module)
-        if qualified_name in readers:
+            own name, or, for a method looked up on a scanned class, by the name of
+            the class that declares the method."""
+        if qualified_name in (readers := self.declared(module)):
             return True
-        class_name, _, attribute = qualified_name.rpartition(".")
+        class_name, _, attribute = qualified_name.rpartition('.')
         class_index = self.snapshot.class_overlap_verdicts.class_index
         if not isinstance(func, ast.Attribute) or class_index.class_for(class_name) is None:
             return False
         declaring = class_index.declared_member(class_name, attribute).answer(DeclaringClass())
-        return any(f"{symbol}.{attribute}" in readers for symbol in declaring)
+        return any((f'{symbol}.{attribute}' in readers for symbol in declaring))
 
     @staticmethod
     def parameter(function: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, argument: ast.expr, *, skip_first_positional: bool=False) -> str | None:
@@ -1504,13 +1180,7 @@ class ClassReferenceSites:
         for node_type in (ast.Name, ast.Attribute):
             for index in syntax_index.node_indices_by_type.get(node_type, ()):
                 node = nodes[index]
-                if (node.id if isinstance(node, ast.Name) else node.attr) not in identifiers or not isinstance(node.ctx, ast.Load):
-                    continue
-                parent = nodes[parents[index]] if parents[index] >= 0 else None
-                if isinstance(parent, ast.Attribute) and parent.value is node:
-                    continue
-                symbol = resolver.symbol_for_node(node)
-                if symbol not in self.symbols:
+                if (node.id if isinstance(node, ast.Name) else node.attr) not in identifiers or not isinstance(node.ctx, ast.Load) or (isinstance((parent := (nodes[parents[index]] if parents[index] >= 0 else None)), ast.Attribute) and parent.value is node) or ((symbol := resolver.symbol_for_node(node)) not in self.symbols):
                     continue
                 grandparent = nodes[parents[parents[index]]] if parent is not None and parents[parents[index]] >= 0 else None
                 as_type = reads_as_type(index, nodes, parents)
@@ -1519,54 +1189,29 @@ class ClassReferenceSites:
 
     def require_no_identity_reads(self, answers: Mapping[str, SubclassAnswers]) -> None:
         """No type test, class pattern or type key reads these classes with an
-        answer the move changes; `answers` says, per class, which it changes."""
-
+            answer the move changes; `answers` says, per class, which it changes."""
         for site in self.sites:
             if site.role.distinguishes_identity and answers[site.symbol].changes(site.tested_subclass):
-                raise NeedsInput(
-                    f"{site.location} reads `{ast.unparse(site.node)}` as a "
-                    f"{site.role.value}: the move changes what it answers", NeededInput.SOURCE_CHANGE
-                )
+                raise NeedsInput(f'{site.location} reads `{ast.unparse(site.node)}` as a {site.role.value}: the move changes what it answers', NeededInput.SOURCE_CHANGE)
 
     def require_keyword_construction(self) -> None:
         """Every read builds the class by keyword, tests it, annotates or subclasses."""
-
         for site in self.sites:
-            positional = site.role.positional_bindings(site.parent)
-            if positional:
-                raise NeedsInput(
-                    f"{site.location} binds {positional} field(s) of "
-                    f"`{ast.unparse(site.node)}` by position, as a {site.role.value}", NeededInput.SOURCE_CHANGE
-                )
+            if (positional := site.role.positional_bindings(site.parent)):
+                raise NeedsInput(f'{site.location} binds {positional} field(s) of `{ast.unparse(site.node)}` by position, as a {site.role.value}', NeededInput.SOURCE_CHANGE)
         self.require_no_value_hand_on()
 
     def require_no_value_hand_on(self) -> None:
         """No read hands the class on as a value: whoever calls that value may
-        bind fields by position, and no keyword rewrite reaches that caller,
-        unless the class binds none: a call to one whose fields are all
-        keyword-only already names every field, so a move that keeps them
-        keyword-only cannot shift it."""
-
+            bind fields by position, and no keyword rewrite reaches that caller,
+            unless the class binds none: a call to one whose fields are all
+            keyword-only already names every field, so a move that keeps them
+            keyword-only cannot shift it."""
         for site in self.sites:
-            if (
-                site.role.binds_fields
-                or site.role.distinguishes_identity
-                or site.is_annotation
-                or site.is_base
-                or self.binders.binds_by_keyword(site)
-                or not proved_construction_parameters(self.snapshot, site.symbol)
-            ):
+            if site.role.binds_fields or site.role.distinguishes_identity or site.is_annotation or site.is_base or self.binders.binds_by_keyword(site) or (not proved_construction_parameters(self.snapshot, site.symbol)):
                 continue
             received = self.binders.receiving_call(site)
-            raise NeedsInput(
-                f"{site.location} passes `{ast.unparse(site.node)}` on as a value"
-                + ("" if received is None else f" to `{ast.unparse(received[0].func)}`")
-                + "; how its callers bind fields is unproved\n"
-                + f"Location basis: codemod source snapshot {self.snapshot.source_state_id}; "
-                + "the line refers to staged source, not a live-file lookup.\n"
-                + f"Enclosing statement: {ast.unparse(site.enclosing_statement)}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'{site.location} passes `{ast.unparse(site.node)}` on as a value' + ('' if received is None else f' to `{ast.unparse(received[0].func)}`') + '; how its callers bind fields is unproved\n' + f'Location basis: codemod source snapshot {self.snapshot.source_state_id}; ' + 'the line refers to staged source, not a live-file lookup.\n' + f'Enclosing statement: {ast.unparse(site.enclosing_statement)}', NeededInput.PROOF)
 
 
 def proved_construction_parameters(snapshot: CodemodSourceSnapshot, symbol: str) -> tuple[str, ...]:
@@ -1580,9 +1225,7 @@ def proved_construction_parameters(snapshot: CodemodSourceSnapshot, symbol: str)
     return snapshot.class_overlap_verdicts.class_index.construction_parameters(symbol)
 
 
-def require_static_c3(
-    snapshot: CodemodSourceSnapshot, indexed_class: CompactIndexedClass
-) -> tuple[CompactIndexedClass, ...]:
+def require_static_c3(snapshot: CodemodSourceSnapshot, indexed_class: CompactIndexedClass) -> tuple[CompactIndexedClass, ...]:
     """The class and its ancestors, when type's own C3 orders them all.
 
     Every base resolves to a native root (`NativeMroBase`, or one whose
@@ -1593,27 +1236,20 @@ def require_static_c3(
     order to type's C3; what they read as a class is created is
     `ClassCreationProof`'s. Returns the closed ancestry.
     """
-
     verdicts = snapshot.class_overlap_verdicts
     reached: dict[str, CompactIndexedClass] = {}
     pending = [indexed_class]
     while pending:
-        current = pending.pop()
-        if current.symbol in reached:
+        if (current := pending.pop()).symbol in reached:
             continue
         reached[current.symbol] = current
         if not current.base_references_are_complete:
-            raise NeedsInput(f"`{current.qualname}` has unresolved bases", NeededInput.PROOF)
+            raise NeedsInput(f'`{current.qualname}` has unresolved bases', NeededInput.PROOF)
         for reference in current.base_references:
-            qualified_name = ".".join(reference.resolved_parts)
-            if NativeMroBase.for_qualified_name(qualified_name) is not None or namespace_read_native(qualified_name):
+            if NativeMroBase.for_qualified_name((qualified_name := '.'.join(reference.resolved_parts))) is not None or namespace_read_native(qualified_name):
                 continue
-            base = verdicts.ancestor(qualified_name)
-            if base is None:
-                raise NeedsInput(
-                    f"`{current.qualname}` has base `{qualified_name}`, which neither the scan "
-                    "nor an installed `.py` source declares", NeededInput.PROOF
-                )
+            if (base := verdicts.ancestor(qualified_name)) is None:
+                raise NeedsInput(f'`{current.qualname}` has base `{qualified_name}`, which neither the scan nor an installed `.py` source declares', NeededInput.PROOF)
             pending.append(base)
     ancestry = tuple(reached.values())
     verdicts.creation.require_order(ancestry)
@@ -1626,28 +1262,14 @@ def _direct_pair_verdicts(verdicts: ClassOverlapVerdicts, first: str, second: st
     if first not in verdicts.bodies.classes_by_symbol or second not in verdicts.bodies.classes_by_symbol:
         return ()
     own_overlap = verdicts.bodies.overlap(first, second)
-    candidate = verdicts.verdict(own_overlap)
-    if candidate is not None:
+    if (candidate := verdicts.verdict(own_overlap)) is not None:
         return candidate.rungs
     first_resolved = verdicts.resolved_declarations(first)
     second_resolved = verdicts.resolved_declarations(second)
-    if not first_resolved.keys() & second_resolved.keys():
-        return ()
-    inheriting_overlap = own_overlap.with_inherited(first_resolved, second_resolved, first_ancestors=verdicts.class_index.ancestor_symbols(first), second_ancestors=verdicts.class_index.ancestor_symbols(second))
-    if inheriting_overlap.inherited and (inheriting_overlap.first_is_contained or inheriting_overlap.second_is_contained or len(inheriting_overlap.shared) >= REPORTED.declarations) and (not verdicts._restated_through_an_ancestor(inheriting_overlap)):
-        candidate = verdicts.verdict(inheriting_overlap)
-        if candidate is not None:
-            return candidate.rungs
-    return ()
+    return () if not first_resolved.keys() & second_resolved.keys() else candidate.rungs if (inheriting_overlap := own_overlap.with_inherited(first_resolved, second_resolved, first_ancestors=verdicts.class_index.ancestor_symbols(first), second_ancestors=verdicts.class_index.ancestor_symbols(second))).inherited and (inheriting_overlap.first_is_contained or inheriting_overlap.second_is_contained or len(inheriting_overlap.shared) >= REPORTED.declarations) and (not verdicts._restated_through_an_ancestor(inheriting_overlap)) and ((candidate := verdicts.verdict(inheriting_overlap)) is not None) else ()
 
 
-def require_verdict(
-    snapshot: CodemodSourceSnapshot,
-    classes: Iterable[str],
-    move: type[ClassOverlapMove],
-    *,
-    owner_symbol: str | None = None,
-) -> ClassOverlapCandidate:
+def require_verdict(snapshot: CodemodSourceSnapshot, classes: Iterable[str], move: type[ClassOverlapMove], *, owner_symbol: str | None=None) -> ClassOverlapCandidate:
     """The scan's verdict for this move over these classes, with no guard fired.
 
     With `owner_symbol`, `classes` restate that owner, possibly in several
@@ -1655,76 +1277,30 @@ def require_verdict(
     each pair is judged on its own, below the reporting floor. Without it,
     `classes` are exactly one overlap's two classes.
     """
-
     wanted = frozenset(classes)
-    verdicts = snapshot.class_overlap_verdicts
-    if "candidates" not in verdicts.__dict__ and owner_symbol is None and len(wanted) == 2:
+    if 'candidates' not in (verdicts := snapshot.class_overlap_verdicts).__dict__ and owner_symbol is None and (len(wanted) == 2):
         first, second = sorted(wanted)
         pool = _direct_pair_verdicts(verdicts, first, second)
-    elif (
-        "candidates" not in verdicts.__dict__
-        and owner_symbol is not None
-        and len(wanted) == 1
-        and not verdicts.class_index.children_by_symbol.get(owner_symbol)
-    ):
-        (restating_symbol,) = wanted
+    elif 'candidates' not in verdicts.__dict__ and owner_symbol is not None and (len(wanted) == 1) and (not verdicts.class_index.children_by_symbol.get(owner_symbol)):
+        restating_symbol, = wanted
         first, second = sorted((owner_symbol, restating_symbol))
         pool = _direct_pair_verdicts(verdicts, first, second)
     else:
-        pool = verdicts.candidates_touching(
-            wanted if owner_symbol is None else frozenset((owner_symbol,))
-        )
-    matches = tuple(
-        candidate
-        for candidate in pool
-        if candidate.move is move
-        and (
-            wanted <= candidate.restating_symbols
-            if owner_symbol is not None
-            else frozenset((candidate.owner.symbol, *candidate.restating_symbols))
-            == wanted
-        )
-        and owner_symbol in (None, candidate.owner.symbol)
-    )
-    if not matches and owner_symbol is not None:
-        requested = tuple(
-            verdicts.requested_verdict(owner_symbol, symbol)
-            for symbol in sorted(wanted)
-        )
-        if not all(
-            candidate is not None
-            and candidate.move is move
-            and candidate.owner.symbol == owner_symbol
-            for candidate in requested
-        ):
-            requested = tuple(
-                verdicts.requested_as(owner_symbol, symbol, move)
-                for symbol in sorted(wanted)
-            )
-        if all(
-            candidate is not None
-            and candidate.move is move
-            and candidate.owner.symbol == owner_symbol
-            for candidate in requested
-        ):
-            matches = tuple(candidate for candidate in requested if candidate is not None)
-    if not matches and owner_symbol is None and len(wanted) == 2:
+        pool = verdicts.candidates_touching(wanted if owner_symbol is None else frozenset((owner_symbol,)))
+    if not (matches := tuple((candidate for candidate in pool if candidate.move is move and (wanted <= candidate.restating_symbols if owner_symbol is not None else frozenset((candidate.owner.symbol, *candidate.restating_symbols)) == wanted) and (owner_symbol in (None, candidate.owner.symbol))))) and owner_symbol is not None:
+        requested = tuple((verdicts.requested_verdict(owner_symbol, symbol) for symbol in sorted(wanted)))
+        if not all((candidate is not None and candidate.move is move and (candidate.owner.symbol == owner_symbol) for candidate in requested)):
+            requested = tuple((verdicts.requested_as(owner_symbol, symbol, move) for symbol in sorted(wanted)))
+        if all((candidate is not None and candidate.move is move and (candidate.owner.symbol == owner_symbol) for candidate in requested)):
+            matches = tuple((candidate for candidate in requested if candidate is not None))
+    if not matches and owner_symbol is None and (len(wanted) == 2):
         first, second = sorted(wanted)
         judged = verdicts.requested_as(first, second, move)
         matches = () if judged is None or judged.move is not move else (judged,)
     if not matches or (owner_symbol is None and len(matches) != 1):
-        raise NeedsInput(
-            f"The current source has {len(matches)} `{move.value}` verdicts over "
-            f"{sorted(wanted)}",
-            NeededInput.PROOF,
-        )
-    blocking = tuple(receipt for candidate in matches for receipt in candidate.refusals)
-    if blocking:
-        raise NeedsInput(
-            "The move needs: "
-            + "; ".join(dict.fromkeys(receipt.detail for receipt in blocking)),
-            *(receipt.kind.needs for receipt in blocking),
-        )
+        raise NeedsInput(f'The current source has {len(matches)} `{move.value}` verdicts over {sorted(wanted)}', NeededInput.PROOF)
+    if (blocking := tuple((receipt for candidate in matches for receipt in candidate.refusals))):
+        raise NeedsInput('The move needs: ' + '; '.join(dict.fromkeys((receipt.detail for receipt in blocking))), *(receipt.kind.needs for receipt in blocking))
     return matches[0]
 
 
@@ -1735,12 +1311,7 @@ def _load_span(node: ast.Name) -> tuple[int, int, int | None, int | None]:
 
 def _name_loads(roots: Iterable[ast.AST]) -> tuple[ast.Name, ...]:
     """Collect every loaded `ast.Name` node inside `roots`."""
-    return tuple(
-        node
-        for root in roots
-        for node in ast.walk(root)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-    )
+    return tuple((node for root in roots for node in ast.walk(root) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
 
 
 def obsolete_import_edits(snapshot: CodemodSourceSnapshot, file_path: str, deleted: tuple[ast.AST, ...], rationale: str, *, retained_names: frozenset[str]=frozenset()) -> tuple[ModuleImportMutation, ...]:
@@ -1752,8 +1323,7 @@ def obsolete_import_edits(snapshot: CodemodSourceSnapshot, file_path: str, delet
     still_read = frozenset((node.id for node in loads if _load_span(node) not in deleted_loads))
     exported = frozenset((element.value for statement in parsed_module.module.body if isinstance(statement, ast.Assign) and any((isinstance(target, ast.Name) and target.id == '__all__' for target in statement.targets)) and isinstance(statement.value, (ast.List, ast.Tuple)) for element in statement.value.elts if isinstance(element, ast.Constant) and isinstance(element.value, str)))
     imported = frozenset((bound_name for statement in parsed_module.module.body if isinstance(statement, ast.ImportFrom) for alias in statement.names if alias.asname != alias.name and (bound_name := ImportBoundNameProjection(statement).alias_bound_name(alias))))
-    candidates = (read_by_deleted & imported) - still_read - exported - retained_names
-    if not candidates:
+    if not (candidates := ((read_by_deleted & imported) - still_read - exported - retained_names)):
         return ()
     obsolete = sorted(candidates - snapshot.names_imported_from_module(parsed_module.file_path, parsed_module.module_name))
     return () if not obsolete else (ModuleImportMutation.remove_bound_names(file_path=file_path, names=obsolete, rationale=rationale),)
@@ -1784,18 +1354,11 @@ def _name_only_used_in_deferred_positions(statements: tuple[ast.stmt, ...], name
     return True
 
 
-def _external_import_source_for_name(
-    source_module: ParsedModule,
-    name: str,
-    before_line: int,
-    expected_qualified_name: str,
-    repository_root_packages: frozenset[str],
-) -> str | None:
+def _external_import_source_for_name(source_module: ParsedModule, name: str, before_line: int, expected_qualified_name: str, repository_root_packages: frozenset[str]) -> str | None:
     """Return the single absolute external/stdlib import statement from `source_module`
     that binds `name` to `expected_qualified_name`, or `None` if it belongs to a
     repository package or is not a direct top-level absolute import."""
-
-    if expected_qualified_name.partition(".")[0] in repository_root_packages:
+    if expected_qualified_name.partition('.')[0] in repository_root_packages:
         return None
     found: str | None = None
     for stmt in source_module.module.body:
@@ -1804,32 +1367,16 @@ def _external_import_source_for_name(
         match stmt:
             case ast.Import(names=aliases):
                 for alias in aliases:
-                    bound = alias.asname or alias.name
-                    if bound == name and alias.name == expected_qualified_name:
-                        found = (
-                            f"import {alias.name} as {alias.asname}\n"
-                            if alias.asname
-                            else f"import {alias.name}\n"
-                        )
+                    if (bound := (alias.asname or alias.name)) == name and alias.name == expected_qualified_name:
+                        found = f'import {alias.name} as {alias.asname}\n' if alias.asname else f'import {alias.name}\n'
             case ast.ImportFrom(module=str(mod), names=aliases, level=0):
                 for alias in aliases:
-                    bound = alias.asname or alias.name
-                    if bound == name and f"{mod}.{alias.name}" == expected_qualified_name:
-                        found = (
-                            f"from {mod} import {alias.name} as {alias.asname}\n"
-                            if alias.asname
-                            else f"from {mod} import {alias.name}\n"
-                        )
+                    if (bound := (alias.asname or alias.name)) == name and f'{mod}.{alias.name}' == expected_qualified_name:
+                        found = f'from {mod} import {alias.name} as {alias.asname}\n' if alias.asname else f'from {mod} import {alias.name}\n'
     return found
 
 
-def required_name_imports(
-    snapshot: CodemodSourceSnapshot,
-    statements: tuple[ast.stmt, ...],
-    source: OverlapClass,
-    destination: OverlapClass,
-    rationale: str,
-) -> tuple[ModuleImportMutation, ...]:
+def required_name_imports(snapshot: CodemodSourceSnapshot, statements: tuple[ast.stmt, ...], source: OverlapClass, destination: OverlapClass, rationale: str) -> tuple[ModuleImportMutation, ...]:
     """Bind every free name of moved statements at the destination as at the source.
 
     A name already bound to the same declaration needs nothing; one declared later
@@ -1839,116 +1386,38 @@ def required_name_imports(
     repository module declaring it, refused when that import would close a module
     cycle; one bound to something else refuses.
     """
-
     bindings = snapshot.module_binding_proof
     source_module = snapshot.parsed_module_for_source_path(source.file_path)
     destination_module = snapshot.parsed_module_for_source_path(destination.file_path)
-    importing_module = snapshot.module_import_graph.module_name_for_file_path(
-        destination.file_path
-    )
-    module_end = max(
-        (stmt.end_lineno or stmt.lineno for stmt in destination_module.module.body),
-        default=destination.node.lineno,
-    )
+    importing_module = snapshot.module_import_graph.module_name_for_file_path(destination.file_path)
+    module_end = max((stmt.end_lineno or stmt.lineno for stmt in destination_module.module.body), default=destination.node.lineno)
     deferred_annotations = _has_future_annotations(destination_module.module)
     imports: list[ModuleImportMutation] = []
-    names = sorted(
-        {
-            node.id
-            for statement in statements
-            for node in ast.walk(statement)
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-        }
-    )
-    repository_root_packages = frozenset(
-        module.module_name.partition(".")[0]
-        for module in snapshot.parsed_modules
-        if module.module_name
-    )
+    names = sorted({node.id for statement in statements for node in ast.walk(statement) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)})
+    repository_root_packages = frozenset((module.module_name.partition('.')[0] for module in snapshot.parsed_modules if module.module_name))
     for name in names:
         reference = ast.Name(id=name, ctx=ast.Load())
-        expected = bindings.reference_or_builtin_witness_at(
-            source_module, reference, line=source.node.lineno
-        )
-        if expected is None:
-            continue  # bound inside the moved statement itself: a parameter or local
-        actual = bindings.reference_or_builtin_witness_at(
-            destination_module, reference, line=destination.node.lineno
-        )
-        if actual is not None:
+        if (expected := bindings.reference_or_builtin_witness_at(source_module, reference, line=source.node.lineno)) is None:
+            continue
+        if (actual := bindings.reference_or_builtin_witness_at(destination_module, reference, line=destination.node.lineno)) is not None:
             if actual.qualified_name != expected.qualified_name:
-                raise NeedsInput(
-                    f"`{name}` is `{actual.qualified_name}` in "
-                    f"{destination.file_path}, not `{expected.qualified_name}`", NeededInput.SOURCE_CHANGE
-                )
+                raise NeedsInput(f'`{name}` is `{actual.qualified_name}` in {destination.file_path}, not `{expected.qualified_name}`', NeededInput.SOURCE_CHANGE)
             continue
-        targets = snapshot.source_index.targets_matching_repository_symbol(
-            expected.qualified_name
-        )
-        if len(targets) != 1:
-            if not targets:
-                external_import = _external_import_source_for_name(
-                    source_module,
-                    name,
-                    source.node.lineno,
-                    expected.qualified_name,
-                    repository_root_packages,
-                )
-                if external_import is not None:
-                    imports.append(
-                        ModuleImportMutation.from_source(
-                            file_path=destination.file_path,
-                            import_source=external_import,
-                            rationale=rationale,
-                        )
-                    )
-                    continue
-            raise NeedsInput(f"`{expected.qualified_name}` has no single declaration", NeededInput.PROOF)
-        imported_module = snapshot.module_import_graph.module_name_for_file_path(
-            targets[0].file_path
-        )
-        if targets[0].file_path == destination.file_path or (
-            importing_module is not None and importing_module == imported_module
-        ):
-            end_actual = bindings.reference_or_builtin_witness_at(
-                destination_module, reference, line=module_end
-            )
-            if end_actual is None or end_actual.qualified_name != expected.qualified_name:
-                raise NeedsInput(
-                    f"`{name}` is declared in {destination.file_path} but not bound to "
-                    f"`{expected.qualified_name}` at module end",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            if not _name_only_used_in_deferred_positions(
-                statements, name, deferred_annotations=deferred_annotations
-            ):
-                raise NeedsInput(
-                    f"`{name}` is declared later in {destination.file_path} and evaluated "
-                    f"before its definition",
-                    NeededInput.PROOF,
-                )
+        if len((targets := snapshot.source_index.targets_matching_repository_symbol(expected.qualified_name))) != 1:
+            if not targets and (external_import := _external_import_source_for_name(source_module, name, source.node.lineno, expected.qualified_name, repository_root_packages)) is not None:
+                imports.append(ModuleImportMutation.from_source(file_path=destination.file_path, import_source=external_import, rationale=rationale))
+                continue
+            raise NeedsInput(f'`{expected.qualified_name}` has no single declaration', NeededInput.PROOF)
+        imported_module = snapshot.module_import_graph.module_name_for_file_path(targets[0].file_path)
+        if targets[0].file_path == destination.file_path or (importing_module is not None and importing_module == imported_module):
+            if (end_actual := bindings.reference_or_builtin_witness_at(destination_module, reference, line=module_end)) is None or end_actual.qualified_name != expected.qualified_name:
+                raise NeedsInput(f'`{name}` is declared in {destination.file_path} but not bound to `{expected.qualified_name}` at module end', NeededInput.SOURCE_CHANGE)
+            if not _name_only_used_in_deferred_positions(statements, name, deferred_annotations=deferred_annotations):
+                raise NeedsInput(f'`{name}` is declared later in {destination.file_path} and evaluated before its definition', NeededInput.PROOF)
             continue
-        introduced = snapshot.module_import_graph.introduced_external_roots(
-            importing_file_path=destination.file_path,
-            imported_file_path=targets[0].file_path,
-        )
-        if introduced:
-            raise NeedsInput(
-                f"importing `{name}` from `{targets[0].file_path}` into "
-                f"`{destination.file_path}` would introduce third-party dependency {introduced!r}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        imports.append(
-            ModuleImportMutation.from_source(
-                file_path=destination.file_path,
-                import_source=snapshot.module_import_graph.required_import_source(
-                    importing_file_path=destination.file_path,
-                    imported_file_path=targets[0].file_path,
-                    imported_name=name,
-                ),
-                rationale=rationale,
-            )
-        )
+        if (introduced := snapshot.module_import_graph.introduced_external_roots(importing_file_path=destination.file_path, imported_file_path=targets[0].file_path)):
+            raise NeedsInput(f'importing `{name}` from `{targets[0].file_path}` into `{destination.file_path}` would introduce third-party dependency {introduced!r}', NeededInput.SOURCE_CHANGE)
+        imports.append(ModuleImportMutation.from_source(file_path=destination.file_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=destination.file_path, imported_file_path=targets[0].file_path, imported_name=name), rationale=rationale))
     return tuple(imports)
 
 
@@ -2021,11 +1490,7 @@ class DescendantBaseDrop:
         )
 
     def rationale(self) -> str:
-        return " ".join(
-            f"Drops `{ast.unparse(base)}` from `{self.descendant.qualname}`'s bases: "
-            f"`{supplier.rpartition('.')[2]}` now supplies it."
-            for base, supplier in self.dropped
-        )
+        return ' '.join((f"Drops `{ast.unparse(base)}` from `{self.descendant.qualname}`'s bases: `{supplier.rpartition('.')[2]}` now supplies it." for base, supplier in self.dropped))
 
 
 def emit_descendant_drop_edits(
@@ -2093,8 +1558,7 @@ class ComposedAncestry:
     @property
     def c3(self) -> ClassOverlapVerdicts:
         """The C3 orders of the ancestry, scanned or installed: `require_static_c3`
-        read every one of them through this same lookup."""
-
+            read every one of them through this same lookup."""
         return self.snapshot.class_overlap_verdicts
 
     def names(self, symbol: str, *, composed: bool) -> frozenset[str]:
@@ -2115,14 +1579,11 @@ class ComposedAncestry:
     @cached_property
     def before(self) -> tuple[str, ...]:
         """The composer's C3 order as declared."""
-
         return self.c3.linearized(self.composer.symbol)
 
     @cached_property
     def kept_bases(self) -> tuple[str, ...]:
-        return tuple(
-            base for base in self.c3.bases(self.composer.symbol) if base != NativeMroBase.OBJECT.value
-        )
+        return tuple((base for base in self.c3.bases(self.composer.symbol) if base != NativeMroBase.OBJECT.value))
 
     @cached_property
     def after(self) -> tuple[str, ...]:
@@ -2132,26 +1593,16 @@ class ComposedAncestry:
     @cached_property
     def restated(self) -> tuple[tuple[ast.expr, str, bool], ...]:
         """Each direct base of the composer another of its bases, its owners first,
-        already supplies, with that base (`DeclaredC3.restated_bases`)."""
-
-        referenced = tuple(referenced_bases(self.composer.node))
-        if len(referenced) != len(self.composer.node.bases):
+            already supplies, with that base (`DeclaredC3.restated_bases`)."""
+        if len((referenced := tuple(referenced_bases(self.composer.node)))) != len(self.composer.node.bases):
             return ()
-        plain_flags = tuple(isinstance(node, (ast.Name, ast.Attribute)) for node, _parts in referenced)
-        restated = self.c3.restated_bases(
-            self.composer.symbol,
-            plain_flags,
-            tuple(owner.symbol for owner in self.owners),
-        )
-        return tuple((referenced[index][0], supplier, plain_flags[index]) for index, supplier in restated)
+        plain_flags = tuple((isinstance(node, (ast.Name, ast.Attribute)) for node, _parts in referenced))
+        restated = self.c3.restated_bases(self.composer.symbol, plain_flags, tuple((owner.symbol for owner in self.owners)))
+        return tuple(((referenced[index][0], supplier, plain_flags[index]) for index, supplier in restated))
 
     @cached_property
     def redundant_bases(self) -> tuple[ast.expr, ...]:
-        return tuple(
-            node
-            for node, _supplier, is_plain in self.restated
-            if is_plain
-        )
+        return tuple((node for node, _supplier, is_plain in self.restated if is_plain))
 
     def header_bases(self, header: ClassHeaderSpanSourceAuthority) -> tuple[str, ...]:
         """The composer's new base list: its owners first (preserving any generic
@@ -2181,40 +1632,18 @@ class ComposedAncestry:
 
     def rationale(self, rationale: str) -> str:
         """The step's rationale, naming each base the composer or a descendant no longer lists."""
+        return ' '.join((rationale, *(f"Drops `{ast.unparse(node)}` from `{self.composer.qualname}`'s bases: `{supplier.rpartition('.')[2]}` already supplies it." for node, supplier, _is_plain in self.restated), *(drop.rationale() for drop in self.descendant_drops)))
 
-        return " ".join(
-            (
-                rationale,
-                *(
-                    f"Drops `{ast.unparse(node)}` from `{self.composer.qualname}`'s bases: "
-                    f"`{supplier.rpartition('.')[2]}` already supplies it."
-                    for node, supplier, _is_plain in self.restated
-                ),
-                *(drop.rationale() for drop in self.descendant_drops),
-            )
-        )
-
-    def descendant_edits(
-        self,
-        rationale: str,
-        *,
-        skip_obsolete_import_paths: frozenset[str] = frozenset(),
-    ) -> tuple[NominalSourceEdit, ...]:
-        return emit_descendant_drop_edits(
-            self.snapshot,
-            self.descendant_drops,
-            rationale,
-            skip_obsolete_import_paths=skip_obsolete_import_paths,
-        )
+    def descendant_edits(self, rationale: str, *, skip_obsolete_import_paths: frozenset[str]=frozenset()) -> tuple[NominalSourceEdit, ...]:
+        return emit_descendant_drop_edits(self.snapshot, self.descendant_drops, rationale, skip_obsolete_import_paths=skip_obsolete_import_paths)
 
     @cached_property
     def descendant_drops(self) -> tuple[DescendantBaseDrop, ...]:
         """Prove every scanned descendant of the composer still linearizes and
-                keeps its lookups; drop any direct plain owner base whose presence ahead
-                of the composer breaks C3 when dropping it is proved behaviour-preserving."""
+                        keeps its lookups; drop any direct plain owner base whose presence ahead
+                        of the composer breaks C3 when dropping it is proved behaviour-preserving."""
         class_index = self.snapshot.class_overlap_verdicts.class_index
-        descendant_set = frozenset(class_index.descendant_symbols(self.composer.symbol))
-        if not descendant_set:
+        if not (descendant_set := frozenset(class_index.descendant_symbols(self.composer.symbol))):
             return ()
         owner_symbols = tuple((owner.symbol for owner in self.owners))
         owner_set = frozenset(owner_symbols)
@@ -2230,12 +1659,10 @@ class ComposedAncestry:
             try:
                 after_d = self.c3.linearized_with(symbol, overrides)
             except NeedsInput:
-                referenced = tuple(referenced_bases(descendant.node))
-                if len(referenced) != len(descendant.node.bases):
+                if len((referenced := tuple(referenced_bases(descendant.node)))) != len(descendant.node.bases):
                     raise
                 listed = self.c3.bases(symbol)
-                drop_indices = tuple((index for index, ((base_node, _parts), base_symbol) in enumerate(zip(referenced, listed)) if isinstance(base_node, (ast.Name, ast.Attribute)) and base_symbol in owner_set and (base_symbol not in BASES_READ_AT_CREATION)))
-                if not drop_indices:
+                if not (drop_indices := tuple((index for index, ((base_node, _parts), base_symbol) in enumerate(zip(referenced, listed)) if isinstance(base_node, (ast.Name, ast.Attribute)) and base_symbol in owner_set and (base_symbol not in BASES_READ_AT_CREATION)))):
                     raise
                 drop_index_set = frozenset(drop_indices)
                 new_d_bases = tuple((base for index, base in enumerate(listed) if index not in drop_index_set)) or (NativeMroBase.OBJECT.value,)
@@ -2266,19 +1693,15 @@ class ComposedAncestry:
                         raise NeedsInput(f"Dropping `{shifted_owner.rpartition('.')[2]}` shifts `{checked.rpartition('.')[2]}` in `{descendant.qualname}`'s MRO across a `super()` call", NeededInput.PROOF)
                 owner_names = self.names(shifted_owner, composed=False) - {'__slots__'}
                 for item in passed:
-                    overlap = sorted(owner_names & self.names(item, composed=True) - {'__slots__'})
-                    if overlap:
+                    if (overlap := sorted(owner_names & self.names(item, composed=True) - {'__slots__'})):
                         raise NeedsInput(f"Dropping `{shifted_owner.rpartition('.')[2]}` from `{descendant.qualname}` reorders {overlap} with `{item.rpartition('.')[2]}`", NeededInput.PROOF)
             for name in sorted(frozenset().union(*(self.names(item, composed=False) for item in before_d), *(self.names(item, composed=False) for item in after_d))):
-                was = next((item for item in before_d if name in self.names(item, composed=False)), None)
-                becomes = next((item for item in after_d if name in self.names(item, composed=True)), None)
-                if was == becomes or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (name == '__slots__' and was in shifted and (becomes == self.composer.symbol)) or (was is not None and becomes is not None and self._is_identical_field_shift(name, was, becomes, owner_set)):
+                if (was := next((item for item in before_d if name in self.names(item, composed=False)), None)) == (becomes := next((item for item in after_d if name in self.names(item, composed=True)), None)) or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set or becomes in self._owner_providers_for(name))) or (name == '__slots__' and was in shifted and (becomes == self.composer.symbol)) or (was is not None and becomes is not None and self._is_identical_field_shift(name, was, becomes, owner_set)):
                     continue
                 raise NeedsInput(f"Composing makes `{descendant.qualname}.{name}` resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
             self.require_super_lookups(descendant.qualname, before_d, after_d)
             d_bases = overrides.get(symbol, self.c3.bases(symbol))
-            non_object_bases = tuple((base for base in d_bases if base != NativeMroBase.OBJECT.value))
-            if len(non_object_bases) > 1:
+            if len((non_object_bases := tuple((base for base in d_bases if base != NativeMroBase.OBJECT.value)))) > 1:
                 self.require_slots_fit(non_object_bases)
         return tuple(drops)
 
@@ -2294,20 +1717,7 @@ class ComposedAncestry:
 
     def _owner_providers_for(self, name: str) -> frozenset[str]:
         """The declaring class(es) in each owner's MRO that supply `name`."""
-
-        providers: list[str] = []
-        for owner in self.owners:
-            provider = next(
-                (
-                    symbol
-                    for symbol in self.c3.linearized(owner.symbol)
-                    if name in self.names(symbol, composed=False)
-                ),
-                None,
-            )
-            if provider is not None:
-                providers.append(provider)
-        return frozenset(providers)
+        return frozenset((provider for owner in self.owners if (provider := next((symbol for symbol in self.c3.linearized(owner.symbol) if name in self.names(symbol, composed=False)), None)) is not None))
 
     @cached_property
     def ancestry(self) -> tuple[CompactIndexedClass, ...]:
@@ -2343,20 +1753,15 @@ class ComposedAncestry:
     @cached_property
     def construction_index(self) -> CompactClassFamilyIndex:
         """Project the composed declarations through the existing constructor index."""
-
-        return self.c3.class_index.with_composed_dataclass(
-            self.composer.symbol,
-            tuple(owner.symbol for owner in self.owners),
-            self.deleted,
-        )
+        return self.c3.class_index.with_composed_dataclass(self.composer.symbol, tuple((owner.symbol for owner in self.owners)), self.deleted)
 
     def preserves_construction(self) -> bool:
         """Keep positional binding when only inert keyword-only fields move.
 
-                The normal constructor authority checks every descendant, including
-                field overrides. InitVar order and default-factory execution must not
-                change merely because a class's stored field order changes.
-                """
+                        The normal constructor authority checks every descendant, including
+                        field overrides. InitVar order and default-factory execution must not
+                        change merely because a class's stored field order changes.
+                        """
         original = self.c3.class_index
         if any((field.name in self.deleted and field.role.is_keyword_only_sentinel for field in self.composer.facts.dataclass_declaration.fields)):
             return False
@@ -2371,13 +1776,9 @@ class ComposedAncestry:
             if {name: (field.role, field.binding) for name, field in before.items()} != {name: (field.role, field.binding) for name, field in after.items()} or proved_construction_parameters(self.snapshot, symbol) != projected.construction_parameters(symbol) or tuple((name for name, field in before.items() if field.role.is_init_only)) != tuple((name for name, field in after.items() if field.role.is_init_only)):
                 return False
             for name in self.deleted:
-                field = before.get(name)
-                if field is None:
+                if (field := before.get(name)) is None:
                     continue
-                if field.binds_by_position(symbol):
-                    return False
-                call = field.declaration_call
-                if call is not None and (call.callee != 'dataclasses.field' or call.splats or 'default_factory' in call.keywords):
+                if field.binds_by_position(symbol) or ((call := field.declaration_call) is not None and (call.callee != 'dataclasses.field' or call.splats or 'default_factory' in call.keywords)):
                     return False
         return True
 
@@ -2391,8 +1792,7 @@ class ComposedAncestry:
             if cls_sym not in after:
                 continue
             b_tail = before[index_before + 1:]
-            a_tail = after[after.index(cls_sym) + 1:]
-            if a_tail == b_tail:
+            if (a_tail := after[after.index(cls_sym) + 1:]) == b_tail:
                 continue
             if class_index.class_for(cls_sym) is not None:
                 excluded = self.deleted if cls_sym == self.composer.symbol else self.peer_deleted.get(cls_sym, frozenset())
@@ -2403,9 +1803,7 @@ class ComposedAncestry:
             else:
                 continue
             for name in sorted(check_names):
-                was = next((s for s in b_tail if name in self.names(s, composed=False)), None)
-                becomes = next((s for s in a_tail if name in self.names(s, composed=True)), None)
-                if was == becomes or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set)) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set)):
+                if (was := next((s for s in b_tail if name in self.names(s, composed=False)), None)) == (becomes := next((s for s in a_tail if name in self.names(s, composed=True)), None)) or (was == self.composer.symbol and name in self.deleted and (becomes in owner_set)) or (was is not None and was in self.peer_deleted and (name in self.peer_deleted[was]) and (becomes in owner_set)):
                     continue
                 raise NeedsInput(f"Composing makes `super().{name}` in `{cls_sym.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
         composer_tail = before[before.index(self.composer.symbol) + 1:] if self.composer.symbol in before else ()
@@ -2416,43 +1814,26 @@ class ComposedAncestry:
             moved_methods = frozenset((statement.name for statement in ins_node.body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef) and statement.name in self.deleted)) if ins in owner_set and self.composer.symbol in before else frozenset()
             a_tail = after[index_after + 1:]
             attrs, dynamic = _super_looked_up_names(ins_node, exclude_methods=moved_methods)
-            check_names = all_names if dynamic else attrs
-            if check_names:
+            if (check_names := (all_names if dynamic else attrs)):
                 ins_tail = self.c3.linearized(ins)[1:]
                 for name in sorted(check_names):
-                    was = next((s for s in ins_tail if name in self.names(s, composed=False)), None)
-                    becomes = next((s for s in a_tail if name in self.names(s, composed=True)), None)
-                    if was != becomes:
+                    if (was := next((s for s in ins_tail if name in self.names(s, composed=False)), None)) != (becomes := next((s for s in a_tail if name in self.names(s, composed=True)), None)):
                         raise NeedsInput(f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
             if moved_methods:
                 moved_attrs, moved_dynamic = _super_looked_up_names_in_methods(ins_node, moved_methods)
                 for name in sorted(all_names if moved_dynamic else moved_attrs):
-                    was = next((s for s in composer_tail if name in self.names(s, composed=False)), None)
-                    becomes = next((s for s in a_tail if name in self.names(s, composed=True)), None)
-                    if was != becomes:
+                    if (was := next((s for s in composer_tail if name in self.names(s, composed=False)), None)) != (becomes := next((s for s in a_tail if name in self.names(s, composed=True)), None)):
                         raise NeedsInput(f"Composing makes `super().{name}` in `{ins.rpartition('.')[2]}` (via `{subject_qualname}`) resolve to `{becomes or 'nothing'}` instead of `{was or 'nothing'}`", NeededInput.PROOF)
 
     def require_inert_gain(self, symbol: str) -> None:
         if NativeMroBase.for_qualified_name(symbol) is not None:
-            raise NeedsInput(
-                f"Composing makes `{self.composer.qualname}` a `{symbol}`", NeededInput.PROOF
-            )
+            raise NeedsInput(f'Composing makes `{self.composer.qualname}` a `{symbol}`', NeededInput.PROOF)
         if namespace_read_native(symbol) is not None:
             return
-        indexed = self.c3.declared(symbol)
-        if indexed.metaclass_names or "metaclass" in indexed.class_keyword_names:
-            raise NeedsInput(
-                f"Composing gives `{self.composer.qualname}` the metaclass of `{indexed.qualname}`",
-                NeededInput.PROOF,
-            )
-        if any(
-            declaration.kind.is_field and declaration.name not in self.deleted
-            for declaration in indexed.body_declarations
-        ):
-            raise NeedsInput(
-                f"Composing gives `{self.composer.qualname}` the fields of `{indexed.qualname}`",
-                NeededInput.PROOF,
-            )
+        if (indexed := self.c3.declared(symbol)).metaclass_names or 'metaclass' in indexed.class_keyword_names:
+            raise NeedsInput(f'Composing gives `{self.composer.qualname}` the metaclass of `{indexed.qualname}`', NeededInput.PROOF)
+        if any((declaration.kind.is_field and declaration.name not in self.deleted for declaration in indexed.body_declarations)):
+            raise NeedsInput(f'Composing gives `{self.composer.qualname}` the fields of `{indexed.qualname}`', NeededInput.PROOF)
 
     def require_slots_fit(self, kept_bases: tuple[str, ...]) -> None:
         """Two bases with non-empty instance slots cannot share one layout."""
@@ -2465,11 +1846,7 @@ class ComposedAncestry:
 
 def require_no_creation_keywords(owner: OverlapClass) -> None:
     if owner.node.keywords:
-        raise NeedsInput(
-            f"`{owner.qualname}` passes class creation keywords: NRA needs a proof "
-            "that the new base leaves what its class creation sees unchanged",
-            NeededInput.PROOF,
-        )
+        raise NeedsInput(f'`{owner.qualname}` passes class creation keywords: NRA needs a proof that the new base leaves what its class creation sees unchanged', NeededInput.PROOF)
 
 
 def require_rewritable_header(snapshot: CodemodSourceSnapshot, composer: OverlapClass) -> None:
@@ -2501,71 +1878,29 @@ class ClassComposition:
     restated: RestatedDeclarations
 
     @classmethod
-    def require(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        owner_reference: SourceRewriteTarget,
-        restating_reference: SourceRewriteTarget,
-    ) -> Self:
+    def require(cls, snapshot: CodemodSourceSnapshot, owner_reference: SourceRewriteTarget, restating_reference: SourceRewriteTarget) -> Self:
         owner = OverlapClass.require(snapshot, owner_reference)
         restating = OverlapClass.require(snapshot, restating_reference)
-        require_verdict(
-            snapshot, (restating.symbol,), ComposeExisting, owner_symbol=owner.symbol
-        )
+        require_verdict(snapshot, (restating.symbol,), ComposeExisting, owner_symbol=owner.symbol)
         body = owner.node.body[1:] if is_docstring_statement(owner.node.body[0]) else owner.node.body
-        # A string statement documents the field before it and runs nothing;
-        # `pass` and `...` are empty-body placeholders for inherited owners.
-        if any(
-            not declared_names(statement)
-            and not is_docstring_statement(statement)
-            and not isinstance(statement, ast.Pass)
-            and not (
-                isinstance(statement, ast.Expr)
-                and isinstance(statement.value, ast.Constant)
-                and statement.value.value is Ellipsis
-            )
-            for statement in body
-        ):
-            raise NeedsInput(f"`{owner.qualname}` runs statements beyond declarations", NeededInput.SOURCE_CHANGE)
+        if any((not declared_names(statement) and (not is_docstring_statement(statement)) and (not isinstance(statement, ast.Pass)) and (not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant) and (statement.value.value is Ellipsis))) for statement in body)):
+            raise NeedsInput(f'`{owner.qualname}` runs statements beyond declarations', NeededInput.SOURCE_CHANGE)
         verdicts = snapshot.class_overlap_verdicts
         class_index = verdicts.class_index
         restating_own = verdicts.bodies.declarations_of(restating.symbol)
         owner_own = verdicts.bodies.declarations_of(owner.symbol)
-        candidate_names: list[str] = [
-            name for name in owner_own if name in restating_own
-        ]
+        candidate_names: list[str] = [name for name in owner_own if name in restating_own]
         for ancestor_symbol in class_index.ancestor_symbols(owner.symbol):
             if class_index.class_for(ancestor_symbol) is None:
                 continue
             for name, anc_decl in verdicts.bodies.declarations_of(ancestor_symbol).items():
-                rest_decl = restating_own.get(name)
-                if (
-                    rest_decl is not None
-                    and name not in owner_own
-                    and anc_decl.same_declaration_as(rest_decl)
-                ):
+                if (rest_decl := restating_own.get(name)) is not None and name not in owner_own and anc_decl.same_declaration_as(rest_decl):
                     candidate_names.append(name)
-        restated_names = tuple(dict.fromkeys(candidate_names))
-        if not restated_names:
-            raise NeedsInput(
-                f"`{restating.qualname}` declares none of `{owner.qualname}`'s body itself",
-                NeededInput.SOURCE_CHANGE,
-            )
-        restated = RestatedDeclarations.require(
-            snapshot,
-            owner,
-            restating,
-            restated_names,
-        )
+        if not (restated_names := tuple(dict.fromkeys(candidate_names))):
+            raise NeedsInput(f"`{restating.qualname}` declares none of `{owner.qualname}`'s body itself", NeededInput.SOURCE_CHANGE)
+        restated = RestatedDeclarations.require(snapshot, owner, restating, restated_names)
         composition = cls(snapshot, owner, restating, restated)
-        NeedsInput.every(
-            composition.require_owner_is_a_root,
-            composition.require_resolved_declarations_match,
-            composition.require_field_order,
-            lambda: restated.require_no_owner_bound_values(snapshot),
-            composition.require_no_gained_identity_reads,
-            lambda: owner.file_path != restating.file_path or composition.relocation.require_safe(snapshot),
-        )
+        NeedsInput.every(composition.require_owner_is_a_root, composition.require_resolved_declarations_match, composition.require_field_order, lambda: restated.require_no_owner_bound_values(snapshot), composition.require_no_gained_identity_reads, lambda: owner.file_path != restating.file_path or composition.relocation.require_safe(snapshot))
         return composition
 
     def require_resolved_declarations_match(self) -> None:
@@ -2573,16 +1908,8 @@ class ClassComposition:
         owner_resolved = verdicts.resolved_declarations(self.owner.symbol)
         restating_resolved = verdicts.resolved_declarations(self.restating.symbol)
         for name, owner_entry in owner_resolved.items():
-            rest_entry = restating_resolved.get(name)
-            if rest_entry is None or not owner_entry.declaration.require_proved(
-                f"`{self.owner.qualname}.{name}`"
-            ).same_declaration_as(
-                rest_entry.declaration.require_proved(f"`{self.restating.qualname}.{name}`")
-            ):
-                raise NeedsInput(
-                    f"`{self.restating.qualname}.{name}` differs from `{self.owner.qualname}.{name}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
+            if (rest_entry := restating_resolved.get(name)) is None or not owner_entry.declaration.require_proved(f'`{self.owner.qualname}.{name}`').same_declaration_as(rest_entry.declaration.require_proved(f'`{self.restating.qualname}.{name}`')):
+                raise NeedsInput(f'`{self.restating.qualname}.{name}` differs from `{self.owner.qualname}.{name}`', NeededInput.SOURCE_CHANGE)
 
     def require_no_gained_identity_reads(self) -> None:
         verdicts = self.snapshot.class_overlap_verdicts
@@ -2613,28 +1940,23 @@ class ClassComposition:
     def require_field_order(self) -> None:
         """Old and new dataclass collection bind the same values.
 
-        Either the class's own new field names keep their order (the class's
-        own fields before; the owner's, then the class's remaining ones,
-        after), or the owner is keyword-only and the class becomes so too,
-        which `KeywordOnlyComposition` proves safe.
-        """
-
+            Either the class's own new field names keep their order (the class's
+            own fields before; the owner's, then the class's remaining ones,
+            after), or the owner is keyword-only and the class becomes so too,
+            which `KeywordOnlyComposition` proves safe.
+            """
         if self.keyword_only is not None:
             self.keyword_only.require()
 
     @cached_property
     def composed(self) -> ComposedAncestry:
         """The composer's C3 order with the owner first."""
-
-        return ComposedAncestry(
-            self.snapshot, self.restating, (self.owner,), frozenset(self.restated.deleted_names)
-        )
+        return ComposedAncestry(self.snapshot, self.restating, (self.owner,), frozenset(self.restated.deleted_names))
 
     @cached_property
     def keyword_only(self) -> KeywordOnlyComposition | None:
         """The keyword-only proof this composition needs, if its order or its
-        keyword-only-ness changes."""
-
+            keyword-only-ness changes."""
         return self.restating.keyword_only_composed_by(self)
 
     def dataclass_keyword_only(self) -> KeywordOnlyComposition | None:
@@ -2666,9 +1988,7 @@ class ClassComposition:
 
     @cached_property
     def relocation(self) -> ModuleDeclarationRelocation:
-        return ModuleDeclarationRelocation.before_user(
-            self.snapshot, declaration=self.owner, user=self.restating
-        )
+        return ModuleDeclarationRelocation.before_user(self.snapshot, declaration=self.owner, user=self.restating)
 
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         restating = self.restating
@@ -2756,29 +2076,7 @@ class CoveringComposition:
         return composition
 
     def require_roots(self) -> None:
-        NeedsInput.every(
-            *(lambda owner=owner: require_no_creation_keywords(owner) for owner in self.owners),
-            *(
-                check
-                for composer, composed, restatements in zip(
-                    self.composers, self.composed, self.restated, strict=True
-                )
-                for check in (
-                    lambda composed=composed: composed.creation().require_unchanged(),
-                    *(
-                        lambda composer=composer, owner=owner, restatement=restatement: (
-                            composer.require_dataclass_base(owner, restatement.names)
-                        )
-                        for owner, restatement in zip(self.owners, restatements, strict=True)
-                    ),
-                    *(
-                        lambda composer=composer, owner=owner: require_declared_before(owner, composer)
-                        for owner in self.owners
-                    ),
-                    lambda composer=composer: require_rewritable_header(self.snapshot, composer),
-                )
-            ),
-        )
+        NeedsInput.every(*(lambda owner=owner: require_no_creation_keywords(owner) for owner in self.owners), *(check for composer, composed, restatements in zip(self.composers, self.composed, self.restated, strict=True) for check in (lambda composed=composed: composed.creation().require_unchanged(), *(lambda composer=composer, owner=owner, restatement=restatement: composer.require_dataclass_base(owner, restatement.names) for owner, restatement in zip(self.owners, restatements, strict=True)), *(lambda composer=composer, owner=owner: require_declared_before(owner, composer) for owner in self.owners), lambda composer=composer: require_rewritable_header(self.snapshot, composer))))
 
     @cached_property
     def composed(self) -> tuple[ComposedAncestry, ...]:
@@ -2932,8 +2230,7 @@ def owner_import(snapshot: CodemodSourceSnapshot, owner: OverlapClass, composer:
     name = owner.name
     if snapshot.class_reference_resolver_for_source_path(composer.file_path).symbol_for_reference(ast.Name(id=name, ctx=ast.Load())) == owner.symbol:
         return OwnerAlreadyBound()
-    introduced = snapshot.module_import_graph.introduced_external_roots(importing_file_path=composer.file_path, imported_file_path=owner.file_path)
-    if introduced:
+    if (introduced := snapshot.module_import_graph.introduced_external_roots(importing_file_path=composer.file_path, imported_file_path=owner.file_path)):
         raise NeedsInput(f'importing `{name}` from `{owner.file_path}` into `{composer.file_path}` would introduce third-party dependency {introduced!r}', NeededInput.SOURCE_CHANGE)
     if name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(snapshot.parsed_module_for_source_path(composer.file_path).module.body):
         raise NeedsInput(f'`{name}` is bound to another declaration there', NeededInput.SOURCE_CHANGE)
@@ -2960,8 +2257,7 @@ class BaseFold:
     @classmethod
     def require(cls, snapshot: CodemodSourceSnapshot, base_reference: SourceRewriteTarget, member_names: tuple[str, ...]) -> Self:
         base = OverlapClass.require(snapshot, base_reference)
-        child_symbols = tuple(sorted(snapshot.class_overlap_verdicts.class_index.children_by_symbol.get(base.symbol, ())))
-        if len(child_symbols) < 2:
+        if len((child_symbols := tuple(sorted(snapshot.class_overlap_verdicts.class_index.children_by_symbol.get(base.symbol, ()))))) < 2:
             raise ValueError(f'`{base.qualname}` has fewer than two direct children')
         candidate = require_verdict(snapshot, child_symbols, PromoteToSharedBase)
         if not frozenset(member_names) <= frozenset(candidate.shared_names):
@@ -2986,9 +2282,7 @@ class BaseFold:
 
     @cached_property
     def descendant_symbols(self) -> tuple[str, ...]:
-        return self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(
-            self.base.symbol
-        )
+        return self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(self.base.symbol)
 
     @cached_property
     def family_symbols(self) -> tuple[str, ...]:
@@ -3037,63 +2331,39 @@ class BaseFold:
 
     def require_creation_unchanged(self) -> None:
         """Each child's creation reads none of the names leaving its body: the
-        order stays as it is, and only creation code reading them sees the move."""
-
+            order stays as it is, and only creation code reading them sees the move."""
         authority = self.snapshot.class_overlap_verdicts.class_index.mro_authority
         for child in self.children:
-            mro_type = authority.resolve(child.symbol).mro_type
-            if mro_type is None:
-                raise NeedsInput(f"`{child.symbol}` has an open MRO", NeededInput.PROOF)
+            if (mro_type := authority.resolve(child.symbol).mro_type) is None:
+                raise NeedsInput(f'`{child.symbol}` has an open MRO', NeededInput.PROOF)
             ancestry = mro_type.declarations
-            order = tuple(declaration.symbol for declaration in ancestry)
-            ClassCreationProof(
-                self.snapshot, child.facts, ancestry, self.base.qualname,
-                frozenset(self.names), frozenset(),
-                MroWalk(order, order, child.symbol, frozenset(self.names)),
-            ).require_unchanged()
+            order = tuple((declaration.symbol for declaration in ancestry))
+            ClassCreationProof(self.snapshot, child.facts, ancestry, self.base.qualname, frozenset(self.names), frozenset(), MroWalk(order, order, child.symbol, frozenset(self.names))).require_unchanged()
 
     def require_lookup(self) -> None:
         """Each moved name resolves to the base wherever it resolved to a child.
 
-        In every descendant's C3 order a child comes before the base. Once the
-        name leaves the children for the base, lookup still lands on the base
-        unless a class between them declares it, so that is what is checked.
-        Dunder names are refused: a native root may declare them.
-        """
-
-        dunders = sorted(name for name in self.names if name.startswith("__"))
-        if dunders:
-            raise NeedsInput(f"Moving {dunders} could expose a native declaration", NeededInput.PROOF)
+            In every descendant's C3 order a child comes before the base. Once the
+            name leaves the children for the base, lookup still lands on the base
+            unless a class between them declares it, so that is what is checked.
+            Dunder names are refused: a native root may declare them.
+            """
+        if (dunders := sorted((name for name in self.names if name.startswith('__')))):
+            raise NeedsInput(f'Moving {dunders} could expose a native declaration', NeededInput.PROOF)
         class_index = self.snapshot.class_overlap_verdicts.class_index
         authority = self.snapshot.class_overlap_verdicts.class_index.mro_authority
-        children = frozenset(child.symbol for child in self.children)
+        children = frozenset((child.symbol for child in self.children))
         for symbol in self.descendant_symbols:
-            mro_type = authority.resolve(symbol).mro_type
-            if mro_type is None:
-                raise NeedsInput(f"`{symbol}` has an open MRO", NeededInput.PROOF)
-            order = tuple(declaration.symbol for declaration in mro_type.declarations)
+            if (mro_type := authority.resolve(symbol).mro_type) is None:
+                raise NeedsInput(f'`{symbol}` has an open MRO', NeededInput.PROOF)
+            order = tuple((declaration.symbol for declaration in mro_type.declarations))
             if self.base.symbol not in order:
-                raise ValueError(f"`{self.base.qualname}` is outside the MRO of `{symbol}`")
+                raise ValueError(f'`{self.base.qualname}` is outside the MRO of `{symbol}`')
             for name in self.names:
-                declaring = tuple(
-                    declaration.symbol
-                    for declaration in mro_type.declarations
-                    if name in declaration.direct_declared_member_names
-                    or any(item.name == name for item in declaration.body_declarations)
-                )
-                if not declaring or declaring[0] not in children:
+                if not (declaring := tuple((declaration.symbol for declaration in mro_type.declarations if name in declaration.direct_declared_member_names or any((item.name == name for item in declaration.body_declarations))))) or declaring[0] not in children:
                     continue
-                between = tuple(
-                    owner
-                    for owner in declaring
-                    if owner not in children
-                    and order.index(owner) < order.index(self.base.symbol)
-                )
-                if between:
-                    raise NeedsInput(
-                        f"`{between[0]}` would answer `{symbol}.{name}` instead of "
-                        f"`{self.base.qualname}`", NeededInput.SOURCE_CHANGE
-                    )
+                if (between := tuple((owner for owner in declaring if owner not in children and order.index(owner) < order.index(self.base.symbol)))):
+                    raise NeedsInput(f'`{between[0]}` would answer `{symbol}.{name}` instead of `{self.base.qualname}`', NeededInput.SOURCE_CHANGE)
 
     def require_movable(self, restatement: RestatedDeclarations) -> None:
         child = restatement.restating
@@ -3154,22 +2424,11 @@ class BaseFold:
         )
 
     def dataclass_import_edits(self, rationale: str) -> tuple[ModuleImportMutation, ...]:
-        witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
-            self.snapshot.parsed_module_for_source_path(self.base.file_path),
-            ast.Name(id="dataclass", ctx=ast.Load()),
-            line=self.base.node.lineno,
-        )
-        if witness is not None:
-            if witness.qualified_name != "dataclasses.dataclass":
-                raise NeedsInput("`dataclass` is bound to something else in the base module", NeededInput.SOURCE_CHANGE)
+        if (witness := self.snapshot.module_binding_proof.reference_or_builtin_witness_at(self.snapshot.parsed_module_for_source_path(self.base.file_path), ast.Name(id='dataclass', ctx=ast.Load()), line=self.base.node.lineno)) is not None:
+            if witness.qualified_name != 'dataclasses.dataclass':
+                raise NeedsInput('`dataclass` is bound to something else in the base module', NeededInput.SOURCE_CHANGE)
             return ()
-        return (
-            ModuleImportMutation.from_source(
-                file_path=self.base.file_path,
-                import_source="from dataclasses import dataclass\n",
-                rationale=rationale,
-            ),
-        )
+        return (ModuleImportMutation.from_source(file_path=self.base.file_path, import_source='from dataclasses import dataclass\n', rationale=rationale),)
 
 
 _CONSTRUCTION_SURFACE_NAMES = frozenset({"__init__", "__match_args__"})
@@ -3214,12 +2473,7 @@ class KeywordOnlyComposition:
 
     @cached_property
     def family(self) -> tuple[str, ...]:
-        return (
-            self.composer.symbol,
-            *self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(
-                self.composer.symbol
-            ),
-        )
+        return (self.composer.symbol, *self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(self.composer.symbol))
 
     def require(self) -> None:
         self.require_field_order_safety()
@@ -3230,15 +2484,11 @@ class KeywordOnlyComposition:
 
     def require_field_order_safety(self) -> None:
         """Field ordering remains unobserved even when constructor binding stays intact."""
-
         for symbol in self.family:
-            member = OverlapClass.for_symbol(self.snapshot, symbol)
-            if member.option("order") == "True":
-                raise NeedsInput(f"`{member.qualname}` orders by field position", NeededInput.SOURCE_CHANGE)
+            if (member := OverlapClass.for_symbol(self.snapshot, symbol)).option('order') == 'True':
+                raise NeedsInput(f'`{member.qualname}` orders by field position', NeededInput.SOURCE_CHANGE)
             if _CONSTRUCTION_SURFACE_NAMES & member.bound_names:
-                raise NeedsInput(
-                    f"`{member.qualname}` declares its own construction surface", NeededInput.PROOF
-                )
+                raise NeedsInput(f'`{member.qualname}` declares its own construction surface', NeededInput.PROOF)
         self.require_no_field_order_digest()
         self.snapshot.class_overlap_verdicts.field_order_reads.require_unread((self.composer.symbol,))
 
@@ -3248,14 +2498,12 @@ class KeywordOnlyComposition:
             owner = OverlapClass.for_symbol(self.snapshot, symbol)
             module = self.snapshot.parsed_module_for_source_path(owner.file_path)
             for method in FunctionDefinition.within(owner.node.body):
-                digest = in_method(self.snapshot, module, method)
-                if digest is not None:
+                if (digest := in_method(self.snapshot, module, method)) is not None:
                     raise NeedsInput(f"{owner.file_path}:{digest} digests `{owner.qualname}.{method.name}`'s serialization of the instance, whose field order the composition changes", NeededInput.SOURCE_CHANGE)
 
     def decorator_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         """`kw_only=True` on the composer's dataclass decorator."""
-        composer = self.composer
-        if composer.option('kw_only') == 'True':
+        if (composer := self.composer).option('kw_only') == 'True':
             return ()
         source = self.snapshot.sources_by_file_path[composer.file_path]
         geometry = SourceTextGeometry(source)
@@ -3264,58 +2512,21 @@ class KeywordOnlyComposition:
         return geometry.physical_edits(file_path=composer.file_path, replacements=(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=keyword_only_decorator_source(source[start:end], decorator)),), rationale=rationale)
 
 
-SERIALIZERS = frozenset(
-    (
-        "builtins.repr",
-        "builtins.str",
-        "dataclasses.asdict",
-        "dataclasses.fields",
-        "pickle.dumps",
-    )
-)
+SERIALIZERS = frozenset(('builtins.repr', 'builtins.str', 'dataclasses.asdict', 'dataclasses.fields', 'pickle.dumps'))
 
-def in_method(
-    snapshot: CodemodSourceSnapshot,
-    module: ParsedModule,
-    method: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> int | None:
+def in_method(snapshot: CodemodSourceSnapshot, module: ParsedModule, method: ast.FunctionDef | ast.AsyncFunctionDef) -> int | None:
     """The line of the method's digest of `self`'s serialization, if any."""
-
-    receiver = (
-        method.args.args[0].arg
-        if method.args.args
-        else None
-    )
-    if receiver is None:
+    if (receiver := (method.args.args[0].arg if method.args.args else None)) is None:
         return None
     proof = snapshot.module_binding_proof
     serializes = False
     sink: int | None = None
     for node in ast.walk(method):
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, ast.Call) or (witness := proof.reference_or_builtin_witness_at(module, node.func, line=node.lineno)) is None:
             continue
-        witness = proof.reference_or_builtin_witness_at(
-            module, node.func, line=node.lineno
-        )
-        if witness is None:
-            continue
-        name = witness.qualified_name
-        if (
-            name in SERIALIZERS
-            and node.args
-            and isinstance(node.args[0], ast.Name)
-            and node.args[0].id == receiver
-        ):
+        if (name := witness.qualified_name) in SERIALIZERS and node.args and isinstance(node.args[0], ast.Name) and (node.args[0].id == receiver):
             serializes = True
-        if name.startswith("hashlib.") or (
-            name == "json.dumps"
-            and not any(
-                keyword.arg == "sort_keys"
-                and isinstance(keyword.value, ast.Constant)
-                and keyword.value.value is True
-                for keyword in node.keywords
-            )
-        ):
+        if name.startswith('hashlib.') or (name == 'json.dumps' and (not any((keyword.arg == 'sort_keys' and isinstance(keyword.value, ast.Constant) and (keyword.value.value is True) for keyword in node.keywords)))):
             sink = node.lineno if sink is None else sink
     return sink if serializes else None
 
@@ -3394,8 +2605,7 @@ class PositionalConstruction:
 
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]:
         """`name=` before each positional argument's first token; a walrus the
-        call left bare is parenthesized. Offsets are the holding file's."""
-
+            call left bare is parenthesized. Offsets are the holding file's."""
         call = self.call
         geometry = SourceTextGeometry(self.source.parsed_module.source)
         placed = self.source.file_offset
@@ -3404,47 +2614,32 @@ class PositionalConstruction:
         depth = 0
         expecting = True
         for token in geometry.tokens:
-            offset = geometry.line_offsets[token.start[0] - 1] + token.start[1]
-            if offset < func_end or token.type in _LAYOUT_TOKENS:
+            if (offset := (geometry.line_offsets[token.start[0] - 1] + token.start[1])) < func_end or token.type in _LAYOUT_TOKENS:
                 continue
-            if depth == 1 and expecting and token.string != ")":
+            if depth == 1 and expecting and (token.string != ')'):
                 starts.append(offset)
                 expecting = False
-            if token.type == tokenize.OP and token.string in "([{":
+            if token.type == tokenize.OP and token.string in '([{':
                 depth += 1
-            elif token.type == tokenize.OP and token.string in ")]}":
+            elif token.type == tokenize.OP and token.string in ')]}':
                 depth -= 1
                 if depth == 0:
                     break
-            elif token.type == tokenize.OP and token.string == "," and depth == 1:
+            elif token.type == tokenize.OP and token.string == ',' and (depth == 1):
                 expecting = True
         replacements: list[SourceTextSpanReplacement] = []
         for name, argument, start in zip(self.parameter_names, call.args, starts):
             argument_start, argument_end = geometry.required_node_offsets(argument)
             bare_walrus = isinstance(argument, ast.NamedExpr) and argument_start == start
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=placed(start),
-                    end_offset=placed(start),
-                    replacement_source=f"{name}=" + ("(" if bare_walrus else ""),
-                )
-            )
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=placed(start), end_offset=placed(start), replacement_source=f'{name}=' + ('(' if bare_walrus else '')))
             if bare_walrus:
-                replacements.append(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=placed(argument_end),
-                        end_offset=placed(argument_end),
-                        replacement_source=")",
-                    )
-                )
+                replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=placed(argument_end), end_offset=placed(argument_end), replacement_source=')'))
         if len(starts) < len(call.args):
             raise ValueError(f"{self.location}: the call's arguments do not tokenize")
         return tuple(replacements)
 
 
-_LAYOUT_TOKENS = frozenset(
-    (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
-)
+_LAYOUT_TOKENS = frozenset((tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT))
 
 
 @dataclass(frozen=True)
@@ -3468,12 +2663,9 @@ class ConstructionKeywording:
     target: OverlapClass
 
     @classmethod
-    def require(
-        cls, snapshot: CodemodSourceSnapshot, reference: SourceRewriteTarget
-    ) -> ConstructionKeywording:
-        keywording = cls(snapshot, OverlapClass.require(snapshot, reference))
-        if not keywording.constructions:
-            raise ValueError(f"`{keywording.target.qualname}` is never built by position")
+    def require(cls, snapshot: CodemodSourceSnapshot, reference: SourceRewriteTarget) -> ConstructionKeywording:
+        if not (keywording := cls(snapshot, OverlapClass.require(snapshot, reference))).constructions:
+            raise ValueError(f'`{keywording.target.qualname}` is never built by position')
         for construction in keywording.constructions:
             construction.require_keywordable()
         return keywording
@@ -3483,36 +2675,15 @@ class ConstructionKeywording:
         parameters = proved_construction_parameters(self.snapshot, self.target.symbol)
         return (*tuple((PositionalConstruction(site.source, site.parent, parameters) for site in ClassReferenceSites(self.snapshot, frozenset((self.target.symbol,))).sites if site.role is ClassReferenceRole.CONSTRUCTION and isinstance(site.parent, ast.Call) and site.parent.args)), *self.receiver_constructions(parameters))
 
-    def receiver_constructions(
-        self, parameters: tuple[str, ...]
-    ) -> tuple[PositionalConstruction, ...]:
-        module_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            self.snapshot.parsed_module_for_source_path(self.target.file_path).module.body
-        )
-        calls = tuple(
-            call
-            for function in FunctionDefinition.within(self.target.node.body)
-            for call in _receiver_class_calls(function, module_bound)
-        )
-        if not calls:
+    def receiver_constructions(self, parameters: tuple[str, ...]) -> tuple[PositionalConstruction, ...]:
+        module_bound = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.snapshot.parsed_module_for_source_path(self.target.file_path).module.body)
+        if not (calls := tuple((call for function in FunctionDefinition.within(self.target.node.body) for call in _receiver_class_calls(function, module_bound)))):
             return ()
-        widest = max(len(call.args) for call in calls)
-        for symbol in self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(
-            self.target.symbol
-        ):
+        widest = max((len(call.args) for call in calls))
+        for symbol in self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(self.target.symbol):
             if proved_construction_parameters(self.snapshot, symbol)[:widest] != parameters[:widest]:
-                raise NeedsInput(
-                    f"`{symbol}` takes other positional parameters than "
-                    f"`{self.target.qualname}`, and its receiver may be one", NeededInput.PROOF
-                )
-        return tuple(
-            PositionalConstruction(
-                ModuleSource(self.snapshot.parsed_module_for_source_path(self.target.file_path)),
-                call,
-                parameters,
-            )
-            for call in calls
-        )
+                raise NeedsInput(f'`{symbol}` takes other positional parameters than `{self.target.qualname}`, and its receiver may be one', NeededInput.PROOF)
+        return tuple((PositionalConstruction(ModuleSource(self.snapshot.parsed_module_for_source_path(self.target.file_path)), call, parameters) for call in calls))
 
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         by_file: dict[str, list[PositionalConstruction]] = {}
@@ -3538,8 +2709,7 @@ def _receiver_class_calls(function: ast.FunctionDef | ast.AsyncFunctionDef, modu
     """Positional calls of the method's receiver's own class: `cls(...)` in a
     classmethod; `type(self)(...)` or `self.__class__(...)` in an undecorated
     method. Raises when the receiver or `type` is rebound inside the method."""
-    positional = (*function.args.posonlyargs, *function.args.args)
-    if not positional:
+    if not (positional := (*function.args.posonlyargs, *function.args.args)):
         return ()
     receiver = positional[0].arg
     decorators = function.decorator_list
@@ -3549,11 +2719,8 @@ def _receiver_class_calls(function: ast.FunctionDef | ast.AsyncFunctionDef, modu
 
     def builds_receiver_class(node: ast.expr) -> bool:
         return isinstance(node, ast.Name) and node.id == receiver if is_classmethod else node.attr == '__class__' and isinstance(node.value, ast.Name) and (node.value.id == receiver) if isinstance(node, ast.Attribute) else isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'type') and ('type' not in module_bound) and (len(node.args) == 1) and (not node.keywords) and isinstance(node.args[0], ast.Name) and (node.args[0].id == receiver)
-    calls = tuple((node for node in ast.walk(function) if isinstance(node, ast.Call) and node.args and builds_receiver_class(node.func)))
-    if calls:
-        rebound = {receiver, 'type'} & frozenset((name for node in ast.walk(function) if node is not function for name in ((node.id,) if isinstance(node, ast.Name) and (not isinstance(node.ctx, ast.Load)) else (node.arg,) if isinstance(node, ast.arg) and node is not positional[0] else (node.name,) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else tuple(node.names) if isinstance(node, SCOPE_DECLARATION_NODES) else ())))
-        if rebound:
-            raise NeedsInput(f'line {function.lineno}: `{function.name}` rebinds {sorted(rebound)}, so its own-class calls are unproved', NeededInput.PROOF)
+    if (calls := tuple((node for node in ast.walk(function) if isinstance(node, ast.Call) and node.args and builds_receiver_class(node.func)))) and (rebound := ({receiver, 'type'} & frozenset((name for node in ast.walk(function) if node is not function for name in ((node.id,) if isinstance(node, ast.Name) and (not isinstance(node.ctx, ast.Load)) else (node.arg,) if isinstance(node, ast.arg) and node is not positional[0] else (node.name,) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else tuple(node.names) if isinstance(node, SCOPE_DECLARATION_NODES) else ()))))):
+        raise NeedsInput(f'line {function.lineno}: `{function.name}` rebinds {sorted(rebound)}, so its own-class calls are unproved', NeededInput.PROOF)
     return calls
 
 
@@ -3564,10 +2731,7 @@ class ComposeExistingClassOperation(RepositorySourceReprovedOperation):
     owner: SourceRewriteTarget
 
     def composition(self, snapshot: CodemodSourceSnapshot) -> ClassComposition:
-        return snapshot.retained_operation_derivation(
-            (self, ComposeExistingClassOperation.composition),
-            lambda: ClassComposition.require(snapshot, self.owner, self.target),
-        )
+        return snapshot.retained_operation_derivation((self, ComposeExistingClassOperation.composition), lambda: ClassComposition.require(snapshot, self.owner, self.target))
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -3589,9 +2753,7 @@ class RelocationStep:
     so every step sees them and the edits fill them as any existing module; the
     files outside the scan it rewrites are rewritten with them."""
 
-    def relocation(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation | None:
+    def relocation(self, snapshot: CodemodSourceSnapshot) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation | None:
         raise NotImplementedError
 
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]:
@@ -3608,8 +2770,7 @@ class RelocationStep:
 
     def relocation_state(self, snapshot: CodemodSourceSnapshot) -> CodemodSourceSnapshot:
         """The source the relocation runs on: the operation's own, as it is the
-        first step, unless a step of the operation comes before it."""
-
+            first step, unless a step of the operation comes before it."""
         return snapshot
 
     def text_file_changes(self, context: CodemodSelectorContext) -> tuple[TextFileChange, ...]:
@@ -3643,18 +2804,8 @@ class ComposeMovedOwnerOperation(RelocationStep, RepositorySourceReprovedOperati
     a new module of their lowest common package."""
     composers: tuple[SourceRewriteTarget, ...] = ()
 
-    def relocation(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation:
-        return snapshot.retained_operation_derivation(
-            (self, ComposeMovedOwnerOperation.relocation),
-            lambda: relocation_to(
-                snapshot,
-                self.owner,
-                self.home_module,
-                MovedClosure.of(snapshot, self.owner).qualnames,
-            ),
-        )
+    def relocation(self, snapshot: CodemodSourceSnapshot) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation:
+        return snapshot.retained_operation_derivation((self, ComposeMovedOwnerOperation.relocation), lambda: relocation_to(snapshot, self.owner, self.home_module, MovedClosure.of(snapshot, self.owner).qualnames))
 
     def _simulated_relocation(
         self,
@@ -3672,13 +2823,7 @@ class ComposeMovedOwnerOperation(RelocationStep, RepositorySourceReprovedOperati
         )
 
     def _reuse_cache_key(self) -> tuple[object, ...]:
-        return (
-            ComposeMovedOwnerOperation._reusable_parent_outcome,
-            self.target,
-            self.owner,
-            self.home_module,
-            self.composers,
-        )
+        return (ComposeMovedOwnerOperation._reusable_parent_outcome, self.target, self.owner, self.home_module, self.composers)
 
     def _reusable_parent_outcome(
         self, snapshot: CodemodSourceSnapshot
@@ -3927,12 +3072,7 @@ class ComposeExistingClassesOperation(RepositorySourceReprovedOperation):
     composers: tuple[SourceRewriteTarget, ...] = ()
 
     def composition(self, snapshot: CodemodSourceSnapshot) -> CoveringComposition:
-        return snapshot.retained_operation_derivation(
-            (self, ComposeExistingClassesOperation.composition),
-            lambda: CoveringComposition.require(
-                snapshot, self.owners, (self.target, *self.composers)
-            ),
-        )
+        return snapshot.retained_operation_derivation((self, ComposeExistingClassesOperation.composition), lambda: CoveringComposition.require(snapshot, self.owners, (self.target, *self.composers)))
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -3975,10 +3115,7 @@ class FoldSharedDeclarationsIntoBaseOperation(RepositorySourceReprovedOperation)
             raise ValueError("A fold needs Python identifiers")
 
     def fold(self, snapshot: CodemodSourceSnapshot) -> BaseFold:
-        return snapshot.retained_operation_derivation(
-            (self, FoldSharedDeclarationsIntoBaseOperation.fold),
-            lambda: BaseFold.require(snapshot, self.target, self.member_names),
-        )
+        return snapshot.retained_operation_derivation((self, FoldSharedDeclarationsIntoBaseOperation.fold), lambda: BaseFold.require(snapshot, self.target, self.member_names))
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -4016,8 +3153,7 @@ def require_owner_candidate(snapshot: CodemodSourceSnapshot, anchor_symbol: str,
             continue
         for owner in verdict.owner_candidates:
             if isinstance(owner, owner_kind) and owner.subject == subject and (anchor_symbol in owner.composers):
-                blocking = tuple((receipt for receipt in verdict.refusals if not (tolerate_inherited and receipt.kind is OverlapReceiptKind.INHERITED_DECLARATION)))
-                if blocking:
+                if (blocking := tuple((receipt for receipt in verdict.refusals if not (tolerate_inherited and receipt.kind is OverlapReceiptKind.INHERITED_DECLARATION)))):
                     refused = refused or NeedsInput('The move needs: ' + '; '.join((receipt.detail for receipt in blocking)), *(receipt.kind.needs for receipt in blocking))
                 elif not owner.permitted:
                     refused = refused or NeedsInput(f'`{owner.candidate_id}` needs: ' + '; '.join((receipt.detail for receipt in owner.refusals)), *(receipt.kind.needs for receipt in owner.refusals))
@@ -4025,31 +3161,21 @@ def require_owner_candidate(snapshot: CodemodSourceSnapshot, anchor_symbol: str,
                     return (verdict, owner)
     if refused is not None:
         raise refused
-    if issubclass(HoistingMixinOwner, owner_kind):
-        anchor_class = verdicts.class_index.class_for(anchor_symbol)
-        if anchor_class is not None:
-            for verdict in verdicts.candidates_touching(frozenset((anchor_symbol, *verdicts.class_index.descendant_symbols(anchor_symbol)))):
-                if verdict.move is not ExtractMixin:
-                    continue
-                for owner in verdict.owner_candidates:
-                    if isinstance(owner, HoistingMixinOwner) and owner.base == anchor_symbol and (subject == (owner.hoist_subject(anchor_class.module_name),)) and (wanted <= frozenset(owner.hoisted)) and owner.permitted:
-                        return (verdict, replace(owner, composers=owner.hoist_composers, block=owner.hoisted))
+    if issubclass(HoistingMixinOwner, owner_kind) and (anchor_class := verdicts.class_index.class_for(anchor_symbol)) is not None:
+        for verdict in verdicts.candidates_touching(frozenset((anchor_symbol, *verdicts.class_index.descendant_symbols(anchor_symbol)))):
+            if verdict.move is not ExtractMixin:
+                continue
+            for owner in verdict.owner_candidates:
+                if isinstance(owner, HoistingMixinOwner) and owner.base == anchor_symbol and (subject == (owner.hoist_subject(anchor_class.module_name),)) and (wanted <= frozenset(owner.hoisted)) and owner.permitted:
+                    return (verdict, replace(owner, composers=owner.hoist_composers, block=owner.hoisted))
     raise NeedsInput(f"The current source offers no extract-mixin {owner_kind.__name__} `{'+'.join(subject)}` for `{anchor_symbol}` over {sorted(wanted)}", NeededInput.PROOF)
 
 
-def movable_members(
-    context: ClassMemberMoveProofContext,
-    source: OverlapClass,
-    statements: tuple[ast.stmt, ...],
-) -> None:
+def movable_members(context: ClassMemberMoveProofContext, source: OverlapClass, statements: tuple[ast.stmt, ...]) -> None:
     """Each statement is a member that moves without reading its class's scope."""
-
     for statement in statements:
-        member = ClassMemberPromotionStatement.for_statement(statement)
-        if member is None:
-            raise NeedsInput(
-                f"`{source.qualname}` line {statement.lineno} is no movable member", NeededInput.OPERATION
-            )
+        if (member := ClassMemberPromotionStatement.for_statement(statement)) is None:
+            raise NeedsInput(f'`{source.qualname}` line {statement.lineno} is no movable member', NeededInput.OPERATION)
         try:
             member.require_safe_move(context)
         except ValueError as exc:
@@ -4264,51 +3390,23 @@ class MixinCreation:
     @staticmethod
     def derives_from_abc(snapshot: CodemodSourceSnapshot, composer: OverlapClass) -> bool:
         """Whether `composer` already derives from `abc.ABC` in its static C3 MRO."""
-
-        return any(
-            ".".join(reference.resolved_parts) == native_identity(ABC)
-            for indexed in require_static_c3(snapshot, composer.facts)
-            for reference in indexed.base_references
-        )
+        return any(('.'.join(reference.resolved_parts) == native_identity(ABC) for indexed in require_static_c3(snapshot, composer.facts) for reference in indexed.base_references))
 
     @classmethod
-    def require_abstract_composer(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        composer: OverlapClass,
-        abstract_names: tuple[str, ...],
-    ) -> None:
+    def require_abstract_composer(cls, snapshot: CodemodSourceSnapshot, composer: OverlapClass, abstract_names: tuple[str, ...]) -> None:
         """The composer derives from `ABC`, so `ABCMeta` or a subclass creates it and
-        composing an `ABC` mixin adds no ancestor besides the mixin."""
-
+            composing an `ABC` mixin adds no ancestor besides the mixin."""
         if not cls.derives_from_abc(snapshot, composer):
-            raise NeedsInput(
-                f"`{composer.qualname}` does not derive from `abc.ABC`: a mixin taking abstract "
-                f"{list(abstract_names)} alongside an `ABC` composer must be an `ABC` to preserve "
-                f"`ABCMeta` enforcement, which composing would add to `{composer.qualname}`'s "
-                f"ancestors. NRA needs `{composer.qualname}` to derive from `ABC` first",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f"`{composer.qualname}` does not derive from `abc.ABC`: a mixin taking abstract {list(abstract_names)} alongside an `ABC` composer must be an `ABC` to preserve `ABCMeta` enforcement, which composing would add to `{composer.qualname}`'s ancestors. NRA needs `{composer.qualname}` to derive from `ABC` first", NeededInput.SOURCE_CHANGE)
 
     @staticmethod
     def abc_import(snapshot: CodemodSourceSnapshot, anchor: OverlapClass) -> tuple[str, ...]:
         """The import binding `ABC` where the mixin is declared: none when the
-        anchor's module binds it to `abc.ABC` there already; refuses another binding."""
-
-        witness = snapshot.module_binding_proof.reference_or_builtin_witness_at(
-            snapshot.parsed_module_for_source_path(anchor.file_path),
-            ast.Name(id=ABC.__name__, ctx=ast.Load()),
-            line=anchor.node.lineno,
-        )
-        if witness is None:
-            return (f"from {ABC.__module__} import {ABC.__name__}",)
+            anchor's module binds it to `abc.ABC` there already; refuses another binding."""
+        if (witness := snapshot.module_binding_proof.reference_or_builtin_witness_at(snapshot.parsed_module_for_source_path(anchor.file_path), ast.Name(id=ABC.__name__, ctx=ast.Load()), line=anchor.node.lineno)) is None:
+            return (f'from {ABC.__module__} import {ABC.__name__}',)
         if witness.qualified_name != native_identity(ABC):
-            raise NeedsInput(
-                f"`{ABC.__name__}` is `{witness.qualified_name}` in {anchor.file_path}, so the mixin "
-                f"cannot name `{native_identity(ABC)}` as its base: NRA needs that "
-                "binding renamed",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{ABC.__name__}` is `{witness.qualified_name}` in {anchor.file_path}, so the mixin cannot name `{native_identity(ABC)}` as its base: NRA needs that binding renamed', NeededInput.SOURCE_CHANGE)
         return ()
 
     @staticmethod
@@ -4451,50 +3549,25 @@ def annotation_modes(snapshot: CodemodSourceSnapshot) -> dict[str, type[ModuleAn
     return snapshot.retained_operation_derivation(annotation_modes, derive)
 
 
-def relocation_to(
-    snapshot: CodemodSourceSnapshot,
-    declaration: SourceRewriteTarget,
-    home_module: str,
-    moved: tuple[str, ...],
-) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation:
+def relocation_to(snapshot: CodemodSourceSnapshot, declaration: SourceRewriteTarget, home_module: str, moved: tuple[str, ...]) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation:
     """The module move that declares the module-level class `declaration` names,
     with the rest of `moved`, the declarations of its module that go with it, in
     `home_module` instead: into that module when it exists, else into a new module
     of that name beside its package's `__init__`."""
-
     qualname = declaration.qualname
-    if declaration.file_path is None or qualname is None or "." in qualname:
-        raise NeedsInput(
-            f"`{qualname}` is no module-level class to move to `{home_module}`",
-            NeededInput.OPERATION,
-        )
+    if declaration.file_path is None or qualname is None or '.' in qualname:
+        raise NeedsInput(f'`{qualname}` is no module-level class to move to `{home_module}`', NeededInput.OPERATION)
     graph = snapshot.module_import_graph
     source = SourceRewriteTarget(file_path=declaration.file_path)
-    existing = graph.unique_source_file_for_module_name(home_module)
-    if existing is not None:
-        return RelocateSymbolsToModuleOperation(
-            target=source, symbol_qualnames=moved, destination_path=existing.file_path
-        )
-    package, _, stem = home_module.rpartition(".")
-    package_file = graph.unique_source_file_for_module_name(package) if package else None
-    if package_file is None or Path(package_file.file_path).name != "__init__.py":
-        raise NeedsInput(
-            f"`{home_module}` would be a new module, but `{package}` is no package "
-            "with an `__init__.py` to create it beside", NeededInput.SOURCE_CHANGE,
-        )
-    return RelocateSymbolsToNewModuleOperation(
-        target=source,
-        symbol_qualnames=moved,
-        destination_path=(Path(package_file.file_path).parent / f"{stem}.py").as_posix(),
-    )
+    if (existing := graph.unique_source_file_for_module_name(home_module)) is not None:
+        return RelocateSymbolsToModuleOperation(target=source, symbol_qualnames=moved, destination_path=existing.file_path)
+    package, _, stem = home_module.rpartition('.')
+    if (package_file := (graph.unique_source_file_for_module_name(package) if package else None)) is None or Path(package_file.file_path).name != '__init__.py':
+        raise NeedsInput(f'`{home_module}` would be a new module, but `{package}` is no package with an `__init__.py` to create it beside', NeededInput.SOURCE_CHANGE)
+    return RelocateSymbolsToNewModuleOperation(target=source, symbol_qualnames=moved, destination_path=(Path(package_file.file_path).parent / f'{stem}.py').as_posix())
 
 
-def in_order_edits(
-    snapshot: CodemodSourceSnapshot,
-    steps: Sequence[RepositorySourceReprovedOperation],
-    recipe_id: str,
-    rationale: str,
-) -> tuple[NominalSourceEdit, ...]:
+def in_order_edits(snapshot: CodemodSourceSnapshot, steps: Sequence[RepositorySourceReprovedOperation], recipe_id: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
     """The edits of these steps run in order, each proved on the source the
     previous one left; any refusal refuses them all.
 
@@ -4502,46 +3575,27 @@ def in_order_edits(
     single sequentially composed ``ModuleImportMutation`` so batch composition
     can coalesce guarded-import removals across recipes without leaving empty
     ``if TYPE_CHECKING:`` blocks."""
-
     current = snapshot
     import_mutations_by_file: dict[str, list[ModuleImportMutation]] = {}
     non_import_files: set[str] = set()
     for step in steps:
         recipe = RefactorRecipe(recipe_id=recipe_id).with_operation(step)
-        result = CodemodPlanDocument(
-            recipes=(recipe,),
-            guard_suite=recipe.active_guard_suite(None),
-        ).simulate(current)
+        result = CodemodPlanDocument(recipes=(recipe,), guard_suite=recipe.active_guard_suite(None)).simulate(current)
         result.preflight_report.require_clean()
         for edit in result.edit_batch.edits:
             edit.classify_edit(import_mutations_by_file, non_import_files)
         current = result.after_snapshot_projection.snapshot
-
-    created = sorted(set(current.sources_by_file_path) - set(snapshot.sources_by_file_path))
-    if created:
-        raise NeedsInput(
-            "a step creates " + ", ".join(f"`{path}`" for path in created)
-            + " that the operation does not declare, so its source would be lost",
-            NeededInput.OPERATION,
-        )
+    if (created := sorted(set(current.sources_by_file_path) - set(snapshot.sources_by_file_path))):
+        raise NeedsInput('a step creates ' + ', '.join((f'`{path}`' for path in created)) + ' that the operation does not declare, so its source would be lost', NeededInput.OPERATION)
     edits: list[NominalSourceEdit] = []
     for file_path, source in snapshot.sources_by_file_path.items():
         if current.sources_by_file_path.get(file_path, source) == source:
             continue
-        if file_path not in non_import_files and file_path in import_mutations_by_file:
-            composed = ModuleImportMutation.composed_sequence(
-                import_mutations_by_file[file_path],
-                rationale=rationale,
-            )
-            if composed is not None:
-                if composed.additions or composed.removals:
-                    edits.append(composed)
-                continue
-        edits.extend(
-            _line_difference_edits(
-                file_path, source, current.sources_by_file_path[file_path], rationale
-            )
-        )
+        if file_path not in non_import_files and file_path in import_mutations_by_file and ((composed := ModuleImportMutation.composed_sequence(import_mutations_by_file[file_path], rationale=rationale)) is not None):
+            if composed.additions or composed.removals:
+                edits.append(composed)
+            continue
+        edits.extend(_line_difference_edits(file_path, source, current.sources_by_file_path[file_path], rationale))
     return tuple(edits)
 
 
@@ -4561,28 +3615,13 @@ def in_order_states(
     return tuple(states)
 
 
-def changed_source_edits(
-    snapshot: CodemodSourceSnapshot, current: CodemodSourceSnapshot, rationale: str
-) -> tuple[NominalSourceEdit, ...]:
+def changed_source_edits(snapshot: CodemodSourceSnapshot, current: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
     """The line edits that take each file of `snapshot` to its source in `current`.
     A file only `current` holds was created by a step without being declared,
     and its source would be lost: that refuses."""
-
-    created = sorted(set(current.sources_by_file_path) - set(snapshot.sources_by_file_path))
-    if created:
-        raise NeedsInput(
-            "a step creates " + ", ".join(f"`{path}`" for path in created)
-            + " that the operation does not declare, so its source would be lost",
-            NeededInput.OPERATION,
-        )
-    return tuple(
-        edit
-        for file_path, source in snapshot.sources_by_file_path.items()
-        if current.sources_by_file_path.get(file_path, source) != source
-        for edit in _line_difference_edits(
-            file_path, source, current.sources_by_file_path[file_path], rationale
-        )
-    )
+    if (created := sorted(set(current.sources_by_file_path) - set(snapshot.sources_by_file_path))):
+        raise NeedsInput('a step creates ' + ', '.join((f'`{path}`' for path in created)) + ' that the operation does not declare, so its source would be lost', NeededInput.OPERATION)
+    return tuple((edit for file_path, source in snapshot.sources_by_file_path.items() if current.sources_by_file_path.get(file_path, source) != source for edit in _line_difference_edits(file_path, source, current.sources_by_file_path[file_path], rationale)))
 
 
 @dataclass(frozen=True)
@@ -4606,34 +3645,18 @@ class OwnerExtension:
     restated: RestatedDeclarations
 
     @classmethod
-    def require(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        owner_reference: SourceRewriteTarget,
-        anchor_reference: SourceRewriteTarget,
-        member_names: tuple[str, ...],
-    ) -> Self:
+    def require(cls, snapshot: CodemodSourceSnapshot, owner_reference: SourceRewriteTarget, anchor_reference: SourceRewriteTarget, member_names: tuple[str, ...]) -> Self:
         owner = OverlapClass.require(snapshot, owner_reference)
         anchor = OverlapClass.require(snapshot, anchor_reference)
-        require_owner_candidate(
-            snapshot, anchor.symbol, ExistingClassOwner, (owner.symbol,), member_names
-        )
+        require_owner_candidate(snapshot, anchor.symbol, ExistingClassOwner, (owner.symbol,), member_names)
         if frozenset(member_names) & owner.bound_names:
-            raise NeedsInput(f"`{owner.qualname}` already binds an added name", NeededInput.SOURCE_CHANGE)
-        dunders = sorted(name for name in member_names if name.startswith("__"))
-        if dunders:
-            raise NeedsInput(f"Adding {dunders} could shadow a native declaration", NeededInput.PROOF)
+            raise NeedsInput(f'`{owner.qualname}` already binds an added name', NeededInput.SOURCE_CHANGE)
+        if (dunders := sorted((name for name in member_names if name.startswith('__')))):
+            raise NeedsInput(f'Adding {dunders} could shadow a native declaration', NeededInput.PROOF)
         if owner.dataclass_options_key != anchor.dataclass_options_key:
-            raise NeedsInput(
-                f"`{owner.qualname}` and `{anchor.qualname}` differ as dataclasses",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{owner.qualname}` and `{anchor.qualname}` differ as dataclasses', NeededInput.SOURCE_CHANGE)
         restated = RestatedDeclarations.require(snapshot, anchor, anchor, member_names)
-        movable_members(
-            ClassMemberMoveProofContext.between(snapshot, anchor, owner),
-            anchor,
-            restated.statements,
-        )
+        movable_members(ClassMemberMoveProofContext.between(snapshot, anchor, owner), anchor, restated.statements)
         restated.require_no_owner_bound_values(snapshot)
         extension = cls(snapshot, owner, anchor, restated)
         extension.require_construction()
@@ -4642,30 +3665,15 @@ class OwnerExtension:
 
     @cached_property
     def family(self) -> tuple[str, ...]:
-        return (
-            self.owner.symbol,
-            *self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(
-                self.owner.symbol
-            ),
-        )
+        return (self.owner.symbol, *self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(self.owner.symbol))
 
     def require_construction(self) -> None:
         self.owner.require_construction_extended_by(self)
 
     def require_dataclass_construction(self) -> None:
         sites = ClassReferenceSites(self.snapshot, frozenset(self.family))
-        added_required = tuple(
-            ast.unparse(statement.target)
-            for statement in self.restated.statements
-            if isinstance(statement, ast.AnnAssign) and not optional_values(statement)
-        )
-        if added_required:
-            built = tuple(site for site in sites.sites if site.role.binds_fields)
-            if built:
-                raise NeedsInput(
-                    f"{built[0].location} builds `{ast.unparse(built[0].node)}`, which "
-                    f"would need the new required field(s) {list(added_required)}", NeededInput.SOURCE_CHANGE
-                )
+        if (added_required := tuple((ast.unparse(statement.target) for statement in self.restated.statements if isinstance(statement, ast.AnnAssign) and (not optional_values(statement))))) and (built := tuple((site for site in sites.sites if site.role.binds_fields))):
+            raise NeedsInput(f'{built[0].location} builds `{ast.unparse(built[0].node)}`, which would need the new required field(s) {list(added_required)}', NeededInput.SOURCE_CHANGE)
         sites.require_keyword_construction()
         require_no_positional_self_construction(self.snapshot, self.family)
 
@@ -4673,24 +3681,12 @@ class OwnerExtension:
         class_index = self.snapshot.class_overlap_verdicts.class_index
         authority = self.snapshot.class_overlap_verdicts.class_index.mro_authority
         for symbol in self.family:
-            mro_type = authority.resolve(symbol).mro_type
-            if mro_type is None:
-                raise NeedsInput(f"`{symbol}` has an open MRO", NeededInput.PROOF)
-            order = tuple(declaration.symbol for declaration in mro_type.declarations)
+            if (mro_type := authority.resolve(symbol).mro_type) is None:
+                raise NeedsInput(f'`{symbol}` has an open MRO', NeededInput.PROOF)
+            order = tuple((declaration.symbol for declaration in mro_type.declarations))
             for name in self.restated.names:
-                declaring = tuple(
-                    declaration.symbol
-                    for declaration in mro_type.declarations
-                    if name in declaration.direct_declared_member_names
-                    or any(item.name == name for item in declaration.body_declarations)
-                )
-                if declaring and order.index(declaring[0]) > order.index(
-                    self.owner.symbol
-                ):
-                    raise NeedsInput(
-                        f"`{self.owner.qualname}.{name}` would replace `{declaring[0]}`'s "
-                        f"answer for `{symbol}`", NeededInput.SOURCE_CHANGE
-                    )
+                if (declaring := tuple((declaration.symbol for declaration in mro_type.declarations if name in declaration.direct_declared_member_names or any((item.name == name for item in declaration.body_declarations))))) and order.index(declaring[0]) > order.index(self.owner.symbol):
+                    raise NeedsInput(f"`{self.owner.qualname}.{name}` would replace `{declaring[0]}`'s answer for `{symbol}`", NeededInput.SOURCE_CHANGE)
 
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         owner = self.owner
@@ -4728,17 +3724,7 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
     mixin is created beside the anchor, moved there, then composed."""
 
     def creation(self, snapshot: CodemodSourceSnapshot) -> MixinCreation:
-        return snapshot.retained_operation_derivation(
-            (self, CreateMixinOperation.creation),
-            lambda: MixinCreation.require(
-                snapshot,
-                self.target,
-                self.member_names,
-                self.mixin_name,
-                self.docstring,
-                None if self.home_module is None else home_subject(snapshot, self.home_module),
-            ),
-        )
+        return snapshot.retained_operation_derivation((self, CreateMixinOperation.creation), lambda: MixinCreation.require(snapshot, self.target, self.member_names, self.mixin_name, self.docstring, None if self.home_module is None else home_subject(snapshot, self.home_module)))
 
     def declared(self, creation: MixinCreation) -> SourceRewriteTarget:
         """The mixin where the first step declares it, beside the anchor."""
@@ -4760,32 +3746,19 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
 
     def relocation_state(self, snapshot: CodemodSourceSnapshot) -> CodemodSourceSnapshot:
         """The source the first step leaves, which declares the mixin the
-        relocation moves."""
-
-        return in_order_states(snapshot, (self.first_step,), f"create-{self.mixin_name}")[-1]
+            relocation moves."""
+        return in_order_states(snapshot, (self.first_step,), f'create-{self.mixin_name}')[-1]
 
     @property
     def first_step(self) -> CreateMixinOperation:
         """The mixin declared beside its anchor, composed by nobody yet."""
-
         return replace(self, composers=(), kwargify_callers=False)
 
     def _partial_candidates(self) -> tuple[SourceRewriteTarget, ...]:
         return self.composers
 
-    def _with_partial_subset(
-        self, subset: tuple[SourceRewriteTarget, ...]
-    ) -> CreateMixinOperation:
-        return CreateMixinOperation(
-            target=self.target,
-            member_names=self.member_names,
-            mixin_name=self.mixin_name,
-            docstring=self.docstring,
-            composers=subset,
-            home_module=self.home_module,
-            kwargify_callers=self.kwargify_callers,
-            partial=False,
-        )
+    def _with_partial_subset(self, subset: tuple[SourceRewriteTarget, ...]) -> CreateMixinOperation:
+        return CreateMixinOperation(target=self.target, member_names=self.member_names, mixin_name=self.mixin_name, docstring=self.docstring, composers=subset, home_module=self.home_module, kwargify_callers=self.kwargify_callers, partial=False)
 
     def _execute_full(
         self,
@@ -4875,9 +3848,7 @@ class CreateMixinOperation(RelocationStep, RepositorySourceReprovedOperation):
             skipped_note=skipped_note,
         )
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         try:
             return self._execute_full(snapshot)
         except NeedsInput as exc:
@@ -4948,9 +3919,7 @@ class CreateMixinsInOrderOperation(RepositorySourceReprovedOperation):
             rationale = step.creation(state).documentation.rationale(rationale)
         return changed_source_edits(snapshot, states[-1], rationale)
 
-    def current_source_authority_claims(
-        self, context: CodemodSelectorContext
-    ) -> tuple[AuthorityClaim, ...]:
+    def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         return self.steps[0].current_source_authority_claims(context)
 
 
@@ -4962,12 +3931,7 @@ class ExtendOwnerOperation(RepositorySourceReprovedOperation):
     member_names: tuple[str, ...]
 
     def extension(self, snapshot: CodemodSourceSnapshot) -> OwnerExtension:
-        return snapshot.retained_operation_derivation(
-            (self, ExtendOwnerOperation.extension),
-            lambda: OwnerExtension.require(
-                snapshot, self.target, self.anchor, self.member_names
-            ),
-        )
+        return snapshot.retained_operation_derivation((self, ExtendOwnerOperation.extension), lambda: OwnerExtension.require(snapshot, self.target, self.anchor, self.member_names))
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot
@@ -4989,10 +3953,7 @@ class KeywordizeConstructionOperation(RepositorySourceReprovedOperation):
     """Bind every positional construction of a dataclass by keyword (#86)."""
 
     def keywording(self, snapshot: CodemodSourceSnapshot) -> ConstructionKeywording:
-        return snapshot.retained_operation_derivation(
-            (self, KeywordizeConstructionOperation.keywording),
-            lambda: ConstructionKeywording.require(snapshot, self.target),
-        )
+        return snapshot.retained_operation_derivation((self, KeywordizeConstructionOperation.keywording), lambda: ConstructionKeywording.require(snapshot, self.target))
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

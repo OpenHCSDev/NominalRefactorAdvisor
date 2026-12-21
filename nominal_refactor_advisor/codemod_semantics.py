@@ -29,20 +29,12 @@ class CodemodSourceDependencyScope(AttributedStrEnum):
     @property
     def permits_fast_snapshot(self) -> bool:
         """Return whether explicit targets are a complete proof source."""
-
         return self._permits_fast_snapshot
 
     @classmethod
-    def compose(
-        cls,
-        scopes: Iterable["CodemodSourceDependencyScope"],
-    ) -> "CodemodSourceDependencyScope":
+    def compose(cls, scopes: Iterable['CodemodSourceDependencyScope']) -> 'CodemodSourceDependencyScope':
         """Return the first scope that forbids narrowing, if one exists."""
-
-        return next(
-            (scope for scope in scopes if not scope.permits_fast_snapshot),
-            cls.EXPLICIT_TARGETS,
-        )
+        return next((scope for scope in scopes if not scope.permits_fast_snapshot), cls.EXPLICIT_TARGETS)
 
 
 @ScanCache.cached
@@ -53,8 +45,7 @@ def _validated_ast_span_sources() -> set[tuple[str, str]]:
 def _validate_ast_span_source(source: str, file_path: str) -> None:
     if ScanCache.active() is not None:
         cache = _validated_ast_span_sources()
-        key = (file_path, source)
-        if key in cache:
+        if (key := (file_path, source)) in cache:
             return
         NativePythonCompilation(source, file_path).compile()
         cache.add(key)
@@ -71,7 +62,6 @@ class CodemodBackend(AttributedStrEnum):
 
     def validate_source(self, source: str, file_path: str) -> None:
         """Check syntax and Python compilation rules without executing source."""
-
         self._source_validator(source, file_path)
 
 
@@ -97,20 +87,13 @@ class FindingRecipePlanningHorizon(str):
         return str.__new__(cls, cls.wire_value)
 
     @classmethod
-    def join(
-        cls,
-        horizons: Iterable["FindingRecipePlanningHorizon"],
-    ) -> "FindingRecipePlanningHorizon":
-        horizon_tuple = tuple(horizons)
-        if not horizon_tuple:
+    def join(cls, horizons: Iterable['FindingRecipePlanningHorizon']) -> 'FindingRecipePlanningHorizon':
+        if not (horizon_tuple := tuple(horizons)):
             return cls.NONE
         for candidate in horizon_tuple:
-            if all(
-                isinstance(other_horizon, type(candidate))
-                for other_horizon in horizon_tuple
-            ):
+            if all((isinstance(other_horizon, type(candidate)) for other_horizon in horizon_tuple)):
                 return candidate
-        raise TypeError("planning horizons must form one nominal MRO chain")
+        raise TypeError('planning horizons must form one nominal MRO chain')
 
     requires_trajectory_proof = ConstantProperty[bool](True)
 
@@ -124,9 +107,7 @@ CompleteFindingRecipePlanningHorizon = declare_member('CompleteFindingRecipePlan
 
 
 FindingRecipePlanningHorizon.NONE = CompleteFindingRecipePlanningHorizon()
-FindingRecipePlanningHorizon.CURRENT_SNAPSHOT = (
-    CurrentSnapshotFindingRecipePlanningHorizon()
-)
+FindingRecipePlanningHorizon.CURRENT_SNAPSHOT = CurrentSnapshotFindingRecipePlanningHorizon()
 FindingRecipePlanningHorizon.UNPROVED = FindingRecipePlanningHorizon()
 
 
@@ -134,55 +115,14 @@ class FindingRecipeSynthesisStatus(AttributedStrEnum):
     """Recipe-synthesis outcome for one advisor finding, with the kinds of input
     an outcome of it needs before NRA can apply a fix."""
 
-    EXECUTABLE_CANDIDATE = (
-        "executable_candidate",
-        "",
-        FindingRecipeSynthesisDisposition.CANDIDATE,
-        (),
-    )
-    NO_EVALUATOR = (
-        "needs_operation",
-        "no operation is written for this detector's findings yet",
-        FindingRecipeSynthesisDisposition.UNSUPPORTED,
-        (NeededInput.OPERATION,),
-    )
-    NO_ACTION_KEYS = (
-        "no_action_keys",
-        "the executable recipe needs stable source action keys",
-        FindingRecipeSynthesisDisposition.UNSUPPORTED,
-        (NeededInput.PROOF,),
-    )
-    CONFLICTING_TRAJECTORY_BRANCHES = (
-        "conflicting_trajectory_branches",
-        "conflicting current-snapshot candidates need trajectory exploration",
-        FindingRecipeSynthesisDisposition.UNSUPPORTED,
-        (NeededInput.PROOF,),
-    )
-    UNPROVED_RECIPE_PLAN = (
-        "unproved_recipe_plan",
-        "recipe compatibility or batch simulation needs a proof",
-        FindingRecipeSynthesisDisposition.UNSUPPORTED,
-        (NeededInput.PROOF,),
-    )
-    NO_EFFECTIVE_REWRITES = (
-        "no_effective_rewrites",
-        "the synthesizer's recipe produced no effective source rewrites",
-        FindingRecipeSynthesisDisposition.REJECTED,
-        (NeededInput.OPERATION,),
-    )
-    REJECTED_BY_SAFETY_CHECK = (
-        "needs_input",
-        "",
-        FindingRecipeSynthesisDisposition.REJECTED,
-        (NeededInput.UNTYPED,),
-    )
-    COVERED_BY_CANDIDATE = (
-        "covered_by_candidate",
-        "",
-        FindingRecipeSynthesisDisposition.UNCOUNTED,
-        (),
-    )
-
+    EXECUTABLE_CANDIDATE = ('executable_candidate', '', FindingRecipeSynthesisDisposition.CANDIDATE, ())
+    NO_EVALUATOR = ('needs_operation', "no operation is written for this detector's findings yet", FindingRecipeSynthesisDisposition.UNSUPPORTED, (NeededInput.OPERATION,))
+    NO_ACTION_KEYS = ('no_action_keys', 'the executable recipe needs stable source action keys', FindingRecipeSynthesisDisposition.UNSUPPORTED, (NeededInput.PROOF,))
+    CONFLICTING_TRAJECTORY_BRANCHES = ('conflicting_trajectory_branches', 'conflicting current-snapshot candidates need trajectory exploration', FindingRecipeSynthesisDisposition.UNSUPPORTED, (NeededInput.PROOF,))
+    UNPROVED_RECIPE_PLAN = ('unproved_recipe_plan', 'recipe compatibility or batch simulation needs a proof', FindingRecipeSynthesisDisposition.UNSUPPORTED, (NeededInput.PROOF,))
+    NO_EFFECTIVE_REWRITES = ('no_effective_rewrites', "the synthesizer's recipe produced no effective source rewrites", FindingRecipeSynthesisDisposition.REJECTED, (NeededInput.OPERATION,))
+    REJECTED_BY_SAFETY_CHECK = ('needs_input', '', FindingRecipeSynthesisDisposition.REJECTED, (NeededInput.UNTYPED,))
+    COVERED_BY_CANDIDATE = ('covered_by_candidate', '', FindingRecipeSynthesisDisposition.UNCOUNTED, ())
     _default_reason: str
     _disposition: FindingRecipeSynthesisDisposition
     default_needs: tuple[NeededInput, ...]
@@ -212,9 +152,7 @@ def _passed_preflight_needs(needs: tuple[NeededInput, ...]) -> tuple[NeededInput
     return ()
 
 
-def _failed_preflight_needs(
-    needs: tuple[NeededInput, ...],
-) -> tuple[NeededInput, ...]:
+def _failed_preflight_needs(needs: tuple[NeededInput, ...]) -> tuple[NeededInput, ...]:
     return NeededInput.distinct(needs)
 
 
@@ -230,19 +168,13 @@ class CodemodPreflightStatus(AttributedStrEnum):
     @property
     def is_passed(self) -> bool:
         """Whether the checked codemod contract is satisfied."""
-
         return self._is_passed
 
     @property
     def is_failed(self) -> bool:
         """Whether the checked codemod contract is unsatisfied."""
-
         return not self.is_passed
 
-    def normalize_needs(
-        self,
-        needs: tuple[NeededInput, ...],
-    ) -> tuple[NeededInput, ...]:
+    def normalize_needs(self, needs: tuple[NeededInput, ...]) -> tuple[NeededInput, ...]:
         """Return the typed inputs required for this outcome (`()` when passed)."""
-
         return self._needs_normalizer(needs)

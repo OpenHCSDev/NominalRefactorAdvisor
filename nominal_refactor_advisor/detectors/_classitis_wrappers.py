@@ -40,25 +40,9 @@ from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 _TRIVIAL_WRAPPER_BASES: frozenset[str] = frozenset({"object", "Generic"})
-_LIFECYCLE_ONLY_METHODS: frozenset[str] = frozenset(
-    {"__init__", "__post_init__", "__repr__", "__eq__", "__hash__"}
-)
+_LIFECYCLE_ONLY_METHODS: frozenset[str] = frozenset({'__init__', '__post_init__', '__repr__', '__eq__', '__hash__'})
 _OPEN_EXTENSION_NAME_MARKERS: tuple[str, ...] = ("Extension", "Plugin", "Hook")
-_EXCLUDED_BASE_NAMES: frozenset[str] = frozenset(
-    {
-        DeclaredFamily.__name__,
-        "Protocol",
-        "Enum",
-        "IntEnum",
-        "StrEnum",
-        "Flag",
-        "IntFlag",
-        "Exception",
-        "BaseException",
-        "NamedTuple",
-        "TypedDict",
-    }
-)
+_EXCLUDED_BASE_NAMES: frozenset[str] = frozenset({DeclaredFamily.__name__, 'Protocol', 'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'Exception', 'BaseException', 'NamedTuple', 'TypedDict'})
 
 
 SingleCallerWrapperCandidate = declare_record('SingleCallerWrapperCandidate', [('class_name', 'str'), ('line', 'int'), ('method_count', 'int')])
@@ -109,8 +93,7 @@ def _resolve_relative_import_module(current_module: str, file_path: str, module:
         return module or ''
     parts = current_module.split('.') if current_module else []
     pkg_parts = parts if Path(file_path).name == '__init__.py' else parts[:-1]
-    drop = level - 1
-    if drop > len(pkg_parts):
+    if (drop := (level - 1)) > len(pkg_parts):
         return module or ''
     base = pkg_parts[:len(pkg_parts) - drop] if drop else pkg_parts
     return '.'.join((*base, module)) if module else '.'.join(base)
@@ -119,8 +102,7 @@ def _resolve_relative_import_module(current_module: str, file_path: str, module:
 def _count_non_lifecycle_methods(cls_node: ast.ClassDef) -> int:
     count = 0
     for stmt in cls_node.body:
-        probe = _method_def_probe(stmt)
-        if probe and probe not in _LIFECYCLE_ONLY_METHODS:
+        if (probe := _method_def_probe(stmt)) and probe not in _LIFECYCLE_ONLY_METHODS:
             count += 1
     return count
 
@@ -178,8 +160,7 @@ def _module_facts_visitor(_root, module_name: str, file_path: str):
                 for alias in node.names:
                     imported_modules.add(alias.name)
             case ast.ImportFrom() as node:
-                resolved = _resolve_relative_import_module(_s_module_name, _s_file_path, node.module, node.level)
-                if resolved:
+                if (resolved := _resolve_relative_import_module(_s_module_name, _s_file_path, node.module, node.level)):
                     imported_modules.add(resolved)
                 for alias in node.names:
                     if alias.name == '*':
@@ -206,8 +187,7 @@ def _module_facts_visitor(_root, module_name: str, file_path: str):
                 if node.value:
                     _visit(node.value)
             case ast.Call() as node:
-                called = _called_uppercase_name(node)
-                if called:
+                if (called := _called_uppercase_name(node)):
                     uppercase_calls.append(UppercaseCallSite(called_name=called, line=node.lineno, enclosing_scope=_enclosing_scope()))
                 visit_children(node, _visit)
             case ast.Name() as node:
@@ -247,12 +227,9 @@ class ClassitisWrapperModuleFamily(CollectedFamily[ClassitisWrapperModuleProject
             for cls_node in top_level_class_defs_by_line(parsed_module.module).values():
                 if cls_node.name in exported_names:
                     continue
-                if False if cls_node.keywords or any((_base_simple_name(base) not in _TRIVIAL_WRAPPER_BASES for base in cls_node.bases)) else all((_is_dataclass_decorator(dec) for dec in cls_node.decorator_list)):
-                    method_count = _count_non_lifecycle_methods(cls_node)
-                    if method_count >= 1:
-                        wrapper_candidates.append(SingleCallerWrapperCandidate(class_name=cls_node.name, line=cls_node.lineno, method_count=method_count))
-                inspection = inspect_namespace_class_node(cls_node)
-                if not inspection.ok:
+                if (False if cls_node.keywords or any((_base_simple_name(base) not in _TRIVIAL_WRAPPER_BASES for base in cls_node.bases)) else all((_is_dataclass_decorator(dec) for dec in cls_node.decorator_list))) and (method_count := _count_non_lifecycle_methods(cls_node)) >= 1:
+                    wrapper_candidates.append(SingleCallerWrapperCandidate(class_name=cls_node.name, line=cls_node.lineno, method_count=method_count))
+                if not (inspection := inspect_namespace_class_node(cls_node)).ok:
                     continue
                 own_names = tuple((m.name for m in inspection.members))
                 if not namespace_class_refs_are_safe(parsed_module.module, parsed_module.source, class_name=cls_node.name, local_names=frozenset({cls_node.name}), module_aliases=frozenset(), own_member_names=frozenset(own_names), excluded_node_ids=frozenset({id(cls_node)})):
@@ -277,14 +254,10 @@ def _load_parsed_file(file_path: str, cache: dict[str, tuple[str, ast.Module, di
 
 
 def _has_excluded_base_or_ancestry(cls_symbol: str, class_index: CompactClassFamilyIndex) -> bool:
-    indexed = class_index.class_for(cls_symbol)
-    if indexed is not None and _class_is_excluded(indexed):
+    if (indexed := class_index.class_for(cls_symbol)) is not None and _class_is_excluded(indexed):
         return True
     for anc_sym in class_index.ancestor_symbols(cls_symbol):
-        if anc_sym.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES:
-            return True
-        anc = class_index.class_for(anc_sym)
-        if anc is not None and _class_is_excluded(anc):
+        if anc_sym.rsplit('.', 1)[-1] in _EXCLUDED_BASE_NAMES or ((anc := class_index.class_for(anc_sym)) is not None and _class_is_excluded(anc)):
             return True
     return False
 
@@ -307,24 +280,11 @@ class StatelessNamespaceClassDetector(
     """P171: Stateless namespace-bag class collapsible into module-level functions and constants."""
 
     detector_id = "stateless_namespace_class"
-    recipe_reason = (
-        "Un-nest stateless namespace-bag class into module-level functions and constants."
-    )
+    recipe_reason = 'Un-nest stateless namespace-bag class into module-level functions and constants.'
 
     collapse_operation_type = CollapseNamespaceClassOperation
 
-    finding_spec = finding_spec_template(
-        PatternId.STATELESS_NAMESPACE_CLASS,
-        "Stateless namespace-bag class restates module scope without inheritance",
-        "A top-level class with zero bases, zero subclasses, and zero instance state that only "
-        "groups `@staticmethod`/`@classmethod` methods and constants supplies no inheritance edge. "
-        "Un-nest it into module-level functions and constants with "
-        "`nra codemod collapse-namespace-class` (Paper1 Thm 4.6).",
-        "module-level functions and constants (`nra codemod collapse-namespace-class`)",
-        "a top-level zero-base stateless namespace-bag class with zero subclasses",
-        (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = finding_spec_template(PatternId.STATELESS_NAMESPACE_CLASS, 'Stateless namespace-bag class restates module scope without inheritance', 'A top-level class with zero bases, zero subclasses, and zero instance state that only groups `@staticmethod`/`@classmethod` methods and constants supplies no inheritance edge. Un-nest it into module-level functions and constants with `nra codemod collapse-namespace-class` (Paper1 Thm 4.6).', 'module-level functions and constants (`nra codemod collapse-namespace-class`)', 'a top-level zero-base stateless namespace-bag class with zero subclasses', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
 
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[ClassitisWrapperModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         proj_by_mod = {proj.module_name: proj for proj in projections}
@@ -342,15 +302,13 @@ class StatelessNamespaceClassDetector(
             if proj.is_test_module or not proj.namespace_candidates:
                 continue
             for cand in proj.namespace_candidates:
-                cls_sym = f'{proj.module_name}.{cand.class_name}'
-                if class_index.descendant_symbols(cls_sym) or _has_excluded_base_or_ancestry(cls_sym, class_index):
+                if class_index.descendant_symbols((cls_sym := f'{proj.module_name}.{cand.class_name}')) or _has_excluded_base_or_ancestry(cls_sym, class_index):
                     continue
                 candidate_importers = set(importers_by_symbol.get((proj.module_name, cand.class_name), ())) | set(importers_by_module.get(proj.module_name, ()))
                 candidate_importers.discard(proj.module_name)
                 involved_paths = [proj.file_path]
                 for imp_mod_name in candidate_importers:
-                    imp_proj = proj_by_mod.get(imp_mod_name)
-                    if imp_proj is not None:
+                    if (imp_proj := proj_by_mod.get(imp_mod_name)) is not None:
                         involved_paths.append(imp_proj.file_path)
                 if _outside_scope(involved_paths, in_scope_paths) or not _namespace_importers_are_safe(source_module=proj.module_name, cand=cand, candidate_importers=candidate_importers, proj_by_mod=proj_by_mod, importers_by_symbol=importers_by_symbol, parsed_cache=parsed_cache):
                     continue
@@ -362,17 +320,14 @@ def _namespace_importers_are_safe(*, source_module: str, cand: NamespaceClassCan
     own_names = frozenset(cand.own_member_names)
     reexported_by: set[str] = set()
     for imp_mod_name in sorted(candidate_importers):
-        imp_proj = proj_by_mod.get(imp_mod_name)
-        if imp_proj is None:
+        if (imp_proj := proj_by_mod.get(imp_mod_name)) is None:
             continue
-        loaded = _load_parsed_file(imp_proj.file_path, parsed_cache)
-        if loaded is None:
+        if (loaded := _load_parsed_file(imp_proj.file_path, parsed_cache)) is None:
             return False
         imp_src, imp_tree, _imp_classes = loaded
         if cand.class_name not in imp_src:
             continue
-        bindings = collect_module_namespace_class_bindings(imp_tree, module_name=imp_proj.module_name, file_path=imp_proj.file_path, source_module=source_module, class_name=cand.class_name)
-        if bindings.refusal:
+        if (bindings := collect_module_namespace_class_bindings(imp_tree, module_name=imp_proj.module_name, file_path=imp_proj.file_path, source_module=source_module, class_name=cand.class_name)).refusal:
             return False
         if bindings.local_names:
             reexported_by.add(imp_proj.module_name)
@@ -388,24 +343,11 @@ class SingleCallerWrapperDetector(
     """P172: Single-caller zero-base wrapper class collapsible onto its owner or module functions."""
 
     detector_id = "single_caller_wrapper"
-    recipe_reason = (
-        "Fold single-caller wrapper class onto its sole owner or module-level functions."
-    )
+    recipe_reason = 'Fold single-caller wrapper class onto its sole owner or module-level functions.'
 
     collapse_operation_type = CollapseSingleCallerWrapperOperation
 
-    finding_spec = finding_spec_template(
-        PatternId.SINGLE_CALLER_WRAPPER,
-        "Single-caller wrapper class adds indirection without shared inheritance",
-        "A zero-base, zero-subclass wrapper class instantiated from only one caller scope "
-        "(either an owner-bound delegate attribute or an ephemeral single-caller helper) "
-        "adds class boilerplate without shared inheritance. Fold it onto its sole owner or "
-        "module functions with `nra codemod collapse-single-caller-wrapper` (Paper1 Thm 4.6).",
-        "methods folded onto the sole owner or module-level functions (`nra codemod collapse-single-caller-wrapper`)",
-        "a zero-base, zero-subclass class instantiated from a single caller scope",
-        (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.CLASS_FAMILY,),
-    )
+    finding_spec = finding_spec_template(PatternId.SINGLE_CALLER_WRAPPER, 'Single-caller wrapper class adds indirection without shared inheritance', 'A zero-base, zero-subclass wrapper class instantiated from only one caller scope (either an owner-bound delegate attribute or an ephemeral single-caller helper) adds class boilerplate without shared inheritance. Fold it onto its sole owner or module functions with `nra codemod collapse-single-caller-wrapper` (Paper1 Thm 4.6).', 'methods folded onto the sole owner or module-level functions (`nra codemod collapse-single-caller-wrapper`)', 'a zero-base, zero-subclass class instantiated from a single caller scope', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
 
     def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[ClassitisWrapperModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         proj_by_mod = {proj.module_name: proj for proj in projections}
@@ -426,27 +368,17 @@ class SingleCallerWrapperDetector(
             if proj.is_test_module or not proj.wrapper_candidates:
                 continue
             for cand in proj.wrapper_candidates:
-                cls_sym = f'{proj.module_name}.{cand.class_name}'
-                if not _is_wrapper_index_eligible(cls_sym, cand.class_name, class_index):
+                if not _is_wrapper_index_eligible((cls_sym := f'{proj.module_name}.{cand.class_name}'), cand.class_name, class_index):
                     continue
                 importers = importers_by_symbol.get((proj.module_name, cand.class_name), set())
                 allowed_mods = importers | {proj.module_name}
-                ctors = [(mod_name, call) for mod_name, call in calls_by_name.get(cand.class_name, ()) if mod_name in allowed_mods and (not _scope_inside_class(call.enclosing_scope, cls_sym))]
-                if not ctors:
-                    continue
-                caller_scopes = {(mod_name, call.enclosing_scope) for mod_name, call in ctors}
-                if len(caller_scopes) != 1:
+                if not (ctors := [(mod_name, call) for mod_name, call in calls_by_name.get(cand.class_name, ()) if mod_name in allowed_mods and (not _scope_inside_class(call.enclosing_scope, cls_sym))]) or len((caller_scopes := {(mod_name, call.enclosing_scope) for mod_name, call in ctors})) != 1:
                     continue
                 caller_mod, caller_scope = next(iter(caller_scopes))
-                caller_proj = proj_by_mod.get(caller_mod)
-                if caller_proj is None or caller_proj.is_test_module or any((imp_mod != caller_mod for imp_mod in importers)) or _has_external_wrapper_refs(cand.class_name, cls_sym=cls_sym, caller_mod=caller_mod, allowed_mods=allowed_mods, refs_by_name=refs_by_name) or _outside_scope((proj.file_path, caller_proj.file_path), in_scope_paths):
+                if (caller_proj := proj_by_mod.get(caller_mod)) is None or caller_proj.is_test_module or any((imp_mod != caller_mod for imp_mod in importers)) or _has_external_wrapper_refs(cand.class_name, cls_sym=cls_sym, caller_mod=caller_mod, allowed_mods=allowed_mods, refs_by_name=refs_by_name) or _outside_scope((proj.file_path, caller_proj.file_path), in_scope_paths):
                     continue
                 call_lines = tuple(sorted({call.line for _m, call in ctors}))
-                mode = _screen_wrapper_pair(wrapper_path=proj.file_path, wrapper_line=cand.line, wrapper_name=cand.class_name, caller_path=caller_proj.file_path, call_lines=call_lines, parsed_cache=parsed_cache)
-                if mode is None:
-                    continue
-                needle = mode.external_attr_needle()
-                if needle and any((other.file_path not in {proj.file_path, caller_proj.file_path} and needle in other.accessed_attrs for other in projections)):
+                if (mode := _screen_wrapper_pair(wrapper_path=proj.file_path, wrapper_line=cand.line, wrapper_name=cand.class_name, caller_path=caller_proj.file_path, call_lines=call_lines, parsed_cache=parsed_cache)) is None or ((needle := mode.external_attr_needle()) and any((other.file_path not in {proj.file_path, caller_proj.file_path} and needle in other.accessed_attrs for other in projections))):
                     continue
                 matches.append((f'`{cand.class_name}` is a single-caller wrapper ({mode.summary_label(caller_scope)}; {cand.method_count} method(s)): fold it onto its sole owner or module functions via `nra codemod collapse-single-caller-wrapper {proj.file_path} {cand.class_name}`.', (SourceLocation(proj.file_path, cand.line, cand.class_name), SourceLocation(caller_proj.file_path, call_lines[0], caller_scope))))
         return matches
@@ -482,17 +414,7 @@ def _tower_finding_summary(cand: WrapperTowerCandidate) -> str:
 
 
 def _tower_finding_evidence(cand: WrapperTowerCandidate) -> tuple[SourceLocation, ...]:
-    return (
-        SourceLocation(file_path=cand.leaf.file_path, line=cand.leaf.line, symbol=cand.leaf.qualname),
-        *(
-            SourceLocation(file_path=inter.file_path, line=inter.line, symbol=inter.qualname)
-            for inter in cand.intermediate_wrappers
-        ),
-        *(
-            SourceLocation(file_path=prov.file_path, line=prov.line, symbol=prov.qualname)
-            for prov in cand.matched_providers
-        ),
-    )
+    return (SourceLocation(file_path=cand.leaf.file_path, line=cand.leaf.line, symbol=cand.leaf.qualname), *(SourceLocation(file_path=inter.file_path, line=inter.line, symbol=inter.qualname) for inter in cand.intermediate_wrappers), *(SourceLocation(file_path=prov.file_path, line=prov.line, symbol=prov.qualname) for prov in cand.matched_providers))
 
 
 class CompoundWrapperTowerDetector(
@@ -502,28 +424,11 @@ class CompoundWrapperTowerDetector(
     """P174: Stacked compound-named single-inheritance forwarding wrapper tower (Paper 1 Fig. 10)."""
 
     detector_id = "compound_wrapper_tower"
-    recipe_reason = (
-        "Collapse compound-named single-inheritance wrapper tower into one flat multiple-inheritance "
-        "class and delete intermediate wrappers (Paper 1 Fig. 10, Thm 4.6)."
-    )
+    recipe_reason = 'Collapse compound-named single-inheritance wrapper tower into one flat multiple-inheritance class and delete intermediate wrappers (Paper 1 Fig. 10, Thm 4.6).'
     collapse_operation_type = CollapseWrapperTowerOperation
 
-    finding_spec = finding_spec_template(
-        PatternId.COMPOUND_WRAPPER_TOWER,
-        "Compound-named single-inheritance wrapper tower can collapse to flat multiple inheritance",
-        "A linear single-inheritance chain of compound-named forwarding wrappers whose added "
-        "constituents match existing orthogonal providers inflates class count without lowering "
-        "the outside-pair floor. Collapse the tower into one flat multiple-inheritance class with "
-        "`nra codemod collapse-wrapper-tower` (Paper1 Fig. 10, Thm 4.6, Prop 4.2).",
-        "wrapper tower collapsed into flat multiple inheritance (`nra codemod collapse-wrapper-tower`)",
-        "two or more monotonically compound-named single-inheritance forwarding wrappers over orthogonal providers",
-        (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY),
-        (ObservationTag.CLASS_FAMILY,),
-    )
-    finding_renderer = CandidateFindingRenderer(
-        summary=_tower_finding_summary,
-        evidence=_tower_finding_evidence,
-    )
+    finding_spec = finding_spec_template(PatternId.COMPOUND_WRAPPER_TOWER, 'Compound-named single-inheritance wrapper tower can collapse to flat multiple inheritance', 'A linear single-inheritance chain of compound-named forwarding wrappers whose added constituents match existing orthogonal providers inflates class count without lowering the outside-pair floor. Collapse the tower into one flat multiple-inheritance class with `nra codemod collapse-wrapper-tower` (Paper1 Fig. 10, Thm 4.6, Prop 4.2).', 'wrapper tower collapsed into flat multiple inheritance (`nra codemod collapse-wrapper-tower`)', 'two or more monotonically compound-named single-inheritance forwarding wrappers over orthogonal providers', (CapabilityTag.TYPE_LINEAGE, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))
+    finding_renderer = CandidateFindingRenderer(summary=_tower_finding_summary, evidence=_tower_finding_evidence)
 
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[WrapperTowerCandidate, ...]:
         verdicts = self._verdicts_for_compact_context(context)
@@ -532,8 +437,7 @@ class CompoundWrapperTowerDetector(
         return candidates if target_symbols is None else tuple((cand for cand in candidates if cand.leaf.symbol in target_symbols or any((layer.symbol in target_symbols for layer in cand.layers))))
 
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        target_symbols = self._focused_target_symbols(modules, includes_path)
-        if not target_symbols:
+        if not (target_symbols := self._focused_target_symbols(modules, includes_path)):
             return []
         projections = tuple((CompactModuleClassProjectionFamily._required_module_projection(mod) if mod.has_family_batch(CompactModuleClassProjectionFamily) else CompactModuleClassProjectionFamily.collect(mod)[0] for mod in modules))
         class_index = CompactClassFamilyIndex.from_modules(tuple(modules))
@@ -541,13 +445,4 @@ class CompoundWrapperTowerDetector(
         candidates = find_wrapper_tower_candidates(class_index, class_uses=verdicts.uses, declared_c3=verdicts)
         return [self._finding_for_candidate(cand) for cand in candidates if cand.leaf.symbol in target_symbols or any((layer.symbol in target_symbols for layer in cand.layers))]
 
-__all__ = (
-    "CompoundWrapperTowerDetector",
-    "ClassitisWrapperModuleFamily",
-    "ClassitisWrapperModuleProjection",
-    "NamespaceClassCandidate",
-    "SingleCallerWrapperCandidate",
-    "SingleCallerWrapperDetector",
-    "StatelessNamespaceClassDetector",
-    "UppercaseCallSite",
-)
+__all__ = ('CompoundWrapperTowerDetector', 'ClassitisWrapperModuleFamily', 'ClassitisWrapperModuleProjection', 'NamespaceClassCandidate', 'SingleCallerWrapperCandidate', 'SingleCallerWrapperDetector', 'StatelessNamespaceClassDetector', 'UppercaseCallSite')

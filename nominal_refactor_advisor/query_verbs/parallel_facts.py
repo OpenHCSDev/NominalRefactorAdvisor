@@ -34,17 +34,16 @@ ParallelFacts = declare_record('ParallelFacts', [('file', 'str'), ('function', '
 
 def parallel_facts(file: str, tree: ast.Module) -> Iterator[ParallelFacts]:
     """Every slot in `tree` fed at two sites by disjoint facts."""
-
     for function in FunctionDefinition.within(ast.walk(tree)):
         feeds: dict[Slot, list[SlotFeed]] = defaultdict(list)
         for call in _calls(_own_nodes(cast(ast.AST, function))):
             for subject in NameExpression.within(call.args[:1]):
                 for callee in _spelled(call.func):
                     for keyword, value in CallKeywords.of(call.keywords).by_name.items():
-                        if facts := _facts(value):
+                        if (facts := _facts(value)):
                             feeds[Slot(callee, subject.id, keyword)].append(SlotFeed(call.lineno, facts))
         for slot, sites in feeds.items():
-            if any(not (first.facts & second.facts) for first, second in combinations(sites, 2)):
+            if any((not first.facts & second.facts for first, second in combinations(sites, 2))):
                 yield ParallelFacts(file, function.name, slot, tuple(sites))
 
 
@@ -60,13 +59,11 @@ def _calls(nodes: Iterable[object]) -> Iterator[ast.Call]:
 
 def _spelled(expression: ast.expr) -> Iterator[str]:
     """The last name a name or dotted attribute spells; nothing for any other expression."""
-
     return (reference.terminal_name for reference in filter(None, (LexicalValueReference.from_expression(expression),)))
 
 
 def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
     """The nodes of `node`'s own scope: nested functions, classes and lambdas are their own."""
-
     for child in ast.iter_child_nodes(node):
         yield child
         if not any(NestedScope.within((child,))):
@@ -75,10 +72,7 @@ def _own_nodes(node: ast.AST) -> Iterator[ast.AST]:
 
 class ParallelFactsQueryVerb(SubtreeScopedQueryVerb):
     verb_name = "parallel-facts"
-    help_text = (
-        "One keyword of one rebuilt object fed, in one function, by values reading disjoint "
-        "facts: one fact kept in two stores"
-    )
+    help_text = 'One keyword of one rebuilt object fed, in one function, by values reading disjoint facts: one fact kept in two stores'
 
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:

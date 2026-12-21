@@ -37,35 +37,12 @@ class FlatModulePackageDestinationDetector(
     stage_proof = OperationCertifiedStages
     module_projection_family = CompactModuleClassProjectionFamily
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        if not config.package_destination_tables:
-            return []
-        target_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
-        if not target_paths:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        if not config.package_destination_tables or not (target_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))):
             return []
         table = DestinationTable.from_texts(config.package_destination_tables)
-        identities = table.module_headers(
-            tuple(modules),
-            lambda mods: CompactModuleClassHeader.from_modules(tuple(mods)),
-        )
-        return [
-            self.build_finding(
-                f"`{destination.source_path}` belongs in "
-                f"`{destination.destination_path}`, the package its destination "
-                "table declares.",
-                (SourceLocation(destination.source_path, 1, "<module>"),),
-                metrics=destination.metrics(),
-            )
-            for destination in table.destinations(identities)
-            if destination.source_path in target_paths
-        ]
+        identities = table.module_headers(tuple(modules), lambda mods: CompactModuleClassHeader.from_modules(tuple(mods)))
+        return [self.build_finding(f'`{destination.source_path}` belongs in `{destination.destination_path}`, the package its destination table declares.', (SourceLocation(destination.source_path, 1, '<module>'),), metrics=destination.metrics()) for destination in table.destinations(identities) if destination.source_path in target_paths]
 
     @classmethod
     def prebuild_in_memory_shared_context(cls, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: MutableMapping[Hashable, object], config: DetectorConfig) -> None:
@@ -74,55 +51,24 @@ class FlatModulePackageDestinationDetector(
     def detect_with_prepared_projections(self, modules: ParsedModuleSet, projections_by_family: Mapping[type[CollectedFamily], Sequence[object]], shared_contexts: Mapping[Hashable, object], config: DetectorConfig) -> list[RefactorFinding]:
         return self.detect(modules, config)
 
-    def _collect_findings(
-        self, modules: ParsedModuleSet, config: DetectorConfig
-    ) -> list[RefactorFinding]:
-        return self._findings_from_compact_projections(
-            DestinationTable.from_texts(config.package_destination_tables).module_headers(
-                tuple(modules), type(self).compact_module_projections
-            ),
-            config,
-        )
+    def _collect_findings(self, modules: ParsedModuleSet, config: DetectorConfig) -> list[RefactorFinding]:
+        return self._findings_from_compact_projections(DestinationTable.from_texts(config.package_destination_tables).module_headers(tuple(modules), type(self).compact_module_projections), config)
 
-    def _findings_from_compact_projections(
-        self,
-        projections: Sequence[CompactModuleClassProjection],
-        config: DetectorConfig,
-    ) -> list[RefactorFinding]:
+    def _findings_from_compact_projections(self, projections: Sequence[CompactModuleClassProjection], config: DetectorConfig) -> list[RefactorFinding]:
         """Findings are this detector's answers, so they are computed here, where the
-        cache key reads them, never on the answer-free synthesizer it inherits."""
-        return [
-            self.build_finding(
-                f"`{destination.source_path}` belongs in "
-                f"`{destination.destination_path}`, the package its destination "
-                "table declares.",
-                (SourceLocation(destination.source_path, 1, "<module>"),),
-                metrics=destination.metrics(),
-            )
-            for destination in DestinationTable.from_texts(
-                config.package_destination_tables
-            ).destinations(projections)
-        ]
+            cache key reads them, never on the answer-free synthesizer it inherits."""
+        return [self.build_finding(f'`{destination.source_path}` belongs in `{destination.destination_path}`, the package its destination table declares.', (SourceLocation(destination.source_path, 1, '<module>'),), metrics=destination.metrics()) for destination in DestinationTable.from_texts(config.package_destination_tables).destinations(projections)]
 
     @classmethod
-    def scan_policy(
-        cls,
-        policy: PythonSourcePathPolicy,
-        roots: tuple[Path, ...],
-        config: DetectorConfig,
-    ) -> PythonSourcePathPolicy:
-        return DestinationTable.from_texts(config.package_destination_tables).scan_domain(
-            policy, roots
-        )
+    def scan_policy(cls, policy: PythonSourcePathPolicy, roots: tuple[Path, ...], config: DetectorConfig) -> PythonSourcePathPolicy:
+        return DestinationTable.from_texts(config.package_destination_tables).scan_domain(policy, roots)
 
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         metrics = finding.metrics
         evidence = finding.primary_evidence
         if context is None or evidence is None or (not isinstance(metrics, PackageDestinationMetrics)):
             return self.rejected_evaluation('a package move needs source context and its destination metrics', (NeededInput.PROOF,))
-        source_path = evidence.file_path
-        layers = ClusterLayers(context, metrics.cluster_paths, metrics.cluster_destination_paths, metrics.cluster_merge_source_paths)
-        if source_path not in layers.present_paths:
+        if (source_path := evidence.file_path) not in (layers := ClusterLayers(context, metrics.cluster_paths, metrics.cluster_destination_paths, metrics.cluster_merge_source_paths)).present_paths:
             return self.rejected_evaluation(f'{source_path!r} is already gone', (NeededInput.PROOF,))
         if layers.mutual_imports:
             return self.rejected_evaluation('; '.join((f'{left} and {right} import each other' for left, right in layers.mutual_imports)) + ', so no move order keeps either importable: declare one merging into the other (`a.py` merges into `b.py`)', (NeededInput.OWNER_PICK,))
@@ -133,8 +79,7 @@ class FlatModulePackageDestinationDetector(
             return self.rejected_evaluation(f"dissolves in {layers.dissolving_paths[0]}'s stage", (NeededInput.OPERATION,))
         if source_path in layers.dissolving_paths:
             return self.executable_evaluation(layers.dissolve_recipe())
-        batch = layers.batch_paths
-        if batch and source_path in layers.batch_refusals:
+        if (batch := layers.batch_paths) and source_path in layers.batch_refusals:
             report = layers.batch_refusals[source_path]
             return self.rejected_evaluation(f"left {batch[0]}'s batch, refused: {report.message}", report.needs)
         if batch and source_path in layers.batch_exclusions:
@@ -154,5 +99,4 @@ class FlatModulePackageDestinationDetector(
     @classmethod
     def trajectory_depth(cls, target_count: int, declared: int) -> int:
         """Each flat module takes at most a relocate and a dissolve: two stages."""
-
         return max(declared, 2 * target_count)

@@ -24,9 +24,7 @@ from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import LexicalValueReference
 
-_ENUM_BASE_LEAF_NAMES: frozenset[str] = frozenset(
-    {"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"}
-)
+_ENUM_BASE_LEAF_NAMES: frozenset[str] = frozenset({'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag'})
 _ENUM_VALUE_ATTR_NAMES: frozenset[str] = frozenset({"value"})
 
 
@@ -37,18 +35,7 @@ ShadowEnumStrategySite = declare_record('ShadowEnumStrategySite', [('base_symbol
 
 
 def _enum_member_names(cls: CompactIndexedClass) -> frozenset[str] | None:
-    direct_members = cls.direct_enum_member_names
-    if len(direct_members) >= 2:
-        return frozenset(direct_members)
-    if any(base.rsplit(".", 1)[-1] in _ENUM_BASE_LEAF_NAMES for base in cls.declared_base_names):
-        names = frozenset(
-            name
-            for name, expr_text in cls.direct_assignment_expressions
-            if expr_text is not None and not name.startswith("_")
-        )
-        if len(names) >= 2:
-            return names
-    return None
+    return frozenset(direct_members) if len((direct_members := cls.direct_enum_member_names)) >= 2 else names if any((base.rsplit('.', 1)[-1] in _ENUM_BASE_LEAF_NAMES for base in cls.declared_base_names)) and len((names := frozenset((name for name, expr_text in cls.direct_assignment_expressions if expr_text is not None and (not name.startswith('_')))))) >= 2 else None
 
 
 def _enum_key_and_member(val: LexicalValueReference) -> tuple[str, str] | None:
@@ -71,8 +58,7 @@ def find_shadow_enum_strategies(class_index: CompactClassFamilyIndex) -> tuple[S
     enums_by_symbol: dict[str, tuple[CompactIndexedClass, frozenset[str]]] = {}
     enums_by_short: dict[str, list[str]] = {}
     for sym, cls in prod_classes.items():
-        members = _enum_member_names(cls)
-        if members is None:
+        if (members := _enum_member_names(cls)) is None:
             continue
         enums_by_symbol[sym] = (cls, members)
         enums_by_short.setdefault(cls.simple_name, []).append(sym)
@@ -88,10 +74,7 @@ def find_shadow_enum_strategies(class_index: CompactClassFamilyIndex) -> tuple[S
     concrete_leaves_by_base: dict[str, tuple[CompactIndexedClass, ...]] = {base_sym: tuple((prod_classes[desc_sym] for desc_sym in desc_syms if not descendants.get(desc_sym) and (not prod_classes[desc_sym].is_abstract))) for base_sym, desc_syms in descendants.items()}
     candidates: list[tuple[ShadowEnumStrategySite, frozenset[str], int]] = []
     for base_sym, base_cls in prod_classes.items():
-        if base_sym in enums_by_symbol:
-            continue
-        leaves = concrete_leaves_by_base.get(base_sym)
-        if not leaves or len(leaves) < 2:
+        if base_sym in enums_by_symbol or not (leaves := concrete_leaves_by_base.get(base_sym)) or len(leaves) < 2:
             continue
         base_ancestors = class_index.ancestor_symbols(base_sym)
         if not base_cls.is_registration_authority and any((anc in prod_classes and (prod_classes[anc].is_registration_authority or prod_classes[anc].declares_autoregister_meta or '__init_subclass__' in prod_classes[anc].method_names) and (len(concrete_leaves_by_base.get(anc, ())) > len(leaves)) for anc in base_ancestors)) or any((bool(leaf.own_dataclass_field_names) for leaf in leaves)):
@@ -99,15 +82,10 @@ def find_shadow_enum_strategies(class_index: CompactClassFamilyIndex) -> tuple[S
         attr_bindings: dict[tuple[str, str], list[ShadowEnumLeafBinding]] = {}
         for leaf in leaves:
             for decl in leaf.direct_member_declarations:
-                ref = decl.value.lexical_reference
-                if ref is None:
-                    continue
-                parsed_ref = _enum_key_and_member(ref)
-                if parsed_ref is None:
+                if (ref := decl.value.lexical_reference) is None or (parsed_ref := _enum_key_and_member(ref)) is None:
                     continue
                 enum_key, member_name = parsed_ref
-                matching_enums = enums_by_short.get(enum_key)
-                if not matching_enums:
+                if not (matching_enums := enums_by_short.get(enum_key)):
                     continue
                 chosen_enum: str | None = None
                 for esym in matching_enums:
@@ -150,53 +128,17 @@ class ShadowEnumStrategyDetector(
     """Flag AutoRegisterMeta / KeyedAutoRegistry / ABC hierarchies mirroring an Enum 1:1 (P167)."""
 
     detector_id = "shadow_enum_strategy"
-    finding_spec = finding_spec_template(
-        PatternId.SHADOW_ENUM_STRATEGY,
-        "Shadow-enum strategy hierarchy mirrors an existing Enum 1:1 (IMPL-2)",
-        "A strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum via a "
-        "class-attribute key restates the Enum's nominal cases across N+1 classes and a "
-        "lookup registry. Fold stateless methods directly onto the Enum and delete the shadow "
-        "hierarchy (`nra codemod collapse-shadow-enum-strategy`).",
-        "behavior owned directly on the Enum with the shadow strategy hierarchy deleted",
-        "strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum",
-        (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION, CapabilityTag.TYPE_LINEAGE),
-        (ObservationTag.CLASS_FAMILY,),
-    )
-    finding_renderer = CandidateFindingRenderer(
-        summary=lambda candidate: candidate.describe(),
-        evidence=lambda candidate: candidate.evidence(),
-        metrics=lambda candidate: candidate.metrics(),
-    )
-
+    finding_spec = finding_spec_template(PatternId.SHADOW_ENUM_STRATEGY, 'Shadow-enum strategy hierarchy mirrors an existing Enum 1:1 (IMPL-2)', "A strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum via a class-attribute key restates the Enum's nominal cases across N+1 classes and a lookup registry. Fold stateless methods directly onto the Enum and delete the shadow hierarchy (`nra codemod collapse-shadow-enum-strategy`).", 'behavior owned directly on the Enum with the shadow strategy hierarchy deleted', 'strategy hierarchy whose concrete leaves map 1:1 onto an existing Enum', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.ENUMERATION, CapabilityTag.TYPE_LINEAGE), (ObservationTag.CLASS_FAMILY,))
+    finding_renderer = CandidateFindingRenderer(summary=lambda candidate: candidate.describe(), evidence=lambda candidate: candidate.evidence(), metrics=lambda candidate: candidate.metrics())
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[ShadowEnumStrategySite, ...]:
         return find_shadow_enum_strategies(context.class_index)
 
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        in_scope_paths = frozenset(
-            module.file_path for module in modules if includes_path(module.path)
-        )
-        if not in_scope_paths:
+    def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
+        if not (in_scope_paths := frozenset((module.file_path for module in modules if includes_path(module.path)))):
             return []
         class_index = CompactClassFamilyIndex.from_modules(modules.modules)
-        candidates = tuple(
-            site
-            for site in find_shadow_enum_strategies(class_index)
-            if site.touched_file_paths() & in_scope_paths
-        )
-        return self._normalize_findings(
-            [self._finding_for_candidate(candidate) for candidate in candidates],
-            config,
-        )
+        candidates = tuple((site for site in find_shadow_enum_strategies(class_index) if site.touched_file_paths() & in_scope_paths))
+        return self._normalize_findings([self._finding_for_candidate(candidate) for candidate in candidates], config)
 
 
-__all__ = (
-    "ShadowEnumLeafBinding",
-    "ShadowEnumStrategyDetector",
-    "ShadowEnumStrategySite",
-    "find_shadow_enum_strategies",
-)
+__all__ = ('ShadowEnumLeafBinding', 'ShadowEnumStrategyDetector', 'ShadowEnumStrategySite', 'find_shadow_enum_strategies')

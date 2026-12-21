@@ -38,20 +38,16 @@ class ReadSource(ABC):
         return SourceTextLayout.of(self.parsed_module.source)
 
     def offsets_in_parse(self, node: ast.AST) -> tuple[int, int]:
-        return SourceByteSpan.require_node(node).character_offsets(
-            self.layout.lines, self.layout.line_offsets
-        )
+        return SourceByteSpan.require_node(node).character_offsets(self.layout.lines, self.layout.line_offsets)
 
     @abstractmethod
     def file_offset(self, offset: int) -> int:
         """Where a character of this parse's text sits in the holding file."""
-
         raise NotImplementedError
 
     @abstractmethod
     def line_of(self, node: ast.AST) -> int:
         """The holding file's line a node starts on."""
-
         raise NotImplementedError
 
     def node_offsets(self, node: ast.AST) -> tuple[int, int]:
@@ -96,7 +92,6 @@ class EmbeddedSource(ReadSource):
 
     def holder_line(self, line: int) -> int:
         """The holding file's line this parse's `line` starts on."""
-
         return self.line_at(self.layout.line_offsets[line - 1])
 
 
@@ -150,10 +145,7 @@ class EmbeddedSources(ParsedModuleFact):
             return
 
 
-_SIMPLE_ESCAPES = {
-    "\\": "\\", "'": "'", '"': '"', "a": "\a", "b": "\b", "f": "\f",
-    "n": "\n", "r": "\r", "t": "\t", "v": "\v",
-}
+_SIMPLE_ESCAPES = {'\\': '\\', "'": "'", '"': '"', 'a': '\x07', 'b': '\x08', 'f': '\x0c', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\x0b'}
 
 
 def _literal_positions(source: str, span: tuple[int, int], value: str) -> tuple[int, ...]:
@@ -173,8 +165,7 @@ def _literal_positions(source: str, span: tuple[int, int], value: str) -> tuple[
         if token.type != tokenize.STRING:
             continue
         text = token.string
-        prefix = text[:len(text) - len(text.lstrip('rRuUbBfF'))].lower()
-        if 'b' in prefix or 'f' in prefix:
+        if 'b' in (prefix := text[:len(text) - len(text.lstrip('rRuUbBfF'))].lower()) or 'f' in prefix:
             return ()
         opening = text[len(prefix):len(prefix) + 3]
         quote = opening if opening in ('"""', "'''") else text[len(prefix)]

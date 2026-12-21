@@ -18,20 +18,7 @@ from nominal_refactor_advisor.query_records import CallableDecl, CallSiteTuple, 
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
 from nominal_refactor_advisor.query_verbs.base import UnscopedQueryVerb
 
-_DISK_WRITE_MODE_MARKERS: tuple[str, ...] = (
-    '"w',
-    "'w",
-    '"a',
-    "'a",
-    '"x',
-    "'x",
-    "+'",
-    '+"',
-    'mode="w',
-    "mode='w",
-    'mode="a',
-    "mode='a",
-)
+_DISK_WRITE_MODE_MARKERS: tuple[str, ...] = ('"w', "'w", '"a', "'a", '"x', "'x", "+'", '+"', 'mode="w', "mode='w", 'mode="a', "mode='a")
 
 
 _DISK_RECEIVER_TOKENS: tuple[str, ...] = ("path", "file", "tmp")
@@ -56,10 +43,9 @@ class _SinkCategory(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     def decode(cls, raw_name: str) -> type[_SinkCategory]:
         normalized = raw_name.strip().lower() or _DiskSinkCategory.category_name
-        chosen = cls.__registry__.get(normalized)
-        if chosen is None:
-            known = ", ".join(sorted(cls.__registry__))
-            raise ValueError(f"Unknown --to sink category {raw_name!r}; expected one of: {known}")
+        if (chosen := cls.__registry__.get(normalized)) is None:
+            known = ', '.join(sorted(cls.__registry__))
+            raise ValueError(f'Unknown --to sink category {raw_name!r}; expected one of: {known}')
         return chosen
 
     @classmethod
@@ -126,65 +112,8 @@ class _PathReplaceDiskRule(_DiskContextualRule):
 
 class _DiskSinkCategory(_SinkCategory):
     category_name = "disk"
-    exact_dotted = frozenset(
-        {
-            "json.dump",
-            "np.save",
-            "np.savetxt",
-            "np.savez",
-            "np.savez_compressed",
-            "numpy.save",
-            "os.fdatasync",
-            "os.fsync",
-            "os.link",
-            "os.makedirs",
-            "os.mkdir",
-            "os.remove",
-            "os.rename",
-            "os.replace",
-            "os.rmdir",
-            "os.symlink",
-            "os.unlink",
-            "pickle.dump",
-            "safetensors.torch.save_file",
-            "shutil.copy",
-            "shutil.copy2",
-            "shutil.copyfile",
-            "shutil.copytree",
-            "shutil.move",
-            "shutil.rmtree",
-            "sqlite3.connect",
-            "torch.save",
-        }
-    )
-    leaf_names = frozenset(
-        {
-            "copy2",
-            "copyfile",
-            "copytree",
-            "fdatasync",
-            "fsync",
-            "makedirs",
-            "mkdir",
-            "rmtree",
-            "save_checkpoint",
-            "save_file",
-            "save_pretrained",
-            "savetxt",
-            "savez",
-            "savez_compressed",
-            "to_csv",
-            "to_json",
-            "to_parquet",
-            "to_pickle",
-            "touch",
-            "unlink",
-            "write",
-            "write_bytes",
-            "write_text",
-            "writelines",
-        }
-    )
+    exact_dotted = frozenset({'json.dump', 'np.save', 'np.savetxt', 'np.savez', 'np.savez_compressed', 'numpy.save', 'os.fdatasync', 'os.fsync', 'os.link', 'os.makedirs', 'os.mkdir', 'os.remove', 'os.rename', 'os.replace', 'os.rmdir', 'os.symlink', 'os.unlink', 'pickle.dump', 'safetensors.torch.save_file', 'shutil.copy', 'shutil.copy2', 'shutil.copyfile', 'shutil.copytree', 'shutil.move', 'shutil.rmtree', 'sqlite3.connect', 'torch.save'})
+    leaf_names = frozenset({'copy2', 'copyfile', 'copytree', 'fdatasync', 'fsync', 'makedirs', 'mkdir', 'rmtree', 'save_checkpoint', 'save_file', 'save_pretrained', 'savetxt', 'savez', 'savez_compressed', 'to_csv', 'to_json', 'to_parquet', 'to_pickle', 'touch', 'unlink', 'write', 'write_bytes', 'write_text', 'writelines'})
 
     @classmethod
     def _match_contextual(cls, callee_leaf: str, callee_dotted: str, call_expr: str) -> str:
@@ -205,19 +134,13 @@ class _AllSinkCategory(_SinkCategory):
     category_name = "all"
 
     @classmethod
-    def matched_category(
-        cls,
-        callee_leaf: str,
-        callee_dotted: str,
-        call_expr: str,
-    ) -> str:
+    def matched_category(cls, callee_leaf: str, callee_dotted: str, call_expr: str) -> str:
         for cat in _SinkCategory.__registry__.values():
             if cat is cls:
                 continue
-            matched = cat.matched_category(callee_leaf, callee_dotted, call_expr)
-            if matched:
+            if (matched := cat.matched_category(callee_leaf, callee_dotted, call_expr)):
                 return matched
-        return ""
+        return ''
 
 
 _SinkHitRow = declare_record('_SinkHitRow', [('category', 'str'), ('in_loop', 'bool'), ('callee', 'str'), ('depth', 'int'), ('chain', 'tuple[str, ...]')], _bases=(CallSiteRow,))
@@ -241,49 +164,24 @@ class _InterproceduralCallResolver:
                     self.ref_calls_by_site[(src_path, lineno)].append(target_sym)
 
     def _receiver_type_at(self, src_path: str, lineno: int, attr_name: str) -> str:
-        cached = self._field_recv_by_path_loaded.get(src_path)
-        if cached is None:
-            cached = {}
-            for (
-                fname,
-                f_line,
-                _scope,
-                mode,
-                _owner_hint,
-                _loop_depth,
-                recv_type,
-                recv_chain,
-            ) in self.index.accesses_by_path(UseAccess).get(src_path, ()):
-                resolved = recv_type or (
-                    self.index.resolve_receiver_chain(recv_chain) if recv_chain else ""
-                )
-                if resolved:
-                    cached[(f_line, fname)] = resolved
+        if (cached := self._field_recv_by_path_loaded.get(src_path)) is None:
+            cached = {(f_line, fname): resolved for fname, f_line, _scope, mode, _owner_hint, _loop_depth, recv_type, recv_chain in self.index.accesses_by_path(UseAccess).get(src_path, ()) if (resolved := (recv_type or (self.index.resolve_receiver_chain(recv_chain) if recv_chain else '')))}
             self._field_recv_by_path_loaded[src_path] = cached
-        return cached.get((lineno, attr_name), "")
+        return cached.get((lineno, attr_name), '')
 
-    def _method_targets(
-        self,
-        cls_fqn: str,
-        member_name: str,
-        *,
-        skip_self: bool = False,
-    ) -> list[str]:
-        found = self.index.method_owner(cls_fqn, member_name, skip_self=skip_self)
-        if found is None:
+    def _method_targets(self, cls_fqn: str, member_name: str, *, skip_self: bool=False) -> list[str]:
+        if (found := self.index.method_owner(cls_fqn, member_name, skip_self=skip_self)) is None:
             return []
         owner_cls, member = found
         targets: list[str] = []
-        owner_scope = f"{owner_cls.fqn}.{member_name}"
-        if owner_scope in self.calls_by_scope:
+        if (owner_scope := f'{owner_cls.fqn}.{member_name}') in self.calls_by_scope:
             targets.append(owner_scope)
         if member[4]:
             sub_hits: list[str] = []
             for sub in self.index.all_subclasses(owner_cls.fqn):
                 for sub_member in sub.members:
-                    if sub_member[0] == member_name and not sub_member[4]:
-                        sub_scope = f"{sub.fqn}.{member_name}"
-                        if sub_scope in self.calls_by_scope:
+                    if sub_member[0] == member_name and (not sub_member[4]):
+                        if (sub_scope := f'{sub.fqn}.{member_name}') in self.calls_by_scope:
                             sub_hits.append(sub_scope)
                         break
                 if len(sub_hits) >= _MAX_ABSTRACT_DISPATCH_FANOUT:
@@ -301,19 +199,15 @@ class _InterproceduralCallResolver:
                 return
             seen.add(target_scope)
             resolved.append(target_scope)
-        cur_cls = self.index.enclosing_class(cur_scope)
-        if cur_cls and (callee_dotted.startswith('self.') or callee_dotted.startswith('cls.')):
+        if (cur_cls := self.index.enclosing_class(cur_scope)) and (callee_dotted.startswith('self.') or callee_dotted.startswith('cls.')):
             for tgt in self._method_targets(cur_cls, callee_leaf):
                 _add(tgt)
         elif cur_cls and callee_dotted.startswith('super().'):
             for tgt in self._method_targets(cur_cls, callee_leaf, skip_self=True):
                 _add(tgt)
-        recv_fqn = self._receiver_type_at(src_path, lineno, callee_leaf)
-        if recv_fqn:
-            resolved_cls = self.index._resolve_class_fqn(recv_fqn)
-            if resolved_cls:
-                for tgt in self._method_targets(resolved_cls, callee_leaf):
-                    _add(tgt)
+        if (recv_fqn := self._receiver_type_at(src_path, lineno, callee_leaf)) and (resolved_cls := self.index._resolve_class_fqn(recv_fqn)):
+            for tgt in self._method_targets(resolved_cls, callee_leaf):
+                _add(tgt)
         for target_sym in self.ref_calls_by_site.get((src_path, lineno), ()):
             _add(target_sym)
             if target_sym in self.index.classes_by_fqn:
@@ -325,8 +219,7 @@ class _InterproceduralCallResolver:
                         _add(tgt)
         if '.' not in callee_dotted and (not resolved):
             mod_name = cur_scope.split('.', 1)[0]
-            mod_rec = self.index.modules_by_name.get(cur_cls.rsplit('.', 1)[0] if cur_cls else cur_scope.rsplit('.', 1)[0])
-            if mod_rec is not None:
+            if (mod_rec := self.index.modules_by_name.get(cur_cls.rsplit('.', 1)[0] if cur_cls else cur_scope.rsplit('.', 1)[0])) is not None:
                 _add(f'{mod_rec.import_name}.{callee_dotted}')
             elif mod_name:
                 _add(f'{mod_name}.{callee_dotted}')
@@ -355,19 +248,16 @@ class SinkReach:
                 callee_leaf, callee_dotted, lineno, _s, loop_depth, call_expr = site
                 next_in_loop = cur_in_loop or loop_depth > 0
                 hop_label = f"{short_scope} (L{lineno}){(f' [loop={loop_depth}]' if loop_depth > 0 else '')}"
-                matched_cat = self.category.matched_category(callee_leaf, callee_dotted, call_expr)
-                if matched_cat:
+                if (matched_cat := self.category.matched_category(callee_leaf, callee_dotted, call_expr)):
                     rel_file = index.relpath(src_path)
                     hit_key = (next_in_loop, rel_file, lineno, callee_dotted)
                     sink_chain = (*chain_prefix, hop_label, f'{callee_dotted} (L{lineno})')
-                    existing = best_hits.get(hit_key)
-                    if existing is None or len(sink_chain) < len(existing.chain):
+                    if (existing := best_hits.get(hit_key)) is None or len(sink_chain) < len(existing.chain):
                         best_hits[hit_key] = _SinkHitRow(location=f'{rel_file}:{lineno}', category=matched_cat, in_loop=next_in_loop, callee=callee_dotted, scope=cur_scope, expr=call_expr, depth=depth, chain=sink_chain)
                 if depth >= self.max_depth:
                     continue
                 for callee_scope in self.resolver.resolve_callees(cur_scope, src_path, site):
-                    state = (callee_scope, next_in_loop)
-                    if state in visited:
+                    if (state := (callee_scope, next_in_loop)) in visited:
                         continue
                     visited.add(state)
                     visited_scopes.add(callee_scope)
@@ -384,18 +274,15 @@ def _resolve_entrypoint_scopes(index: RepositoryQueryIndex, target: str) -> tupl
     """Resolve `Class.method`, bare method, or function target into `(entries, error_result)`."""
     if '.' in target:
         cls_part, member_name = target.rsplit('.', 1)
-        cls_hits = index.find_classes(cls_part)
-        if cls_hits:
+        if (cls_hits := index.find_classes(cls_part)):
             if len(cls_hits) > 1:
                 return ((), QueryResult.ambiguous_classes(index, cls_part, cls_hits))
             cls_rec = cls_hits[0]
-            found = index.method_owner(cls_rec.fqn, member_name)
-            if found is not None:
+            if (found := index.method_owner(cls_rec.fqn, member_name)) is not None:
                 owner_cls, member = found
                 rel = index.relpath(index.module_source_path(owner_cls.owner_module))
                 return (((f'{owner_cls.fqn}.{member[0]}', rel, member[2]),), None)
-    sym_hits = [sym for sym in index.find_symbols(target) if sym.declares(CallableDecl)]
-    if len(sym_hits) == 1:
+    if len((sym_hits := [sym for sym in index.find_symbols(target) if sym.declares(CallableDecl)])) == 1:
         sym = sym_hits[0]
         rel = index.relpath(index.module_source_path(sym.owner_module))
         return (((sym.fqn, rel, sym.start_line),), None)
@@ -414,10 +301,7 @@ def _resolve_entrypoint_scopes(index: RepositoryQueryIndex, target: str) -> tupl
 
 class SinksQueryVerb(UnscopedQueryVerb):
     verb_name = "sinks"
-    help_text = (
-        "Trace inter-procedural disk/cuda/proc/net side-effect sinks from a method or function, "
-        "splitting [IN-LOOP] vs [OUTSIDE-LOOP] call chains"
-    )
+    help_text = 'Trace inter-procedural disk/cuda/proc/net side-effect sinks from a method or function, splitting [IN-LOOP] vs [OUTSIDE-LOOP] call chains'
     unscoped_because = "Where one value flows from its producer; the flow is followed wherever it goes, not filtered by path."
 
     @classmethod

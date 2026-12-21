@@ -30,7 +30,6 @@ class ModuleCallDeclaration:
     @property
     def call(self) -> ast.Call:
         """Return the call expression proved by this declaration."""
-
         return cast(ast.Call, self.statement.value)
 
     @property
@@ -39,10 +38,7 @@ class ModuleCallDeclaration:
 
     @property
     def positional_argument_qualnames(self) -> tuple[str | None, ...]:
-        return tuple(
-            ExpressionReference.decoded(argument).qualified_name
-            for argument in self.call.args
-        )
+        return tuple((ExpressionReference.decoded(argument).qualified_name for argument in self.call.args))
 
 
 @dataclass(frozen=True)
@@ -53,13 +49,7 @@ class ModuleCallDeclarationSelector(CodemodPayloadRecord):
     positional_argument_prefix: tuple[str, ...] = ()
 
     def declarations(self, module: ast.Module) -> tuple[ModuleCallDeclaration, ...]:
-        return tuple(
-            declaration
-            for statement in module.body
-            if (declaration := ModuleCallDeclaration.from_statement(statement))
-            is not None
-            and self.matches(declaration)
-        )
+        return tuple((declaration for statement in module.body if (declaration := ModuleCallDeclaration.from_statement(statement)) is not None and self.matches(declaration)))
 
     def matches(self, declaration: ModuleCallDeclaration) -> bool:
         argument_count = len(self.positional_argument_prefix)
@@ -74,13 +64,8 @@ class ModuleCallDeclarationSelector(CodemodPayloadRecord):
 class DeleteModuleCallDeclarationsOperation(RefactorRecipeOperation):
     """Delete exact module-level declarative factory calls."""
 
-    declaration_selector: ModuleCallDeclarationSelector = codemod_payload_field(
-        FlattenedPayloadRecordValueCodec(ModuleCallDeclarationSelector)
-    )
-    selection_count: SelectionCountExpectation = codemod_payload_field(
-        SelectionCountPayloadValueCodec(),
-        default_factory=SelectionCountExpectation,
-    )
+    declaration_selector: ModuleCallDeclarationSelector = codemod_payload_field(FlattenedPayloadRecordValueCodec(ModuleCallDeclarationSelector))
+    selection_count: SelectionCountExpectation = codemod_payload_field(SelectionCountPayloadValueCodec(), default_factory=SelectionCountExpectation)
 
     def source_edits(
         self,

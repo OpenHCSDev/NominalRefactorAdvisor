@@ -21,26 +21,13 @@ class SourceInsertionLayer(StrEnum):
     def rank(self) -> int:
         return tuple(type(self)).index(self)
 
-    def sort_bucket(
-        self,
-        *,
-        indentation: int,
-        attaches_to_following: bool,
-    ) -> tuple[int, int, int, int]:
+    def sort_bucket(self, *, indentation: int, attaches_to_following: bool) -> tuple[int, int, int, int]:
         """Order same-anchor insertions: imports first, deeper blocks closed before outer/top-level, attached decorators last."""
-        return (
-            0 if self is SourceInsertionLayer.IMPORTS else 1,
-            -indentation,
-            1 if attaches_to_following else 0,
-            self.rank,
-        )
+        return (0 if self is SourceInsertionLayer.IMPORTS else 1, -indentation, 1 if attaches_to_following else 0, self.rank)
 
     @property
     def commutes_within_layer(self) -> bool:
-        return self in {
-            SourceInsertionLayer.MODULE_CONSTANT,
-            SourceInsertionLayer.CLASS_MEMBER,
-        }
+        return self in {SourceInsertionLayer.MODULE_CONSTANT, SourceInsertionLayer.CLASS_MEMBER}
 
 
 class SourceInsertionBoundary(AttributedStrEnum):

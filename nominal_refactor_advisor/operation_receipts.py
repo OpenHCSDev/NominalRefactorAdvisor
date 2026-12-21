@@ -17,7 +17,6 @@ class ReceiptJournal(OperationJournal):
 
     def read_inputs(self, operation: OperationIdentity) -> SubmittedSourceCorpus:
         """Load the one immutable consumer corpus belonging to this operation."""
-        corpus = self.read_activated_inputs(operation)
-        if not isinstance(corpus, SubmittedSourceCorpus):
+        if not isinstance((corpus := self.read_activated_inputs(operation)), SubmittedSourceCorpus):
             raise ValueError('The operation input artifact is not a submitted source corpus')
         return corpus

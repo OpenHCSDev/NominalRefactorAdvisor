@@ -22,38 +22,21 @@ from nominal_refactor_advisor.taxonomy import CertificationLevel, ConfidenceLeve
 UNRESOLVED_AUTHORITY_CLAIM_DETECTOR_ID = "unresolved_authority_claim"
 
 
-def ssot_authority_findings(
-    findings: tuple[RefactorFinding, ...],
-) -> tuple[RefactorFinding, ...]:
+def ssot_authority_findings(findings: tuple[RefactorFinding, ...]) -> tuple[RefactorFinding, ...]:
     """Findings that create authority-boundary proof obligations."""
-
-    return tuple(
-        finding
-        for finding in findings
-        if finding.detector_id in IssueDetector.ssot_authority_detector_ids()
-    )
+    return tuple((finding for finding in findings if finding.detector_id in IssueDetector.ssot_authority_detector_ids()))
 
 
 @dataclass(frozen=True)
 class DescentCertificateFindingAuthority(FindingDescentCertificateAuthority):
     """Add semantic-boundary grouping to exact certificate selection."""
 
-    def group_key_for_finding(
-        self,
-        finding: RefactorFinding,
-    ) -> SemanticRefactorFindingGroupKey:
-        return self.group_key_for_certificate(
-            self.resolved_certificate_for_finding(finding)
-        )
+    def group_key_for_finding(self, finding: RefactorFinding) -> SemanticRefactorFindingGroupKey:
+        return self.group_key_for_certificate(self.resolved_certificate_for_finding(finding))
 
     @staticmethod
-    def group_key_for_certificate(
-        resolved: ResolvedDescentCertificate,
-    ) -> SemanticRefactorFindingGroupKey:
-        return SemanticRefactorFindingGroupKey(
-            authority_label=resolved.authority.name,
-            descent_path=resolved.certificate.missing_derivation_path,
-        )
+    def group_key_for_certificate(resolved: ResolvedDescentCertificate) -> SemanticRefactorFindingGroupKey:
+        return SemanticRefactorFindingGroupKey(authority_label=resolved.authority.name, descent_path=resolved.certificate.missing_derivation_path)
 
     def finding_groups(
         self,
@@ -92,10 +75,7 @@ class SemanticRefactorBoundaryEvidence(SemanticRecord):
     projection_kinds: tuple[PresentationProjectionKind, ...]
     authority_claims: tuple[AuthorityClaimResolution, ...]
     evidence_symbols: tuple[str, ...]
-    evidence_locations: tuple[SourceLocation, ...] = json_report_field(
-        included=False,
-        default=(),
-    )
+    evidence_locations: tuple[SourceLocation, ...] = json_report_field(included=False, default=())
 
     @classmethod
     def from_ssot_finding(cls, finding: RefactorFinding) -> SemanticRefactorBoundaryEvidence:
@@ -153,11 +133,10 @@ class SemanticRefactorBoundaryEvidence(SemanticRecord):
     def stable_id(self) -> str:
         return hashlib.blake2s('|'.join((self.primary_detector_id, self.group_key.authority_label, self.group_key.descent_path, *self.detector_ids, *self.finding_ids)).encode('utf-8'), digest_size=5).hexdigest()
 
-    @json_report_property(field_name="detector_id")
+    @json_report_property(field_name='detector_id')
     def primary_detector_id(self) -> str:
-        detector_id = SemanticMirrorWithoutDescentDetector.effective_detector_id()
-        if detector_id is None:
-            raise TypeError("SemanticMirrorWithoutDescentDetector has no detector id")
+        if (detector_id := SemanticMirrorWithoutDescentDetector.effective_detector_id()) is None:
+            raise TypeError('SemanticMirrorWithoutDescentDetector has no detector id')
         return detector_id
 
     @json_report_property(field_name="title")
@@ -166,13 +145,7 @@ class SemanticRefactorBoundaryEvidence(SemanticRecord):
 
     @json_report_property()
     def summary(self) -> str:
-        return (
-            f"`{self.group_key.authority_label}` has "
-            f"{self.finding_coverage.finding_count} "
-            "raw mirror signal(s) from "
-            f"{', '.join(self.detector_ids)}; missing derivation path: "
-            f"{self.group_key.descent_path}."
-        )
+        return f"`{self.group_key.authority_label}` has {self.finding_coverage.finding_count} raw mirror signal(s) from {', '.join(self.detector_ids)}; missing derivation path: {self.group_key.descent_path}."
 
     @json_report_property(field_name="relation_context")
     def relation_context(self) -> str:
@@ -189,15 +162,8 @@ class SemanticRefactorBoundaryEvidence(SemanticRecord):
 
 synthetic_file_path: str = "<semantic-refactor-gate>"
 
-def findings_for_boundary_evidence(
-    boundary_evidence: tuple[SemanticRefactorBoundaryEvidence, ...],
-) -> tuple[RefactorFinding, ...]:
-    return tuple(
-        finding_for_resolution(item, resolution)
-        for item in boundary_evidence
-        for resolution in item.authority_claims
-        if not resolution.is_actionable
-    )
+def findings_for_boundary_evidence(boundary_evidence: tuple[SemanticRefactorBoundaryEvidence, ...]) -> tuple[RefactorFinding, ...]:
+    return tuple((finding_for_resolution(item, resolution) for item in boundary_evidence for resolution in item.authority_claims if not resolution.is_actionable))
 
 def finding_for_resolution(item: SemanticRefactorBoundaryEvidence, resolution: AuthorityClaimResolution) -> RefactorFinding:
     discovery = discovery_for_resolution(resolution)
@@ -232,9 +198,7 @@ class SemanticRefactorGateReport(SemanticRecord):
 
     @json_report_property()
     def ssot_authority_finding_count(self) -> int:
-        return sum(
-            item.finding_coverage.finding_count for item in self.boundary_evidence
-        )
+        return sum((item.finding_coverage.finding_count for item in self.boundary_evidence))
 
     @classmethod
     def from_certificate_authority(
@@ -264,15 +228,10 @@ class SemanticRefactorGateReport(SemanticRecord):
 
     @classmethod
     def inactive(cls) -> SemanticRefactorGateReport:
-        return cls(
-            boundary_evidence=(),
-            authority_discovery_findings=(),
-        )
+        return cls(boundary_evidence=(), authority_discovery_findings=())
 
     report_policy = json_report_alias("policy", field_name="policy")
-    report_raw_findings_default = json_report_alias(
-        "raw_findings_default", field_name="raw_findings_default"
-    )
+    report_raw_findings_default = json_report_alias('raw_findings_default', field_name='raw_findings_default')
 
     @staticmethod
     def _boundary_evidence(ssot_findings: tuple[RefactorFinding, ...], certificate_authority: DescentCertificateFindingAuthority) -> tuple[SemanticRefactorBoundaryEvidence, ...]:
@@ -281,43 +240,18 @@ class SemanticRefactorGateReport(SemanticRecord):
     @property
     def finding_reports(self) -> tuple[JsonReport, ...]:
         """Return the typed findings presented when the gate is active."""
-
         return (*self.boundary_evidence, *self.authority_discovery_findings)
 
     @property
     def count_line(self) -> str:
-        return (
-            "   - Gate counts: "
-            f"{len(self.boundary_evidence)} graph-backed boundary group(s); "
-            f"{len(self.authority_discovery_findings)} requiring authority discovery."
-        )
+        return f'   - Gate counts: {len(self.boundary_evidence)} graph-backed boundary group(s); {len(self.authority_discovery_findings)} requiring authority discovery.'
 
     def markdown(self) -> str:
         return "\n".join(self.markdown_lines())
 
     def markdown_lines(self) -> tuple[str, ...]:
-        return () if not self.active else (*self._status_lines(), *self._boundary_evidence_lines(), *self._authority_discovery_lines(), *self._footer_lines())
+        return () if not self.active else (*('Semantic refactor gate:', '   - Status: ACTIVE. Raw findings are supporting evidence only.', '   - Application gate: each touched projection requires a proved descent from its load-bearing authority.', '   - Ownership rule: own shared state on a base, subclass, or mixin (hoist-base, adopt-mixin, bind-leading-arg) rather than threading `= None` parameters or pass-through wrappers.', '   - A boundary evidence group is not an application order or a trajectory recommendation.', self.count_line, *self._evidence_context_lines()), *self._boundary_evidence_lines(), *self._authority_discovery_lines(), *('   - Raw findings: suppressed by default under this gate; use --raw-findings to inspect the evidence supporting these groups.',))
 
-    def _status_lines(self) -> tuple[str, ...]:
-        return (
-            "Semantic refactor gate:",
-            "   - Status: ACTIVE. Raw findings are supporting evidence only.",
-            (
-                "   - Application gate: each touched projection requires a proved "
-                "descent from its load-bearing authority."
-            ),
-            (
-                "   - Ownership rule: own shared state on a base, subclass, or mixin "
-                "(hoist-base, adopt-mixin, bind-leading-arg) rather than threading "
-                "`= None` parameters or pass-through wrappers."
-            ),
-            (
-                "   - A boundary evidence group is not an application order or a "
-                "trajectory recommendation."
-            ),
-            self.count_line,
-            *self._evidence_context_lines(),
-        )
 
     def _evidence_context_lines(self) -> tuple[str, ...]:
         lines = []
@@ -363,13 +297,6 @@ class SemanticRefactorGateReport(SemanticRecord):
             lines.append(f"     {index}. {finding.summary}")
         return tuple(lines)
 
-    def _footer_lines(self) -> tuple[str, ...]:
-        return (
-            (
-                "   - Raw findings: suppressed by default under this gate; use "
-                "--raw-findings to inspect the evidence supporting these groups."
-            ),
-        )
 
 
 def _unique_strings(values: Iterable[str]) -> tuple[str, ...]:

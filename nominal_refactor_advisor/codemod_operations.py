@@ -38,31 +38,19 @@ class RefactorRecipeOperation(
     so an operation's membership never depends on an importer loading its module.
     """
 
-    __registry_config__ = RegistryConfig(
-        registry_dict=LazyDiscoveryDict(),
-        key_attribute="operation_key_value",
-        key_extractor=suffix_trimmed_class_name_registry_key,
-        skip_if_no_key=True,
-        registry_name="codemod operation",
-        discovery_package=f"{__package__}.refactors",
-    )
+    __registry_config__ = RegistryConfig(registry_dict=LazyDiscoveryDict(), key_attribute='operation_key_value', key_extractor=suffix_trimmed_class_name_registry_key, skip_if_no_key=True, registry_name='codemod operation', discovery_package=f'{__package__}.refactors')
     registry_key_suffix: ClassVar[str] = "Operation"
     operation_key_value: ClassVar[str]
     discriminator_field_name: ClassVar[str] = "operation"
     discriminator_label: ClassVar[str] = "recipe operation"
     omit_none_payload_values: ClassVar[bool] = True
-    source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = (
-        CodemodSourceDependencyScope.EXPLICIT_TARGETS
-    )
+    source_dependency_scope: ClassVar[CodemodSourceDependencyScope] = CodemodSourceDependencyScope.EXPLICIT_TARGETS
 
     def resolve_for_context(self, context: CodemodSelectorContext) -> RefactorRecipeOperation:
         """Bind automatic choices to this stage's source state before planning edits."""
         return self
 
-    def simulation_reports(
-        self,
-        simulation: CodemodPlanDocumentSimulation,
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
+    def simulation_reports(self, simulation: CodemodPlanDocumentSimulation) -> tuple[CodemodOperationPreflightReport, ...]:
         """Inspect declared relations against the complete rendered document."""
         return ()
 
@@ -75,10 +63,7 @@ class RefactorRecipeOperation(
         return cls.operation_key()
 
     @abstractmethod
-    def source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]:
         raise NotImplementedError
 
     def originated_edits(self, context: CodemodSelectorContext, *, recipe_id: str, plan_item_index: int) -> tuple[NominalSourceEdit, ...]:
@@ -102,13 +87,8 @@ class RefactorRecipeOperation(
         """Edits of files outside the Python source index this operation keeps true."""
         return ()
 
-    def created_source_paths(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[str, ...]:
-        return tuple(
-            creation.file_path for creation in self.source_file_creations(context)
-        )
+    def created_source_paths(self, context: CodemodSelectorContext) -> tuple[str, ...]:
+        return tuple((creation.file_path for creation in self.source_file_creations(context)))
 
     def declared_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]:
         """Derive authority claims established by this operation."""
@@ -127,20 +107,8 @@ class RefactorRecipeOperation(
             raise ValueError(f"{operation_name} requires file_path")
         return self.target.required_file_path(context.source_index)
 
-    def required_import_mutations(
-        self,
-        source_path: str,
-        *,
-        import_source: str,
-        default_rationale: str,
-    ) -> tuple[ModuleImportMutation, ...]:
-        return (
-            ModuleImportMutation.from_source(
-                file_path=source_path,
-                import_source=import_source,
-                rationale=self.rationale_text(default_rationale),
-            ),
-        )
+    def required_import_mutations(self, source_path: str, *, import_source: str, default_rationale: str) -> tuple[ModuleImportMutation, ...]:
+        return (ModuleImportMutation.from_source(file_path=source_path, import_source=import_source, rationale=self.rationale_text(default_rationale)),)
 
     def target_digest(
         self,
@@ -149,10 +117,7 @@ class RefactorRecipeOperation(
         target_identifier = self.target.required_target_id(context.source_index)
         return target_identifier, context.source_index.target_by_id[target_identifier]
 
-    def target_node_from_context(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[str, AstTargetDigest, AstTargetNode]:
+    def target_node_from_context(self, context: CodemodSelectorContext) -> tuple[str, AstTargetDigest, AstTargetNode]:
         return context.target_node_for_rewrite_target(self.target)
 
 

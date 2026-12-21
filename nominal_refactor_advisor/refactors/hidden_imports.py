@@ -23,8 +23,7 @@ def _unconditional_external_local_imports(module: ParsedModule, known_module_nam
     all LocalImport timing/shadowing proofs."""
     candidates: list[HiddenImport] = []
     for hidden, candidate_targets in HiddenImport.collected_candidates(module):
-        enclosing_fn = hidden.enclosing_function()
-        if enclosing_fn is None or hidden.statement not in enclosing_fn.body or known_import_targets(candidate_targets, known_module_names):
+        if (enclosing_fn := hidden.enclosing_function()) is None or hidden.statement not in enclosing_fn.body or known_import_targets(candidate_targets, known_module_names):
             continue
         try:
             hidden.require_static_promotable()
@@ -60,8 +59,7 @@ class PromoteLocalImportsOperation(RepositorySourceReprovedOperation):
     only: tuple[str, ...] = codemod_payload_field(StringArrayPayloadValueCodec(), default=())
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        file_path = self.target.file_path
-        if file_path is None:
+        if (file_path := self.target.file_path) is None:
             raise ValueError('promote_local_imports requires file_path')
         plan = snapshot.module_set.fact(HiddenImportPlan)
         only = frozenset(self.only) or None
@@ -69,8 +67,7 @@ class PromoteLocalImportsOperation(RepositorySourceReprovedOperation):
         module = snapshot.parsed_module_for_source_path(file_path)
         scope = plan.scopes.get(module.module_name) or RuntimeBindings.of(module)
         known = snapshot.module_import_graph.known_module_names
-        accepted: tuple[HiddenImport, ...] = (*in_repo, *tuple((local for local in _unconditional_external_local_imports(module, known, scope) if only is None or local.identity in only)))
-        if not accepted:
+        if not (accepted := (*in_repo, *tuple((local for local in _unconditional_external_local_imports(module, known, scope) if only is None or local.identity in only)))):
             needs = tuple((refusal.need for refusal in plan.refused_in(file_path) if refusal.hidden.enclosing_function() is not None))
             raise NeedsInput('; '.join(map(str, needs)) or f'{file_path} has no promotable unconditional local imports', *(kind for need in needs for kind in need.needs))
         rationale = self.rationale_text(f'Promote {len(accepted)} unconditional local import(s) to module top.')
@@ -89,11 +86,9 @@ class NormalizeRelativeImportsOperation(RepositorySourceReprovedOperation):
     explicit absolute imports resolved against the module's package identity."""
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        file_path = self.target.file_path
-        if file_path is None:
+        if (file_path := self.target.file_path) is None:
             raise ValueError('normalize_relative_imports requires file_path')
-        source_file = snapshot.module_import_graph.source_file_for_path(file_path)
-        if source_file is None:
+        if (source_file := snapshot.module_import_graph.source_file_for_path(file_path)) is None:
             raise NeedsInput(f'{file_path!r} has no indexed package identity for relative-import resolution', NeededInput.PROOF)
         identity = source_file.module_path_identity
         parsed = snapshot.parsed_module_for_source_path(file_path)
@@ -104,12 +99,10 @@ class NormalizeRelativeImportsOperation(RepositorySourceReprovedOperation):
         for node in ImportFromStatement.within(ast.walk(parsed.module)):
             if node.level <= 0:
                 continue
-            resolved = identity.resolve_import_from_module(imported_module=node.module, level=node.level)
-            if resolved is None:
+            if (resolved := identity.resolve_import_from_module(imported_module=node.module, level=node.level)) is None:
                 raise NeedsInput(f'{file_path}:{node.lineno} relative import cannot be resolved in package {identity.import_name!r}', NeededInput.PROOF)
             line_text = source_lines[node.lineno - 1]
-            match = _RELATIVE_FROM_RE.match(line_text)
-            if match is None:
+            if (match := _RELATIVE_FROM_RE.match(line_text)) is None:
                 raise NeedsInput(f'{file_path}:{node.lineno} relative import header could not be matched safely', NeededInput.PROOF)
             new_line = line_text[:match.start(2)] + resolved + line_text[match.end(2):]
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=canonical_path, start_line=node.lineno, end_line=node.lineno, replacement_lines=(new_line.rstrip('\r\n') + '\n',), rationale=rationale))
@@ -118,8 +111,4 @@ class NormalizeRelativeImportsOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-__all__ = (
-    "NormalizeRelativeImportsOperation",
-    "PromoteHiddenImportsOperation",
-    "PromoteLocalImportsOperation",
-)
+__all__ = ('NormalizeRelativeImportsOperation', 'PromoteHiddenImportsOperation', 'PromoteLocalImportsOperation')
