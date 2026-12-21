@@ -33,13 +33,11 @@ class SourceOperandOrigin(CodemodPayloadRecord):
         span = self.span
         document = _OriginalSourceDocument.current(Path(span.file_path))
         self._require_source_digest(document.digest)
-        if (argument := document.arguments.get((span.line, span.end_line, span.column, span.end_column))) is None:
-            raise NeedsInput('Source operand needs its original argument expression', NeededInput.PROOF)
+        if (argument := document.arguments.get((span.line, span.end_line, span.column, span.end_column))) is None: raise NeedsInput('Source operand needs its original argument expression', NeededInput.PROOF)
         if not tuple((node for node in ast.walk(argument) if isinstance(node, ast.Constant) and isinstance(node.value, str) and related(node.value))):
             raise NeedsInput('Source operand needs def-use provenance before rewriting related literals', NeededInput.PROOF)
     def _require_source_digest(self, source_digest: str) -> None:
-        if _OriginalSourceDocument.current(Path(self.factory_file)).digest != self.factory_sha256:
-            raise NeedsInput('Source operand evidence needs the original factory source', NeededInput.PROOF)
+        if _OriginalSourceDocument.current(Path(self.factory_file)).digest != self.factory_sha256: raise NeedsInput('Source operand evidence needs the original factory source', NeededInput.PROOF)
         if source_digest != self.source_sha256: raise NeedsInput('Original source-operand evidence needs the unchanged recipe text', NeededInput.PROOF)
     def retained_nodes(self, file_path: str, source: str, candidates: tuple[ast.Constant, ...]) -> frozenset[int]:
         if Path(file_path).resolve().as_posix() != self.span.file_path: return frozenset()
@@ -82,8 +80,7 @@ class _OriginalSourceDocument:
         result: dict[tuple[int, int | None, int, int | None], ast.Call] = {}
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Call):
-                if (key := (node.lineno, node.end_lineno, node.col_offset, node.end_col_offset)) in result:
-                    raise NeedsInput('Original source has an ambiguous call span', NeededInput.PROOF)
+                if (key := (node.lineno, node.end_lineno, node.col_offset, node.end_col_offset)) in result: raise NeedsInput('Original source has an ambiguous call span', NeededInput.PROOF)
                 result[key] = node
         return result
     @cached_property

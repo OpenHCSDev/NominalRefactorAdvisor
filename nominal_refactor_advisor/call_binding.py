@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from enum import StrEnum
 from typing import Generic, Self, TypeVar
-from nominal_refactor_advisor.lexical_bindings import CompactParameterKind as CompactParameterKind, DefaultedParameterSource, FunctionParameterSource, ParameterDefaultQuestion, UndefaultedParameterSource
+from nominal_refactor_advisor.lexical_bindings import CompactParameterKind as CompactParameterKind, FunctionParameterSource, ParameterDefaultQuestion
 from nominal_refactor_advisor.value_expression import CompactValueExpression as CompactValueExpression, LexicalValueReference as LexicalValueReference, OpaqueValueExpression as OpaqueValueExpression
 from nominal_refactor_advisor.value_graph import DataclassGraphValue
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
@@ -31,8 +31,7 @@ class CompactFunctionParameter(ABC):
     def declared_by(argument: ast.arg, kind: CompactParameterKind) -> UndefaultedFunctionParameter:
         """The record `argument` declares, before any default is associated."""
         match argument:
-            case ast.arg(annotation=ast.expr() as annotation):
-                return UndefaultedAnnotatedParameter(argument.arg, kind, ast.unparse(annotation))
+            case ast.arg(annotation=ast.expr() as annotation): return UndefaultedAnnotatedParameter(argument.arg, kind, ast.unparse(annotation))
         return UndefaultedUnannotatedParameter(argument.arg, kind)
     def with_default_from(self, names: frozenset[str]) -> CompactFunctionParameter:
         """This parameter as declared with a default exactly when `names` holds it."""
@@ -137,12 +136,9 @@ class CompactFunctionSignature:
         fixed_positional_parameters = tuple((parameter for parameter in self.parameters if parameter.kind.accepts_positional and (not parameter.kind.variadic)))
         variadic_positional = next((parameter for parameter in self.parameters if parameter.kind is CompactParameterKind.VAR_POSITIONAL), None)
         for index, argument in enumerate(positional_arguments):
-            if index < len(fixed_positional_parameters):
-                parameter = fixed_positional_parameters[index]
-            elif variadic_positional is not None:
-                parameter = variadic_positional
-            else:
-                return ViolatedCompactCallBinding(CompactCallBindingViolation.TOO_MANY_POSITIONAL_ARGUMENTS)
+            if index < len(fixed_positional_parameters): parameter = fixed_positional_parameters[index]
+            elif variadic_positional is not None: parameter = variadic_positional
+            else: return ViolatedCompactCallBinding(CompactCallBindingViolation.TOO_MANY_POSITIONAL_ARGUMENTS)
             values_by_parameter.setdefault(parameter.name, []).append((argument.value, None))
         keyword_parameters = {parameter.name: parameter for parameter in self.parameters if parameter.kind.accepts_keyword and (not parameter.kind.variadic)}
         variadic_keyword = next((parameter for parameter in self.parameters if parameter.kind is CompactParameterKind.VAR_KEYWORD), None)

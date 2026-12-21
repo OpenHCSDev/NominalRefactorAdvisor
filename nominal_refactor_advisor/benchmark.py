@@ -27,20 +27,16 @@ def rss_bytes(root_pid: int) -> int | None:
         if (pid := pending.pop()) in seen: continue
         seen.add(pid)
         status_path = Path(f'/proc/{pid}/status')
-        try:
-            status_text = status_path.read_text(encoding='utf-8')
-        except OSError:
-            continue
+        try: status_text = status_path.read_text(encoding='utf-8')
+        except OSError: continue
         for line in status_text.splitlines():
             if line.startswith('VmRSS:'):
                 total_bytes += int(line.split()[1]) * 1024
                 sampled = True
                 break
         children_path = Path(f'/proc/{pid}/task/{pid}/children')
-        try:
-            pending.extend((int(child_pid) for child_pid in children_path.read_text().split()))
-        except OSError:
-            continue
+        try: pending.extend((int(child_pid) for child_pid in children_path.read_text().split()))
+        except OSError: continue
     return total_bytes if sampled else None
 
 @dataclass(frozen=True, kw_only=True)
@@ -86,18 +82,13 @@ class FocusedScanBenchmark:
             os.killpg(process.pid, signal.SIGTERM)
             process.wait(timeout=2.0)
             return
-        except (ProcessLookupError, subprocess.TimeoutExpired):
-            pass
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, subprocess.TimeoutExpired): pass
+        try: os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
     @staticmethod
     def _payload(stdout_text: str, stderr_text: str) -> tuple[dict[str, Any], str | None]:
-        try:
-            payload = json.loads(stdout_text)
-        except json.JSONDecodeError as error:
-            return ({}, (stderr_text.strip() or stdout_text.strip() or str(error))[-2000:])
+        try: payload = json.loads(stdout_text)
+        except json.JSONDecodeError as error: return ({}, (stderr_text.strip() or stdout_text.strip() or str(error))[-2000:])
         return ({}, 'benchmark subprocess emitted a non-object JSON payload') if not isinstance(payload, dict) else (payload, None)
     @staticmethod
     def _optional_int(payload: object, key: str) -> int | None:

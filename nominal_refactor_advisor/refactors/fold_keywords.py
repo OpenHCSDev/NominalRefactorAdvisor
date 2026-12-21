@@ -55,7 +55,6 @@ class _Construction:
     def passes(self) -> frozenset[str]:
         """The fields the construction names by keyword."""
         return frozenset((keyword.name for keyword in CallKeywords.of(self.call.keywords).named))
-
 LINE_WIDTH = 88
 
 def _wrapped(callee: str, arguments: Sequence[str], base: str, suffix: str='') -> str:
@@ -89,7 +88,22 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
         source_type, constructions = self._chosen_group(snapshot, self._constructions(snapshot, symbol), symbol)
         if len((bundle := frozenset.intersection(*(site.copied for site in constructions)))) < 2:
             raise NeedsInput(f'Folding {symbol!r} needs at least two fields copied from a `{source_type}` `{self.source_name}` at every such construction; they share {sorted(bundle)}', NeededInput.SOURCE_CHANGE)
-        required = self._required_fields(snapshot, target, symbol, bundle, self.factory(source_type))
+        factory = self.factory(source_type)
+        if (indexed := snapshot.compact_class_index.classes_by_symbol.get(symbol)) is None or not indexed.dataclass_declaration.fields:
+            raise NeedsInput(f'Folding needs {symbol!r} to be a dataclass the index reads', NeededInput.PROOF)
+        if factory in (family := snapshot.required_class_family_index).classes_by_symbol[symbol].member_binding_names:
+            raise NeedsInput(f'Folding needs another factory name: {symbol!r} binds {factory!r}', NeededInput.SOURCE_CHANGE)
+        declared = {field.name for ancestor in (symbol, *family.ancestor_symbols(symbol)) if (compact := snapshot.compact_class_index.classes_by_symbol.get(ancestor)) is not None for field in compact.dataclass_declaration.fields}
+        if (missing := sorted(bundle - declared)): raise NeedsInput(f"Folding needs {', '.join(missing)} declared as fields of {symbol!r}", NeededInput.PROOF)
+        required: dict[str, str] = {}
+        for ancestor in (symbol, *family.ancestor_symbols(symbol)):
+            if (declaration := family.classes_by_symbol.get(ancestor)) is None: continue
+            defaults = ClassFieldDefaults(snapshot, declaration.file_path, declaration.qualname)
+            for name in defaults.without_default(frozenset(declared) - bundle):
+                if declaration.file_path != target.file_path:
+                    raise NeedsInput(f'Folding needs {name!r}, a required field of {symbol!r}, declared in {target.file_path!r} to annotate the factory; it is declared in {declaration.file_path!r}', NeededInput.SOURCE_CHANGE)
+                required.setdefault(name, defaults.annotation_text[name])
+        required = required
         construction_edits: list[NominalSourceEdit] = []
         refused: list[ValueError] = []
         for site in constructions:
@@ -114,19 +128,16 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
     def _constructions(self, snapshot: CodemodSourceSnapshot, symbol: str) -> tuple[_Construction, ...]:
         proof = snapshot.module_binding_proof
         found: list[_Construction] = [_Construction(parsed, call, copied) for parsed in snapshot.parsed_modules for _index, call in parsed.syntax_index.indexed_nodes_of_type(ast.Call) if not len((copied := frozenset((keyword.name for keyword in CallKeywords.of(call.keywords).named if ExpressionReference.decoded(keyword.value).attribute_chain == (self.source_name, keyword.name))))) < 2 if (witness := proof.reference_or_builtin_witness_at(parsed, call.func, line=call.lineno)) is not None and witness.qualified_name == symbol]
-        if len(found) < 2:
-            raise NeedsInput(f'Folding {symbol!r} needs at least two constructions copying fields from `{self.source_name}`; found {len(found)}', NeededInput.SOURCE_CHANGE)
+        if len(found) < 2: raise NeedsInput(f'Folding {symbol!r} needs at least two constructions copying fields from `{self.source_name}`; found {len(found)}', NeededInput.SOURCE_CHANGE)
         return tuple(found)
     def _chosen_group(self, snapshot: CodemodSourceSnapshot, sites: tuple[_Construction, ...], symbol: str) -> tuple[str, tuple[_Construction, ...]]:
         """The constructions whose source is one class: the one `source_type` names, or the only class the sources are. Constructions over another class keep their keywords; each class would need its own factory."""
         groups: dict[str, list[_Construction]] = {}
         for site, name in zip(sites, self._source_types(snapshot, sites), strict=True): groups.setdefault(name, []).append(site)
         if self.source_type:
-            if (chosen := groups.get(self.source_type)) is None:
-                raise NeedsInput(f'Folding {symbol!r} finds no construction copying from a `{self.source_type}`; sources are {sorted(groups)}', NeededInput.SOURCE_CHANGE)
+            if (chosen := groups.get(self.source_type)) is None: raise NeedsInput(f'Folding {symbol!r} finds no construction copying from a `{self.source_type}`; sources are {sorted(groups)}', NeededInput.SOURCE_CHANGE)
             name = self.source_type
-        elif len(groups) == 1:
-            name, chosen = next(iter(groups.items()))
+        elif len(groups) == 1: name, chosen = next(iter(groups.items()))
         else:
             counts = ', '.join((f'{one} ({len(group)})' for one, group in sorted(groups.items())))
             raise NeedsInput(f'Folding {symbol!r} needs a source class to fold: `{self.source_name}` is {counts}', NeededInput.SOURCE_CHANGE)
@@ -141,23 +152,6 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
         if (unnamed := [site.where for site, classes in named.items() if len(classes) != 1 or len(next(iter(classes))) != 1]):
             raise NeedsInput(f"Folding needs the type checker to name one class for `{self.source_name}` at {', '.join(unnamed)}", NeededInput.PROOF)
         return tuple((next(iter(named[site]))[0] for site in sites))
-    def _required_fields(self, snapshot: CodemodSourceSnapshot, target: ResolvedClassTarget, symbol: str, bundle: frozenset[str], factory: str) -> dict[str, str]:
-        """The fields the bundle leaves out that have no default, each with its annotation: the factory takes them as keyword parameters. Proved here too: the class is a dataclass declaring the bundle, and the factory name is free."""
-        if (indexed := snapshot.compact_class_index.classes_by_symbol.get(symbol)) is None or not indexed.dataclass_declaration.fields:
-            raise NeedsInput(f'Folding needs {symbol!r} to be a dataclass the index reads', NeededInput.PROOF)
-        if factory in (family := snapshot.required_class_family_index).classes_by_symbol[symbol].member_binding_names:
-            raise NeedsInput(f'Folding needs another factory name: {symbol!r} binds {factory!r}', NeededInput.SOURCE_CHANGE)
-        declared = {field.name for ancestor in (symbol, *family.ancestor_symbols(symbol)) if (compact := snapshot.compact_class_index.classes_by_symbol.get(ancestor)) is not None for field in compact.dataclass_declaration.fields}
-        if (missing := sorted(bundle - declared)): raise NeedsInput(f"Folding needs {', '.join(missing)} declared as fields of {symbol!r}", NeededInput.PROOF)
-        required: dict[str, str] = {}
-        for ancestor in (symbol, *family.ancestor_symbols(symbol)):
-            if (declaration := family.classes_by_symbol.get(ancestor)) is None: continue
-            defaults = ClassFieldDefaults(snapshot, declaration.file_path, declaration.qualname)
-            for name in defaults.without_default(frozenset(declared) - bundle):
-                if declaration.file_path != target.file_path:
-                    raise NeedsInput(f'Folding needs {name!r}, a required field of {symbol!r}, declared in {target.file_path!r} to annotate the factory; it is declared in {declaration.file_path!r}', NeededInput.SOURCE_CHANGE)
-                required.setdefault(name, defaults.annotation_text[name])
-        return required
     def _source_type_import(self, snapshot: CodemodSourceSnapshot, target: ResolvedClassTarget, source_type: str) -> tuple[NominalSourceEdit, ...]:
         module, _dot, name = source_type.rpartition('.')
         table = ModuleSymbolTable.indexed(snapshot, target.file_path)
@@ -166,8 +160,7 @@ class FoldKeywordBundleOperation(RepositorySourceReprovedOperation):
         if module == here or bound == f'from {module} import {name}': return ()
         if (cycle := snapshot.module_import_graph.runtime_cycle_for_added_edge(here, module)) is not None:
             raise NeedsInput(f"Folding needs `{name}` importable from {here!r} to annotate the factory; importing it closes the runtime cycle {' -> '.join(cycle)}", NeededInput.SOURCE_CHANGE)
-        if table.binding_statements(name) or name in table.import_sources_by_name:
-            raise NeedsInput(f'Folding needs the name {name!r} free in {target.file_path!r} to annotate the factory', NeededInput.SOURCE_CHANGE)
+        if table.binding_statements(name) or name in table.import_sources_by_name: raise NeedsInput(f'Folding needs the name {name!r} free in {target.file_path!r} to annotate the factory', NeededInput.SOURCE_CHANGE)
         return tuple(self.required_import_mutations(target.file_path, import_source=f'from {module} import {name}', default_rationale=f'The factory takes a `{name}`.'))
     def _factory_edit(self, snapshot: CodemodSourceSnapshot, target: ResolvedClassTarget, source_type: str, bundle: frozenset[str], required: dict[str, str]) -> NominalSourceEdit:
         source = snapshot.sources_by_file_path[target.file_path]

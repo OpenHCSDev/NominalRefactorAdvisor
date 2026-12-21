@@ -9,7 +9,6 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
@@ -25,12 +24,9 @@ TargetContextFacts = declare_record('TargetContextFacts', [('declared_methods', 
 
 def _empty_collection_probe(node: ast.AST):
     match node:
-        case ast.Tuple():
-            return len(node.elts) == 0
-        case ast.List():
-            return len(node.elts) == 0
-        case _:
-            return False
+        case ast.Tuple(): return len(node.elts) == 0
+        case ast.List(): return len(node.elts) == 0
+        case _: return False
 
 def _with_call_arg_probe(node: ast.AST):
     if (node := as_ast(node, ast.Call)) is None: return (None, '', False)
@@ -55,10 +51,8 @@ class _TargetContextVisitor(ast.NodeVisitor):
         for item in node.items:
             _probe_call, _probe_method_name, _probe_first_arg_empty = _with_call_arg_probe(item.context_expr)
             if _probe_call and _probe_method_name:
-                if _probe_first_arg_empty:
-                    self.empty_calls.append((_probe_call, _probe_method_name))
-                else:
-                    self.nonempty.add(_probe_method_name)
+                if _probe_first_arg_empty: self.empty_calls.append((_probe_call, _probe_method_name))
+                else: self.nonempty.add(_probe_method_name)
         self.generic_visit(node)
     def visit_With(self, node: ast.With) -> None: self._inspect_with(node)
     def visit_AsyncWith(self, node: ast.AsyncWith) -> None: self._inspect_with(node)
@@ -85,8 +79,7 @@ class EmptyLiteralTargetCallDetector(GroupMembershipEscapeDetector[TargetContext
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> Mapping[type[CollectedFamily], frozenset[str] | None] | None:
-        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(EmptyLiteralTargetCallSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))):
-            return {}
+        if not (target_sites := tuple((site for item in scope_context.target_items_by_family.get(EmptyLiteralTargetCallSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))): return {}
         target_methods = frozenset((site.group for site in target_sites))
         req_mods = set(scope_context.target_module_names)
         for mod_name, source in scope_context.sources_by_mod.items():

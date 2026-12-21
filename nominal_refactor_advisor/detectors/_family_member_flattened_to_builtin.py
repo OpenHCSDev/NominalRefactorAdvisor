@@ -4,16 +4,13 @@
 `"unsloth"`, `TorchCheckpointing` is `True`. A consumer that applies `bool(mode.value)`
 gets `True` for both, so it installs plain GPU checkpointing for the member whose contract
 says CPU offload. The family declares two members; the consumer sees one."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from collections.abc import Iterator, Mapping, Sequence
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
@@ -27,36 +24,26 @@ _COERCIONS: dict[str, type] = {'bool': bool, 'int': int, 'float': float, 'str': 
 def _class_leaf(annotation: ast.expr | None) -> str:
     """The class an annotation names: `type[X]`, `X`, `X | None` and `"X"` all name X."""
     match annotation:
-        case ast.Subscript(value=ast.Name(id='type') | ast.Attribute(attr='type'), slice=inner):
-            return _class_leaf(inner)
-        case ast.BinOp(op=ast.BitOr(), left=left, right=right):
-            return _class_leaf(left) or _class_leaf(right)
-        case ast.Constant(value=None):
-            return ''
+        case ast.Subscript(value=ast.Name(id='type') | ast.Attribute(attr='type'), slice=inner): return _class_leaf(inner)
+        case ast.BinOp(op=ast.BitOr(), left=left, right=right): return _class_leaf(left) or _class_leaf(right)
+        case ast.Constant(value=None): return ''
         case ast.Constant(value=str(text)):
-            try:
-                return _class_leaf(ast.parse(text, mode='eval').body)
-            except SyntaxError:
-                return ''
-        case ast.Name(id=name):
-            return name
-        case ast.Attribute(attr=attr):
-            return attr
+            try: return _class_leaf(ast.parse(text, mode='eval').body)
+            except SyntaxError: return ''
+        case ast.Name(id=name): return name
+        case ast.Attribute(attr=attr): return attr
     return ''
-
 Scalar = declare_record('Scalar', [('value', 'Literal')])
 
 def _scalar(node: ast.expr | None) -> Scalar | None:
     match node:
-        case ast.Constant(value=bool() | int() | float() | str() | None as value):
-            return Scalar(value)
+        case ast.Constant(value=bool() | int() | float() | str() | None as value): return Scalar(value)
     return None
 
 def _classvar_kinds(annotation: ast.expr) -> tuple[str, ...]:
     """The builtin kinds a `ClassVar[A | B]` annotation admits, or none for any other annotation."""
     match annotation:
-        case ast.Subscript(value=ast.Name(id='ClassVar') | ast.Attribute(attr='ClassVar'), slice=inner):
-            return tuple(sorted({kind for kind in _union_names(inner) if kind in _COERCIONS}))
+        case ast.Subscript(value=ast.Name(id='ClassVar') | ast.Attribute(attr='ClassVar'), slice=inner): return tuple(sorted({kind for kind in _union_names(inner) if kind in _COERCIONS}))
     return ()
 
 def _union_names(node: ast.expr) -> Iterator[str]:
@@ -64,9 +51,7 @@ def _union_names(node: ast.expr) -> Iterator[str]:
         case ast.BinOp(op=ast.BitOr(), left=left, right=right):
             yield from _union_names(left)
             yield from _union_names(right)
-        case ast.Name(id=name):
-            yield name
-
+        case ast.Name(id=name): yield name
 FamilyAttributeSite = declare_record('FamilyAttributeSite', [('class_symbol', 'str')], _bases=(DetailNamedSite, RestatingSite))
 FamilyLiteralSite = declare_record('FamilyLiteralSite', [('value', 'Literal')], _bases=(FamilyAttributeSite,))
 FamilyKindsSite = declare_record('FamilyKindsSite', [('kinds', 'tuple[str, ...]')], _bases=(FamilyAttributeSite,))
@@ -82,18 +67,13 @@ class _FunctionScope:
         self.reads: dict[str, str] = {}
         for node in ast.walk(function):
             match node:
-                case ast.Assign(targets=[ast.Name(id=name)], value=ast.Attribute(attr=field)):
-                    self.reads[name] = field
-                case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation) if _class_leaf(annotation):
-                    self.parameters[name] = _class_leaf(annotation)
+                case ast.Assign(targets=[ast.Name(id=name)], value=ast.Attribute(attr=field)): self.reads[name] = field
+                case ast.AnnAssign(target=ast.Name(id=name), annotation=annotation) if _class_leaf(annotation): self.parameters[name] = _class_leaf(annotation)
     def receiver(self, node: ast.expr) -> tuple[str, str] | None:
         match node:
-            case ast.Name(id=name) if name in self.parameters:
-                return (self.parameters[name], '')
-            case ast.Name(id=name) if name in self.reads:
-                return ('', self.reads[name])
-            case ast.Attribute(attr=field):
-                return ('', field)
+            case ast.Name(id=name) if name in self.parameters: return (self.parameters[name], '')
+            case ast.Name(id=name) if name in self.reads: return ('', self.reads[name])
+            case ast.Attribute(attr=field): return ('', field)
         return None
 
 class _ModuleProjection:
@@ -137,19 +117,14 @@ class _ModuleProjection:
         def coerced(builtin: str, node: ast.expr) -> None:
             match node:
                 case ast.Attribute(value=receiver, attr=attr):
-                    if (resolved := scope.receiver(receiver)) is not None:
-                        self.coercions.append(CoercionSite(self.parsed_module.file_path, node.lineno, symbol, symbol, (builtin, attr), builtin, attr, *resolved))
+                    if (resolved := scope.receiver(receiver)) is not None: self.coercions.append(CoercionSite(self.parsed_module.file_path, node.lineno, symbol, symbol, (builtin, attr), builtin, attr, *resolved))
         for node in ast.walk(function):
             match node:
-                case ast.Call(func=ast.Name(id=builtin), args=[argument]) if builtin in _COERCIONS:
-                    coerced(builtin, argument)
-                case ast.If(test=test) | ast.While(test=test) | ast.IfExp(test=test) | ast.Assert(test=test):
-                    coerced('bool', test)
-                case ast.UnaryOp(op=ast.Not(), operand=operand):
-                    coerced('bool', operand)
+                case ast.Call(func=ast.Name(id=builtin), args=[argument]) if builtin in _COERCIONS: coerced(builtin, argument)
+                case ast.If(test=test) | ast.While(test=test) | ast.IfExp(test=test) | ast.Assert(test=test): coerced('bool', test)
+                case ast.UnaryOp(op=ast.Not(), operand=operand): coerced('bool', operand)
                 case ast.BoolOp(values=operands):
                     for operand in operands: coerced('bool', operand)
-
 FlatteningProjectionFamily = declare_member('FlatteningProjectionFamily', (ModuleBuiltSiteFamily[FlatteningModule],), item_type=FlatteningModule, focused_report_local_only=False, build_module=classmethod(lambda cls, parsed_module, sites: _ModuleProjection(parsed_module).module()))
 CollapsedMembers = declare_record('CollapsedMembers', [('site', 'CoercionSite'), ('root', 'str'), ('result', 'Literal'), ('members', 'tuple[FamilyLiteralSite, ...]')])
 
@@ -159,10 +134,8 @@ def _has_coercion_collision(sites: Sequence[FamilyLiteralSite]) -> bool:
     for coercion_fn in _COERCIONS.values():
         buckets: dict[tuple[type, Literal], set[type]] = defaultdict(set)
         for member in sites:
-            try:
-                result = coercion_fn(member.value)
-            except (TypeError, ValueError):
-                continue
+            try: result = coercion_fn(member.value)
+            except (TypeError, ValueError): continue
             buckets[type(result), result].add(type(member.value))
         if any((len(types) > 1 for types in buckets.values())): return True
     return False
@@ -208,8 +181,7 @@ def _collapses(class_index: CompactClassFamilyIndex, modules: Sequence[Flattenin
         attr_symbols = declared_by_attr[attr]
         for class_symbol in sorted(attr_symbols):
             if class_symbol not in class_index.classes_by_symbol: continue
-            ancestors = class_index.ancestor_symbols(class_symbol)
-            if not (any((ancestor.symbol in attr_symbols for ancestor in authority.lookup_prefix(class_symbol)[1:])) if ancestors and any((anc in attr_symbols for anc in ancestors)) else False):
+            if not (any((ancestor.symbol in attr_symbols for ancestor in authority.lookup_prefix(class_symbol)[1:])) if (ancestors := class_index.ancestor_symbols(class_symbol)) and any((anc in attr_symbols for anc in ancestors)) else False):
                 roots[attr].append(class_symbol)
     symbols_by_leaf: dict[str, set[str]] = defaultdict(set)
     for symbol in class_index.classes_by_symbol: symbols_by_leaf[symbol.rpartition('.')[2]].add(symbol)
@@ -229,18 +201,15 @@ def _collapses(class_index: CompactClassFamilyIndex, modules: Sequence[Flattenin
                     family = frozenset((root, *class_index.descendant_symbols(root)))
                     family_by_root[root] = family
                 if not receivers & family: continue
-                cache_key = (root, coercion.attr)
-                if (cached_members := member_values_by_root_attr.get(cache_key)) is None:
+                if (cached_members := member_values_by_root_attr.get((cache_key := (root, coercion.attr)))) is None:
                     resolved_members = tuple(_member_values(class_index, literals, root, coercion.attr))
                     cached_members = resolved_members if len({type(member.value) for member in resolved_members}) > 1 else ()
                     member_values_by_root_attr[cache_key] = cached_members
                 if not cached_members: continue
                 buckets: dict[tuple[type, Literal], list[FamilyLiteralSite]] = defaultdict(list)
                 for member in cached_members:
-                    try:
-                        result = _COERCIONS[coercion.builtin](member.value)
-                    except (TypeError, ValueError):
-                        continue
+                    try: result = _COERCIONS[coercion.builtin](member.value)
+                    except (TypeError, ValueError): continue
                     buckets[type(result), result].append(member)
                 for (_, result), members in sorted(buckets.items(), key=lambda item: repr(item[0])):
                     if len({type(member.value) for member in members}) > 1: yield CollapsedMembers(coercion, root, result, tuple(members))
@@ -268,8 +237,7 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
             live_literals: list[FamilyLiteralSite] = []
             live_family_symbols: set[str] = set()
             for lit in target_literals:
-                if lit.class_symbol not in classes or (not (ancs := [anc for anc in class_index.ancestor_symbols(lit.class_symbol) if anc in classes]) and (not class_index.descendant_symbols(lit.class_symbol))):
-                    continue
+                if lit.class_symbol not in classes or (not (ancs := [anc for anc in class_index.ancestor_symbols(lit.class_symbol) if anc in classes]) and (not class_index.descendant_symbols(lit.class_symbol))): continue
                 lit_roots = {lit.class_symbol, *ancs}
                 lit_family: set[str] = set(lit_roots)
                 for root in lit_roots: lit_family.update(class_index.descendant_symbols(root))
@@ -281,10 +249,8 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
                         for coercion_fn in _COERCIONS.values():
                             buckets: dict[tuple[type, Literal], set[type]] = defaultdict(set)
                             for member in member_sites:
-                                try:
-                                    result = coercion_fn(member.value)
-                                except (TypeError, ValueError):
-                                    continue
+                                try: result = coercion_fn(member.value)
+                                except (TypeError, ValueError): continue
                                 buckets[type(result), result].add(type(member.value))
                             if any((len(types) > 1 for types in buckets.values())):
                                 collapses_locally = True
@@ -319,10 +285,10 @@ class FamilyMemberFlattenedToBuiltinDetector(CompactClassIndexMultiProjectionDet
         return {FlatteningProjectionFamily: frozenset(req_mods)}
     module_projection_families = (FlatteningProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.FAMILY_MEMBER_FLATTENED_TO_BUILTIN, 'Family members merged by a builtin coercion of their value (BOUND-8)', 'Members of one family bind an attribute to values of different kinds, and a consumer passes it through `bool()`, `int()`, `str()`, `float()` or a truth test that maps two of them to one result, so the consumer runs the same path for members the family declares distinct.', 'ask the member what the consumer needs, as a property or method each member answers, instead of coercing its value; the value stays the wire spelling', 'consumer reading a family attribute through a builtin coercion that merges members', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.CLASS_FAMILY,))
-    def _findings_from_collapses(self, collapses: Iterator[CollapsedMembers]) -> list[RefactorFinding]:
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        collapses = _collapses(CompactClassFamilyIndex.require(context), FlatteningProjectionFamily.modules_in(projections_by_family))
         findings: list[RefactorFinding] = []
         for collapse in collapses:
             spelled = ', '.join((f"`{member.class_symbol.rpartition('.')[2]}` ({member.value!r})" for member in collapse.members))
             findings.append(self.build_finding(f'`{collapse.site.builtin}(….{collapse.site.attr})` in `{collapse.site.symbol}` maps {spelled} to {collapse.result!r}: the consumer cannot tell apart members that `{collapse.root}` declares distinct.', (collapse.site.location, *(member.location for member in collapse.members))))
         return findings
-    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]: return self._findings_from_collapses(_collapses(CompactClassFamilyIndex.require(context), FlatteningProjectionFamily.modules_in(projections_by_family)))

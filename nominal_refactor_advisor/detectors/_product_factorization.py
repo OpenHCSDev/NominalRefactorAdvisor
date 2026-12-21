@@ -57,26 +57,21 @@ class ManualProductEnumerationDetector(FocusedClassOverlapDetectorBase[ProductFa
             if pass2_seed:
                 overlap_seed = frozenset((sym for candidate in verdicts.candidates_touching(pass2_seed) for sym in (candidate.owner.symbol, *candidate.restating_symbols)))
                 reportable = verdicts.reportable_candidates_touching(overlap_seed) if overlap_seed else ()
-            else:
-                reportable = ()
+            else: reportable = ()
             return tuple((candidate for candidate in product_factorization_candidates(verdicts, reportable_candidates=reportable, seed_symbols=pass1_seed | pass2_seed, pass2_symbols=pass2_seed) if candidate.class_symbols & target_symbols))
         return product_factorization_candidates(verdicts)
-    def _build_product_recipe(self, finding: RefactorFinding, context: CodemodSelectorContext) -> RefactorRecipe:
-        if not (bundles := finding.metrics.product_factorization_bundles()): raise NeedsInput('a manual product enumeration finding needs its bundles', NeededInput.PROOF)
-        if (plan := plan_from_bundles(context.execution_snapshot(), finding.metrics.product_factorization_family_base(), bundles)) is None:
-            raise NeedsInput('crossing capability bundles are no longer present in the current source', NeededInput.PROOF)
-        base_pick = finding.metrics.picked_base
-        owner_name = finding.metrics.base_pick_owner_name(finding.authority_evidence)
-        if not (explicit_axes := (() if base_pick is None else base_pick.explicit_product_axes())): raise NeedsInput(plan.owner_pick_hint(owner_name), NeededInput.OWNER_PICK)
-        picks_by_members = {tuple(sorted(axis_pick.members)): axis_pick for axis_pick in explicit_axes}
-        operation = plan.with_picks(plan.axes[0].anchor, picks_by_members)
-        return RefactorRecipe(recipe_id=f'{finding.stable_id}-product-mixins', reason=finding.summary).with_proved_operation(operation, context)
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None: return self.stopped_evaluation(NeedsInput('a manual product enumeration finding needs source context', NeededInput.PROOF))
         try:
-            recipe = self._build_product_recipe(finding, context)
-        except (NeedsInput, CodemodOperationPreflightError) as error:
-            return self.stopped_evaluation(error)
+            if not (bundles := finding.metrics.product_factorization_bundles()): raise NeedsInput('a manual product enumeration finding needs its bundles', NeededInput.PROOF)
+            if (plan := plan_from_bundles(context.execution_snapshot(), finding.metrics.product_factorization_family_base(), bundles)) is None:
+                raise NeedsInput('crossing capability bundles are no longer present in the current source', NeededInput.PROOF)
+            base_pick = finding.metrics.picked_base
+            owner_name = finding.metrics.base_pick_owner_name(finding.authority_evidence)
+            if not (explicit_axes := (() if base_pick is None else base_pick.explicit_product_axes())): raise NeedsInput(plan.owner_pick_hint(owner_name), NeededInput.OWNER_PICK)
+            picks_by_members = {tuple(sorted(axis_pick.members)): axis_pick for axis_pick in explicit_axes}
+            operation = plan.with_picks(plan.axes[0].anchor, picks_by_members)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-product-mixins', reason=finding.summary).with_proved_operation(operation, context)
+        except (NeedsInput, CodemodOperationPreflightError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
 __all__ = ('ManualProductEnumerationDetector',)

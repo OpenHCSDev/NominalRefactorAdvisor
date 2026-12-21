@@ -17,7 +17,7 @@ from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, Sourc
 from nominal_refactor_advisor.codemod_payload import DiscriminatedPayloadRecord, PayloadValueCodec, ResolvableCodemodPayloadRecord
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.json_reports import JSON_REPORT_VALUE_PROJECTION, DataclassJsonReport, JsonValue, json_report_field, json_report_property
-from nominal_refactor_advisor.source_index import AstTargetDigest, SourceIndex
+from nominal_refactor_advisor.source_index import SourceIndex
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 ArchitectureGuardMatch = declare_record('ArchitectureGuardMatch', [('node', 'ast.expr | ast.stmt'), ('constraint_type', 'type[ArchitectureGuardConstraint]'), ('symbol', 'str'), ('message', 'str')])
 
@@ -40,7 +40,6 @@ class ArchitectureGuardConstraint(DiscriminatedPayloadRecord, metaclass=AutoRegi
     def matches(self, module: ast.Module) -> tuple[ArchitectureGuardMatch, ...]:
         """Return every source node violating this declared constraint."""
         raise NotImplementedError
-
 ForbiddenNameArchitectureGuardConstraint = declare_record('ForbiddenNameArchitectureGuardConstraint', [('names', 'tuple[str, ...]')], _bases=(ArchitectureGuardConstraint,), namespace={'may_match_source': lambda self, source: any((name.rsplit('.', 1)[-1] in source for name in self.names))})
 ForbiddenCallArchitectureGuardConstraint = declare_record('ForbiddenCallArchitectureGuardConstraint', [('constraint_key_value', 'ClassVar[str]', 'forbidden_calls')], _bases=(ForbiddenNameArchitectureGuardConstraint,), namespace={'matches': lambda self, module: tuple((self.match(node, call_name, f'Forbidden call {call_name!r}') for node in ast.walk(module) if isinstance(node, ast.Call) for call_name in (ExpressionReference.decoded(node.func).qualified_name,) if call_name in self.names))})
 ForbiddenAttributeArchitectureGuardConstraint = declare_record('ForbiddenAttributeArchitectureGuardConstraint', [('constraint_key_value', 'ClassVar[str]', 'forbidden_attributes')], _bases=(ForbiddenNameArchitectureGuardConstraint,), namespace={'matches': lambda self, module: tuple((self.match(node, node.attr, f'Forbidden attribute {node.attr!r}') for node in ast.walk(module) if isinstance(node, ast.Attribute) and node.attr in self.names))})
@@ -111,8 +110,7 @@ class ForbiddenDispatchArchitectureGuardConstraint(ArchitectureGuardConstraint):
         for subject in self.subjects:
             tokens: list[str] = []
             for node in ast.walk(ast.parse(subject, mode='eval').body):
-                if isinstance(node, ast.Name):
-                    tokens.append(node.id)
+                if isinstance(node, ast.Name): tokens.append(node.id)
                 elif isinstance(node, ast.Attribute): tokens.append(node.attr)
             per_subject.append(tuple(dict.fromkeys(tokens)))
         return tuple(per_subject)
@@ -129,7 +127,6 @@ class ArchitectureGuardTargetScope(ResolvableCodemodPayloadRecord[SourceIndex, '
         if self.target_qualname is not None and len(tuple((target for target in source_index.targets_by_file[file_path] if target.qualname == self.target_qualname))) != 1:
             raise ValueError(f'Architecture guard target qualname {self.target_qualname!r} did not resolve exactly once in {file_path!r}')
         return ResolvedArchitectureGuardTargetScope(file_path=file_path, target_qualname=self.target_qualname)
-
 ResolvedArchitectureGuardTargetScope = declare_record('ResolvedArchitectureGuardTargetScope', [('file_path', 'str'), ('target_qualname', 'str | None')], namespace={'includes_target': lambda self, file_path, target_qualname: self.file_path == file_path and (self.target_qualname is None or self.target_qualname == target_qualname)})
 ArchitectureGuardRule = declare_record('ArchitectureGuardRule', [('rule_id', 'str'), ('constraints', 'tuple[ArchitectureGuardConstraint, ...]', ()), ('scopes', 'tuple[ArchitectureGuardTargetScope, ...]', ()), ('reason', 'str', '')], _bases=(ResolvableCodemodPayloadRecord[SourceIndex, 'ArchitectureGuardRuleResolution'],), namespace={'resolve': lambda self, source_index: ArchitectureGuardRuleResolution(rule=self, scopes=tuple((scope.resolve(source_index) for scope in self.scopes))), 'may_match_source': lambda self, source: any((constraint.may_match_source(source) for constraint in self.constraints)), 'matches': lambda self, module: tuple((match for constraint in self.constraints for match in constraint.matches(module)))})
 ArchitectureGuardRuleResolution = declare_record('ArchitectureGuardRuleResolution', [('rule', 'ArchitectureGuardRule'), ('scopes', 'tuple[ResolvedArchitectureGuardTargetScope, ...]')], namespace={'applies_to_file': lambda self, file_path: not self.scopes or any((scope.file_path == file_path for scope in self.scopes)), 'includes_target': lambda self, file_path, target_qualname: not self.scopes or any((scope.includes_target(file_path, target_qualname) for scope in self.scopes)), 'matches': lambda self, module: self.rule.matches(module)})
@@ -170,14 +167,13 @@ def evaluate_architecture_guards(source_index: SourceIndex, source_by_path: Mapp
     resolved_rules = tuple((rule.resolve(source_index) for rule in rule_tuple))
     violations: list[ArchitectureGuardViolation] = []
     for file_path, source in source_by_path.items():
-        if not (active_rules := tuple((resolution for resolution in resolved_rules if resolution.applies_to_file(file_path) and resolution.rule.may_match_source(source)))):
-            continue
+        if not (active_rules := tuple((resolution for resolution in resolved_rules if resolution.applies_to_file(file_path) and resolution.rule.may_match_source(source)))): continue
         if (module := (module_nodes_by_file_path.get(file_path) if module_nodes_by_file_path is not None else None)) is None: module = ast.parse(source, filename=file_path)
         for resolution in active_rules:
             for match in resolution.matches(module):
                 location = SourceLocation(file_path, match.node.lineno, match.symbol)
-                target = source_index.targets_by_file.smallest_enclosing_target(file_path, match.node.lineno, match.node.lineno)
-                if not resolution.includes_target(file_path, None if target is None else target.qualname): continue
+                if not resolution.includes_target(file_path, None if (target := source_index.targets_by_file.smallest_enclosing_target(file_path, match.node.lineno, match.node.lineno)) is None else target.qualname):
+                    continue
                 rule = resolution.rule
                 violations.append(ArchitectureGuardViolation(rule_id=rule.rule_id, constraint_type=match.constraint_type, location=location, target_context=ArchitectureGuardViolationTarget.from_location_target(location, target), detail=f'{match.message}: {rule.reason}' if rule.reason else match.message))
     return ArchitectureGuardReport(rules=rule_tuple, violations=sorted_tuple(violations, key=lambda item: (item.location.file_path, item.location.line, item.rule_id, item.violation_kind, item.location.symbol)))

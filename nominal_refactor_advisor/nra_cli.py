@@ -159,10 +159,8 @@ _HELP_FLAGS = frozenset({'-h', '--help'})
 
 def _run_full_cli_in_process() -> int:
     cli_module = cast(_CliProcessMainModule, import_module(f'{__package__}.cli'))
-    try:
-        return cli_module.main(hard_exit_on_deadline=True)
-    finally:
-        cli_module.flush_family_sqlite_stores()
+    try: return cli_module.main(hard_exit_on_deadline=True)
+    finally: cli_module.flush_family_sqlite_stores()
 
 def _exec_published_runtime_if_installed(running: RuntimeRef, argv: Sequence[str]) -> None:
     """Delegate bare `nra` from another app's venv (missing `nra-runtime.json`) to the host's published NRA runtime when one is installed."""
@@ -175,18 +173,14 @@ _MAX_LAUNCHER_REFRESHES = 2
 
 def _take_launcher_refresh_count() -> int:
     if (raw := os.environ.pop(_LAUNCHER_REFRESH_ENV, None)) is None: return 0
-    try:
-        return max(0, int(raw))
-    except ValueError:
-        return _MAX_LAUNCHER_REFRESHES
+    try: return max(0, int(raw))
+    except ValueError: return _MAX_LAUNCHER_REFRESHES
 
 def _refresh_published_launcher_on_draining(running: RuntimeRef, argv: Sequence[str], error: CoordinatorDraining, refresh_count: int) -> bool:
     """Re-exec through the newly published `nra` launcher when promotion happened before submission."""
     if refresh_count >= _MAX_LAUNCHER_REFRESHES or not Path(__file__).resolve().is_relative_to(running.root): return False
-    try:
-        published = error.published_runtime()
-    except OSError:
-        return False
+    try: published = error.published_runtime()
+    except OSError: return False
     if published.root == running.root or not (launcher := published.script('nra')).is_file(): return False
     print(f'nra: runtime changed from {running.root.name} to {published.root.name} before submission; re-launching through the published nra launcher', file=sys.stderr, flush=True)
     sys.stdout.flush()
@@ -216,8 +210,7 @@ def process_main() -> int:
     raw_argv = tuple(sys.argv[1:])
     refresh_count = _take_launcher_refresh_count()
     running = RuntimeRef.running()
-    try:
-        return _dispatch_process_main(running, raw_argv)
+    try: return _dispatch_process_main(running, raw_argv)
     except CoordinatorDraining as error:
         if _refresh_published_launcher_on_draining(running, raw_argv, error, refresh_count): return 0
         print(f'nra: {error}', file=sys.stderr, flush=True)

@@ -222,8 +222,7 @@ class InventoryReading[Reading](Runner):
         shared = {path: reading for shard in shards for path, reading in shard.items()}
         return cls.align(*(cls.measured(repo, ref, base, head, dict(sorted({**shared, **own}.items())), root) for ref, own in ((base, before), (head, after))))
 
-class InventoryMeasure[Reading](InventoryReading[Reading], Compared):
-    """A measure of every file a revision holds."""
+class InventoryMeasure[Reading](InventoryReading[Reading], Compared): """A measure of every file a revision holds."""
 
 class CountedSource(Compared):
     """A measure that is one number per source file: a pass over the tree SyntaxPasses parses
@@ -377,8 +376,7 @@ class DeclaredClass:
         match (statement := self.fields[field]).annotation:
             case ast.Subscript(value=value, slice=ast.Tuple(elts=[declared, *_])) if self.annotated.marks(value):
                 annotation: ast.expr = declared
-            case annotation:
-                pass
+            case annotation: pass
         return [statement.target, annotation, *([statement.value] if statement.value else [])]
     def declared(self, field: str) -> NominalProof:
         """The field's type and default, each reference resolved to its owner in this class's scope; the name is the field's own and needs no owner."""
@@ -466,8 +464,7 @@ class FieldExtraction(ProvedMove):
         for base, owner, held in edges:
             if owners[base.module.path, base.node.name] == holders[held.module.path, held.node.name] == 1:
                 for field in sorted(base.fields):
-                    if not owner.binds(field) and field in held.fields and base.declared(field).same(held.declared(field)):
-                        yield Move(base, tuple(base.compared(field)), held, tuple(held.compared(field)))
+                    if not owner.binds(field) and field in held.fields and base.declared(field).same(held.declared(field)): yield Move(base, tuple(base.compared(field)), held, tuple(held.compared(field)))
 
 class DefinitionRename(ProvedMove):
     """A definition renamed in place: the parts it shares, unchanged, with the one new
@@ -506,10 +503,8 @@ class DefinitionRename(ProvedMove):
         def best(candidates: list[Pair]) -> tuple[Pair, ...]:
             """The one candidate sharing the most parts, or none on a tie or nothing shared."""
             match (ranked := sorted(candidates, key=shared.__getitem__, reverse=True)):
-                case [top, second, *_] if shared[top] == shared[second]:
-                    return ()
-                case [top, *_] if shared[top]:
-                    return (top,)
+                case [top, second, *_] if shared[top] == shared[second]: return ()
+                case [top, *_] if shared[top]: return (top,)
             return ()
         for old in gone:
             for pair in best([(old, replacement) for replacement in new]):
@@ -541,10 +536,8 @@ class MemberRelocation(ProvedMove):
         """Whether the definition means the same in any class: no super, no __class__, no private name the compiler would mangle with the enclosing class's name."""
         for node in ast.walk(function):
             match node:
-                case ast.Name(id='super' | '__class__'):
-                    return False
-                case ast.Constant():
-                    continue
+                case ast.Name(id='super' | '__class__'): return False
+                case ast.Constant(): continue
             for _, value in ast.iter_fields(node):
                 if isinstance(value, str) and value.startswith('__') and (not value.endswith('__')): return False
         return True
@@ -662,8 +655,7 @@ def compare(repo: Project, base: str, head: str, root: str, workers: int, measur
                 results[measure] = [part.result() for part in parts[measure]]
                 combined[measure] = measure.combine(results[measure], repo, base, head, paths, root)
         for measure in measures:
-            for side, taken in zip((before, after), combined[measure], strict=True):
-                side.update({key: value for key, value in taken.items() if any((asked.owns(key) for asked in measured))})
+            for side, taken in zip((before, after), combined[measure], strict=True): side.update({key: value for key, value in taken.items() if any((asked.owns(key) for asked in measured))})
         for path_sites in sites: introduced.update({identity: sorted(found) for identity, found in path_sites.result().items()})
     comparison = Comparison(root, base, head, tuple(sorted(paths)), MeasureCount.paired(before, changed), MeasureCount.paired(after, changed), introduced, {})
     found = {key: sites for measure in measures for key, sites in measure.grown_sites(results[measure], comparison.delta, changed).items() if any((asked.owns(key) for asked in measured))}

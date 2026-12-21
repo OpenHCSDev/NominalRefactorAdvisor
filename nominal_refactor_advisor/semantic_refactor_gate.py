@@ -11,7 +11,7 @@ from nominal_refactor_advisor.detectors._semantic_descent import SemanticMirrorW
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, JsonReport, SemanticRecord, json_report_alias, json_report_field, json_report_property
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.semantic_descent import AuthorityClaimResolution, AuthorityDiscoveryRequired, FindingDescentCertificateAuthority, PresentationProjectionKind, RepositoryBackedDescentCertificateSelection, ResolvedDescentCertificate, ResolvedDescentCertificateSelection, SemanticAuthorityKind, SemanticDescentGraph, build_finding_backed_semantic_descent_graph
+from nominal_refactor_advisor.semantic_descent import AuthorityClaimResolution, AuthorityDiscoveryRequired, FindingDescentCertificateAuthority, PresentationProjectionKind, RepositoryBackedDescentCertificateSelection, ResolvedDescentCertificate, SemanticAuthorityKind, SemanticDescentGraph, build_finding_backed_semantic_descent_graph
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CertificationLevel, ConfidenceLevel
 UNRESOLVED_AUTHORITY_CLAIM_DETECTOR_ID = 'unresolved_authority_claim'
@@ -137,8 +137,7 @@ class SemanticRefactorGateReport(SemanticRecord):
     def _evidence_context_lines(self) -> tuple[str, ...]:
         lines = []
         if self.ssot_authority_finding_count: lines.append(f'   - SSOT-critical signals: {self.ssot_authority_finding_count}.')
-        if self.ssot_authority_finding_count:
-            lines.append('   - Boundary groups come only from the semantic-descent graph; structural-overlap evidence does not order these groups.')
+        if self.ssot_authority_finding_count: lines.append('   - Boundary groups come only from the semantic-descent graph; structural-overlap evidence does not order these groups.')
         return tuple(lines)
     def _boundary_evidence_lines(self) -> tuple[str, ...]:
         if not self.boundary_evidence: return ()

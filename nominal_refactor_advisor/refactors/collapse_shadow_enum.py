@@ -20,7 +20,6 @@ restates the Enum's nominal cases across `N + 1` extra classes and a lookup regi
    rewrites `Base` annotations to the `Enum`, cleans up imports of deleted strategy
    classes, and deletes the shadow hierarchy and dead registry map with zero `TIME-3` shims.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -63,17 +62,21 @@ _TYPE_FUNC_NAMES: frozenset[str] = frozenset({'type'})
 _ENUM_LOOKUP_ATTR_NAMES: frozenset[str] = frozenset({'for_enum_member'})
 _COLLAPSE_PROBE = _CollapseAstProbe()
 _NAMESPACE_PROBE = _NamespaceAstProbe()
+
 def _as_function_def(node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None: return as_ast(node, ast.FunctionDef) or as_ast(node, ast.AsyncFunctionDef)
+
 def _is_nested_scope(node: ast.AST) -> bool: return is_ast(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+
 def _lineno_of(node: ast.AST) -> int | None: return None if (s := (as_ast(node, ast.stmt) or as_ast(node, ast.expr))) is None else s.lineno
+
 def _has_exact_pos_args(call: ast.Call, count: int) -> bool: return len(call.args) == count and (not call.keywords)
+
 def _is_single_op_compare(cmp_node: ast.Compare) -> bool: return len(cmp_node.ops) == 1 and len(cmp_node.comparators) == 1
 
 def _subtree_name_collector_fn(node: ast.AST) -> tuple[ast.Name, ...]:
     names: list[ast.Name] = []
     match node:
-        case ast.Name() as node:
-            names.append(node)
+        case ast.Name() as node: names.append(node)
     return tuple(names)
 
 class _ClassDefCollector(ast.NodeVisitor):
@@ -87,7 +90,6 @@ class _ClassDefCollector(ast.NodeVisitor):
         collector = cls()
         collector.visit(tree)
         return tuple(collector.classes)
-
 _CharSpanEdit = declare_record('_CharSpanEdit', [('start', 'int'), ('end', 'int'), ('replacement', 'str')])
 _ClassRecord = declare_record('_ClassRecord', [('cls_node', 'ast.ClassDef'), ('owner_qualname', 'str'), ('enclosing_qualname', 'str'), ('first_line', 'int'), ('indent_prefix', 'str')], namespace={'simple_name': AliasProperty[str]('cls_node.name'), 'last_line': property(lambda self: ends[0] if (ends := end_line_numbers(self.cls_node)) else self.cls_node.lineno)})
 _LookupMethodSpec = declare_record('_LookupMethodSpec', [('param_name', 'str'), ('attr_suffix', 'str', '')], namespace={'matches_keyword': lambda self, keyword_name: True if not self.param_name else keyword_name == self.param_name})
@@ -276,8 +278,7 @@ def _detect_lookup_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, *, base_na
     """Return `(method_name, spec)` if `fn` is a pure enum->strategy lookup factory."""
     if is_ast(fn, ast.AsyncFunctionDef) or (binding := _method_binding_kind(fn)) is None or (param := _is_single_positional_lookup_param(fn, binding)) is None: return None
     for ann in declared_annotations(param):
-        ann_chain = _node_qual_chain(ann)
-        if ('.'.join(ann_chain) if ann_chain is not None else None) not in enum_names: return None
+        if ('.'.join(ann_chain) if (ann_chain := _node_qual_chain(ann)) is not None else None) not in enum_names: return None
     if len((real_body := _statements_without_docstring(fn.body))) == 1:
         ret_node = as_ast(real_body[0], ast.Return)
         return None if ret_node is None else next(((fn.name, _LookupMethodSpec(param_name=param.arg)) for ret_expr in optional_values(ret_node) if _is_registry_lookup_expr(ret_expr, param_name=param.arg, base_name=base_name, aux_map_names=aux_map_names, aux_class_map_names=aux_class_map_names)), None)
@@ -315,8 +316,7 @@ def _is_aux_registry_map_stmt(stmt: ast.stmt, *, base_name: str, hierarchy_names
     """Return `(var_name, is_class_map)` if `stmt` builds a module-level enum->strategy map."""
     if (pair := _single_target_assign_pair(stmt)) is None: return None
     var_name, inner = pair
-    dict_expr = _unwrap_mapping_proxy(inner)
-    if (comp := as_ast(dict_expr, ast.DictComp)) is not None:
+    if (comp := as_ast((dict_expr := _unwrap_mapping_proxy(inner)), ast.DictComp)) is not None:
         if len(comp.generators) != 1 or (iter_call := as_ast(comp.generators[0].iter, ast.Call)) is None or (not _has_exact_pos_args(iter_call, 0)) or ((iter_attr := as_ast(iter_call.func, ast.Attribute)) is None) or (iter_attr.attr not in _REGISTRY_ITER_METHODS):
             return None
         return None if (reg_pair := _extract_attr_of_name(iter_attr.value)) is None or reg_pair != (base_name, '__registry__') else (var_name, as_ast(comp.value, ast.Call) is None)
@@ -366,10 +366,8 @@ class _MethodSafetyProbe(ast.NodeVisitor):
             if not _COLLAPSE_PROBE.is_load_ctx(node.ctx):
                 self._fail(f'mutates `{self.self_name}.{node.attr}`')
                 return
-            if node.attr == self.key_attr:
-                self.key_attr_nodes.append(node)
-            else:
-                self.self_attr_reads.add(node.attr)
+            if node.attr == self.key_attr: self.key_attr_nodes.append(node)
+            else: self.self_attr_reads.add(node.attr)
             return
         self.generic_visit(node)
     def visit_Name(self, node: ast.Name) -> None:
@@ -425,24 +423,10 @@ def _extract_method_body_source(fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
 def _signature_colon_index(def_line: str) -> int:
     depth = 0
     for idx, ch in enumerate(def_line):
-        if ch in '([{':
-            depth += 1
-        elif ch in ')]}':
-            depth = max(0, depth - 1)
+        if ch in '([{': depth += 1
+        elif ch in ')]}': depth = max(0, depth - 1)
         elif ch == ':' and depth == 0: return idx
     return len(def_line) - 1
-
-def _extract_method_header_source(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, source_lines: Sequence[str]) -> str:
-    """Extract dedented decorators + `def ...:` signature lines up to the body."""
-    dec_start = statement_start_line(fn_node)
-    if (first_body_line := statement_start_line(fn_node.body[0])) == fn_node.lineno:
-        raw_lines = list(source_lines[dec_start - 1:fn_node.lineno])
-        def_line = raw_lines[-1]
-        colon_idx = _signature_colon_index(def_line)
-        raw_lines[-1] = def_line[:colon_idx + 1] + '\n'
-    else:
-        raw_lines = list(source_lines[dec_start - 1:first_body_line - 1])
-    return textwrap.dedent(''.join([line for line in raw_lines if line.strip() not in _ABSTRACT_DECORATOR_LINES])).rstrip('\n')
 
 def _extract_helper_header_source(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, helper_name: str, source_lines: Sequence[str]) -> str:
     """Extract decorator-free `def <helper_name>(...):` header matching `fn_node`'s signature."""
@@ -450,21 +434,10 @@ def _extract_helper_header_source(fn_node: ast.FunctionDef | ast.AsyncFunctionDe
         raw_lines = [source_lines[fn_node.lineno - 1]]
         colon_idx = _signature_colon_index(raw_lines[0])
         raw_lines[0] = raw_lines[0][:colon_idx + 1] + '\n'
-    else:
-        raw_lines = list(source_lines[fn_node.lineno - 1:first_body_line - 1])
+    else: raw_lines = list(source_lines[fn_node.lineno - 1:first_body_line - 1])
     header = textwrap.dedent(''.join(raw_lines)).rstrip('\n')
     prefix = 'async def ' if is_ast(fn_node, ast.AsyncFunctionDef) else 'def '
     return f'{prefix}{helper_name}{header[len(prefix) + len(fn_node.name):]}' if header.startswith(f'{prefix}{fn_node.name}') else header.replace(f'def {fn_node.name}', f'def {helper_name}', 1)
-
-def _forward_call_args(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    """Build exact forwarding argument list (`self, x, *args, k=k, **kwargs`) for `fn_node`."""
-    args = fn_node.args
-    all_pos = [*args.posonlyargs, *args.args]
-    return ', '.join((all_pos[0].arg if all_pos else 'self', *[arg.arg for arg in all_pos[1:]], *[f'*{arg.arg}' for arg in vararg_parameters(args)], *[f'{arg.arg}={arg.arg}' for arg in args.kwonlyargs], *[f'**{arg.arg}' for arg in kwarg_parameters(args)]))
-
-def _param_names_of(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
-    args = fn_node.args
-    return frozenset((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *vararg_parameters(args), *kwarg_parameters(args))))
 
 def _returns_none_annotation(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     if not (rets := declared_annotations(fn_node)): return False
@@ -537,10 +510,8 @@ class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit(self, node: ast.AST) -> None:
         if self._failure is not None or id(node) in self._handled_ids or self._in_ignored_range(node): return
         self._parent_stack.append(node)
-        try:
-            super().visit(node)
-        finally:
-            self._parent_stack.pop()
+        try: super().visit(node)
+        finally: self._parent_stack.pop()
     def visit_Import(self, node: ast.Import) -> None: del node
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None: del node
     def _try_rewrite_method_lookup_call(self, node: ast.Call) -> bool:
@@ -598,12 +569,10 @@ class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.visit(node.target)
         for value_expr in optional_values(node): self.visit(value_expr)
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function_annotations(node)
-        self.generic_visit(node)
-    def _visit_function_annotations(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs, *vararg_parameters(node.args), *kwarg_parameters(node.args)):
             for ann in declared_annotations(arg): self._visit_annotation(ann)
         for ret_ann in declared_annotations(node): self._visit_annotation(ret_ann)
+        self.generic_visit(node)
     def visit_Name(self, node: ast.Name) -> None:
         if node.id in self.deleted_local_names | self.aux_map_names | self.aux_class_map_names:
             self._fail(node, f'unsupported reference to deleted strategy symbol `{node.id}`')
@@ -626,7 +595,9 @@ def _class_body_existing_names(cls_node: ast.ClassDef) -> set[str]:
     return names
 
 def _is_key_attr_value_alias(expr: ast.expr, key_attribute: str) -> bool: return False if (pair := _extract_attr_of_name(expr)) is None else pair[0] == key_attribute and pair[1] in _ENUM_VALUE_ATTR_NAMES
+
 def _extract_classvar_inner_annotation(ann_expr: ast.expr) -> str | None: return None if (sub := as_ast(ann_expr, ast.Subscript)) is None or _COLLAPSE_PROBE.name_id(sub.value) != 'ClassVar' else ast.unparse(sub.slice)
+
 def _methods_of(cls_node: ast.ClassDef) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]: return {fn.name: fn for stmt in cls_node.body if (fn := _as_function_def(stmt)) is not None}
 
 def _collect_extra_class_attrs(all_records: Sequence[_ClassRecord], *, allowed_attrs: frozenset[str], key_attribute: str) -> tuple[list[str], dict[str, dict[str, ast.expr]], dict[str, str]]:
@@ -644,11 +615,9 @@ def _collect_extra_class_attrs(all_records: Sequence[_ClassRecord], *, allowed_a
                 extra_attr_values[attr_name][cls_rec.simple_name] = val_expr
                 continue
             if (ann_node := as_ast(stmt, ast.AnnAssign)) is not None:
-                if (attr_name_opt := _COLLAPSE_PROBE.name_id(ann_node.target)) is None:
-                    raise ValueError(f'`{cls_rec.owner_qualname}` has unsupported class-body statement at line {stmt.lineno}')
+                if (attr_name_opt := _COLLAPSE_PROBE.name_id(ann_node.target)) is None: raise ValueError(f'`{cls_rec.owner_qualname}` has unsupported class-body statement at line {stmt.lineno}')
                 if attr_name_opt in allowed_attrs: continue
-                if (inner_ann := _extract_classvar_inner_annotation(ann_node.annotation)) is not None and attr_name_opt not in extra_attr_ann:
-                    extra_attr_ann[attr_name_opt] = inner_ann
+                if (inner_ann := _extract_classvar_inner_annotation(ann_node.annotation)) is not None and attr_name_opt not in extra_attr_ann: extra_attr_ann[attr_name_opt] = inner_ann
                 if not (vals := optional_values(ann_node)) or _is_key_attr_value_alias(vals[0], key_attribute): continue
                 if attr_name_opt not in extra_attr_values: extra_attr_order.append(attr_name_opt)
                 extra_attr_values[attr_name_opt][cls_rec.simple_name] = vals[0]
@@ -678,8 +647,7 @@ def _build_folded_methods(*, base_record: _ClassRecord, enum_record: _ClassRecor
     if (reg_key_attr := _registry_key_attr_name(base_record.cls_node)) is not None: allowed_attrs = allowed_attrs | {reg_key_attr}
     extra_attr_order, extra_attr_values, extra_attr_ann = _collect_extra_class_attrs(all_records, allowed_attrs=allowed_attrs, key_attribute=key_attribute)
     for attr_name in extra_attr_order:
-        if attr_name in enum_existing or attr_name in ordered_names:
-            raise ValueError(f'class attribute `{attr_name}` collides with existing member on Enum `{enum_record.owner_qualname}`')
+        if attr_name in enum_existing or attr_name in ordered_names: raise ValueError(f'class attribute `{attr_name}` collides with existing member on Enum `{enum_record.owner_qualname}`')
         for cls_name_key, val_expr in extra_attr_values[attr_name].items():
             for ref_node in _subtree_name_collector_fn(val_expr):
                 if ref_node.id in forbidden_names: raise ValueError(f'`{cls_name_key}.{attr_name}` references deleted strategy symbol `{ref_node.id}`')
@@ -694,8 +662,7 @@ def _build_folded_methods(*, base_record: _ClassRecord, enum_record: _ClassRecor
             for stmt in fn.body: probe.visit(stmt)
             probe.require_safe(f'{cls_rec.owner_qualname}.{name}')
             if reg_key_attr is not None and reg_key_attr in probe.self_attr_reads: reg_key_read = True
-            if (unknown_attrs := sorted(probe.self_attr_reads - ordered_name_set)):
-                raise ValueError(f"`{cls_rec.owner_qualname}.{name}` reads unowned attribute(s): {', '.join(unknown_attrs)}")
+            if (unknown_attrs := sorted(probe.self_attr_reads - ordered_name_set)): raise ValueError(f"`{cls_rec.owner_qualname}.{name}` reads unowned attribute(s): {', '.join(unknown_attrs)}")
     records_by_name = {rec.simple_name: rec for rec in all_records}
     def _effective_attr_expr_for(cls_rec: _ClassRecord, attr_name: str) -> ast.expr | None:
         visited: set[str] = set()
@@ -735,9 +702,7 @@ def _build_folded_methods(*, base_record: _ClassRecord, enum_record: _ClassRecor
         expr_key_to_idx: dict[str, int] = {}
         for member in ordered_members_all:
             if (expr := expr_by_member[member]) is None: continue
-            key_s = ast.dump(expr, include_attributes=False)
-            if (idx := expr_key_to_idx.get(key_s)) is not None:
-                grouped_exprs[idx][0].append(member)
+            if (idx := expr_key_to_idx.get((key_s := ast.dump(expr, include_attributes=False)))) is not None: grouped_exprs[idx][0].append(member)
             else:
                 expr_key_to_idx[key_s] = len(grouped_exprs)
                 grouped_exprs.append(([member], expr))
@@ -813,18 +778,30 @@ def _build_folded_methods(*, base_record: _ClassRecord, enum_record: _ClassRecor
         expected_shape = _signature_shape(sig_fn)
         for fn in concrete_impls:
             if _signature_shape(fn) != expected_shape: raise ValueError(f'leaf implementations of `{method_name}` have incompatible signatures')
-        header = _extract_method_header_source(sig_fn, source_lines)
+        fn_node = sig_fn
+        dec_start = statement_start_line(fn_node)
+        if (first_body_line := statement_start_line(fn_node.body[0])) == fn_node.lineno:
+            raw_lines = list(source_lines[dec_start - 1:fn_node.lineno])
+            def_line = raw_lines[-1]
+            colon_idx = _signature_colon_index(def_line)
+            raw_lines[-1] = def_line[:colon_idx + 1] + '\n'
+        else: raw_lines = list(source_lines[dec_start - 1:first_body_line - 1])
+        header = textwrap.dedent(''.join([line for line in raw_lines if line.strip() not in _ABSTRACT_DECORATOR_LINES])).rstrip('\n')
         doc = None if not sig_fn.body else _is_docstring_stmt(sig_fn.body[0])
         is_async = is_ast(sig_fn, ast.AsyncFunctionDef)
         returns_none = _returns_none_annotation(sig_fn)
-        forward_args = _forward_call_args(sig_fn)
-        param_names = _param_names_of(sig_fn)
+        fn_node = sig_fn
+        args = fn_node.args
+        all_pos = [*args.posonlyargs, *args.args]
+        forward_args = ', '.join((all_pos[0].arg if all_pos else 'self', *[arg.arg for arg in all_pos[1:]], *[f'*{arg.arg}' for arg in vararg_parameters(args)], *[f'{arg.arg}={arg.arg}' for arg in args.kwonlyargs], *[f'**{arg.arg}' for arg in kwarg_parameters(args)]))
+        fn_node = sig_fn
+        args = fn_node.args
+        param_names = frozenset((arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, *vararg_parameters(args), *kwarg_parameters(args))))
         grouped_arms: list[tuple[list[str], ast.FunctionDef | ast.AsyncFunctionDef]] = []
         key_to_group_idx: dict[str, int] = {}
         for member in ordered_members_all:
             if (member_fn := impl_by_member[member]) is None: continue
-            body_key = ast.dump(ast.Module(body=list(_statements_without_docstring(member_fn.body)), type_ignores=[]), include_attributes=False)
-            if (existing_idx := key_to_group_idx.get(body_key)) is not None:
+            if (existing_idx := key_to_group_idx.get((body_key := ast.dump(ast.Module(body=list(_statements_without_docstring(member_fn.body)), type_ignores=[]), include_attributes=False)))) is not None:
                 grouped_arms[existing_idx][0].append(member)
             else:
                 key_to_group_idx[body_key] = len(grouped_arms)
@@ -886,13 +863,11 @@ def _analyze_shadow_enum_plan(snapshot: CodemodSourceSnapshot, *, source_path: s
     source = snapshot.sources_by_file_path[source_path]
     source_lines = source.splitlines(keepends=True)
     line_offsets = _line_offsets(source)
-    classes = _collect_module_classes(source_parsed.module, source_lines)
-    if (base_record := classes.get(class_name)) is None: raise ValueError(f'class `{class_name}` not found in {source_path!r}')
+    if (base_record := (classes := _collect_module_classes(source_parsed.module, source_lines)).get(class_name)) is None: raise ValueError(f'class `{class_name}` not found in {source_path!r}')
     if base_record.enclosing_qualname: raise ValueError(f'shadow-enum strategy `{class_name}` must be a top-level class')
     if base_record.cls_node.decorator_list: raise ValueError(f'shadow-enum strategy `{class_name}` has class decorators; refusing auto-collapse')
     for base_expr in base_record.cls_node.bases:
-        if (tail := _node_dotted_tail(base_expr)) not in _ALLOWED_ROOT_BASES:
-            raise ValueError(f'shadow-enum strategy `{class_name}` inherits unsupported base `{ast.unparse(base_expr)}`')
+        if (tail := _node_dotted_tail(base_expr)) not in _ALLOWED_ROOT_BASES: raise ValueError(f'shadow-enum strategy `{class_name}` inherits unsupported base `{ast.unparse(base_expr)}`')
     for kw in base_record.cls_node.keywords:
         if kw.arg == 'metaclass' and _node_dotted_tail(kw.value) in _ALLOWED_ROOT_METACLASSES: continue
         raise ValueError(f'shadow-enum strategy `{class_name}` has unsupported class keyword `{kw.arg}`')
@@ -905,8 +880,7 @@ def _analyze_shadow_enum_plan(snapshot: CodemodSourceSnapshot, *, source_path: s
             if rec.enclosing_qualname or rec.simple_name in hierarchy_names: continue
             if any((_node_dotted_tail(b) in hierarchy_names for b in rec.cls_node.bases)):
                 for b in rec.cls_node.bases:
-                    if (tail := _node_dotted_tail(b)) not in hierarchy_names and tail not in _ALLOWED_ROOT_BASES:
-                        raise ValueError(f'subclass `{rec.owner_qualname}` inherits external base `{ast.unparse(b)}`')
+                    if (tail := _node_dotted_tail(b)) not in hierarchy_names and tail not in _ALLOWED_ROOT_BASES: raise ValueError(f'subclass `{rec.owner_qualname}` inherits external base `{ast.unparse(b)}`')
                 if rec.cls_node.decorator_list: raise ValueError(f'subclass `{rec.owner_qualname}` has class decorators; refusing auto-collapse')
                 hierarchy_names.add(rec.simple_name)
                 hierarchy_records.append(rec)
@@ -952,13 +926,11 @@ def _analyze_shadow_enum_plan(snapshot: CodemodSourceSnapshot, *, source_path: s
     key_attribute, enum_qualname = matched_key
     enum_record, enum_members = enum_records[enum_qualname]
     enum_ref_names = frozenset({enum_record.owner_qualname, enum_record.simple_name})
-    if (exported_deleted := sorted(_module_all_exported_names(source_parsed.module) & hierarchy_names)):
-        raise ValueError(f"cannot collapse `{class_name}`: {', '.join(exported_deleted)} exported in `__all__`")
+    if (exported_deleted := sorted(_module_all_exported_names(source_parsed.module) & hierarchy_names)): raise ValueError(f"cannot collapse `{class_name}`: {', '.join(exported_deleted)} exported in `__all__`")
     source_module = source_parsed.module_name
     for deleted_name in sorted(hierarchy_names):
         if (string_refusal := _string_import_refusal_reason(snapshot, source_module, deleted_name)): raise ValueError(string_refusal)
-    if (non_direct := _non_direct_import_refusal_reason(snapshot, {source_module: frozenset(hierarchy_names)}, {name: source_path for name in hierarchy_names})):
-        raise ValueError(non_direct)
+    if (non_direct := _non_direct_import_refusal_reason(snapshot, {source_module: frozenset(hierarchy_names)}, {name: source_path for name in hierarchy_names})): raise ValueError(non_direct)
     aux_map_names: set[str] = set()
     aux_class_map_names: set[str] = set()
     aux_deleted_spans: list[tuple[int, int]] = []
@@ -966,10 +938,8 @@ def _analyze_shadow_enum_plan(snapshot: CodemodSourceSnapshot, *, source_path: s
         if (detected_map := _is_aux_registry_map_stmt(stmt, base_name=base_record.simple_name, hierarchy_names=frozenset(hierarchy_names), enum_lookup_by_ref=enum_lookup_by_ref, enum_qualname=enum_qualname, enum_members=enum_members)) is None or not (end_lines := end_line_numbers(stmt)):
             continue
         map_name, is_class_map = detected_map
-        if is_class_map:
-            aux_class_map_names.add(map_name)
-        else:
-            aux_map_names.add(map_name)
+        if is_class_map: aux_class_map_names.add(map_name)
+        else: aux_map_names.add(map_name)
         aux_deleted_spans.append((statement_start_line(stmt), end_lines[0]))
     if (all_aux_map_names := frozenset(aux_map_names | aux_class_map_names)):
         for stmt in source_parsed.module.body:
@@ -983,8 +953,7 @@ def _analyze_shadow_enum_plan(snapshot: CodemodSourceSnapshot, *, source_path: s
             lookup_methods[detected[0]] = detected[1]
     for fn in base_fns:
         if fn.name in lookup_methods: continue
-        if (projected := _detect_projected_lookup_method(fn, base_name=base_record.simple_name, known_lookup_names=frozenset(lookup_methods))) is not None:
-            lookup_methods[projected[0]] = projected[1]
+        if (projected := _detect_projected_lookup_method(fn, base_name=base_record.simple_name, known_lookup_names=frozenset(lookup_methods))) is not None: lookup_methods[projected[0]] = projected[1]
     folded_methods_source = _build_folded_methods(base_record=base_record, enum_record=enum_record, key_attribute=key_attribute, intermediate_records=intermediates, leaf_records=tuple(matched_leaves), enum_members=enum_members, lookup_method_names=frozenset(lookup_methods), forbidden_names=frozenset(hierarchy_names) | all_aux_map_names, source=source, source_lines=source_lines, line_offsets=line_offsets)
     deleted_spans = tuple(sorted([*((rec.first_line, rec.last_line) for rec in hierarchy_records), *aux_deleted_spans]))
     source_checker = _CallerReferenceChecker(file_path=source_path, source=source, line_offsets=line_offsets, base_local_names=frozenset({base_record.simple_name}), deleted_local_names=frozenset(hierarchy_names) | all_aux_map_names, aux_map_names=frozenset(aux_map_names), aux_class_map_names=frozenset(aux_class_map_names), lookup_methods=lookup_methods, enum_replacement_name=enum_record.owner_qualname, ignored_line_ranges=deleted_spans)
@@ -1033,48 +1002,39 @@ def _analyze_shadow_enum_plan(snapshot: CodemodSourceSnapshot, *, source_path: s
                 remaining = _import_from_remaining_line(imp_node, frozenset(removed_aliases))
                 import_char_edits.append(_CharSpanEdit(imp_start, other_offsets[imp_ends[0]], remaining))
         if not deleted_local: continue
-        if enum_record.enclosing_qualname:
-            raise ValueError(f'{other_path}: cross-module caller of nested-Enum strategy `{base_record.simple_name}` (nested Enum `{enum_record.owner_qualname}`)')
+        if enum_record.enclosing_qualname: raise ValueError(f'{other_path}: cross-module caller of nested-Enum strategy `{base_record.simple_name}` (nested Enum `{enum_record.owner_qualname}`)')
         checker = _CallerReferenceChecker(file_path=other_path, source=other_source, line_offsets=other_offsets, base_local_names=frozenset(base_local), deleted_local_names=frozenset(deleted_local), aux_map_names=frozenset(other_aux_local), aux_class_map_names=frozenset(other_aux_class_local), lookup_methods=lookup_methods, enum_replacement_name=enum_already_imported_as or enum_record.simple_name, ignored_line_ranges=())
         checker.visit(other_parsed.module)
         checker.require_valid()
-        if checker.needs_enum_import and enum_already_imported_as is None:
-            raise ValueError(f'{other_path}: annotation rewrite needs `{enum_record.simple_name}` imported from `{source_module}`')
+        if checker.needs_enum_import and enum_already_imported_as is None: raise ValueError(f'{other_path}: annotation rewrite needs `{enum_record.simple_name}` imported from `{source_module}`')
         if (all_other_edits := (*import_char_edits, *checker.edits)): other_file_replacements[other_path] = _apply_char_edits(other_source, all_other_edits)
     return _FoldedShadowEnumPlan(source_path=source_path, source_module=source_module, base_record=base_record, enum_record=enum_record, key_attribute=key_attribute, intermediate_records=intermediates, leaf_records=tuple(matched_leaves), deleted_line_spans=deleted_spans, folded_methods_source=folded_methods_source, source_char_edits=tuple(source_checker.edits), other_file_replacements=other_file_replacements)
-
-def _trim_following_blank_lines(raw_lines: Sequence[str], start_idx: int, max_blanks: int=2) -> int:
-    idx = start_idx
-    blanks = 0
-    while idx < len(raw_lines) and blanks < max_blanks:
-        if raw_lines[idx].strip(): break
-        idx += 1
-        blanks += 1
-    return idx
-
-def _render_updated_source_file(source: str, plan: _FoldedShadowEnumPlan) -> str:
-    """Apply all char-span caller edits, Enum method insertion, and class deletions atomically."""
-    offsets = _line_offsets(source)
-    raw_lines = source.splitlines(keepends=True)
-    char_edits: list[_CharSpanEdit] = list(plan.source_char_edits)
-    insert_offset = offsets[plan.enum_record.last_line]
-    char_edits.append(_CharSpanEdit(insert_offset, insert_offset, f'\n{plan.folded_methods_source}\n'))
-    for start_line, end_line in plan.deleted_line_spans:
-        trim_end = _trim_following_blank_lines(raw_lines, end_line)
-        char_edits.append(_CharSpanEdit(offsets[start_line - 1], offsets[trim_end], ''))
-    return _apply_char_edits(source, char_edits)
 
 @dataclass(frozen=True, kw_only=True)
 class CollapseShadowEnumStrategyOperation(RepositorySourceReprovedOperation):
     """Fold a same-file stateless shadow-enum strategy hierarchy onto its mirrored Enum."""
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
-        if not (qualname := self.target.qualname) or '.' in qualname:
-            raise NeedsInput(f'collapse-shadow-enum-strategy requires a top-level strategy base class name in {source_path!r}', NeededInput.OPERATION)
+        if not (qualname := self.target.qualname) or '.' in qualname: raise NeedsInput(f'collapse-shadow-enum-strategy requires a top-level strategy base class name in {source_path!r}', NeededInput.OPERATION)
         plan = _analyze_shadow_enum_plan(snapshot, source_path=source_path, class_name=qualname)
         source = snapshot.sources_by_file_path[source_path]
         total_lines = len(source.splitlines(keepends=True))
-        updated_source = _render_updated_source_file(source, plan)
+        offsets = _line_offsets(source)
+        raw_lines = source.splitlines(keepends=True)
+        char_edits: list[_CharSpanEdit] = list(plan.source_char_edits)
+        insert_offset = offsets[plan.enum_record.last_line]
+        char_edits.append(_CharSpanEdit(insert_offset, insert_offset, f'\n{plan.folded_methods_source}\n'))
+        for start_line, end_line in plan.deleted_line_spans:
+            start_idx, max_blanks = (end_line, 2)
+            idx = start_idx
+            blanks = 0
+            while idx < len(raw_lines) and blanks < max_blanks:
+                if raw_lines[idx].strip(): break
+                idx += 1
+                blanks += 1
+            trim_end = idx
+            char_edits.append(_CharSpanEdit(offsets[start_line - 1], offsets[trim_end], ''))
+        updated_source = _apply_char_edits(source, char_edits)
         rationale = self.rationale_text(f'Fold shadow-enum strategy `{plan.base_record.owner_qualname}` ({1 + len(plan.intermediate_records) + len(plan.leaf_records)} classes) onto Enum `{plan.enum_record.owner_qualname}`.')
         edits: list[NominalSourceEdit] = [SourceSpanEdit.from_replacement_lines(file_path=source_path, start_line=1, end_line=total_lines, replacement_lines=tuple(updated_source.splitlines(keepends=True)), rationale=rationale)]
         for other_path, updated_other in sorted(plan.other_file_replacements.items()):
@@ -1082,5 +1042,4 @@ class CollapseShadowEnumStrategyOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 def collapse_shadow_enum_strategy_operation(file_path: str, class_name: str, *, rationale: str='') -> CollapseShadowEnumStrategyOperation: return CollapseShadowEnumStrategyOperation(target=SourceRewriteTarget(file_path=file_path, qualname=class_name), rationale=rationale)
-
 __all__ = ('CollapseShadowEnumStrategyOperation', 'collapse_shadow_enum_strategy_operation', 'extract_enum_key_bindings_from_class_node')

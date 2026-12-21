@@ -14,8 +14,8 @@ it, the root derives each member's value from its class name through that
 function, and a member whose old enum value differs passes it as the class
 keyword named by ``value``. A repository that declares nothing gets a handback.
 """
-
 from __future__ import annotations
+from collections.abc import Callable
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 import importlib
@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tomllib
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
@@ -57,7 +57,6 @@ class ValueCarrier(ABC):
     """How a member class carries the value its enum member had."""
     @abstractmethod
     def member(self, attribute: str, class_name: str, value: str, source: str) -> tuple[list[str], list[str]]: """The member's header keywords and body lines for ``value``, whose literal is spelled ``source``."""
-
 AssignedValue = declare_member('AssignedValue', (ValueCarrier,), member=lambda self, attribute, class_name, value, source: ([], [f'{attribute} = {source}']))
 DerivedValue = declare_record('DerivedValue', [('derived', 'Callable[[str], object]')], _bases=(ValueCarrier,), namespace={'member': lambda self, attribute, class_name, value, source: ([], []) if self.derived(class_name) == value else ([f'{attribute}={source}'], [])})
 
@@ -71,8 +70,7 @@ class ForbiddenImportEdge:
     @classmethod
     def from_table_entry(cls, pyproject: Path, entry: object) -> tuple[ForbiddenImportEdge, ...]:
         match entry:
-            case {'from': str(source), 'to': str(target)} if source and target:
-                return (cls(source, target),)
+            case {'from': str(source), 'to': str(target)} if source and target: return (cls(source, target),)
             case {'from': str(source), 'to': list(targets)} if source and targets:
                 parsed: list[ForbiddenImportEdge] = []
                 for target in targets:
@@ -96,11 +94,9 @@ class DeclaredRoot:
     @classmethod
     def declared_for(cls, path: Path) -> DeclaredRoot:
         """The declaration in the nearest ``pyproject.toml`` above ``path``."""
-        if (pyproject := cls.nearest_pyproject(path)) is None:
-            raise NeedsInput(f'handback: {path}: declare a family root: no pyproject.toml above it to hold {TABLE}', NeededInput.SOURCE_CHANGE)
+        if (pyproject := cls.nearest_pyproject(path)) is None: raise NeedsInput(f'handback: {path}: declare a family root: no pyproject.toml above it to hold {TABLE}', NeededInput.SOURCE_CHANGE)
         match (declared := tomllib.loads(pyproject.read_text())):
-            case {'tool': {'nominal-refactor-advisor': {'family-root': dict(table)}}}:
-                return cls.decoded(pyproject, table, cls.line_length_of(declared))
+            case {'tool': {'nominal-refactor-advisor': {'family-root': dict(table)}}}: return cls.decoded(pyproject, table, cls.line_length_of(declared))
         raise NeedsInput(f'handback: {pyproject}: declare a family root in {TABLE}', NeededInput.SOURCE_CHANGE)
     @staticmethod
     def nearest_pyproject(path: Path) -> Path | None:
@@ -111,8 +107,7 @@ class DeclaredRoot:
         """The ``[project] name`` ``repo_root``'s ``pyproject.toml`` declares, or "" when none does: the repository's name as its owner spells it, not as a checkout directory is named."""
         if not (pyproject := (repo_root / 'pyproject.toml')).is_file(): return ''
         match tomllib.loads(pyproject.read_text(encoding='utf-8')):
-            case {'project': {'name': name}}:
-                return str(name)
+            case {'project': {'name': name}}: return str(name)
         return ''
     @staticmethod
     def enclosing_repo_root(path: Path) -> Path | None:
@@ -130,8 +125,7 @@ class DeclaredRoot:
             trees.extend((repo_root / value.strip() for key, _, value in (line.partition('=') for line in gitmodules.read_text().splitlines()) if key.strip() == 'path'))
         if (pyproject := (repo_root / 'pyproject.toml')).is_file():
             match tomllib.loads(pyproject.read_text()):
-                case {'tool': {'uv': {'sources': dict(sources)}}}:
-                    trees.extend((repo_root / source['path'] for source in sources.values() if isinstance(source, dict) and isinstance(source.get('path'), str)))
+                case {'tool': {'uv': {'sources': dict(sources)}}}: trees.extend((repo_root / source['path'] for source in sources.values() if isinstance(source, dict) and isinstance(source.get('path'), str)))
         return tuple((base for tree in trees for base in (tree, tree / 'src') if base.is_dir()))
     @staticmethod
     def module_file(repo_root: Path, module_name: str) -> Path | None:
@@ -186,13 +180,11 @@ class DeclaredRoot:
     @classmethod
     def stratum_graph_for(cls, path: Path) -> StratumGraph:
         """The architectural stratum DAG ``path``'s repository declares under ``[tool.nominal-refactor-advisor.strata.<name>]``, merged with any ``forbidden-imports`` edges."""
-        lookup_path = path / '__init__.py' if path.is_dir() else path
-        if (pyproject := cls.nearest_pyproject(lookup_path)) is None: return StratumGraph.empty()
+        if (pyproject := cls.nearest_pyproject((lookup_path := (path / '__init__.py' if path.is_dir() else path)))) is None: return StratumGraph.empty()
         table_data = _pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text())
         forbidden = cls.forbidden_imports_for(lookup_path)
         match table_data:
-            case {'tool': {'nominal-refactor-advisor': {'strata': strata_table}}} if strata_table:
-                return StratumGraph.from_toml_table(pyproject, strata_table, forbidden_imports=forbidden)
+            case {'tool': {'nominal-refactor-advisor': {'strata': strata_table}}} if strata_table: return StratumGraph.from_toml_table(pyproject, strata_table, forbidden_imports=forbidden)
         return StratumGraph.empty(forbidden_imports=forbidden)
     @classmethod
     def forbidden_imports_for(cls, path: Path) -> tuple[ForbiddenImportEdge, ...]:
@@ -205,8 +197,7 @@ class DeclaredRoot:
                 """
         if (pyproject := cls.nearest_pyproject(path)) is None: return ()
         match (table_data := (_pyproject_table(pyproject) if ScanCache.active() is not None else tomllib.loads(pyproject.read_text()))):
-            case {'tool': {'nominal-refactor-advisor': {'forbidden-imports': list(entries)}}}:
-                return tuple((edge for entry in entries for edge in ForbiddenImportEdge.from_table_entry(pyproject, entry)))
+            case {'tool': {'nominal-refactor-advisor': {'forbidden-imports': list(entries)}}}: return tuple((edge for entry in entries for edge in ForbiddenImportEdge.from_table_entry(pyproject, entry)))
         return ()
     @classmethod
     def declared_names_for(cls, path: Path, key: str) -> frozenset[str]:
@@ -228,10 +219,8 @@ class DeclaredRoot:
     def line_length_of(declared: dict[str, object]) -> int:
         """The line length the repository's formatter declares; Black's default else."""
         match declared:
-            case {'tool': {'ruff': {'line-length': int(length)}}}:
-                return length
-            case {'tool': {'black': {'line-length': int(length)}}}:
-                return length
+            case {'tool': {'ruff': {'line-length': int(length)}}}: return length
+            case {'tool': {'black': {'line-length': int(length)}}}: return length
         return BLACK_DEFAULT_LINE_LENGTH
     @classmethod
     def decoded(cls, pyproject: Path, table: dict[str, object], line_length: int) -> DeclaredRoot:
@@ -245,11 +234,9 @@ class DeclaredRoot:
     @classmethod
     def carrier_of(cls, pyproject: Path, derived: object) -> ValueCarrier:
         match derived:
-            case None:
-                return AssignedValue()
+            case None: return AssignedValue()
             case str(reference):
-                if not callable((found := cls.imported(pyproject, 'derived-value', reference))):
-                    raise ValueError(f'{pyproject}: {TABLE} derived-value {reference!r} is not callable')
+                if not callable((found := cls.imported(pyproject, 'derived-value', reference))): raise ValueError(f'{pyproject}: {TABLE} derived-value {reference!r} is not callable')
                 return DerivedValue(found)
         raise ValueError(f'{pyproject}: {TABLE} derived-value must be a string')
     @classmethod
@@ -266,8 +253,7 @@ class DeclaredRoot:
         try:
             found: object = importlib.import_module(module)
             for part in qualname.split('.'): found = getattr(found, part)
-        except (ImportError, AttributeError) as missing:
-            raise ValueError(f'{pyproject}: {TABLE} {key} {reference!r} is not importable here: {missing}') from None
+        except (ImportError, AttributeError) as missing: raise ValueError(f'{pyproject}: {TABLE} {key} {reference!r} is not importable here: {missing}') from None
         return found
     @staticmethod
     def reference(pyproject: Path, reference: str) -> tuple[str, str]:
@@ -282,18 +268,15 @@ def _repository_importable(pyproject: Path) -> Iterator[None]:
     src_root = repo_root / 'src'
     roots = [str(src_root), str(repo_root)] if src_root.is_dir() else [str(repo_root)]
     sys.path[:0] = roots
-    try:
-        yield
+    try: yield
     finally:
         del sys.path[:len(roots)]
-
 DERIVED_SPELLINGS = 'derived-spellings'
 
 @cache
 def _derived_spellings_of(pyproject: Path) -> tuple[DerivedSpelling, ...]:
     match tomllib.loads(pyproject.read_text()):
-        case {'tool': {'nominal-refactor-advisor': {'derived-spellings': list(entries)}}}:
-            return tuple((_derived_spelling(pyproject, entry) for entry in entries))
+        case {'tool': {'nominal-refactor-advisor': {'derived-spellings': list(entries)}}}: return tuple((_derived_spelling(pyproject, entry) for entry in entries))
     return ()
 
 def _derived_spelling(pyproject: Path, entry: object) -> DerivedSpelling:
@@ -313,7 +296,6 @@ def _first_party_of(pyproject: Path) -> frozenset[str]:
         if not (directory := (pyproject.parent / source_dir)).is_dir(): continue
         for entry in directory.iterdir():
             if entry.name.startswith('.'): continue
-            if entry.is_dir() and entry.name.isidentifier():
-                names.add(entry.name)
+            if entry.is_dir() and entry.name.isidentifier(): names.add(entry.name)
             elif entry.suffix == '.py' and entry.stem.isidentifier(): names.add(entry.stem)
     return frozenset(names)

@@ -94,12 +94,9 @@ PagedRead = declare_record('PagedRead', _bases=(IdentifierSearch,), namespace={'
 
 def _nra_answer(arguments: Sequence[str], cwd: Path) -> str:
     """The first lines of what `nra ARGUMENTS` prints in `cwd`, so a refusal arrives with its answer; empty when NRA cannot answer within a few seconds."""
-    nra = Path(sys.argv[0]).with_name('nra')
-    if (executable := (str(nra) if nra.exists() else shutil.which('nra'))) is None: return ''
-    try:
-        printed = subprocess.run((executable, *arguments), cwd=cwd, capture_output=True, text=True, timeout=_ANSWER_SECONDS, check=False).stdout
-    except subprocess.TimeoutExpired:
-        return f"(`nra {' '.join(arguments)}` took over {_ANSWER_SECONDS}s; run it yourself.)"
+    if (executable := (str(nra) if (nra := Path(sys.argv[0]).with_name('nra')).exists() else shutil.which('nra'))) is None: return ''
+    try: printed = subprocess.run((executable, *arguments), cwd=cwd, capture_output=True, text=True, timeout=_ANSWER_SECONDS, check=False).stdout
+    except subprocess.TimeoutExpired: return f"(`nra {' '.join(arguments)}` took over {_ANSWER_SECONDS}s; run it yourself.)"
     lines = printed.splitlines()
     shown = '\n'.join(lines[:_ANSWER_LINES])
     more = f'\n... {len(lines) - _ANSWER_LINES} more lines' if len(lines) > _ANSWER_LINES else ''
@@ -112,8 +109,7 @@ def _searched_names(pattern: str) -> tuple[str, ...]:
     for alternative in text.split('|'):
         words = [word for word in alternative.split()]
         name_words = words[1:] if words[:1] and words[0] in _DECLARATION_WORDS else words
-        if len((name_words := (name_words[1:] if name_words[:1] == ['def'] else name_words))) != 1 or not _DOTTED_NAME.fullmatch((name := name_words[0])) or keyword.iskeyword(name):
-            return ()
+        if len((name_words := (name_words[1:] if name_words[:1] == ['def'] else name_words))) != 1 or not _DOTTED_NAME.fullmatch((name := name_words[0])) or keyword.iskeyword(name): return ()
         names.append(name)
     return tuple(names)
 
@@ -172,8 +168,7 @@ class BashUse(ToolUse):
                     if _searches_python(words[1:], pattern, paths, cwd, git=program == 'git grep') or (upstream_python and (not paths)):
                         source = 'the repository' if program == 'git grep' else "the pipeline's input"
                         hints.append(_search_hint(pattern, ' '.join(paths) or source, cwd))
-                if (files := [path for path in arguments.operands if path.endswith('.py')]) and _pages_by_line(words):
-                    hints.append(PagedRead(files[0], (), (), cwd))
+                if (files := [path for path in arguments.operands if path.endswith('.py')]) and _pages_by_line(words): hints.append(PagedRead(files[0], (), (), cwd))
                 elif program in _SHELL_READERS and files: hints.append(_read_hint(files[0]))
                 upstream_python = upstream_python or (Path(raw[0]).name in _PIPELINE_READERS and any((word.endswith('.py') for word in raw[1:])))
         return functools.reduce(Hint.combined, hints) if hints else None
@@ -189,14 +184,10 @@ def _shell_pipelines(command: str) -> list[list[list[str]]]:
     pipelines: list[list[list[str]]] = [[[]]]
     try:
         for token in lexer:
-            if token in _PIPES:
-                pipelines[-1].append([])
-            elif token in _SHELL_OPERATORS:
-                pipelines.append([[]])
-            else:
-                pipelines[-1][-1].append(token)
-    except ValueError:
-        return []
+            if token in _PIPES: pipelines[-1].append([])
+            elif token in _SHELL_OPERATORS: pipelines.append([[]])
+            else: pipelines[-1][-1].append(token)
+    except ValueError: return []
     return [[words for words in pipeline if words] for pipeline in pipelines if any(pipeline)]
 
 def _unwrapped(words: Sequence[str]) -> list[str]:
@@ -242,10 +233,8 @@ class _ShellArguments:
         operands: list[str] = []
         skip_next = False
         for word in words:
-            if skip_next:
-                skip_next = False
-            elif word in ('>', '>>') or word in _VALUE_FLAGS:
-                skip_next = True
+            if skip_next: skip_next = False
+            elif word in ('>', '>>') or word in _VALUE_FLAGS: skip_next = True
             elif not word.startswith(('>', '-')): operands.append(word)
         return cls(tuple(operands))
 
@@ -321,6 +310,5 @@ def main(argv: Sequence[str] | None=None) -> int:
         executable = shutil.which(HOOK_COMMAND) or str(Path(sys.argv[0]).absolute())
         print(install(args.settings, executable))
         return 0
-    event = HookEvent.decode(json.loads(sys.stdin.read() or '{}'))
-    if (output := answer(event, SessionMemory.of(event.session_id))): print(output)
+    if (output := answer((event := HookEvent.decode(json.loads(sys.stdin.read() or '{}'))), SessionMemory.of(event.session_id))): print(output)
     return 0

@@ -7,7 +7,7 @@ from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from typing import ClassVar, TypeVar
 from nominal_refactor_advisor.value_expression import CompactValueExpression
-from nominal_refactor_advisor.ast_tools import ParsedModule, _walk_nodes
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.semantic_match import Maybe, as_ast, ast_sequence, attribute_call_match, constant_value, name_id, named_call_assignment, single_assign_target, single_item
 from nominal_refactor_advisor.detectors._base import ClassMethodFamilyCandidate

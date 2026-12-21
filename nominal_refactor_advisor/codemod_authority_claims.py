@@ -1,10 +1,9 @@
 """Authority-claim payload, proof-resolution, and preflight declarations."""
 from __future__ import annotations
+from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 from dataclasses import dataclass
-from typing import ClassVar
 from nominal_refactor_advisor.codemod_payload import CodemodPayloadRecord
-from nominal_refactor_advisor.codemod_preflight import CodemodOperationPreflightReport
 from nominal_refactor_advisor.json_reports import DataclassJsonReport
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId

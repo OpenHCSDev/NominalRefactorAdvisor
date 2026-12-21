@@ -5,17 +5,13 @@ arraypipe's `ArtifactKind._preserve_declared_output_axis` is a docstring, a `del
 projection used to be. No class defines the hook again, so the call always gets `None`: per-plane
 ROI provenance was lost for weeks while every test passed. A hook nothing overrides is a deleted
 call with a better name."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-import re
+from collections.abc import Iterator, Mapping, Sequence
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.detectors._sibling_family_duplication import external_base_qualified_names
@@ -33,26 +29,20 @@ _EMPTY_RESULTS: tuple[object, ...] = (None, False, 0, '', ())
 def _inert(statement: ast.stmt) -> bool:
     """A statement that does nothing a caller can observe: a docstring, `...`, `pass`, `del`."""
     match statement:
-        case ast.Pass() | ast.Delete():
-            return True
-        case ast.Expr(value=ast.Constant()):
-            return True
+        case ast.Pass() | ast.Delete(): return True
+        case ast.Expr(value=ast.Constant()): return True
     return False
 
 def _empty_result(statement: ast.stmt) -> bool:
     match statement:
-        case ast.Return(value=None):
-            return True
-        case ast.Return(value=ast.Constant(value=value)):
-            return value in _EMPTY_RESULTS and type(value) in {type(None), bool, int, str}
-        case ast.Return(value=ast.Tuple(elts=[]) | ast.List(elts=[]) | ast.Dict(keys=[])):
-            return True
+        case ast.Return(value=None): return True
+        case ast.Return(value=ast.Constant(value=value)): return value in _EMPTY_RESULTS and type(value) in {type(None), bool, int, str}
+        case ast.Return(value=ast.Tuple(elts=[]) | ast.List(elts=[]) | ast.Dict(keys=[])): return True
     return False
 
 def _no_op(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     *head, last = function.body
     return all((_inert(statement) for statement in head)) and (_inert(last) or _empty_result(last))
-
 MethodDefinitionSite = declare_record('MethodDefinitionSite', [('class_symbol', 'str'), ('no_op_hook', 'bool')], _bases=(DetailNamedSite, RestatingSite))
 HookCallSite = declare_record('HookCallSite', [('class_symbol', 'str')], _bases=(DetailNamedSite, RestatingSite))
 MethodDefinitionModule = declare_record('MethodDefinitionModule', [('sites', 'tuple[MethodDefinitionSite, ...]'), ('calls', 'tuple[HookCallSite, ...]')], _bases=(RestatingSiteModule,))
@@ -60,10 +50,8 @@ MethodDefinitionModule = declare_record('MethodDefinitionModule', [('sites', 'tu
 def _own_call(node: ast.Call) -> str:
     """The method a call reaches through its own class: `cls.m`, `self.m` or `super().m`."""
     match node:
-        case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS:
-            return method
-        case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=method)):
-            return method
+        case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS: return method
+        case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=method)): return method
     return ''
 
 def _method_definition_items_have_sites_or_calls(items: tuple[object, ...], config: object) -> bool: return any((isinstance(item, MethodDefinitionModule) and (bool(item.sites) or bool(item.calls)) for item in items))
@@ -92,7 +80,6 @@ class MethodDefinitionProjectionFamily(ModuleBuiltSiteFamily[MethodDefinitionMod
                 qualname = (*outer, statement.name)
                 yield (f"{parsed_module.module_name}.{'.'.join(qualname)}", statement)
                 yield from cls._classes(parsed_module, statement.body, qualname)
-
 OrphanedHookCall = declare_record('OrphanedHookCall', [('call', 'HookCallSite'), ('hook', 'MethodDefinitionSite')])
 
 def _readable_family(class_index: CompactClassFamilyIndex, class_symbol: str) -> bool:
@@ -125,8 +112,7 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         target_sites = tuple((site for mod in target_mods for site in mod.sites))
         target_calls = tuple((call for mod in target_mods for call in mod.calls))
         if not target_sites and (not target_calls): return {}
-        if not (watch_names := ({hook.name for hook in target_sites if hook.no_op_hook} | {call.name for call in target_calls if call.name.startswith('_') and (not call.name.startswith('__'))})):
-            return {}
+        if not (watch_names := ({hook.name for hook in target_sites if hook.no_op_hook} | {call.name for call in target_calls if call.name.startswith('_') and (not call.name.startswith('__'))})): return {}
         class_index = scope_context.class_index
         definers_by_name: dict[str, set[str]] = defaultdict(set)
         for sym, indexed in class_index.classes_by_symbol.items():
@@ -141,8 +127,7 @@ class OrphanedNoOpHookDetector(CompactClassIndexMultiProjectionDetector):
         for call in target_calls:
             if not call.name.startswith('_') or call.name.startswith('__') or (not (defs := definers_by_name.get(call.name))) or (len(defs) != 1) or (not _readable_family(class_index, (definer := next(iter(defs))))):
                 continue
-            family = {definer, *class_index.ancestor_symbols(definer), *class_index.descendant_symbols(definer)}
-            if call.class_symbol in family: needed_symbols.update(family)
+            if call.class_symbol in (family := {definer, *class_index.ancestor_symbols(definer), *class_index.descendant_symbols(definer)}): needed_symbols.update(family)
         return {} if not needed_symbols else {MethodDefinitionProjectionFamily: frozenset(set(scope_context.target_module_names) | scope_context.module_names_for_symbols(needed_symbols))}
     module_projection_families = (MethodDefinitionProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.ORPHANED_NOOP_HOOK, 'Call into a no-op hook nothing overrides (FAIL-LOUD)', 'A method whose whole body is a docstring, `del`, `pass` or an empty `return` is called through its own class, and no class anywhere in the scan defines it again: the call always gets the empty answer, so whatever the call site used to compute is silently gone.', 'call the implementation the hook stands in for, or make the hook abstract so every member must supply it; delete a hook no member needs', 'own-class call into a no-op hook with no override anywhere', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.MRO_ORDERING), (ObservationTag.CLASS_FAMILY,))

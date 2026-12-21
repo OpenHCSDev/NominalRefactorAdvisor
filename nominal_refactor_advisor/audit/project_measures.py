@@ -34,8 +34,7 @@ class UncarriedRecordFormat(ChangeMeasure):
         for node in ast.walk(ast.parse(source)):
             for item in node.body if isinstance(node, ast.ClassDef) else ():
                 match item:
-                    case ast.AnnAssign(target=ast.Name(id='version')) | ast.Assign(targets=[ast.Name(id='version')]):
-                        return True
+                    case ast.AnnAssign(target=ast.Name(id='version')) | ast.Assign(targets=[ast.Name(id='version')]): return True
         return False
     @classmethod
     def formats(cls, repo: Project, ref: str, root: str, changed: set[str]) -> dict[str, StoredFormat]:

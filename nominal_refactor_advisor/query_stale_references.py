@@ -12,7 +12,7 @@ from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.installed_ancestry import InstalledAncestry, installed_external_ancestry
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_index import RepositoryQueryIndex
-from nominal_refactor_advisor.query_limit import AllRows, ResultLimit
+from nominal_refactor_advisor.query_limit import AllRows
 from nominal_refactor_advisor.query_records import ReadAccess, ResolvedFieldAccessTuple, WriteAccess
 from nominal_refactor_advisor.query_report_rows import CallSiteRow, QueryPayload, QueryReportRow
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -147,8 +147,7 @@ class StaleReferences:
         if not sep or not owner_part or (not prop_name): return False
         index = self.index
         candidate_fqns: tuple[str, ...]
-        if owner_part in index.classes_by_fqn:
-            candidate_fqns = (owner_part,)
+        if owner_part in index.classes_by_fqn: candidate_fqns = (owner_part,)
         else:
             simple = owner_part.rsplit('.', 1)[-1]
             candidate_fqns = self._classes_by_simple_name.get(simple, ())
@@ -194,15 +193,13 @@ class StaleReferences:
                     name, line, scope, _mode, hint, _loop, _receiver, _chain = site
                     if name.startswith('__') and name.endswith('__') or (include_site is not None and (not include_site(rel_path, line))) or (receiver := index.resolve_access_receiver(site)) not in index.classes_by_fqn:
                         continue
-                    if self._family_lacks(receiver, name) and (not self._is_class_descriptor_member_read(hint, name)):
-                        found.append(self._build_read(path, line, scope, hint, name, receiver))
+                    if self._family_lacks(receiver, name) and (not self._is_class_descriptor_member_read(hint, name)): found.append(self._build_read(path, line, scope, hint, name, receiver))
             return tuple(sorted(found, key=lambda read: read.location))
         for name, sites in index.accesses_by_name(ReadAccess).items():
             if name.startswith('__') and name.endswith('__'): continue
             for path, line, scope, _mode, hint, _loop, receiver in sites:
                 if receiver not in index.classes_by_fqn: continue
-                if self.family(receiver).lacks(name) and (not self._is_class_descriptor_member_read(hint, name)):
-                    found.append(self._build_read(path, line, scope, hint, name, receiver))
+                if self.family(receiver).lacks(name) and (not self._is_class_descriptor_member_read(hint, name)): found.append(self._build_read(path, line, scope, hint, name, receiver))
         return tuple(sorted(found, key=lambda read: read.location))
     def _accepted_keywords(self, func_fqn: str, receiver: str) -> frozenset[str] | None:
         """The keyword names some function the call can reach accepts, or None when one of them takes `**kwargs` or has a signature its decorators may have changed. A method call reaches its overrides in the receiver's subclasses as well."""

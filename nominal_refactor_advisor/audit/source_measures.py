@@ -1,5 +1,6 @@
 """Syntactic measures: each counts one written pattern in a file's syntax, never by running it."""
 from __future__ import annotations
+import types
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import ast
 import collections
@@ -9,7 +10,6 @@ import enum
 import fcntl
 import inspect
 import tokenize
-import types
 import typing
 from collections import Counter
 from collections.abc import Iterator
@@ -23,7 +23,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.audit.findings import Package, RawShape
 from nominal_refactor_advisor.audit.identity import TypePositions
 from nominal_refactor_advisor.audit.lexical import DecoratorBinding, ModuleScope, Scope
-from nominal_refactor_advisor.audit.measures import ForeignAttributeProbe, Headline, Measure, MechanismOwners, NodeCount, PatternMeasure
+from nominal_refactor_advisor.audit.measures import ForeignAttributeProbe, Headline, MechanismOwners, NodeCount, PatternMeasure
 from nominal_refactor_advisor.audit.project import Project
 from nominal_refactor_advisor.audit.gate import CleanChangedLines, LocatedSource, NamePosition, OccurrenceMeasure, OncePerSite, PerFileMeasure, PerFileModuleMeasure, PerFileOccurrenceMeasure, RosterPosition
 from nominal_refactor_advisor.audit.repository import ChangedSource
@@ -54,19 +54,15 @@ class PlainStrIdAnnotation(OncePerSite, PerFileOccurrenceMeasure):
             match node:
                 case ast.AnnAssign(target=ast.Name(id=name) | ast.Attribute(attr=name), annotation=annotation) | ast.arg(arg=name, annotation=annotation):
                     if not name.endswith(('_id', 'nonce', 'lookup', 'generation')): continue
-                case _:
-                    continue
+                case _: continue
             while True:
                 match annotation:
                     case ast.Name(id=str.__name__):
                         yield node
                         break
-                    case ast.BinOp(left=inner, op=ast.BitOr(), right=ast.Constant(value=None)) | ast.BinOp(left=ast.Constant(value=None), op=ast.BitOr(), right=inner):
-                        annotation = inner
-                    case ast.Subscript(value=ast.Name(id=TypePositions.annotated) | ast.Attribute(attr=TypePositions.annotated), slice=ast.Tuple(elts=[inner, *_])):
-                        annotation = inner
-                    case _:
-                        break
+                    case ast.BinOp(left=inner, op=ast.BitOr(), right=ast.Constant(value=None)) | ast.BinOp(left=ast.Constant(value=None), op=ast.BitOr(), right=inner): annotation = inner
+                    case ast.Subscript(value=ast.Name(id=TypePositions.annotated) | ast.Attribute(attr=TypePositions.annotated), slice=ast.Tuple(elts=[inner, *_])): annotation = inner
+                    case _: break
 
 class OwnInstanceWrites(FunctionDefVisitorMixin, ast.NodeVisitor):
     """A method body's object.__setattr__ calls on its own instance; nested scopes own theirs."""
@@ -101,8 +97,7 @@ class FrozenFieldWrite(CleanChangedLines, PerFileOccurrenceMeasure):
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
-            case ast.Call(func=ast.Attribute(value=ast.Name(id='object'), attr='__setattr__')):
-                return 1
+            case ast.Call(func=ast.Attribute(value=ast.Name(id='object'), attr='__setattr__')): return 1
         return 0
 
 class BannedVocabulary(CleanChangedLines, PerFileOccurrenceMeasure):
@@ -111,8 +106,7 @@ class BannedVocabulary(CleanChangedLines, PerFileOccurrenceMeasure):
     def spelled(node: ast.AST) -> str:
         """The name a node declares or reads; a node that names nothing spells nothing."""
         match node:
-            case ast.Name(id=name) | ast.Attribute(attr=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name) | ast.arg(arg=name) | ast.keyword(arg=str(name)):
-                return name
+            case ast.Name(id=name) | ast.Attribute(attr=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name) | ast.arg(arg=name) | ast.keyword(arg=str(name)): return name
         return ''
     @classmethod
     def occurrences(cls, node: ast.AST) -> int: return int(any((word in cls.spelled(node).casefold() for word in cls.words)))
@@ -127,8 +121,7 @@ class BannedVocabulary(CleanChangedLines, PerFileOccurrenceMeasure):
         for node in ast.walk(source.head.tree):
             if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 match node.body:
-                    case [ast.Expr(value=ast.Constant(value=str(), lineno=first, end_lineno=int() as last)), *_]:
-                        docstrings.update(range(first, last + 1))
+                    case [ast.Expr(value=ast.Constant(value=str(), lineno=first, end_lineno=int() as last)), *_]: docstrings.update(range(first, last + 1))
         return frozenset((line for token in source.tokens if token.type == tokenize.COMMENT or (token.type == tokenize.STRING and token.start[0] in docstrings) for line, text in enumerate(token.string.splitlines(), token.start[0]) if any((word in text.casefold() for word in cls.words))))
     @classmethod
     def lines(cls, repo: Project, source: bytes, filename: str) -> list[int]:
@@ -145,34 +138,28 @@ class NoneSpelling(MroDispatch):
     @staticmethod
     def absent(node: ast.AST) -> bool:
         match node:
-            case ast.Constant(value=None):
-                return True
+            case ast.Constant(value=None): return True
         return False
     @handles(ast.Compare)
     def identity(self, node: ast.Compare) -> None:
         left = node.left
         for operator, right in zip(node.ops, node.comparators, strict=True):
             match operator:
-                case ast.Is() | ast.IsNot():
-                    self.found += self.absent(left) or self.absent(right)
+                case ast.Is() | ast.IsNot(): self.found += self.absent(left) or self.absent(right)
             left = right
     @handles(ast.BinOp)
     def union(self, node: ast.BinOp) -> None:
         match node:
-            case ast.BinOp(op=ast.BitOr(), left=left, right=right):
-                self.found += self.absent(left) or self.absent(right)
+            case ast.BinOp(op=ast.BitOr(), left=left, right=right): self.found += self.absent(left) or self.absent(right)
     @handles(ast.Subscript)
     def typing_spelling(self, node: ast.Subscript) -> None:
         match (node.value, node.slice):
-            case [ast.Name(id='Optional') | ast.Attribute(attr='Optional'), _]:
-                self.found += 1
-            case [ast.Name(id='Union') | ast.Attribute(attr='Union'), ast.Tuple(elts=members)]:
-                self.found += any((self.absent(member) for member in members))
+            case [ast.Name(id='Optional') | ast.Attribute(attr='Optional'), _]: self.found += 1
+            case [ast.Name(id='Union') | ast.Attribute(attr='Union'), ast.Tuple(elts=members)]: self.found += any((self.absent(member) for member in members))
     @handles(ast.keyword)
     def default(self, node: ast.keyword) -> None:
         match node:
-            case ast.keyword(arg='default', value=value):
-                self.found += self.absent(value)
+            case ast.keyword(arg='default', value=value): self.found += self.absent(value)
 
 class OutsideAbsenceBoundaries(OccurrenceMeasure):
     """Capability: an absence measure reads nothing inside a boundary that meets None from
@@ -191,12 +178,9 @@ class OutsideAbsenceBoundaries(OccurrenceMeasure):
         while pending:
             node, decorating, enclosing = pending.pop()
             match node:
-                case ast.FunctionDef(decorator_list=[_, *_]) | ast.AsyncFunctionDef(decorator_list=[_, *_]) if decorating.marks(node):
-                    continue
-                case ast.FunctionDef() | ast.AsyncFunctionDef():
-                    decorating = enclosing = enclosing.entering(node)
-                case ast.ClassDef():
-                    decorating = enclosing.entering(node)
+                case ast.FunctionDef(decorator_list=[_, *_]) | ast.AsyncFunctionDef(decorator_list=[_, *_]) if decorating.marks(node): continue
+                case ast.FunctionDef() | ast.AsyncFunctionDef(): decorating = enclosing = enclosing.entering(node)
+                case ast.ClassDef(): decorating = enclosing.entering(node)
             yield node
             pending.extend(((child, decorating, enclosing) for child in ast.iter_child_nodes(node)))
 
@@ -245,8 +229,7 @@ class NoneIdentity(NodeCount):
     def occurrences(cls, node: ast.AST) -> int:
         spelling = NoneSpelling()
         match node:
-            case ast.Compare():
-                spelling.identity(node)
+            case ast.Compare(): spelling.identity(node)
         return spelling.found
 
 class RawRecordShapes(PerFileMeasure):
@@ -282,8 +265,7 @@ class EnumDeclaration(PerFileOccurrenceMeasure, NodeCount):
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
-            case ast.ClassDef(bases=bases):
-                return int(any((ast.unparse(base).rpartition('.')[2] in EnumDeclaration.bases for base in bases)))
+            case ast.ClassDef(bases=bases): return int(any((ast.unparse(base).rpartition('.')[2] in EnumDeclaration.bases for base in bases)))
         return 0
 
 class ForeignFieldSpellings(PerFileOccurrenceMeasure):
@@ -302,28 +284,21 @@ class BroadExceptDefault(PerFileOccurrenceMeasure):
     def broad(cls, node: ast.AST | None, *, names: frozenset[str] | None=None) -> bool:
         names = cls.broad_names if names is None else names
         match node:
-            case None:
-                return True
-            case ast.Name(id=name) | ast.Attribute(attr=name):
-                return name in names
-            case ast.Tuple(elts=items):
-                return any((cls.broad(item, names=names) for item in items))
+            case None: return True
+            case ast.Name(id=name) | ast.Attribute(attr=name): return name in names
+            case ast.Tuple(elts=items): return any((cls.broad(item, names=names) for item in items))
         return False
     @staticmethod
     def default(node: ast.AST | None) -> bool:
         match node:
-            case None | ast.Constant(value=None | False | 0 | ''):
-                return True
-            case ast.List(elts=[]) | ast.Tuple(elts=[]) | ast.Set(elts=[]) | ast.Dict(keys=[]):
-                return True
+            case None | ast.Constant(value=None | False | 0 | ''): return True
+            case ast.List(elts=[]) | ast.Tuple(elts=[]) | ast.Set(elts=[]) | ast.Dict(keys=[]): return True
         return False
     @classmethod
     def returns_default(cls, node: ast.AST) -> bool:
         match node:
-            case ast.Return(value=value):
-                return cls.default(value)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
-                return False
+            case ast.Return(value=value): return cls.default(value)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda(): return False
         return any((cls.returns_default(child) for child in ast.iter_child_nodes(node)))
     @classmethod
     def occurrences(cls, node: ast.AST) -> int: return int(isinstance(node, ast.ExceptHandler) and cls.broad(node.type) and any((cls.returns_default(statement) for statement in node.body)))
@@ -335,8 +310,7 @@ class BroadExcept(PatternMeasure):
     @classmethod
     def matches(cls, node: ast.AST) -> bool:
         match node:
-            case ast.ExceptHandler(type=caught):
-                return BroadExceptDefault.broad(caught)
+            case ast.ExceptHandler(type=caught): return BroadExceptDefault.broad(caught)
         return False
 
 class BroadSwallow(CleanChangedLines, BroadExceptDefault):
@@ -346,8 +320,7 @@ class BroadSwallow(CleanChangedLines, BroadExceptDefault):
     @classmethod
     def suppresses(cls, node: ast.AST) -> bool:
         match node:
-            case ast.Call(func=ast.Name(id='suppress') | ast.Attribute(attr='suppress'), args=arguments):
-                return any((cls.broad(argument, names=cls.suppressed_names) for argument in arguments))
+            case ast.Call(func=ast.Name(id='suppress') | ast.Attribute(attr='suppress'), args=arguments): return any((cls.broad(argument, names=cls.suppressed_names) for argument in arguments))
         return False
     @staticmethod
     def carries(handler: ast.ExceptHandler) -> bool:
@@ -367,25 +340,20 @@ class BroadSwallow(CleanChangedLines, BroadExceptDefault):
     def returns_replacement(node: ast.AST) -> bool:
         """A bare return ends a notification; a returned value replaces the failure."""
         match node:
-            case ast.Return(value=None | ast.Constant(value=None)):
-                return False
-            case ast.Return():
-                return True
+            case ast.Return(value=None | ast.Constant(value=None)): return False
+            case ast.Return(): return True
         return False
     @staticmethod
     def constructor_arguments(node: ast.AST) -> list[ast.expr]:
         """The arguments of a call to a capitalized name: a class constructor."""
         match node:
-            case ast.Call(func=ast.Name(id=callee) | ast.Attribute(attr=callee), args=args, keywords=keywords) if callee[:1].isupper():
-                return [*args, *(keyword.value for keyword in keywords)]
+            case ast.Call(func=ast.Name(id=callee) | ast.Attribute(attr=callee), args=args, keywords=keywords) if callee[:1].isupper(): return [*args, *(keyword.value for keyword in keywords)]
         return []
     @classmethod
     def occurrences(cls, node: ast.AST) -> int:
         match node:
-            case ast.With(items=items) | ast.AsyncWith(items=items):
-                return sum((cls.suppresses(item.context_expr) for item in items))
-            case ast.ExceptHandler(type=error):
-                return int(cls.broad(error) and (not cls.carries(node)) and (not any((isinstance(child, ast.Raise) for child in ast.walk(node)))))
+            case ast.With(items=items) | ast.AsyncWith(items=items): return sum((cls.suppresses(item.context_expr) for item in items))
+            case ast.ExceptHandler(type=error): return int(cls.broad(error) and (not cls.carries(node)) and (not any((isinstance(child, ast.Raise) for child in ast.walk(node)))))
         return 0
 
 class FamilyFlattened(PerFileModuleMeasure):
@@ -405,10 +373,8 @@ class FamilyFlattened(PerFileModuleMeasure):
     @classmethod
     def _flattened(cls, node: ast.AST | None) -> int:
         match node:
-            case ast.Attribute(attr=attr) if attr in cls.names:
-                return 1
-            case ast.BoolOp(values=values) | ast.Tuple(elts=values):
-                return sum(cls._flattened(v) for v in values)
+            case ast.Attribute(attr=attr) if attr in cls.names: return 1
+            case ast.BoolOp(values=values) | ast.Tuple(elts=values): return sum(cls._flattened(v) for v in values)
         return 0
     @classmethod
     def identity_return(cls, function: ast.FunctionDef, properties: set[str], modules: dict[str, str]) -> ast.Return | None:
@@ -416,8 +382,7 @@ class FamilyFlattened(PerFileModuleMeasure):
             return None
         parameters = (*function.args.posonlyargs, *function.args.args)
         if (body := function.body) and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str): body = body[1:]
-        if len(parameters) != 1 or len(body) != 1 or (not isinstance(body[0], ast.Return)) or (not isinstance((value := body[0].value), ast.Attribute)) or (value.attr not in cls.names):
-            return None
+        if len(parameters) != 1 or len(body) != 1 or (not isinstance(body[0], ast.Return)) or (not isinstance((value := body[0].value), ast.Attribute)) or (value.attr not in cls.names): return None
         owner = value.value
         while isinstance(owner, ast.Attribute):
             owner = owner.value
@@ -441,22 +406,18 @@ class FamilyFlattened(PerFileModuleMeasure):
         for statement in node.body:
             if isinstance(statement, ast.ImportFrom):
                 properties.update((alias.asname or alias.name for alias in statement.names if (statement.module, alias.name) in cls.descriptors and writes[alias.asname or alias.name] == 1))
-            elif isinstance(statement, ast.Import):
-                modules.update(((alias.asname or alias.name, alias.name) for alias in statement.names if alias.name in sources and writes[alias.asname or alias.name] == 1))
+            elif isinstance(statement, ast.Import): modules.update(((alias.asname or alias.name, alias.name) for alias in statement.names if alias.name in sources and writes[alias.asname or alias.name] == 1))
         identities = {returned for item in nodes if isinstance(item, ast.FunctionDef) and (returned := cls.identity_return(item, properties, modules)) is not None}
         def string_value(value: ast.AST) -> str | None: return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else strings[value.id] if isinstance(value, ast.Name) and value.id in strings else None
         found: list[ast.AST] = []
         for item in nodes:
             match item:
-                case ast.Call(args=args, keywords=keywords):
-                    found.extend([item] * (sum((cls._flattened(a) for a in args)) + sum((cls._flattened(k.value) for k in keywords))))
-                case ast.Return(value=result) if item not in identities:
-                    found.extend([item] * cls._flattened(result))
+                case ast.Call(args=args, keywords=keywords): found.extend([item] * (sum((cls._flattened(a) for a in args)) + sum((cls._flattened(k.value) for k in keywords))))
+                case ast.Return(value=result) if item not in identities: found.extend([item] * cls._flattened(result))
                 case ast.Compare(left=left, ops=operators, comparators=rights):
                     for operator, right in zip(operators, rights, strict=True):
                         left_string, right_string = (string_value(left), string_value(right))
-                        if isinstance(operator, (ast.Eq, ast.NotEq)) and left_string != '' and (right_string != '') and ((left_string is None) != (right_string is None)):
-                            found.append(item)
+                        if isinstance(operator, (ast.Eq, ast.NotEq)) and left_string != '' and (right_string != '') and ((left_string is None) != (right_string is None)): found.append(item)
                         left = right
         return tuple(found)
     @classmethod
@@ -477,10 +438,8 @@ class FlatteningProjection(ast.NodeTransformer):
         self.round_trips = 0
     def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
         self.owners.append(node.name)
-        try:
-            return self.generic_visit(node)
-        finally:
-            self.owners.pop()
+        try: return self.generic_visit(node)
+        finally: self.owners.pop()
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST: return ast.copy_location(ast.Constant(value=None), node) if node.attr in FamilyFlattened.names and isinstance(node.value, ast.Name) and (node.value.id in {'cls', 'self', *self.owners[-1:]}) else self.generic_visit(node)
     def visit_Module(self, node: ast.Module) -> ast.AST:
         # `python -m` runs a module through this guard; it names the interpreter, not a family.
@@ -504,10 +463,8 @@ class TypeIdentity(OccurrenceMeasure, Headline):
     @staticmethod
     def is_type_call(node: ast.AST) -> bool:
         match node:
-            case ast.Call(func=ast.Name(id='type'), args=[_], keywords=[]):
-                return True
-            case _:
-                return False
+            case ast.Call(func=ast.Name(id='type'), args=[_], keywords=[]): return True
+            case _: return False
     @staticmethod
     def occurrences(node: ast.AST) -> int: return 0 if not isinstance(node, ast.Compare) else sum((isinstance(operator, (ast.Is, ast.IsNot)) and (TypeIdentity.is_type_call(left) or TypeIdentity.is_type_call(right)) for left, operator, right in zip([node.left, *node.comparators[:-1]], node.ops, node.comparators, strict=True)))
 
@@ -519,8 +476,7 @@ class LongBooleanChain(OccurrenceMeasure, Headline):
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
-            case ast.BoolOp(values=values):
-                return int(len(values) >= LongBooleanChain.minimum_terms)
+            case ast.BoolOp(values=values): return int(len(values) >= LongBooleanChain.minimum_terms)
         return 0
 
 class BooleanChainTerms(PerFileOccurrenceMeasure, NodeCount):
@@ -530,8 +486,7 @@ class BooleanChainTerms(PerFileOccurrenceMeasure, NodeCount):
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
-            case ast.BoolOp(values=values) if len(values) >= LongBooleanChain.minimum_terms:
-                return len(values)
+            case ast.BoolOp(values=values) if len(values) >= LongBooleanChain.minimum_terms: return len(values)
         return 0
 
 class ForeignAbsenceProbe(ForeignAttributeProbe, OutsideAbsenceBoundaries, PerFileOccurrenceMeasure):
@@ -541,8 +496,7 @@ class ForeignAbsenceProbe(ForeignAttributeProbe, OutsideAbsenceBoundaries, PerFi
     @staticmethod
     def attribute(node: ast.AST) -> ast.Attribute | None:
         match node:
-            case ast.Compare(left=ast.Attribute() as attribute, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Constant(value=None)]):
-                return attribute
+            case ast.Compare(left=ast.Attribute() as attribute, ops=[ast.Is() | ast.IsNot()], comparators=[ast.Constant(value=None)]): return attribute
         return None
 
 class CodecSubclass(PerFileOccurrenceMeasure, NodeCount):
@@ -552,14 +506,12 @@ class CodecSubclass(PerFileOccurrenceMeasure, NodeCount):
     @staticmethod
     def codec_base(node: ast.AST) -> bool:
         match node:
-            case ast.Name(id=name) | ast.Attribute(attr=name):
-                return name.endswith('Codec')
+            case ast.Name(id=name) | ast.Attribute(attr=name): return name.endswith('Codec')
         return False
     @staticmethod
     def occurrences(node: ast.AST) -> int:
         match node:
-            case ast.ClassDef(bases=bases):
-                return int(any((CodecSubclass.codec_base(base) for base in bases)))
+            case ast.ClassDef(bases=bases): return int(any((CodecSubclass.codec_base(base) for base in bases)))
         return 0
 
 class StoreLockCalls(OncePerSite, PerFileOccurrenceMeasure):
@@ -572,10 +524,8 @@ class StoreLockCalls(OncePerSite, PerFileOccurrenceMeasure):
         functions = repo.lock_functions()
         for node in ast.walk(module.tree):
             match node:
-                case ast.Call(func=ast.Attribute(value=ast.Name(id=owner), attr=name)) if (owner, name) in cls.qualified:
-                    yield node
-                case ast.Call(func=ast.Attribute(attr=name)) | ast.Call(func=ast.Name(id=name)) if name in functions:
-                    yield node
+                case ast.Call(func=ast.Attribute(value=ast.Name(id=owner), attr=name)) if (owner, name) in cls.qualified: yield node
+                case ast.Call(func=ast.Attribute(attr=name)) | ast.Call(func=ast.Name(id=name)) if name in functions: yield node
 
 class UnannotatedParameter(PerFileOccurrenceMeasure):
     """Every function parameter declares its type; self and cls name their owner."""

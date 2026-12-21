@@ -57,7 +57,6 @@ class ScopeBranchOperation(SourceReprovedOperation):
         """The one `what` at `line`; current source must still hold exactly one."""
         if len(found) != 1: raise ValueError(f'{len(found)} {what} at line {self.line} of the target scope')
         return found[0]
-
 CollapseIdenticalArmsOperation = declare_record('CollapseIdenticalArmsOperation', [('target_description', 'ClassVar[str]', 'branch(es) with identical arms')], _bases=(ScopeBranchOperation,), kw_only=True, namespace={'matching_targets': lambda self, scope: [arms for arms in IdenticalArms.in_scope(scope) if arms.node.lineno == self.line], 'collapse_target': lambda self, target, geometry, fit: (cast(IdenticalArms, target).collapse(geometry),)})
 MergeTypeTestArmsOperation = declare_record('MergeTypeTestArmsOperation', [('target_description', 'ClassVar[str]', 'undistinguished type test group(s)')], _bases=(ScopeBranchOperation,), kw_only=True, namespace={'matching_targets': lambda self, scope: [arms for arms in UndistinguishedTypeArms.in_scope(scope) if arms.line == self.line], 'collapse_target': lambda self, target, geometry, fit: cast(UndistinguishedTypeArms, target).collapse(geometry, fit)})
 
@@ -93,8 +92,7 @@ class ClassRedirectOperationABC(RepositorySourceReprovedOperation):
             case DeclarationAuthorityModuleRedirectProof(redirected_imports_are_removed=True):
                 for reference in module.imports:
                     yield ModuleImportMutation.remove_names(file_path=file_path, module_name='.' * reference.statement.level + (reference.statement.module or ''), names=(reference.alias.name,), rationale=rationale)
-            case _:
-                replacements.extend((module._import_replacement(geometry, reference, redirect_name) for reference in module.imports))
+            case _: replacements.extend((module._import_replacement(geometry, reference, redirect_name) for reference in module.imports))
         if replacements: yield from geometry.physical_edits(file_path=file_path, replacements=replacements, rationale=rationale)
     @staticmethod
     def export_deletion(geometry: SourceTextGeometry, literal: ast.Constant) -> SourceTextSpanReplacement:
@@ -103,11 +101,9 @@ class ClassRedirectOperationABC(RepositorySourceReprovedOperation):
         start, end = geometry.required_node_offsets(literal)
         if (trailing := _EXPORT_SEPARATOR.match(source, end)) is not None:
             end = trailing.end()
-            line_start = source.rfind('\n', 0, start) + 1
-            if not source[line_start:start].strip() and source[end:end + 1] in ('\n', ''): start, end = (line_start, min(end + 1, len(source)))
+            if not source[(line_start := (source.rfind('\n', 0, start) + 1)):start].strip() and source[end:end + 1] in ('\n', ''): start, end = (line_start, min(end + 1, len(source)))
         elif (leading := source[:start].rstrip()).endswith(','): start = len(leading) - 1
         return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='')
-
 _EXPORT_SEPARATOR = re.compile('[ \\t]*,[ \\t]*')
 
 @dataclass(frozen=True, kw_only=True)
@@ -125,8 +121,7 @@ class RedirectEmptySubclassOperation(ClassRedirectOperationABC):
         _, target, node = self.target_node_from_context(snapshot)
         if len((found := list(EmptySubclass.decoded(node)))) != 1: raise ValueError(f'`{target.qualname}` is not one undecorated class with a single named base and no body')
         subclass, = found
-        index = snapshot.compact_class_index
-        if (symbol := index.symbol_for(file_path=target.file_path, qualname=target.qualname)) is not None:
+        if (symbol := (index := snapshot.compact_class_index).symbol_for(file_path=target.file_path, qualname=target.qualname)) is not None:
             if (indexed := index.classes_by_symbol.get(symbol)) is not None and len(indexed.resolved_base_symbols) == 1:
                 base_symbol = indexed.resolved_base_symbols[0]
                 base_name = base_symbol.rpartition('.')[2]
@@ -143,11 +138,9 @@ class RedirectEmptySubclassOperation(ClassRedirectOperationABC):
         for module in proof.modules:
             parents = module.module.syntax_index.parent_by_node
             for reference in (*module.direct_references, *module.qualified_references):
-                if NameUseKind.of(reference, parents) not in NameUseKind.only_builds():
-                    yield f'{module.module.file_path}:{reference.lineno} uses `{subclass.name}` as more than a constructor'
+                if NameUseKind.of(reference, parents) not in NameUseKind.only_builds(): yield f'{module.module.file_path}:{reference.lineno} uses `{subclass.name}` as more than a constructor'
             for annotation in module.annotation_references: yield f'{module.module.file_path}:{annotation.literal.lineno} spells `{subclass.name}` in a string annotation'
-            for export in (*module.public_exports, *module.stable_public_exports):
-                yield f'{module.module.file_path}:{export.literal.lineno} spells `{subclass.name}` in a public export string'
+            for export in (*module.public_exports, *module.stable_public_exports): yield f'{module.module.file_path}:{export.literal.lineno} spells `{subclass.name}` in a public export string'
 
 class ClassTargetFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer, FalseDistinctionErasureConcept):
     """One operation on the top-level class the finding's primary witness names."""
@@ -175,8 +168,7 @@ class ClassTargetFindingRecipeSynthesizer(PrimaryEvidenceActionKeysMixin, Findin
         try:
             operation = self.operation_for(SourceRewriteTarget(target_id=target_ids[0]), context)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=self.recipe_reason).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 @dataclass(frozen=True)
@@ -192,20 +184,16 @@ class EnumFoldProof:
         members, = found
         module = snapshot.parsed_module_for_source_path(file_path)
         match members.node.bases:
-            case [spelled] if cls.binds_plain_enum(module, spelled):
-                pass
-            case _:
-                raise ValueError(f'`{members.node.name}` is not a plain Enum')
+            case [spelled] if cls.binds_plain_enum(module, spelled): pass
+            case _: raise ValueError(f'`{members.node.name}` is not a plain Enum')
         name = members.node.name
         return cls(name, members, tuple(((parsed, *enum_uses(parsed, name.__eq__)) for parsed in snapshot.parsed_modules)), tuple(((test, *enum_uses(test, name.__eq__)) for test in SiblingTestModules.beside(snapshot.module_set, test_filter=MentioningSiblingTests.for_names(frozenset((name,)))).modules)))
     @staticmethod
     def binds_plain_enum(module: ParsedModule, spelled: ast.expr) -> bool:
         snapshot = ModuleNominalBindingAuthority(module).snapshot_before()
         match spelled:
-            case ast.Name(id=bound):
-                return (binding := snapshot.binding_for(bound)) is not None and binding.qualified_name == PythonEnumBaseKind.ENUM.qualified_name
-            case ast.Attribute(value=ast.Name(id=bound), attr=attribute):
-                return (binding := snapshot.binding_for(bound)) is not None and f'{binding.qualified_name}.{attribute}' == PythonEnumBaseKind.ENUM.qualified_name
+            case ast.Name(id=bound): return (binding := snapshot.binding_for(bound)) is not None and binding.qualified_name == PythonEnumBaseKind.ENUM.qualified_name
+            case ast.Attribute(value=ast.Name(id=bound), attr=attribute): return (binding := snapshot.binding_for(bound)) is not None and f'{binding.qualified_name}.{attribute}' == PythonEnumBaseKind.ENUM.qualified_name
         return False
     def folds(self) -> tuple[tuple[str, ...], ...]: return EnumMemberIndex.undistinguished([use for _parsed, member_uses, _classes, _groups in (*self.uses, *self.tests) for use in member_uses])
     def refusals(self, folded: tuple[str, ...]) -> Iterator[str]:

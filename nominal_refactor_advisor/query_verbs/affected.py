@@ -12,7 +12,6 @@ What this cannot see: code reached by a subprocess, `importlib` with a computed 
 plugin entry point. Each reported module carries its import chain to a changed module, so the
 reason it was selected can be checked.
 """
-
 from __future__ import annotations
 import argparse
 import subprocess
@@ -30,8 +29,7 @@ def changed_source_paths(index: RepositoryQueryIndex, ref: str) -> frozenset[str
     """Absolute paths of Python files changed since `ref`, in the root and in every vendored submodule (diffed against the commit `ref` pinned it at)."""
     changed = {str((index.root / path).resolve()) for path in changed_python_paths(index.root, ref)}
     for base in index.vendored_import_bases(index.root):
-        repository = base.parent if base.name == 'src' else base
-        if (pinned := _pinned_commit(index.root, ref, repository)): changed |= {str((repository / path).resolve()) for path in changed_python_paths(repository, pinned)}
+        if (pinned := _pinned_commit(index.root, ref, (repository := (base.parent if base.name == 'src' else base)))): changed |= {str((repository / path).resolve()) for path in changed_python_paths(repository, pinned)}
     return frozenset(changed)
 
 class AffectedQueryVerb(SubtreeScopedQueryVerb):

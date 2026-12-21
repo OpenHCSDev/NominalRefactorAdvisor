@@ -58,10 +58,8 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 def resident_kib(pid: int) -> int:
     """A process's resident size now, or 0 once it is gone."""
-    try:
-        status = Path(f'/proc/{pid}/status').read_text()
-    except FileNotFoundError:
-        return 0
+    try: status = Path(f'/proc/{pid}/status').read_text()
+    except FileNotFoundError: return 0
     return int(next((line for line in status.splitlines() if line.startswith('VmRSS:')), 'VmRSS: 0').split()[1])
 
 @dataclass(frozen=True)
@@ -119,12 +117,10 @@ class NonBlockingConnection:
     def has_pending_write(self) -> bool: return bool(self._outbox)
     def send(self, obj: object) -> None:
         if self._closed: raise OSError('handle is closed')
-        payload = memoryview(ForkingPickler.dumps(obj))
-        if (size := len(payload)) > 2147483647:
+        if (size := len((payload := memoryview(ForkingPickler.dumps(obj))))) > 2147483647:
             self._outbox.append(memoryview(struct.pack('!iQ', -1, size)))
             self._outbox.append(payload)
-        elif size <= self._SMALL_FRAME_LIMIT:
-            self._outbox.append(memoryview(struct.pack('!i', size) + payload.tobytes()))
+        elif size <= self._SMALL_FRAME_LIMIT: self._outbox.append(memoryview(struct.pack('!i', size) + payload.tobytes()))
         else:
             self._outbox.append(memoryview(struct.pack('!i', size)))
             self._outbox.append(payload)
@@ -132,22 +128,16 @@ class NonBlockingConnection:
     def flush(self) -> None:
         while self._outbox:
             chunk = self._outbox[0]
-            try:
-                written = os.write(self._fd, chunk)
-            except BlockingIOError:
-                return
+            try: written = os.write(self._fd, chunk)
+            except BlockingIOError: return
             if written <= 0: raise BrokenPipeError('zero-byte write on non-blocking IPC channel')
-            if written >= len(chunk):
-                self._outbox.popleft()
-            else:
-                self._outbox[0] = chunk[written:]
+            if written >= len(chunk): self._outbox.popleft()
+            else: self._outbox[0] = chunk[written:]
     def drain_messages(self) -> tuple[list[object], bool]:
         eof = False
         while True:
-            try:
-                chunk = os.read(self._fd, self._READ_CHUNK_BYTES)
-            except BlockingIOError:
-                break
+            try: chunk = os.read(self._fd, self._READ_CHUNK_BYTES)
+            except BlockingIOError: break
             if not chunk:
                 eof = True
                 break
@@ -200,8 +190,7 @@ class RunningJob[Request]:
         self.forecast_kib = max(self.forecast_kib, self.job.memory_cost.forecast_kib(peak_sample_kib))
     def remaining_growth_kib(self) -> int: return max(0, self.forecast_kib - self.current_kib)
     def borrow_baseline(self, slot: WarmBuildSlot) -> None:
-        if (key := slot.key) not in self.leases:
-            self.leases[key] = BorrowedWarmBuildLease(slot, slot.build.memory_kib())
+        if (key := slot.key) not in self.leases: self.leases[key] = BorrowedWarmBuildLease(slot, slot.build.memory_kib())
         else:
             previous = self.leases[key]
             self.leases[key] = previous.borrowed(slot)
@@ -294,10 +283,8 @@ class JobAdmission[Request]:
         expired: list[tuple[QueuedJob[Request], int]] = []
         kept: deque[QueuedJob[Request]] = deque()
         for position, job in enumerate(self.waiting, start=1):
-            if job.queue_expired(now):
-                expired.append((job, position))
-            else:
-                kept.append(job)
+            if job.queue_expired(now): expired.append((job, position))
+            else: kept.append(job)
         if expired: self.waiting = kept
         return tuple(expired)
 
@@ -431,8 +418,7 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
             def start_seed() -> Callable[[], ForkPointBuild]:
                 self.channel.send(RequestedWarmBuild[Answer](ForkPointSeed(key, TextState(base.state), seed_inputs)))
                 return self._receive_build
-            try:
-                return reply.resolve_brokered_start(key, head, base, start_seed, baseline_inputs=baseline_inputs, on_finish=_release)
+            try: return reply.resolve_brokered_start(key, head, base, start_seed, baseline_inputs=baseline_inputs, on_finish=_release)
             except BaseException:
                 _release()
                 raise
@@ -462,8 +448,7 @@ class BrokeredWarmBuild[Answer](ForkPointBuild):
                 return reply.resolve_brokered(
                     key, head, base, send_seed, baseline_inputs=baseline_inputs
                 )
-            finally:
-                self.channel.send(ReleasedWarmBuild[Answer](key))
+            finally: self.channel.send(ReleasedWarmBuild[Answer](key))
 
 _FORK_RESIDENT_OP = b'F'
 _REAP_RESIDENT_OP = b'R'
@@ -500,14 +485,12 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         self.server.send(ProgressedJob[Answer](command.job_id, progress))
     def _handle_server_poll(self, mask: int) -> tuple[bool, bool]:
         if mask & select.POLLOUT:
-            try:
-                self.server.flush()
+            try: self.server.flush()
             except (BrokenPipeError, EOFError, OSError):
                 self.stop_all()
                 return False, True
         if not (mask & (select.POLLIN | select.POLLHUP | select.POLLERR)): return True, False
-        try:
-            messages, eof = self.server.drain_messages()
+        try: messages, eof = self.server.drain_messages()
         except (BrokenPipeError, EOFError, OSError):
             self.stop_all()
             return False, True
@@ -523,8 +506,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
     def _handle_worker_poll(self, running: RunningJob[Request], mask: int) -> tuple[bool, bool]:
         if running.pid not in self.admission.running: return (True, False)
         if mask & select.POLLOUT:
-            try:
-                running.answers.flush()
+            try: running.answers.flush()
             except (BrokenPipeError, EOFError, OSError):
                 self._fail_disconnected_worker(running, 'its worker disconnected before receiving reply')
                 return (True, True)
@@ -537,8 +519,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         """Non-blocking reap of forked `ResidentAnalyzer` children so none linger as zombies."""
         for pid, code in tuple(self._forked_residents.items()):
             if code is not None: continue
-            try:
-                waited, status = os.waitpid(pid, os.WNOHANG)
+            try: waited, status = os.waitpid(pid, os.WNOHANG)
             except ChildProcessError:
                 self._forked_residents[pid] = 0
                 continue
@@ -548,18 +529,15 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
     def _poll_forked_resident(self, pid: int) -> int | None:
         self._reap_forked_residents()
         if pid not in self._forked_residents:
-            try:
-                waited, status = os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
-                return 0
+            try: waited, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError: return 0
             return os.waitstatus_to_exitcode(status) if waited == pid else None
         if (code := self._forked_residents[pid]) is not None: self._forked_residents.pop(pid, None)
         return code
     def _fork_resident_child(self, worker_fd: int) -> int:
         assert self.spawn_resident is not None
         previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1, signal.SIGUSR2})
-        try:
-            pid = os.fork()
+        try: pid = os.fork()
         except BaseException:
             signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
             os.close(worker_fd)
@@ -583,8 +561,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
     def _handle_spawn_poll(self, mask: int) -> tuple[bool, bool]:
         if self.spawn_channel is None: return (True, False)
         if not mask & (select.POLLIN | select.POLLHUP | select.POLLERR): return (True, False)
-        try:
-            data, fds, _flags, _addr = socket.recv_fds(self.spawn_channel, 16, 1)
+        try: data, fds, _flags, _addr = socket.recv_fds(self.spawn_channel, 16, 1)
         except OSError:
             self.spawn_channel.close()
             self.spawn_channel = None
@@ -671,10 +648,8 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
                     self._start_admitted()
                     while self.warm_builds.evict_idle(expired_only=True, before_drop=self._revoke_baseline):
                         pass
-        except (BrokenPipeError, EOFError, OSError):
-            pass
-        finally:
-            self.stop_all()
+        except (BrokenPipeError, EOFError, OSError): pass
+        finally: self.stop_all()
     def interrupt(self, job_id: str) -> None:
         """Cancel a waiting job or kill and reap a running worker for `job_id`."""
         for queued in list(self.admission.waiting):
@@ -692,18 +667,14 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         for running in list(self.admission.running.values()): self._kill_and_reap(running)
         self.warm_builds.close()
         if self.spawn_channel is not None:
-            try:
-                self.spawn_channel.close()
-            except OSError:
-                pass
+            try: self.spawn_channel.close()
+            except OSError: pass
             self.spawn_channel = None
         self._reap_forked_residents()
     def _enforce_memory_budget(self, read_memory: Callable[[], HostMemory]=HostMemory.read) -> None:
         """Shed idle caches under pressure and kill runaway workers before host RAM collapses."""
-        try:
-            memory = read_memory()
-        except OSError:
-            return
+        try: memory = read_memory()
+        except OSError: return
         if memory.available_kib < HeavyAuditLane().effective_reserve_kib(memory):
             shed = False
             while self.warm_builds.evict_idle(expired_only=False, before_drop=self._revoke_baseline):
@@ -711,18 +682,14 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             if ResultReuse.clear() > 0: shed = True
             if shed:
                 gc.collect()
-                try:
-                    memory = read_memory()
-                except OSError:
-                    return
+                try: memory = read_memory()
+                except OSError: return
         if (worker_cap_kib := memory.max_worker_kib()) > 0:
             for running in list(self.admission.running.values()):
                 if running.current_kib > worker_cap_kib:
                     self._terminate_for_memory(running, f'worker PSS {running.current_kib / 1048576:.2f} GiB exceeded per-worker ceiling {worker_cap_kib / 1048576:.2f} GiB (host MemAvailable {memory.available_kib / 1048576:.2f} GiB)')
-                    try:
-                        memory = read_memory()
-                    except OSError:
-                        return
+                    try: memory = read_memory()
+                    except OSError: return
         if not self.admission.running:
             self._low_memory_ticks = 0
             return
@@ -739,8 +706,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
                 self._low_memory_ticks = 0
                 victim = max(self.admission.running.values(), key=lambda item: (item.current_kib, item.peak_kib))
                 self._terminate_for_memory(victim, f'host MemAvailable {memory.available_kib / 1048576:.2f} GiB stayed below safety floor {critical_kib / 1048576:.2f} GiB for {self.low_memory_kill_ticks}s (victim PSS {victim.current_kib / 1048576:.2f} GiB)')
-        else:
-            self._low_memory_ticks = 0
+        else: self._low_memory_ticks = 0
     def _terminate_for_memory(self, running: RunningJob[Request], detail: str) -> None:
         running.job.memory_cost.remember_lower_bound(max(running.peak_kib, running.current_kib))
         self._kill_and_reap(running)
@@ -753,8 +719,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             # have been reused. SDK descendants and shared-seed head children
             # join this group; the shared seed itself does not.
             os.killpg(running.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        except ProcessLookupError: pass
         self._reap(running, record_peak=False)
     def _start_admitted(self) -> None:
         self._reap_disconnected_callers()
@@ -762,8 +727,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
             if (admitted := self.admission.next_job(self._forecast, self._reserve)) is not None:
                 self._fork(*admitted)
                 continue
-            if not any((self.admission.has_slot(job, self._forecast(job)) for job in self.admission.waiting)) or not self.warm_builds.evict_idle(expired_only=False, before_drop=self._revoke_baseline):
-                return
+            if not any((self.admission.has_slot(job, self._forecast(job)) for job in self.admission.waiting)) or not self.warm_builds.evict_idle(expired_only=False, before_drop=self._revoke_baseline): return
     def _revoke_baseline(self, slot: WarmBuildSlot) -> None:
         for running in self.admission.running.values():
             running.revoke_baseline(slot)
@@ -772,8 +736,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
     def _forecast(self, job: QueuedJob[Request]) -> int: return job.memory_cost.forecast_kib(resident_kib(os.getpid()))
     def _fork(self, job: QueuedJob[Request], lane: AdmissionLane, forecast_kib: int) -> None:
         answers, sender = Pipe(duplex=True)
-        try:
-            pid = os.fork()
+        try: pid = os.fork()
         except BaseException:
             answers.close()
             sender.close()
@@ -819,8 +782,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         self._kill_and_reap(running)
         self.server.send(FinishedJob(running.job.job_id, self.failed(detail)))
     def _drain_worker(self, running: RunningJob[Request]) -> bool:
-        try:
-            messages, eof = running.answers.drain_messages()
+        try: messages, eof = running.answers.drain_messages()
         except (BrokenPipeError, EOFError, OSError):
             status = self._reap(running)
             self.server.send(FinishedJob(running.job.job_id, self.failed(f'its worker exited with status {status} before answering')))

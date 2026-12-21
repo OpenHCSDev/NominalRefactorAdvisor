@@ -241,8 +241,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             if consumer_prefixes:
                 if not (matched := cls._matched_consumer_prefix(rel_path, consumer_prefixes)): continue
                 consumer_modules.append((mod, matched))
-            else:
-                consumer_modules.append((mod, ''))
+            else: consumer_modules.append((mod, ''))
         consumer_source_paths = frozenset((mod.source_path for mod, _ in consumer_modules))
         unit_modules: dict[str, set[str]] = defaultdict(set)
         unit_classes: dict[str, set[str]] = defaultdict(set)
@@ -250,8 +249,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
         if (consumer_entries := tuple(((label or Path(path).stem, path.replace('\\', '/').lstrip('./')) for label, _sep, path in (raw.rpartition('=') for raw in args.consumer_entries if raw.strip())))):
             unit_mode = 'consumer-entry'
             modules_by_relpath = {index.relpath(mod.source_path).replace('\\', '/').lstrip('./'): mod for mod in index.modules}
-            if (unknown_entries := [path for _label, path in consumer_entries if path not in modules_by_relpath]):
-                raise SystemExit(f"adoption-matrix: no indexed module at {', '.join(unknown_entries)}")
+            if (unknown_entries := [path for _label, path in consumer_entries if path not in modules_by_relpath]): raise SystemExit(f"adoption-matrix: no indexed module at {', '.join(unknown_entries)}")
             for label, path in consumer_entries:
                 entry_mod = modules_by_relpath[path]
                 unit_modules[label].add(entry_mod.source_path)
@@ -272,8 +270,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
         else:
             for mod, matched_prefix in consumer_modules:
                 rel_path = index.relpath(mod.source_path).replace('\\', '/').lstrip('./')
-                if '/' in (remainder := (rel_path[len(matched_prefix):].lstrip('/') if matched_prefix else rel_path)):
-                    unit_name = remainder.split('/', 1)[0]
+                if '/' in (remainder := (rel_path[len(matched_prefix):].lstrip('/') if matched_prefix else rel_path)): unit_name = remainder.split('/', 1)[0]
                 else:
                     if (stem := Path(remainder).stem) == '__init__': continue
                     unit_name = stem
@@ -317,8 +314,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                 for target_sym, _ln, scope, _role, _expr in sib_refs.get(mod.source_path, ()):
                     leaf = target_sym.rsplit('.', 1)[-1]
                     external_call_scopes_by_name[leaf].add((mod_tag, scope))
-                for fname, _ln, scope, _mode, _owner_hint, _depth, _receiver_type, _receiver_chain in sib_fields.get(mod.source_path, ()):
-                    external_call_scopes_by_name[fname].add((mod_tag, scope))
+                for fname, _ln, scope, _mode, _owner_hint, _depth, _receiver_type, _receiver_chain in sib_fields.get(mod.source_path, ()): external_call_scopes_by_name[fname].add((mod_tag, scope))
                 for scope, _ln, _enclosing, member in mod.super_calls: external_call_scopes_by_name[member].add((mod_tag, scope))
             for sib_fqn, sib_cls in sibling.classes_by_fqn.items():
                 if (callables := frozenset((m_name for m_name, _kind, _ln, _sig, _abs, is_call in sib_cls.members if is_call))):
@@ -367,8 +363,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             seen_ext_refs: set[str] = set()
             lineage_records: list[QueryClassRecord] = [cap, *subclasses]
             for anc_fqn in cap_override_ancestors:
-                if (anc_rec := classes_by_fqn.get(anc_fqn)) is not None:
-                    lineage_records.append(anc_rec)
+                if (anc_rec := classes_by_fqn.get(anc_fqn)) is not None: lineage_records.append(anc_rec)
                 elif anc_fqn not in seen_ext_refs:
                     seen_ext_refs.add(anc_fqn)
                     ext_base_refs_list.append(anc_fqn)
@@ -382,8 +377,7 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
                 if not is_public_concrete_callable(member_name, is_abs=is_abs, is_callable=is_callable) or kind == 'property' or any((member_name in declared_callables_by_fqn.get(anc_fqn, ()) for anc_fqn in cap_override_ancestors)):
                     continue
                 ext_scopes = external_call_scopes_by_name.get(member_name, set())
-                if [(mod_name, scope) for mod_name, scope in ext_scopes if not (mod_name == cap.owner_module and (scope == cap.local_qualname or scope.startswith(own_scope_prefix)))]:
-                    continue
+                if [(mod_name, scope) for mod_name, scope in ext_scopes if not (mod_name == cap.owner_module and (scope == cap.local_qualname or scope.startswith(own_scope_prefix)))]: continue
                 if any(((ext_callables := _external_base_callables(base_ref)) is not None and member_name in ext_callables for base_ref in cap_ext_base_refs)):
                     external_abc_excluded_count += 1
                     continue
@@ -405,12 +399,9 @@ class AdoptionMatrixQueryVerb(UnscopedQueryVerb, _RootOnlyQueryVerb):
             adopted = tuple(sorted(set(mro_units) | set(ref_units)))
             missing = tuple((u for u in consumer_unit_names if u not in adopted))
             row = CapabilityAdoptionRow(capability=cap.short_name, capability_fqn=cap.fqn, location=f'{cap_rel}:{cap.line_span[0]}', total_units=total_units, mro_units=mro_units, ref_units=ref_units, adopted_units=adopted, missing_units=missing)
-            if not adopted:
-                unadopted_rows.append(row)
-            elif len(adopted) == total_units:
-                full_rows.append(row)
-            else:
-                partial_rows.append(row)
+            if not adopted: unadopted_rows.append(row)
+            elif len(adopted) == total_units: full_rows.append(row)
+            else: partial_rows.append(row)
         partial_rows.sort(key=lambda row: (-row.adopted_count, row.capability))
         named_in_module: dict[str, set[str]] = defaultdict(set)
         named_in_class: dict[str, set[str]] = defaultdict(set)

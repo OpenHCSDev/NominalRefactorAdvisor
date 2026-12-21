@@ -77,7 +77,6 @@ class RunReceipt:
     def summary(self) -> dict[str, object]:
         return {'state': type(self).__name__, 'outcome': 'UNKNOWN', 'request_source': self.request.source(), 'execution_reaped': self.execution_reaped, 'consumer_roots': tuple((str(root) for root in self.inputs.roots)), 'consumer_module_count': self.inputs.module_count, 'consumer_source_bytes': self.inputs.source_bytes}
     def answer(self) -> HeavyAnswer: raise RuntimeError(f'Operation {self.request.operation.hex} has no recorded terminal exit; its outcome remains UNKNOWN and must not be replayed')
-
 NoRemoteWork = declare_member('NoRemoteWork', (RunReceipt,), cancel=lambda self, cancel, cancel_local=None: self, after_local_cancellation=lambda self, acknowledged: self, local_cancelled=lambda self: self)
 LocalAdmissionPending = declare_member('LocalAdmissionPending', (RunReceipt,), local_interrupted=lambda self, interruption: self.local_cancelled(), local_cancelled=lambda self: CancelledBeforeAdmission(self.request, self.inputs))
 
@@ -86,13 +85,11 @@ class LocalProcessRun(RunReceipt):
     """A local operation; its caller identity is observation, not kill authority."""
     owner: ProcessIdentity | None = None
     def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt:
-        if cancel_local is None:
-            raise RuntimeError(f'Operation {self.request.operation.hex} requires operation-scoped local cancellation; its caller process must not be signalled')
+        if cancel_local is None: raise RuntimeError(f'Operation {self.request.operation.hex} requires operation-scoped local cancellation; its caller process must not be signalled')
         return cancel_local()
     def summary(self) -> dict[str, object]:
         base = super().summary()
         return base if self.owner is None else {**base, 'local_pid': self.owner.pid}
-
 PreparedRun = declare_record('PreparedRun', _bases=(LocalAdmissionPending,), namespace={'submitted': lambda self: SubmittedRun(self.request, self.inputs), 'local_waiting': lambda self, owner=None: LocalWaitingRun(self.request, self.inputs, owner=owner)})
 LocalWaitingRun = declare_record('LocalWaitingRun', _bases=(LocalProcessRun, LocalAdmissionPending), namespace={'local_started': lambda self, owner=None: LocalRunningRun(self.request, self.inputs, owner=owner if owner is not None else self.owner)})
 LocalRunningRun = declare_record('LocalRunningRun', _bases=(LocalProcessRun,), namespace={'local_interrupted': lambda self, interruption: LocalInterruptedRun(self.request, self.inputs, owner=self.owner, interruption=interruption), 'local_cancelled': lambda self: LocalCancelledRun(self.request, self.inputs)})
@@ -128,7 +125,6 @@ class AdmittedRun(SubmittedRun, AdmittedExecution):
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity: return read(self.execution_id)
     def cancel(self, cancel: Callable[[str], RunReceipt], cancel_local: Callable[[], RunReceipt] | None=None) -> RunReceipt: return cancel(self.execution_id)
     def summary(self) -> dict[str, object]: return {**super().summary(), 'execution_id': self.execution_id, 'progress': self.progress.summary()}
-
 AnsweredRun = declare_member('AnsweredRun', (RunReceipt,), wait_for_terminal=lambda self, wait: None)
 
 @dataclass(frozen=True)
@@ -146,7 +142,6 @@ class TerminalRun(AnsweredRun, AdmittedExecution):
     def interrupted_outcome(self) -> HeavyOutcome: return HeavyOutcome.from_record(self, self.record)
     def read_capacity(self, read: Callable[[str], OriginalCapacity]) -> OriginalCapacity: return OriginalCapacity.observed(self.request, self.record, None)
     def answer(self) -> HeavyAnswer: return HeavyAnswer.of(self.record)
-
 ReapedRun = declare_member('ReapedRun', (NoRemoteWork, TerminalRun), execution_reaped=ConstantProperty[bool](True), reaping_description=lambda self: 'reaped', require_reaped=lambda self: None)
 
 @dataclass(frozen=True)
@@ -182,10 +177,8 @@ class LocalCompletedRun(AnsweredRun, NoRemoteWork):
     def answer(self) -> HeavyAnswer: return self.result
 
 def _recorded_link_target(path: Path) -> Path:
-    try:
-        return Path(os.readlink(path))
-    except OSError:
-        return path
+    try: return Path(os.readlink(path))
+    except OSError: return path
 
 class RecordedRuntime(ABC):
     """Recorded runtime binding for a journaled operation, whether live or pruned."""
@@ -249,10 +242,8 @@ class OperationJournal:
     def recorded_runtime(self, operation: OperationIdentity) -> RecordedRuntime:
         """Resolve the operation's recorded runtime or fall back cleanly if it was pruned."""
         if not (op_dir := self.directory(operation)).is_dir(): raise FileNotFoundError(op_dir)
-        try:
-            return LiveRecordedRuntime(owner=self.owner(operation), source=self.source(operation))
-        except FileNotFoundError:
-            return MissingRecordedRuntime(recorded_runtime=_recorded_link_target(op_dir / 'runtime'), recorded_source=_recorded_link_target(op_dir / 'source'))
+        try: return LiveRecordedRuntime(owner=self.owner(operation), source=self.source(operation))
+        except FileNotFoundError: return MissingRecordedRuntime(recorded_runtime=_recorded_link_target(op_dir / 'runtime'), recorded_source=_recorded_link_target(op_dir / 'source'))
     def render_retained_summary(self, operation: OperationIdentity) -> dict[str, object]:
         """Render retained receipt state in the current interpreter when its old runtime is gone."""
         return self.read(operation).summary()
@@ -317,8 +308,7 @@ class OperationJournal:
         directory = self.directory(operation)
         with (directory / 'lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            current = self.read(operation)
-            if (receipt := transition(current)).request.operation != operation: raise ValueError('A receipt transition changed its operation identity')
+            if (receipt := transition((current := self.read(operation)))).request.operation != operation: raise ValueError('A receipt transition changed its operation identity')
             if receipt == current: return current
             self._write(directory, receipt)
             return receipt
@@ -332,10 +322,8 @@ class OperationJournal:
             pending = Path(output.name)
         os.replace(pending, directory / name)
         descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        try: os.fsync(descriptor)
+        finally: os.close(descriptor)
 
 class HeavyOutcome(ABC):
     """How a heavy run gets its result: from the host's server, or in this process."""
@@ -367,10 +355,10 @@ class InterruptedOutcome(HeavyOutcome):
     def result(self, own: Callable[[], int]) -> int:
         print(f'nra: {self.message()}', file=sys.stderr, flush=True)
         return self.exit_code
-
 ServerCancelled = declare_record('ServerCancelled', [('receipt', 'RunReceipt')], _bases=(InterruptedOutcome,), namespace={'message': lambda self: f'operation {self.receipt.request.operation.hex} cancelled; {self.receipt.reaping_description()}'})
 WaitInterrupted = declare_record('WaitInterrupted', [('request', 'HeavyRequest')], _bases=(InterruptedOutcome,), namespace={'message': lambda self: f'wait interrupted; original operation {self.request.operation.hex} has no retained terminal result; keep inputs unchanged and recover with nra operation {self.request.operation.hex}'})
 ServerAnswered = declare_record('ServerAnswered', [('answer', 'HeavyAnswer')], _bases=(HeavyOutcome,), namespace={'result': lambda self, own: self.answer.replay()})
+
 def _sha256_text(text: str) -> str: return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 @dataclass(frozen=True)
@@ -411,14 +399,12 @@ class RetainedPreviewPatch:
             if not (path := Path(path_str)).is_file():
                 errors.append(f'{path_str}: missing file expected by preview patch')
                 continue
-            if (actual_sha := _sha256_text(path.read_text(encoding='utf-8'))) != expected_sha:
-                errors.append(f'{path_str}: file changed since preview (expected sha256 {expected_sha[:12]}, found {actual_sha[:12]})')
+            if (actual_sha := _sha256_text(path.read_text(encoding='utf-8'))) != expected_sha: errors.append(f'{path_str}: file changed since preview (expected sha256 {expected_sha[:12]}, found {actual_sha[:12]})')
         for path_str, expected_sha in self.deleted:
             if not (path := Path(path_str)).is_file():
                 errors.append(f'{path_str}: missing file expected for deletion')
                 continue
-            if (actual_sha := _sha256_text(path.read_text(encoding='utf-8'))) != expected_sha:
-                errors.append(f'{path_str}: file changed since preview (expected sha256 {expected_sha[:12]}, found {actual_sha[:12]})')
+            if (actual_sha := _sha256_text(path.read_text(encoding='utf-8'))) != expected_sha: errors.append(f'{path_str}: file changed since preview (expected sha256 {expected_sha[:12]}, found {actual_sha[:12]})')
         return tuple(errors)
     def apply(self) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
         if (drift := self.drift_errors()): raise ValueError(f"Refused to apply retained preview patch because source files drifted: {'; '.join(drift)}")

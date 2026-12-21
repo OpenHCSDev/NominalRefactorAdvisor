@@ -7,6 +7,7 @@ so detectors can use them as evidence instead of local line-count thresholds.
 """
 
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
 from collections import deque
@@ -14,7 +15,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
-from typing import ClassVar, Generic, Self, TypeAlias, TypeVar
+from typing import Generic, Self, TypeAlias, TypeVar
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 ObjectT = TypeVar('ObjectT')
@@ -88,10 +89,8 @@ class DirectedGraph(Generic[ValueT]):
         incoming: dict[ValueT, list[ValueT]] = {vertex: [] for vertex in self.neighbors}
         for vertex, neighbors in self.neighbors.items():
             for neighbor in neighbors:
-                if (bucket := incoming.get(neighbor)) is None:
-                    incoming[neighbor] = [vertex]
-                else:
-                    bucket.append(vertex)
+                if (bucket := incoming.get(neighbor)) is None: incoming[neighbor] = [vertex]
+                else: bucket.append(vertex)
         return DirectedGraph({vertex: tuple(neighbors) for vertex, neighbors in incoming.items()})
     @cached_property
     def _reachability_by_vertex(self) -> dict[ValueT, tuple[ValueT, ...]]: return {}

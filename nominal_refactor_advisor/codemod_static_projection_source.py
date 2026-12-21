@@ -14,7 +14,7 @@ from nominal_refactor_advisor.codemod_foreign_adapter_source import AdapterPrope
 from nominal_refactor_advisor.codemod_foreign_family_source import ForeignFamilyReference, SourceRewriteAuthority
 from nominal_refactor_advisor.codemod_source_edits import SourceTextSpan, SourceTextSpanReplacement
 from nominal_refactor_advisor.declared_family import ForeignAdapter
-from nominal_refactor_advisor.observation_families import ShapeFamily, TypeArgumentResolver
+from nominal_refactor_advisor.observation_families import ShapeFamily
 from nominal_refactor_advisor.observation_shapes import ForeignFamilySiteModule, StaticProjectionSiteShape
 
 @cache
@@ -76,10 +76,8 @@ class StaticProjectionSites:
         names: set[str] = set()
         for node in ast.walk(self.parsed_module.module):
             match node:
-                case ast.Name(id=name, ctx=ast.Store() | ast.Del()):
-                    names.add(name)
-                case ast.arg(arg=name):
-                    names.add(name)
+                case ast.Name(id=name, ctx=ast.Store() | ast.Del()): names.add(name)
+                case ast.arg(arg=name): names.add(name)
         return frozenset(names)
     @cached_property
     def bound_names(self) -> frozenset[str]:
@@ -149,8 +147,7 @@ class StaticProjectionAuthority(SourceRewriteAuthority):
         if self.geometry.span_contains_comment(SourceTextSpan(start, end)):
             if not self.fit.fits(*self.line_context(start, end, candidate)): raise ValueError('Static projection rewrite would exceed the line length')
             text = candidate
-        else:
-            text = self.fit.fitted(candidate, start, end)
+        else: text = self.fit.fitted(candidate, start, end)
         return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text)
     def line_context(self, start: int, end: int, candidate: str) -> tuple[str, str, str]: return (self.geometry.source[self.geometry.line_offsets[self.geometry.line_number_for_offset(start) - 1]:start], candidate, self.geometry.source[end:].partition('\n')[0])
     def replacements(self) -> tuple[SourceTextSpanReplacement, ...]: return tuple((self.replacement(site) for site in self.outermost))
@@ -186,8 +183,7 @@ def _module_may_bind_loaded_projection(parsed_module: ParsedModule, families: tu
                     top = alias.name.partition('.')[0]
                     if alias.name in sys.modules or top in sys.modules: has_loaded_module_alias = True
             case ast.ClassDef(name=class_name):
-                if own_module is not None and (cls_target := StaticProjection.class_in_module(own_module, class_name)) is not None and (_projection_for_loaded_class(cls_target, families) is not None):
-                    return True
+                if own_module is not None and (cls_target := StaticProjection.class_in_module(own_module, class_name)) is not None and (_projection_for_loaded_class(cls_target, families) is not None): return True
             case ast.Assign(value=value):
                 if isinstance(value, ast.Attribute): has_attribute_assign = True
             case ast.AnnAssign(value=value) if value is not None:
@@ -200,8 +196,7 @@ def _module_may_bind_loaded_projection(parsed_module: ParsedModule, families: tu
                 for handler in handlers: pending.extend(handler.body)
                 pending.extend(orelse)
                 pending.extend(finalbody)
-            case ast.With(body=body) | ast.AsyncWith(body=body):
-                pending.extend(body)
+            case ast.With(body=body) | ast.AsyncWith(body=body): pending.extend(body)
             case ast.Match(cases=cases):
                 for case in cases: pending.extend(case.body)
     return has_loaded_module_alias and has_attribute_assign

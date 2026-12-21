@@ -45,8 +45,7 @@ class NamesReadOutsideBases(ast.NodeVisitor):
         for read in (*node.decorator_list, *(keyword.value for keyword in node.keywords), *node.body): self.visit(read)
     def visit_Assign(self, node: ast.Assign) -> None:
         match node.targets:
-            case [ast.Name(id=self.EXPORT_LIST)]:
-                return
+            case [ast.Name(id=self.EXPORT_LIST)]: return
         self.generic_visit(node)
     def visit_Name(self, node: ast.Name) -> None: self.names.add(node.id)
     def visit_Attribute(self, node: ast.Attribute) -> None:
@@ -54,9 +53,7 @@ class NamesReadOutsideBases(ast.NodeVisitor):
         self.generic_visit(node)
     def visit_Constant(self, node: ast.Constant) -> None:
         match node.value:
-            case str(text) if text.isidentifier():
-                self.names.add(text)
-
+            case str(text) if text.isidentifier(): self.names.add(text)
 MarkerNamesModule = declare_record('MarkerNamesModule', _bases=(ScanModule[RestatingSite, ModuleNameUses],))
 _SKIP_READ_WALK_TYPES: tuple[type[ast.AST], ...] = (ast.Load, ast.Store, ast.Del, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Is, ast.IsNot, ast.In, ast.NotIn, ast.And, ast.Or, ast.Not, ast.UAdd, ast.USub, ast.Invert)
 _STMT_CONTAINER_TYPES: tuple[type[ast.AST], ...] = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith, ast.Try, ast.TryStar, ast.Match, ast.FunctionDef, ast.AsyncFunctionDef)
@@ -68,50 +65,12 @@ def collect_module_class_headers(parsed_module: ParsedModule) -> tuple[ClassHead
     containers = _STMT_CONTAINER_TYPES
     stack: list[ast.AST] = list(parsed_module.module.body)
     while stack:
-        node = stack.pop()
-        if (node_type := type(node)) is ast.ClassDef:
+        if (node_type := type((node := stack.pop()))) is ast.ClassDef:
             assert isinstance(node, ast.ClassDef)
             headers.append(ClassHeader(node.name, base_names(node)))
             stack.extend(node.body)
         elif node_type in containers: stack.extend(ast.iter_child_nodes(node))
     return tuple(headers)
-
-def _collect_module_name_uses(module: ast.Module) -> ModuleNameUses:
-    """Single-pass iterative collection of all class headers and non-base name reads."""
-    headers: list[ClassHeader] = []
-    names: set[str] = set()
-    export_list = NamesReadOutsideBases.EXPORT_LIST
-    iter_children = ast.iter_child_nodes
-    skip_types = _SKIP_READ_WALK_TYPES
-    stack: list[ast.AST] = list(module.body)
-    while stack:
-        node = stack.pop()
-        if (node_type := type(node)) in skip_types: continue
-        if node_type is ast.Name:
-            assert isinstance(node, ast.Name)
-            names.add(node.id)
-            continue
-        if node_type is ast.Attribute:
-            assert isinstance(node, ast.Attribute)
-            names.add(node.attr)
-            stack.append(node.value)
-            continue
-        if node_type is ast.Constant:
-            assert isinstance(node, ast.Constant)
-            if type((value := node.value)) is str and value.isidentifier(): names.add(value)
-            continue
-        if node_type is ast.ClassDef:
-            assert isinstance(node, ast.ClassDef)
-            headers.append(ClassHeader(node.name, base_names(node)))
-            stack.extend(node.body)
-            for keyword in node.keywords: stack.append(keyword.value)
-            stack.extend(node.decorator_list)
-            continue
-        if node_type is ast.Assign:
-            assert isinstance(node, ast.Assign)
-            if len((targets := node.targets)) == 1 and type((first_target := targets[0])) is ast.Name and (first_target.id == export_list): continue
-        stack.extend(iter_children(node))
-    return ModuleNameUses(headers=tuple(headers), read=tuple(sorted(names)))
 
 class MemberlessClassSiteFamily(ScanSiteFamily[RestatingSite, ModuleNameUses]):
     """A module-level class whose body is at most a docstring, written with no
@@ -123,7 +82,41 @@ class MemberlessClassSiteFamily(ScanSiteFamily[RestatingSite, ModuleNameUses]):
     """
     item_type = MarkerNamesModule
     @classmethod
-    def facts(cls, parsed_module: ParsedModule) -> ModuleNameUses: return _collect_module_name_uses(parsed_module.module)
+    def facts(cls, parsed_module: ParsedModule) -> ModuleNameUses:
+        module = parsed_module.module
+        headers: list[ClassHeader] = []
+        names: set[str] = set()
+        export_list = NamesReadOutsideBases.EXPORT_LIST
+        iter_children = ast.iter_child_nodes
+        skip_types = _SKIP_READ_WALK_TYPES
+        stack: list[ast.AST] = list(module.body)
+        while stack:
+            if (node_type := type((node := stack.pop()))) in skip_types: continue
+            if node_type is ast.Name:
+                assert isinstance(node, ast.Name)
+                names.add(node.id)
+                continue
+            if node_type is ast.Attribute:
+                assert isinstance(node, ast.Attribute)
+                names.add(node.attr)
+                stack.append(node.value)
+                continue
+            if node_type is ast.Constant:
+                assert isinstance(node, ast.Constant)
+                if type((value := node.value)) is str and value.isidentifier(): names.add(value)
+                continue
+            if node_type is ast.ClassDef:
+                assert isinstance(node, ast.ClassDef)
+                headers.append(ClassHeader(node.name, base_names(node)))
+                stack.extend(node.body)
+                for keyword in node.keywords: stack.append(keyword.value)
+                stack.extend(node.decorator_list)
+                continue
+            if node_type is ast.Assign:
+                assert isinstance(node, ast.Assign)
+                if len((targets := node.targets)) == 1 and type((first_target := targets[0])) is ast.Name and (first_target.id == export_list): continue
+            stack.extend(iter_children(node))
+        return ModuleNameUses(headers=tuple(headers), read=tuple(sorted(names)))
     @classmethod
     def is_memberless(cls, node: ast.ClassDef) -> bool: return all((isinstance(statement, ast.Pass) for statement in statements_after_docstring(node.body)))
     @classmethod
@@ -133,9 +126,7 @@ class MemberlessClassSiteFamily(ScanSiteFamily[RestatingSite, ModuleNameUses]):
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         for node in parsed_module.module.body:
-            if isinstance(node, ast.ClassDef) and cls.is_memberless(node) and cls.header_states_nothing(node):
-                yield cls.site(parsed_module, node, node.name, node.name, base_names(node))
-
+            if isinstance(node, ast.ClassDef) and cls.is_memberless(node) and cls.header_states_nothing(node): yield cls.site(parsed_module, node, node.name, node.name, base_names(node))
 _INDENTED_CLASS_RE = re.compile('^[ \\t]+class ', re.MULTILINE)
 
 @dataclass(frozen=True)
@@ -173,8 +164,7 @@ class UnreadCapabilityMarkerDetector(ScanJoinedEscapeDetector[RestatingSite, Mod
         headers_list: list[ClassHeader] = []
         indented_candidates: list[tuple[ParsedModule, CompactModuleClassHeader]] = []
         for module, compact_header in zip(modules.modules, compact_headers):
-            if _INDENTED_CLASS_RE.search(module.source) is not None:
-                indented_candidates.append((module, compact_header))
+            if _INDENTED_CLASS_RE.search(module.source) is not None: indented_candidates.append((module, compact_header))
             else:
                 for cls in compact_header.classes: headers_list.append(ClassHeader(cls.simple_name, tuple((base.rsplit('.', 1)[-1] for base in cls.declared_base_names))))
         if indented_candidates:
@@ -191,8 +181,7 @@ class UnreadCapabilityMarkerDetector(ScanJoinedEscapeDetector[RestatingSite, Mod
                         frontier.append(base_name)
             interesting_re = re.compile('|'.join((re.escape(name) for name in sorted(interesting))))
             for module, compact_header in indented_candidates:
-                if interesting_re.search(module.source) is not None:
-                    headers_list.extend(collect_module_class_headers(module))
+                if interesting_re.search(module.source) is not None: headers_list.extend(collect_module_class_headers(module))
                 else:
                     for cls in compact_header.classes: headers_list.append(ClassHeader(cls.simple_name, tuple((base.rsplit('.', 1)[-1] for base in cls.declared_base_names))))
         headers = tuple(headers_list)
@@ -222,8 +211,7 @@ class UnreadCapabilityMarkerDetector(ScanJoinedEscapeDetector[RestatingSite, Mod
     def compression_certificate(self, sites: Sequence[RestatingSite], context: ClassNameUses) -> CompressionCertificate:
         return CompressionCertificate.from_object_family(manual_object_count=sum((1 + context.inheritors[site.group] for site in sites)), replacement_shape=ObjectFamilyShape(shared_objects=()), semantic_axes=tuple((site.group for site in sites)))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation('deleting an unread capability marker requires source context and marker evidence', (NeededInput.PROOF,))
+        if context is None or not finding.evidence: return self.rejected_evaluation('deleting an unread capability marker requires source context and marker evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         family_index = snapshot.required_class_family_index
         index = snapshot.overlap_class_index
@@ -234,18 +222,14 @@ class UnreadCapabilityMarkerDetector(ScanJoinedEscapeDetector[RestatingSite, Mod
             marker_cls = family_index.classes_by_symbol[marker_sym]
             non_neutral = tuple((base for base in marker_cls.resolved_base_symbols if base not in _INERT_EXTERNAL_BASES))
             target = SourceRewriteTarget(file_path=marker_cls.file_path, qualname=marker_cls.qualname)
-            if not non_neutral:
-                operations.append(DeleteUnusedBaseOperation(target=target, rationale=f'Delete unread capability marker `{marker_cls.qualname}` and drop it from subclass base lists.'))
+            if not non_neutral: operations.append(DeleteUnusedBaseOperation(target=target, rationale=f'Delete unread capability marker `{marker_cls.qualname}` and drop it from subclass base lists.'))
             elif len(non_neutral) == 1 and non_neutral[0] in family_index.classes_by_symbol:
                 parent_cls = family_index.classes_by_symbol[non_neutral[0]]
                 operations.append(CollapseIntermediateClassAuthorityOperation(target=target, replacement_base=SourceRewriteTarget(file_path=parent_cls.file_path, qualname=parent_cls.qualname), rationale=f'Collapse unread intermediate marker `{marker_cls.qualname}` into `{parent_cls.qualname}`.'))
-            else:
-                return self.rejected_evaluation(f"`{marker_cls.qualname}` inherits non-neutral base(s) {', '.join(non_neutral)}", (NeededInput.SOURCE_CHANGE,))
+            else: return self.rejected_evaluation(f"`{marker_cls.qualname}` inherits non-neutral base(s) {', '.join(non_neutral)}", (NeededInput.SOURCE_CHANGE,))
         recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-delete-unused-base', reason='Delete empty capability marker(s) that nothing queries and drop them from subclass headers.')
         try:
             for operation in operations: recipe = recipe.with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
+        except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
-
 __all__ = ('UnreadCapabilityMarkerDetector',)

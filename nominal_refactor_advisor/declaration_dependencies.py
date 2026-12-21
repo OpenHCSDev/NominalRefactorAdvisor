@@ -8,7 +8,6 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
-from enum import StrEnum
 from functools import cached_property
 from typing import Callable, ClassVar, TypeAlias
 from nominal_refactor_advisor.ast_field_decoders import TYPE_PARAMETERS
@@ -60,12 +59,9 @@ class ClassScopeDependency(AttributedStrEnum):
             if cur_type is name_type:
                 nid: str = cur.id  # type: ignore[attr-defined]
                 if nid == "super":
-                    if admit_zero_arg_super:
-                        super_name_ids.append(id(cur))
-                    else:
-                        has_super = True
-                elif nid == "__class__":
-                    has_class_cell = True
+                    if admit_zero_arg_super: super_name_ids.append(id(cur))
+                    else: has_super = True
+                elif nid == "__class__": has_class_cell = True
                 elif not has_private and nid.startswith("__") and not nid.endswith("__"): has_private = True
                 continue
             if cur_type is attr_type:
@@ -430,12 +426,10 @@ FunctionNamedBindingsABC = declare_record('FunctionNamedBindingsABC', [('binding
 class ParameterBindingSelection(FunctionBindingsABC):
     """Remove selected parameters without changing reference identities."""
     def without_binding(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
-        names = self.selected_names()
-        if (missing := (names - LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node))): raise ValueError(f'No parameters {sorted(missing)!r} on {self.node.name!r}')
+        if (missing := ((names := self.selected_names()) - LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node))): raise ValueError(f'No parameters {sorted(missing)!r} on {self.node.name!r}')
         arguments = copy.copy(self.node.args)
         for field_name, value in ast.iter_fields(arguments):
-            if isinstance(value, list):
-                setattr(arguments, field_name, [item for item in value if not isinstance(item, ast.arg) or item.arg not in names])
+            if isinstance(value, list): setattr(arguments, field_name, [item for item in value if not isinstance(item, ast.arg) or item.arg not in names])
             elif isinstance(value, ast.arg) and value.arg in names: setattr(arguments, field_name, None)
         without_binding = copy.copy(self.node)
         without_binding.args = arguments
@@ -463,8 +457,7 @@ class LocalBindingSelection(FunctionBindingsABC):
     def require_reference_order(self, references: tuple[ast.Name, ...]) -> None:
         spans = {name: SourceByteSpan.require_node(statement) for name, statement in self.assignments_by_name.items()}
         for read in references:
-            span = spans[read.id]
-            if (read.lineno - 1, read.col_offset) < (span.end_line_index, span.end_byte): raise ValueError(f'Local binding {read.id!r} is read before its initializer completes')
+            if (read.lineno - 1, read.col_offset) < ((span := spans[read.id]).end_line_index, span.end_byte): raise ValueError(f'Local binding {read.id!r} is read before its initializer completes')
 
 FunctionLocalBindings = declare_record('FunctionLocalBindings', _bases=(LocalBindingSelection, FunctionNamedBindingsABC))
 FunctionLocalBinding = declare_record('FunctionLocalBinding', _bases=(FunctionBindingABC, LocalBindingSelection), namespace={'selection_type': FunctionLocalBindings, 'assignment': property(lambda self: self.assignments_by_name[self.binding_name])})
@@ -543,7 +536,14 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
     def visit_Lambda(self, node: ast.Lambda) -> None:
         super().visit_Lambda(node)
         with self._scope(FunctionBindingProjection.from_function(node)), self._binding_phase(ModuleBindingResolutionPhase.FINAL_MODULE): self.visit(node.body)
-    def visit_ClassDef(self, node: ast.ClassDef) -> None: self._visit_class(node)
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for decorator in node.decorator_list: self.visit(decorator)
+        with self._type_parameter_scope(node):
+            for base in node.bases: self.visit(base)
+            for keyword in node.keywords: self.visit(keyword)
+            self._visit_type_parameters(node)
+            with self._scope(ClassNamespaceScope(node=node)): self._visit_nodes(node.body)
+        self._record_class_binding((node.name,), LexicalNameResolution.INTERNAL)
     def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
         with self._type_parameter_scope(node):
             self._visit_type_parameters(node)
@@ -563,8 +563,7 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
         if isinstance(node.target, ast.Name):
             resolution, binding_scope = self._resolve_name_binding(node.target.id)
             self._record_reference(node.target, self.scopes[-1].augmented_read_resolution(resolution), binding_scope)
-        else:
-            self.visit(node.target)
+        else: self.visit(node.target)
         self.visit(node.value)
         self._record_class_binding(_store_names(node.target), LexicalNameResolution.INTERNAL)
     def visit_Import(self, node: ast.Import | ast.ImportFrom) -> None: self._record_class_binding(ImportBoundNameProjection(node).names(), LexicalNameResolution.INTERNAL)
@@ -583,14 +582,6 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
             self._visit_type_parameters(node)
             self.visit_function_annotations(node)
             with self._scope(FunctionBindingProjection.from_function(node)), self._binding_phase(ModuleBindingResolutionPhase.FINAL_MODULE): self._visit_nodes(node.body)
-        self._record_class_binding((node.name,), LexicalNameResolution.INTERNAL)
-    def _visit_class(self, node: ast.ClassDef) -> None:
-        for decorator in node.decorator_list: self.visit(decorator)
-        with self._type_parameter_scope(node):
-            for base in node.bases: self.visit(base)
-            for keyword in node.keywords: self.visit(keyword)
-            self._visit_type_parameters(node)
-            with self._scope(ClassNamespaceScope(node=node)): self._visit_nodes(node.body)
         self._record_class_binding((node.name,), LexicalNameResolution.INTERNAL)
     def _visit_type_parameters(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias) -> None:
         for expression in TYPE_PARAMETERS.expressions(node): self._visit_annotation(expression)
@@ -613,8 +604,7 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
     @contextmanager
     def _type_parameter_scope(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias) -> Iterator[None]:
         parameter_names = _type_parameter_names(node)
-        with self._scope(TypeParameterScope(node=node, local_names=parameter_names, global_names=frozenset(), nonlocal_names=frozenset())) if parameter_names else nullcontext():
-            yield
+        with self._scope(TypeParameterScope(node=node, local_names=parameter_names, global_names=frozenset(), nonlocal_names=frozenset())) if parameter_names else nullcontext(): yield
     def _visit_comprehension(self, node: ast.ListComp | ast.SetComp | ast.DictComp, result_expressions: tuple[ast.expr, ...]) -> None:
         first, *remaining = node.generators
         self.visit(first.iter)
@@ -678,17 +668,13 @@ class _DeclarationDependencyCollector(FunctionAnnotationVisitor, LexicalScopeCon
     def _dependency_use(self, use: DeclarationDependencyUse) -> Iterator[None]:
         previous = self.use
         self.use = use
-        try:
-            yield
-        finally:
-            self.use = previous
+        try: yield
+        finally: self.use = previous
     @contextmanager
     def _binding_phase(self, phase: ModuleBindingResolutionPhase) -> Iterator[None]:
         previous = self.binding_phase
         self.binding_phase = phase
-        try:
-            yield
-        finally:
-            self.binding_phase = previous
+        try: yield
+        finally: self.binding_phase = previous
 
 def _type_parameter_names(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias) -> frozenset[str]: return frozenset(TYPE_PARAMETERS.names(node))

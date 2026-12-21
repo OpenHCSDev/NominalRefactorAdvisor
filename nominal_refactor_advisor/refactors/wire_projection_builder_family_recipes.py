@@ -21,8 +21,7 @@ class ProjectionAndSchemaStandaloneSynthesizer(CollectionProjectionPropertyFamil
         if context is None or not finding.evidence: return super().evaluate_recipe_for_finding(finding, context)
         mapping_name = finding.metrics.plan_mapping_name
         source_name = finding.metrics.plan_source_name
-        if mapping_name is None or source_name is None or '.' in mapping_name or ('.' not in finding.evidence[0].symbol):
-            return super().evaluate_recipe_for_finding(finding, context)
+        if mapping_name is None or source_name is None or '.' in mapping_name or ('.' not in finding.evidence[0].symbol): return super().evaluate_recipe_for_finding(finding, context)
         class_name = finding.evidence[0].symbol.rsplit('.', 1)[0]
         last_eval: FindingRecipeEvaluation | None = None
         for coll in (part.strip() for part in source_name.split(',') if part.strip()):

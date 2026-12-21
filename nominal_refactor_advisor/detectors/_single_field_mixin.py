@@ -8,7 +8,6 @@ Genuine zero-field capability marker mixins (`class MutatesSession: pass`),
 descriptor-binding mixins (`AliasProperty`), and behavior-bearing mixins
 (`>= 1` method) are unaffected.
 """
-
 from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
@@ -20,9 +19,6 @@ from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import base_names, qualified
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
-from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -34,8 +30,7 @@ def _mixin_body_summary_probe(_roots: Iterable[ast.AST]):
     has_assign = False
     for _node in _roots:
         match _node:
-            case ast.Assign():
-                has_assign = True
+            case ast.Assign(): has_assign = True
             case ast.AnnAssign():
                 if not (name := ExpressionReference.decoded(_node.target).identifier): continue
                 if ast.unparse(_node.annotation).split('[', 1)[0].rsplit('.', 1)[-1] != 'ClassVar': instance_fields.append(name)
@@ -43,14 +38,12 @@ def _mixin_body_summary_probe(_roots: Iterable[ast.AST]):
 
 class SingleFieldMarkerMixinSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """Per-module collector for zero-base, zero-method, single-field `*Mixin` classes."""
-    item_type = RestatingSiteModule
     focused_report_local_only = True
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
         for cls_index, node in index.indexed_nodes_of_type(ast.ClassDef):
-            if not node.name.endswith('Mixin') or node.keywords or [base for base in base_names(node) if base not in _NEUTRAL_BASES] or any(FunctionDefinition.within(node.body)):
-                continue
+            if not node.name.endswith('Mixin') or node.keywords or [base for base in base_names(node) if base not in _NEUTRAL_BASES] or any(FunctionDefinition.within(node.body)): continue
             _body_probe_has_assign, _body_probe_instance_fields = _mixin_body_summary_probe(node.body)
             if _body_probe_has_assign or len(_body_probe_instance_fields) != 1: continue
             cls_symbol = qualified(index.lexical_symbol(cls_index), node.name)
@@ -67,5 +60,4 @@ class SingleFieldMarkerMixinDetector(SingleFamilyRestatedFactDetector, ClassTarg
         site = sites[0]
         field_name, = site.detail
         return f'`{site.symbol}` is a zero-method, zero-base `*Mixin` declaring only a single field `{field_name}`.'
-
 __all__ = ('SingleFieldMarkerMixinDetector', 'SingleFieldMarkerMixinSiteFamily')

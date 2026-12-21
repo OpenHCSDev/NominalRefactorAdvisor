@@ -26,8 +26,7 @@ class MappingRecord:
         """Decode `raw` once: an absent key takes its field's default, or raises `KeyError` when the field declares none."""
         values: dict[str, object] = {}
         for record_field in fields(cls):
-            if (key := cls.mapping_key(record_field.name)) in raw:
-                values[record_field.name] = raw[key]
+            if (key := cls.mapping_key(record_field.name)) in raw: values[record_field.name] = raw[key]
             elif record_field.default is MISSING and record_field.default_factory is MISSING: raise KeyError(key)
         return cls(**values)
     def required(self, field_name: str) -> object:

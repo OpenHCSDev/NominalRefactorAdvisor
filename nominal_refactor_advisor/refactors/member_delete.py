@@ -13,7 +13,6 @@ of the lineage or as a namespace key, a read of it in a class scope that declare
 lookup by a name that is not a constant reaching the family, and, for a dataclass field, a
 construction whose positional arguments reach the field and would shift.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -43,8 +42,7 @@ class DeletedMember(FamilyMember):
     @staticmethod
     def _writes_self_member(assignment: AssignmentStatement, self_name: str, member_name: str) -> bool:
         if len(assignment.targets) != 1: return False
-        for attr in AttributeAccess.within((assignment.targets[0],)):
-            return False if attr.attr != member_name else any((name.id == self_name for name in NameExpression.within((attr.value,))))
+        for attr in AttributeAccess.within((assignment.targets[0],)): return False if attr.attr != member_name else any((name.id == self_name for name in NameExpression.within((attr.value,))))
         return False
     @classmethod
     def _init_instance_writes(cls, body: ast.ClassDef, member_name: str) -> tuple[tuple[ast.FunctionDef | ast.AsyncFunctionDef, tuple[ast.Assign | ast.AnnAssign, ...]], ...]:
@@ -63,8 +61,7 @@ class DeletedMember(FamilyMember):
         """The member as the topmost class above (or at) the target that declares it declares it."""
         cls.note_receiver_typing()
         named = ResolvedClassTarget.from_rewrite_target(snapshot, target)
-        if member_name.startswith('__'):
-            raise NeedsInput(f'deleting needs a name the runtime does not read by spelling; {member_name!r} is a dunder or a private name Python mangles per class', NeededInput.PROOF)
+        if member_name.startswith('__'): raise NeedsInput(f'deleting needs a name the runtime does not read by spelling; {member_name!r} is a dunder or a private name Python mangles per class', NeededInput.PROOF)
         source_class = cls.topmost_declaring(snapshot, named, member_name)
         if (declaration := next((statement for statement in source_class.node.body if declares(statement, member_name)), None)) is None and (init_writes := cls._init_instance_writes(source_class.node, member_name)):
             declaration = init_writes[0][1][0]
@@ -119,8 +116,7 @@ class DeletedMember(FamilyMember):
     def require_no_remaining_reads(self) -> None:
         by_site: dict[tuple[str, int], RemainingRead] = {}
         for read in self.remaining_reads():
-            key = (read.file_path, read.line)
-            if (existing := by_site.get(key)) is None or (read.proven and (not existing.proven)): by_site[key] = read
+            if (existing := by_site.get((key := (read.file_path, read.line)))) is None or (read.proven and (not existing.proven)): by_site[key] = read
         if not (remaining := sorted(by_site.values())): return
         proven = [site for site in remaining if site.proven]
         unresolved = [site for site in remaining if not site.proven]
@@ -135,8 +131,7 @@ class DeletedMember(FamilyMember):
         yield from self.positional_shifts()
     def require_no_lookup_by_name(self) -> None:
         """No attribute lookup by a name that is not a constant runs on the family: any string could spell the member there."""
-        if (lookups := self.lookups_reaching_family()):
-            raise NeedsInput(f"{self.where} needs each lookup shown not to look the member up by name: {'; '.join(lookups)}", NeededInput.PROOF)
+        if (lookups := self.lookups_reaching_family()): raise NeedsInput(f"{self.where} needs each lookup shown not to look the member up by name: {'; '.join(lookups)}", NeededInput.PROOF)
     def attribute_reads(self) -> Iterator[RemainingRead]:
         """References `x.member`, lookups naming it (`getattr(x, "member")`) and namespace keys spelling it (`x.__dict__["member"]`) on a receiver that may be the family."""
         receivers: list[TypedReceiver] = []
@@ -148,26 +143,20 @@ class DeletedMember(FamilyMember):
                 if node not in self.vanishing: receivers.append(TypedReceiver(parsed, node.value, node, f'{parsed.file_path}:{node.lineno}', None))
             spellings = frozenset(self.spellings(parsed))
             for constant in spellings:
-                if (namespace := namespace_object(constant, index.parents)) is not None:
-                    receivers.append(TypedReceiver(parsed, namespace, index.parents[constant], f'{parsed.file_path}:{constant.lineno}', None))
+                if (namespace := namespace_object(constant, index.parents)) is not None: receivers.append(TypedReceiver(parsed, namespace, index.parents[constant], f'{parsed.file_path}:{constant.lineno}', None))
             for call in index.calls:
                 if spellings.isdisjoint((names := name_arguments(call))) or call in self.vanishing: continue
-                if call.args[0] in names:
-                    yield RemainingRead(parsed.file_path, call.lineno, f'`{ast.unparse(call)}` looks it up on any receiver', proven=False)
-                else:
-                    receivers.append(TypedReceiver(parsed, call.args[0], call, f'{parsed.file_path}:{call.lineno}', None))
-        for receiver, reason, proven in self.reaching_each(receivers):
-            yield RemainingRead(receiver.parsed.file_path, receiver.expression.lineno, f'`{ast.unparse(receiver.anchor)}` {reason}', proven=proven)
+                if call.args[0] in names: yield RemainingRead(parsed.file_path, call.lineno, f'`{ast.unparse(call)}` looks it up on any receiver', proven=False)
+                else: receivers.append(TypedReceiver(parsed, call.args[0], call, f'{parsed.file_path}:{call.lineno}', None))
+        for receiver, reason, proven in self.reaching_each(receivers): yield RemainingRead(receiver.parsed.file_path, receiver.expression.lineno, f'`{ast.unparse(receiver.anchor)}` {reason}', proven=proven)
     def reaching_each(self, receivers: Sequence[TypedReceiver]) -> Iterator[tuple[TypedReceiver, str, bool]]:
         """Each receiver the family answers or may answer, with why and whether it is proven on the family: typed together when every one is placed, one by one when some is not."""
-        try:
-            reached = self.reaching(receivers)
+        try: reached = self.reaching(receivers)
         except ValueError:
             for receiver in receivers:
                 try:
                     if self.reaching([receiver]): yield (receiver, 'reads it on the family', True)
-                except ValueError as error:
-                    yield (receiver, f'may read it on the family ({error})', False)
+                except ValueError as error: yield (receiver, f'may read it on the family ({error})', False)
             return
         for receiver, _binding in reached: yield (receiver, 'reads it on the family', True)
     def spellings(self, parsed: ParsedModule) -> Iterator[ast.Constant]:
@@ -183,8 +172,7 @@ class DeletedMember(FamilyMember):
             declaration = classes[symbol]
             body = ResolvedClassTarget.from_rewrite_target(self.snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname)).node
             for constant in self.spellings(self.snapshot.parsed_module_for_source_path(declaration.file_path)):
-                if body.lineno <= constant.lineno <= (body.end_lineno or body.lineno):
-                    yield RemainingRead(declaration.file_path, constant.lineno, f'names it as a string in {declaration.qualname!r}')
+                if body.lineno <= constant.lineno <= (body.end_lineno or body.lineno): yield RemainingRead(declaration.file_path, constant.lineno, f'names it as a string in {declaration.qualname!r}')
         if not self.is_enum: return
         for parsed in self.snapshot.parsed_modules:
             for constant in self.spellings(parsed): yield RemainingRead(parsed.file_path, constant.lineno, f'reads the enum member by its name {self.member_name!r}')
@@ -196,8 +184,7 @@ class DeletedMember(FamilyMember):
             for constant in parsed.fact(ModuleNodeIndex).string_constants:
                 raw = str(constant.value)
                 if constant in self.vanishing or self.member_name not in raw: continue
-                if _embedded_code_references_member(raw, self.member_name):
-                    yield RemainingRead(parsed.file_path, constant.lineno, f'embedded Python string references {self.member_name!r}', proven=False)
+                if _embedded_code_references_member(raw, self.member_name): yield RemainingRead(parsed.file_path, constant.lineno, f'embedded Python string references {self.member_name!r}', proven=False)
     def class_scope_reads(self) -> Iterator[RemainingRead]:
         """A declaring class body that reads the member in its own scope, or binds it other than by a declaration the deletion removes."""
         for file_path, body in self.declaring_bodies:
@@ -218,34 +205,28 @@ class DeletedMember(FamilyMember):
         for file_path, body in self.declaring_bodies:
             if not (statements := self.deleted_statements[body]): continue
             deletion = AttachedCommentDeletionSource(self.snapshot.sources_by_file_path[file_path], body, file_path)
-            try:
-                spans.setdefault(file_path, []).extend(deletion.replacements_for_statements(statements))
+            try: spans.setdefault(file_path, []).extend(deletion.replacements_for_statements(statements))
             except ValueError as error:
                 refusal = NeedsInput(f'{self.where} needs {file_path}:{body.lineno} edited by hand: {error}', NeededInput.SOURCE_CHANGE)
                 refusal.__cause__ = error
                 refused.append(refusal)
         for (file_path, init_fn), statements in self.deleted_init_statements.items():
             deletion = AttachedCommentDeletionSource(self.snapshot.sources_by_file_path[file_path], init_fn, file_path)
-            try:
-                spans.setdefault(file_path, []).extend(deletion.replacements_for_statements(statements))
+            try: spans.setdefault(file_path, []).extend(deletion.replacements_for_statements(statements))
             except ValueError as error:
                 refusal = NeedsInput(f'{self.where} needs {file_path}:{init_fn.lineno} edited by hand: {error}', NeededInput.SOURCE_CHANGE)
                 refusal.__cause__ = error
                 refused.append(refusal)
         for passing, keywords in zip(self.field_calls, self.dropped_keywords, strict=True):
             if keywords:
-                try:
-                    spans.setdefault(passing.source.file_path, []).extend(self.dropping(passing, keywords))
-                except ValueError as error:
-                    refused.append(error)
+                try: spans.setdefault(passing.source.file_path, []).extend(self.dropping(passing, keywords))
+                except ValueError as error: refused.append(error)
         NeedsInput.refuse_all(refused)
         return spans
     def dropping(self, passing: FieldPassingCall, keywords: tuple[ast.keyword, ...]) -> Iterator[SourceTextSpanReplacement]:
         """The spans that drop `keywords` from the call, with their separators, at the call's file offsets."""
-        try:
-            removed = passing.geometry.remove_separated_elements((*passing.call.args, *passing.call.keywords), keywords, passing.geometry.call_argument_span(passing.call))
-        except ValueError as error:
-            raise NeedsInput(f'{self.where} needs {passing.where} edited by hand: {error}', NeededInput.SOURCE_CHANGE) from error
+        try: removed = passing.geometry.remove_separated_elements((*passing.call.args, *passing.call.keywords), keywords, passing.geometry.call_argument_span(passing.call))
+        except ValueError as error: raise NeedsInput(f'{self.where} needs {passing.where} edited by hand: {error}', NeededInput.SOURCE_CHANGE) from error
         for replacement in removed:
             yield SourceTextSpanReplacement.from_offsets(start_offset=passing.source.file_offset(replacement.start_offset), end_offset=passing.source.file_offset(replacement.end_offset), replacement_source='')
 
@@ -287,10 +268,8 @@ class _EmbeddedMemberReferenceVisitor(ast.NodeVisitor):
 
 def _embedded_code_references_member(raw: str, member_name: str) -> bool:
     if '.' not in raw and '(' not in raw or not (snippet := textwrap.dedent(raw).strip()): return False
-    try:
-        tree = ast.parse(snippet)
-    except SyntaxError:
-        return False
+    try: tree = ast.parse(snippet)
+    except SyntaxError: return False
     visitor = _EmbeddedMemberReferenceVisitor(member_name)
     visitor.visit(tree)
     return visitor.found

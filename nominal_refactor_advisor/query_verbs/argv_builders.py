@@ -1,10 +1,10 @@
 """CLI argv-builder audit verb (`nra query argv-builders`)."""
 from __future__ import annotations
+from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
@@ -57,12 +57,10 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         matched_members: list[str] = []
         for ref in refs:
             if ref.startswith('@member:'):
-                raw_ref = ref[len('@member:'):]
-                if (wire := member_fqn_to_wire.get(raw_ref)) is None: wire = member_short_to_wire.get(raw_ref.rsplit('.', 1)[-1])
+                if (wire := member_fqn_to_wire.get((raw_ref := ref[len('@member:'):]))) is None: wire = member_short_to_wire.get(raw_ref.rsplit('.', 1)[-1])
                 if wire is not None: matched_members.append(f'{wire} (@member)')
                 continue
-            if ref == owner_rel or ref.endswith(f'/{owner_name}'):
-                matched_scripts.append(ref)
+            if ref == owner_rel or ref.endswith(f'/{owner_name}'): matched_scripts.append(ref)
             elif ref == owner_name or ref == f'-m {owner_module}': matched_scripts.append(ref)
         allow_word_match = bool(matched_scripts) or cls._preview_allows_python_subcommand(preview)
         if not matched_members and allow_word_match:
@@ -124,8 +122,7 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
             member_count = len(family_contract[3])
             family_flag_count = len(family_contract[6])
             header = f'ARGV BUILDERS for {family_cls.fqn} ({owner_rel}:{family_cls.start_line}) — {len(hits)} sites{scope_note}{flag_note} (family: {member_count} members, {family_flag_count // 2} dataclass fields)'
-        else:
-            header = f'ARGV BUILDERS matching {target!r} — {len(hits)} sites{scope_note}{flag_note}' if target else f'ARGV BUILDERS in {index.root} — {len(hits)} sites{scope_note}{flag_note}'
+        else: header = f'ARGV BUILDERS matching {target!r} — {len(hits)} sites{scope_note}{flag_note}' if target else f'ARGV BUILDERS in {index.root} — {len(hits)} sites{scope_note}{flag_note}'
         lines = [header]
         limit = args.limit
         for hit in limit.take(hits):

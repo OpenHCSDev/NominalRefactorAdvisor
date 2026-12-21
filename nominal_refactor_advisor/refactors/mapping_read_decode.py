@@ -12,7 +12,6 @@ Two sibling codemod operations share one source-reproved AST proof (`MappingRead
   `__init__`, cycle-free import) directly into that authority at the boundary so NRA's
   semantic-descent graph marks the site `DERIVED`.
 """
-
 from __future__ import annotations
 import ast
 import copy
@@ -90,7 +89,6 @@ class _KeyDecodeSpec:
     def decode_value_expr(self, subject_expr: str, sentinel_expr: str) -> str:
         return f'{subject_expr}.get({self.key!r}, {sentinel_expr})' if self.conditional_required else f'{subject_expr}[{self.key!r}]' if not self.is_get else f'{subject_expr}.get({self.key!r})' if self.default_repr == 'None' else f'{subject_expr}.get({self.key!r}, {self.default_repr})'
     def has_immutable_field_default(self) -> bool: return self.is_get and (not self.mutable_empty_default) and (not self.conditional_required) and (not self.is_expr_default)
-
 _NONE_CONST_AST = ast.Constant(value=None)
 
 def _lazy_get_ast(decoded_var: str, field_name: str, sentinel_expr: str, default_ast: ast.expr) -> ast.expr:
@@ -181,8 +179,7 @@ class _StatementDecodeSite(_DecodeScopeSite):
                 nested = [(c_span, c_occ) for c_span, c_occ in occ_spans if c_occ is not occ and c_span[0] >= def_start and (c_span[1] <= def_end)]
                 direct_children = [(c_span, c_occ) for c_span, c_occ in nested if not any((o_occ is not c_occ and o_span[0] <= c_span[0] and (o_span[1] >= c_span[1]) and (o_span != c_span) for o_span, o_occ in nested))]
                 raw_def = geometry.source[def_start:def_end]
-                for c_span, c_occ in sorted(direct_children, key=lambda item: item[0][0], reverse=True):
-                    raw_def = raw_def[:c_span[0] - def_start] + _render_occ(c_occ) + raw_def[c_span[1] - def_start:]
+                for c_span, c_occ in sorted(direct_children, key=lambda item: item[0][0], reverse=True): raw_def = raw_def[:c_span[0] - def_start] + _render_occ(c_occ) + raw_def[c_span[1] - def_start:]
                 default_src = raw_def
             return read_access.render_source(scope_plan.decoded_var, occ, default_source=default_src)
         top_level_occs = [(span, occ) for span, occ in occ_spans if not any((o_occ is not occ and o_span[0] <= span[0] and (o_span[1] >= span[1]) and (o_span != span) for o_span, o_occ in occ_spans))]
@@ -196,7 +193,13 @@ class _CompDecodeSite(_DecodeScopeSite):
     pre_ifs: tuple[ast.expr, ...]
     post_ifs: tuple[ast.expr, ...]
     later_bound: frozenset[str]
-    def is_occ_presence_guarded(self, occ: _ReadOccurrence, canonical_subject: str) -> bool: return _comp_occ_is_presence_guarded(occ, self, canonical_subject)
+    def is_occ_presence_guarded(self, occ: _ReadOccurrence, canonical_subject: str) -> bool:
+        comp_site = self
+        if _occurrence_is_presence_guarded(occ, canonical_subject): return True
+        occ_id_set = frozenset({id(occ.node)})
+        for idx, clause in enumerate(comp_site.post_ifs):
+            if _comp_node_contains_id(clause, occ_id_set): return any((_test_proves_key_present(prev, canonical_subject, occ.key) for prev in comp_site.post_ifs[:idx]))
+        return any((_test_proves_key_present(clause, canonical_subject, occ.key) for clause in comp_site.post_ifs))
     def validate_expr_default_hoist(self, spec: MappingReadSiteSpec, key: str, first_get: _ReadOccurrence, default_node: ast.expr, loaded_names: frozenset[str], uncond_all_ids: set[int]) -> None:
         if loaded_names & self.later_bound: raise NeedsInput(f'key {key!r} default references comprehension variable bound after `{spec.subject_expr}`', NeededInput.SOURCE_CHANGE)
         if id(first_get.node) not in uncond_all_ids and (not _is_pure_name_or_attr_expr(default_node)):
@@ -218,8 +221,7 @@ class _ReadOccurrence(_KeyDecodeSpec):
     def default_expr_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int] | None:
         if not self.is_get: return None
         match self.default_expr_node:
-            case ast.expr() as def_node:
-                return geometry.required_node_offsets(def_node)
+            case ast.expr() as def_node: return geometry.required_node_offsets(def_node)
         return None
 
 @dataclass(frozen=True)
@@ -249,6 +251,7 @@ class _DataclassAuthoritySchema:
     nullable_fields: frozenset[str] = frozenset()
 
 def _stmt_start_line(geometry: SourceTextGeometry, stmt: ast.stmt) -> int: return geometry.decorated_node_start_line(stmt) if isinstance(stmt, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) else stmt.lineno
+
 def _field_name_for_key(key: str) -> str: return f'{key}_' if keyword.iskeyword(key) else key
 
 def _subject_expr_parts(expr: ast.expr) -> tuple[str, tuple[str, ...]] | None:
@@ -266,8 +269,7 @@ def _subject_expr_parts(expr: ast.expr) -> tuple[str, tuple[str, ...]] | None:
             case ast.Subscript(value=inner, slice=ast.Constant(value=str() | int() as key)) if not isinstance(key, bool):
                 steps.append(f'[{key!r}]')
                 current = inner
-            case _:
-                return None
+            case _: return None
     steps.reverse()
     return (root, tuple(steps))
 
@@ -280,8 +282,7 @@ def _immutable_constant_repr(expr: ast.expr) -> str | None:
     """Return canonical Python source for a pure immutable constant default."""
     if isinstance(expr, ast.Constant): return repr(expr.value) if isinstance(expr.value, type(None) | bool | int | float | str | bytes) else None
     match expr:
-        case ast.UnaryOp(op=ast.UAdd() | ast.USub() as op, operand=ast.Constant(value=int() | float() as num)) if not isinstance(num, bool):
-            return repr(num if isinstance(op, ast.UAdd) else -num)
+        case ast.UnaryOp(op=ast.UAdd() | ast.USub() as op, operand=ast.Constant(value=int() | float() as num)) if not isinstance(num, bool): return repr(num if isinstance(op, ast.UAdd) else -num)
         case ast.Tuple(elts=elts):
             parts: list[str] = []
             for elt in elts:
@@ -294,10 +295,8 @@ def _safe_get_default(expr: ast.expr) -> tuple[str, bool] | None:
     """Return `(default_repr, is_mutable_empty)` for an immutable constant or empty `[]`/`{}`."""
     if (imm := _immutable_constant_repr(expr)) is not None: return (imm, False)
     match expr:
-        case ast.List(elts=[]):
-            return ('[]', True)
-        case ast.Dict(keys=[], values=[]):
-            return ('{}', True)
+        case ast.List(elts=[]): return ('[]', True)
+        case ast.Dict(keys=[], values=[]): return ('{}', True)
     return None
 
 def _is_pure_name_or_attr_expr(expr: ast.expr) -> bool:
@@ -308,30 +307,21 @@ def _is_pure_name_or_attr_expr(expr: ast.expr) -> bool:
 
 def _is_pure_hoistable_expr(expr: ast.expr) -> bool:
     match expr:
-        case ast.Constant() | ast.Name():
-            return True
-        case ast.Attribute(value=inner) | ast.UnaryOp(operand=inner) | ast.FormattedValue(value=inner):
-            return _is_pure_hoistable_expr(inner)
-        case ast.BinOp(left=left, right=right):
-            return _is_pure_hoistable_expr(left) and _is_pure_hoistable_expr(right)
-        case ast.BoolOp(values=values) | ast.JoinedStr(values=values):
-            return all((_is_pure_hoistable_expr(v) for v in values))
-        case ast.Compare(left=left, comparators=comps):
-            return _is_pure_hoistable_expr(left) and all((_is_pure_hoistable_expr(c) for c in comps))
-        case ast.IfExp(test=test, body=body, orelse=orelse):
-            return _is_pure_hoistable_expr(test) and _is_pure_hoistable_expr(body) and _is_pure_hoistable_expr(orelse)
-        case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts):
-            return all((_is_pure_hoistable_expr(e) for e in elts))
-        case ast.Dict(keys=keys, values=values):
-            return all(((k is None or _is_pure_hoistable_expr(k)) and _is_pure_hoistable_expr(v) for k, v in zip(keys, values, strict=True)))
-        case ast.Subscript(value=value, slice=slc):
-            return _is_pure_hoistable_expr(value) and _is_pure_hoistable_expr(slc)
+        case ast.Constant() | ast.Name(): return True
+        case ast.Attribute(value=inner) | ast.UnaryOp(operand=inner) | ast.FormattedValue(value=inner): return _is_pure_hoistable_expr(inner)
+        case ast.BinOp(left=left, right=right): return _is_pure_hoistable_expr(left) and _is_pure_hoistable_expr(right)
+        case ast.BoolOp(values=values) | ast.JoinedStr(values=values): return all((_is_pure_hoistable_expr(v) for v in values))
+        case ast.Compare(left=left, comparators=comps): return _is_pure_hoistable_expr(left) and all((_is_pure_hoistable_expr(c) for c in comps))
+        case ast.IfExp(test=test, body=body, orelse=orelse): return _is_pure_hoistable_expr(test) and _is_pure_hoistable_expr(body) and _is_pure_hoistable_expr(orelse)
+        case ast.Tuple(elts=elts) | ast.List(elts=elts) | ast.Set(elts=elts): return all((_is_pure_hoistable_expr(e) for e in elts))
+        case ast.Dict(keys=keys, values=values): return all(((k is None or _is_pure_hoistable_expr(k)) and _is_pure_hoistable_expr(v) for k, v in zip(keys, values, strict=True)))
+        case ast.Subscript(value=value, slice=slc): return _is_pure_hoistable_expr(value) and _is_pure_hoistable_expr(slc)
         case ast.Call(func=ast.Name(id=fn_name), args=args, keywords=keywords) if fn_name in _PURE_BUILTIN_CALLS:
             return all((_is_pure_hoistable_expr(a) for a in args)) and all((_is_pure_hoistable_expr(kw.value) for kw in keywords))
     return False
-
 _OBJECT_SAFE_ATTRS: frozenset[str] = frozenset({'__class__', '__dir__', '__doc__', '__eq__', '__format__', '__getstate__', '__hash__', '__ne__', '__reduce__', '__reduce_ex__', '__repr__', '__sizeof__', '__str__'})
 _OBJECT_OR_ANY_ANNOTATION_NAMES: frozenset[str] = frozenset({'object', 'Any'})
+
 def _annotation_terminal_name(ann: ast.expr) -> str | None: return chain[-1] if (chain := ExpressionReference.decoded(ann).attribute_chain) else None
 
 def _return_annotation_requires_narrow_type(function_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -356,10 +346,8 @@ def _subject_value_type_is_object(function_node: ast.FunctionDef | ast.AsyncFunc
         if ':' in (arg_text := ast.unparse(arg)) and _annotation_text_is_object_valued_mapping(arg_text.split(':', 1)[1]): return True
     prefix = f'{root_name}: '
     for stmt in function_node.body:
-        if (first_line := ast.unparse(stmt).splitlines()[0]).startswith(prefix) and _annotation_text_is_object_valued_mapping(first_line[len(prefix):].split('=', 1)[0].strip()):
-            return True
+        if (first_line := ast.unparse(stmt).splitlines()[0]).startswith(prefix) and _annotation_text_is_object_valued_mapping(first_line[len(prefix):].split('=', 1)[0].strip()): return True
     return False
-
 _ORDERING_COMPARE_OP_NAMES: frozenset[str] = frozenset({'Lt', 'LtE', 'Gt', 'GtE'})
 _MEMBERSHIP_COMPARE_OP_NAMES: frozenset[str] = frozenset({'In', 'NotIn'})
 
@@ -478,8 +466,7 @@ def _subject_annotation_excludes_get(function_node: ast.FunctionDef | ast.AsyncF
         if arg.arg != root_name: continue
         match arg:
             case ast.arg(annotation=ast.expr() as ann):
-                if (chain := ExpressionReference.decoded(ann.value if isinstance(ann, ast.Subscript) else ann).attribute_chain) and chain[-1] in _NON_MAPPING_ANNOTATION_NAMES:
-                    return True
+                if (chain := ExpressionReference.decoded(ann.value if isinstance(ann, ast.Subscript) else ann).attribute_chain) and chain[-1] in _NON_MAPPING_ANNOTATION_NAMES: return True
     return False
 
 def _stmts_modify_any_name(stmts: Sequence[ast.stmt], names: frozenset[str]) -> bool:
@@ -487,8 +474,7 @@ def _stmts_modify_any_name(stmts: Sequence[ast.stmt], names: frozenset[str]) -> 
     for stmt in stmts:
         for node in ast.walk(stmt):
             match node:
-                case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name in names:
-                    return True
+                case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name in names: return True
                 case ast.Subscript(value=value, ctx=ast.Store() | ast.Del()):
                     if (parts := _subject_expr_parts(value)) is not None and parts[0] in names: return True
                 case ast.Attribute(value=value, ctx=ast.Store() | ast.Del()):
@@ -499,10 +485,8 @@ def _stmts_modify_any_name(stmts: Sequence[ast.stmt], names: frozenset[str]) -> 
 
 def _subject_root_and_prefixes(subject_expr: str) -> tuple[str, str, frozenset[str]] | None:
     """Parse `subject_expr` and return `(root, canonical_text, ancestor_prefixes)`."""
-    try:
-        parsed = ast.parse(subject_expr, mode='eval').body
-    except SyntaxError:
-        return None
+    try: parsed = ast.parse(subject_expr, mode='eval').body
+    except SyntaxError: return None
     if (parts := _subject_expr_parts(parsed)) is None: return None
     root, steps = parts
     acc = root
@@ -516,59 +500,46 @@ def _find_function_and_top_level(module_node: ast.Module, func_name: str, fn_lin
     return None if len((matches := [(node, top_stmt) for top_stmt in module_node.body for node in ast.walk(top_stmt) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == func_name and (node.lineno == fn_line)])) != 1 else matches[0]
 
 def _bound_target_names(target: ast.AST) -> frozenset[str]: return frozenset((node.id for node in ast.walk(target) if isinstance(node, ast.Name)))
+
 def _alias_bound_name(alias: ast.alias) -> str: return alias.asname or alias.name.split('.')[0]
 
 def _child_statement_lists(stmt: ast.stmt) -> tuple[tuple[ast.AST, list[ast.stmt]], ...]:
     """Return every direct nested statement-list owned by `stmt`."""
     match stmt:
-        case ast.If(body=body, orelse=orelse):
-            return ((stmt, body), (stmt, orelse))
-        case ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse):
-            return ((stmt, body), (stmt, orelse))
-        case ast.While(body=body, orelse=orelse):
-            return ((stmt, body), (stmt, orelse))
-        case ast.With(body=body) | ast.AsyncWith(body=body):
-            return ((stmt, body),)
+        case ast.If(body=body, orelse=orelse): return ((stmt, body), (stmt, orelse))
+        case ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse): return ((stmt, body), (stmt, orelse))
+        case ast.While(body=body, orelse=orelse): return ((stmt, body), (stmt, orelse))
+        case ast.With(body=body) | ast.AsyncWith(body=body): return ((stmt, body),)
         case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
             lists: list[tuple[ast.AST, list[ast.stmt]]] = [(stmt, body)]
             for handler in handlers: lists.append((handler, handler.body))
             lists.append((stmt, orelse))
             lists.append((stmt, finalbody))
             return tuple(lists)
-        case ast.Match(cases=cases):
-            return tuple(((case, case.body) for case in cases))
-        case _:
-            return ()
+        case ast.Match(cases=cases): return tuple(((case, case.body) for case in cases))
+        case _: return ()
 
 def _statement_header_nodes(stmt: ast.stmt) -> tuple[ast.AST, ...]:
     """Return expression/header children of `stmt` outside its nested statement lists."""
     match stmt:
-        case ast.If(test=test) | ast.While(test=test):
-            return (test,)
-        case ast.For(target=target, iter=iter_expr) | ast.AsyncFor(target=target, iter=iter_expr):
-            return (target, iter_expr)
-        case ast.With(items=items) | ast.AsyncWith(items=items):
-            return tuple(items)
+        case ast.If(test=test) | ast.While(test=test): return (test,)
+        case ast.For(target=target, iter=iter_expr) | ast.AsyncFor(target=target, iter=iter_expr): return (target, iter_expr)
+        case ast.With(items=items) | ast.AsyncWith(items=items): return tuple(items)
         case ast.Match(subject=subject, cases=cases):
             headers: list[ast.AST] = [subject]
             for case in cases:
                 headers.append(case.pattern)
                 match case:
-                    case ast.match_case(guard=ast.expr() as guard):
-                        headers.append(guard)
+                    case ast.match_case(guard=ast.expr() as guard): headers.append(guard)
             return tuple(headers)
-        case ast.Try() | ast.TryStar():
-            return ()
-        case _:
-            return (stmt,)
+        case ast.Try() | ast.TryStar(): return ()
+        case _: return (stmt,)
 
 def _decode_mapping_read_node(node: ast.AST, canonical_subject: str) -> tuple[ast.Subscript | ast.Call, str, bool, ast.expr | None] | None:
     """Match a literal-key subscript or `.get` call on `canonical_subject`."""
     match node:
-        case ast.Subscript(value=value, slice=ast.Constant(value=str() as key), ctx=ast.Load()) if _subject_expr_text(value) == canonical_subject:
-            return (node, key, False, None)
-        case ast.Call(func=ast.Attribute(value=value, attr='get'), args=[ast.Constant(value=str() as key)], keywords=[]) if _subject_expr_text(value) == canonical_subject:
-            return (node, key, True, None)
+        case ast.Subscript(value=value, slice=ast.Constant(value=str() as key), ctx=ast.Load()) if _subject_expr_text(value) == canonical_subject: return (node, key, False, None)
+        case ast.Call(func=ast.Attribute(value=value, attr='get'), args=[ast.Constant(value=str() as key)], keywords=[]) if _subject_expr_text(value) == canonical_subject: return (node, key, True, None)
         case ast.Call(func=ast.Attribute(value=value, attr='get'), args=[ast.Constant(value=str() as key), default_expr], keywords=[]) if _subject_expr_text(value) == canonical_subject:
             return (node, key, True, default_expr)
     return None
@@ -581,24 +552,18 @@ def _subject_proved_mapping(function_node: ast.FunctionDef | ast.AsyncFunctionDe
         if arg.arg != root_name: continue
         match arg:
             case ast.arg(annotation=ast.expr() as ann):
-                if (chain := ExpressionReference.decoded(ann.value if isinstance(ann, ast.Subscript) else ann).attribute_chain) and chain[-1] in _MAPPING_ANNOTATION_NAMES:
-                    return True
+                if (chain := ExpressionReference.decoded(ann.value if isinstance(ann, ast.Subscript) else ann).attribute_chain) and chain[-1] in _MAPPING_ANNOTATION_NAMES: return True
     for stmt in reversed(container_body[:first_idx]):
         match stmt:
-            case ast.Assign(targets=[ast.Name(id=name)], value=val) if name == root_name:
-                return _expr_constructs_mapping(val)
-            case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as val) if name == root_name:
-                return _expr_constructs_mapping(val)
+            case ast.Assign(targets=[ast.Name(id=name)], value=val) if name == root_name: return _expr_constructs_mapping(val)
+            case ast.AnnAssign(target=ast.Name(id=name), value=ast.expr() as val) if name == root_name: return _expr_constructs_mapping(val)
     return False
 
 def _expr_constructs_mapping(expr: ast.expr) -> bool:
     match expr:
-        case ast.Dict() | ast.DictComp():
-            return True
-        case ast.Call(func=ast.Name(id='dict')):
-            return True
-        case ast.BoolOp(op=ast.Or(), values=[*_, ast.Dict() | ast.DictComp()]):
-            return True
+        case ast.Dict() | ast.DictComp(): return True
+        case ast.Call(func=ast.Name(id='dict')): return True
+        case ast.BoolOp(op=ast.Or(), values=[*_, ast.Dict() | ast.DictComp()]): return True
     return False
 
 def _stmt_unconditionally_checks_key_in_subject(stmt: ast.stmt, canonical_subject: str) -> bool:
@@ -608,8 +573,7 @@ def _stmt_unconditionally_checks_key_in_subject(stmt: ast.stmt, canonical_subjec
     for node in ast.walk(stmt):
         if id(node) not in uncond_ids: continue
         match node:
-            case ast.Compare(left=ast.Constant(value=str()), ops=[ast.In() | ast.NotIn()], comparators=[comp]) if _subject_expr_text(comp) == canonical_subject:
-                return True
+            case ast.Compare(left=ast.Constant(value=str()), ops=[ast.In() | ast.NotIn()], comparators=[comp]) if _subject_expr_text(comp) == canonical_subject: return True
     return False
 
 def _collect_mapping_reads(function_node: ast.FunctionDef | ast.AsyncFunctionDef, canonical_subject: str, root_name: str, prefixes: frozenset[str]) -> tuple[tuple[_ReadOccurrence, ...], str | None]:
@@ -627,8 +591,7 @@ def _collect_mapping_reads(function_node: ast.FunctionDef | ast.AsyncFunctionDef
             if isinstance(node, ast.DictComp):
                 _visit_expr(node.key, chain, expr_chain, scoped, for_binding)
                 _visit_expr(node.value, chain, expr_chain, scoped, for_binding)
-            else:
-                _visit_expr(node.elt, chain, expr_chain, scoped, for_binding)
+            else: _visit_expr(node.elt, chain, expr_chain, scoped, for_binding)
             return
         if (decoded := _decode_mapping_read_node(node, canonical_subject)) is not None:
             read_node, key, is_get, default_expr = decoded
@@ -643,8 +606,7 @@ def _collect_mapping_reads(function_node: ast.FunctionDef | ast.AsyncFunctionDef
             elif default_expr is None:
                 default_repr = 'None'
                 mutable_empty = False
-            elif (maybe_default := _safe_get_default(default_expr)) is not None:
-                default_repr, mutable_empty = maybe_default
+            elif (maybe_default := _safe_get_default(default_expr)) is not None: default_repr, mutable_empty = maybe_default
             elif not any((isinstance(node, ast.Yield | ast.YieldFrom | ast.Await | ast.NamedExpr | ast.Lambda | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) for node in ast.walk(default_expr))) and (not _expr_references_prefixes(default_expr, prefixes)):
                 default_repr = ast.unparse(default_expr)
                 mutable_empty = True
@@ -678,8 +640,7 @@ def _collect_mapping_reads(function_node: ast.FunctionDef | ast.AsyncFunctionDef
                 binds_root = isinstance(stmt, ast.For | ast.AsyncFor) and root_name in _bound_target_names(stmt.target)
                 for child_parent, child_body in nested_lists:
                     _visit_stmts(child_parent, child_body, stmt_chain, stmt if binds_root and isinstance(stmt, ast.For | ast.AsyncFor) and (child_body is stmt.body) else for_binding)
-            else:
-                _visit_expr(stmt, stmt_chain, (), {}, for_binding)
+            else: _visit_expr(stmt, stmt_chain, (), {}, for_binding)
     _visit_stmts(function_node, function_node.body, (), None)
     return (tuple(occurrences), failure[0] if failure else None)
 
@@ -689,8 +650,7 @@ def _match_none_default_get(expr: ast.expr, canonical_subject: str, key: str) ->
     if not is_get or read_key != key: return False
     if default_expr is None: return True
     match default_expr:
-        case ast.Constant(value=None):
-            return True
+        case ast.Constant(value=None): return True
     return False
 
 def _match_falsy_default_get(expr: ast.expr, canonical_subject: str, key: str) -> bool:
@@ -702,28 +662,21 @@ def _match_falsy_default_get(expr: ast.expr, canonical_subject: str, key: str) -
 
 def _is_non_none_type_expr(expr: ast.expr) -> bool:
     match expr:
-        case ast.Name(id='str' | 'int' | 'float' | 'bool' | 'list' | 'dict' | 'tuple' | 'set' | 'bytes'):
-            return True
-        case ast.Tuple(elts=elts) if elts:
-            return all((_is_non_none_type_expr(elt) for elt in elts))
+        case ast.Name(id='str' | 'int' | 'float' | 'bool' | 'list' | 'dict' | 'tuple' | 'set' | 'bytes'): return True
+        case ast.Tuple(elts=elts) if elts: return all((_is_non_none_type_expr(elt) for elt in elts))
     return False
 
 def _test_proves_key_present(test: ast.expr, canonical_subject: str, key: str) -> bool:
     """Return True if truthiness of `test` guarantees `key in canonical_subject`."""
     if _match_falsy_default_get(test, canonical_subject, key): return True
     match test:
-        case ast.BoolOp(op=ast.And(), values=values):
-            return any((_test_proves_key_present(v, canonical_subject, key) for v in values))
-        case ast.Compare(left=ast.Constant(value=str() as k), ops=[ast.In()], comparators=[comp]) if k == key and _subject_expr_text(comp) == canonical_subject:
-            return True
-        case ast.Compare(left=left, ops=[ast.IsNot() | ast.NotEq()], comparators=[ast.Constant(value=None)]) if _match_none_default_get(left, canonical_subject, key):
-            return True
+        case ast.BoolOp(op=ast.And(), values=values): return any((_test_proves_key_present(v, canonical_subject, key) for v in values))
+        case ast.Compare(left=ast.Constant(value=str() as k), ops=[ast.In()], comparators=[comp]) if k == key and _subject_expr_text(comp) == canonical_subject: return True
+        case ast.Compare(left=left, ops=[ast.IsNot() | ast.NotEq()], comparators=[ast.Constant(value=None)]) if _match_none_default_get(left, canonical_subject, key): return True
         case ast.Compare(left=ast.Call(func=ast.Name(id='type'), args=[arg], keywords=[]), ops=[ast.Is() | ast.Eq()], comparators=[rhs]) if _match_none_default_get(arg, canonical_subject, key) and _is_non_none_type_expr(rhs):
             return True
-        case ast.Compare(left=left, ops=[ast.Eq() | ast.Is()], comparators=[ast.Constant(value=val)]) if val is not None and _match_none_default_get(left, canonical_subject, key):
-            return True
-        case ast.Call(func=ast.Name(id='isinstance'), args=[arg, type_arg], keywords=[]) if _match_none_default_get(arg, canonical_subject, key) and _is_non_none_type_expr(type_arg):
-            return True
+        case ast.Compare(left=left, ops=[ast.Eq() | ast.Is()], comparators=[ast.Constant(value=val)]) if val is not None and _match_none_default_get(left, canonical_subject, key): return True
+        case ast.Call(func=ast.Name(id='isinstance'), args=[arg, type_arg], keywords=[]) if _match_none_default_get(arg, canonical_subject, key) and _is_non_none_type_expr(type_arg): return True
         case ast.Call(func=ast.Attribute(value=recv, attr='startswith' | 'endswith'), args=[ast.Constant(value=str() as prefix)], keywords=[]) if bool(prefix) and _match_falsy_default_get(recv, canonical_subject, key):
             return True
     return False
@@ -731,21 +684,16 @@ def _test_proves_key_present(test: ast.expr, canonical_subject: str, key: str) -
 def _test_proves_key_absent(test: ast.expr, canonical_subject: str, key: str) -> bool:
     """Return True if falsiness of `test` guarantees `key in canonical_subject`."""
     match test:
-        case ast.BoolOp(op=ast.Or(), values=values):
-            return any((_test_proves_key_absent(v, canonical_subject, key) for v in values))
-        case ast.Compare(left=ast.Constant(value=str() as k), ops=[ast.NotIn()], comparators=[comp]) if k == key and _subject_expr_text(comp) == canonical_subject:
-            return True
-        case ast.UnaryOp(op=ast.Not(), operand=inner):
-            return _test_proves_key_present(inner, canonical_subject, key)
-        case ast.Compare(left=left, ops=[ast.Is() | ast.Eq()], comparators=[ast.Constant(value=None)]) if _match_none_default_get(left, canonical_subject, key):
-            return True
+        case ast.BoolOp(op=ast.Or(), values=values): return any((_test_proves_key_absent(v, canonical_subject, key) for v in values))
+        case ast.Compare(left=ast.Constant(value=str() as k), ops=[ast.NotIn()], comparators=[comp]) if k == key and _subject_expr_text(comp) == canonical_subject: return True
+        case ast.UnaryOp(op=ast.Not(), operand=inner): return _test_proves_key_present(inner, canonical_subject, key)
+        case ast.Compare(left=left, ops=[ast.Is() | ast.Eq()], comparators=[ast.Constant(value=None)]) if _match_none_default_get(left, canonical_subject, key): return True
     return False
 
 def _block_always_exits(stmts: Sequence[ast.stmt]) -> bool:
     for stmt in stmts:
         match stmt:
-            case ast.Return() | ast.Raise() | ast.Break() | ast.Continue():
-                return True
+            case ast.Return() | ast.Raise() | ast.Break() | ast.Continue(): return True
             case ast.If(body=body, orelse=orelse) if orelse:
                 if _block_always_exits(body) and _block_always_exits(orelse): return True
     return False
@@ -758,8 +706,7 @@ def _occurrence_is_presence_guarded(occ: _ReadOccurrence, canonical_subject: str
         if isinstance(parent, ast.If):
             in_body = tuple(parent.body) == stmts_tuple
             in_else = tuple(parent.orelse) == stmts_tuple
-            if in_body and _test_proves_key_present(parent.test, canonical_subject, occ.key) or (in_else and _test_proves_key_absent(parent.test, canonical_subject, occ.key)):
-                return True
+            if in_body and _test_proves_key_present(parent.test, canonical_subject, occ.key) or (in_else and _test_proves_key_absent(parent.test, canonical_subject, occ.key)): return True
         for prev_stmt in stmts_tuple[:stmt_idx]:
             match prev_stmt:
                 case ast.If(test=test, body=body, orelse=[]) if _block_always_exits(body):
@@ -810,10 +757,8 @@ def _stmt_list_uncond_sub_keys(stmts: Sequence[ast.stmt], sub_keys_by_node_id: d
 def _flatten_and_clauses(exprs: Sequence[ast.expr]) -> tuple[ast.expr, ...]:
     flat: list[ast.expr] = []
     for expr in exprs:
-        if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.And):
-            flat.extend(_flatten_and_clauses(expr.values))
-        else:
-            flat.append(expr)
+        if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.And): flat.extend(_flatten_and_clauses(expr.values))
+        else: flat.append(expr)
     return tuple(flat)
 
 def _expr_references_prefixes(node: ast.AST, prefixes: frozenset[str]) -> bool:
@@ -823,12 +768,9 @@ def _expr_references_prefixes(node: ast.AST, prefixes: frozenset[str]) -> bool:
 
 def _stmt_guards_subject(stmt: ast.stmt, prefixes: frozenset[str]) -> bool:
     match stmt:
-        case ast.If(test=test) | ast.While(test=test):
-            return _expr_references_prefixes(test, prefixes)
-        case ast.Match(subject=subject):
-            return _expr_references_prefixes(subject, prefixes)
-        case _:
-            return _expr_references_prefixes(stmt, prefixes)
+        case ast.If(test=test) | ast.While(test=test): return _expr_references_prefixes(test, prefixes)
+        case ast.Match(subject=subject): return _expr_references_prefixes(subject, prefixes)
+        case _: return _expr_references_prefixes(stmt, prefixes)
 
 def _node_span_key(node: ast.expr) -> tuple[int, int, int | None, int | None]: return (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)
 
@@ -880,19 +822,16 @@ def _unconditional_node_ids_for_stmt(stmt: ast.stmt, out: set[int]) -> bool:
         case ast.Match(subject=subject):
             _unconditional_node_ids_in_expr(subject, out)
             return False
-        case ast.Try() | ast.TryStar():
-            return False
+        case ast.Try() | ast.TryStar(): return False
         case ast.Return(value=ast.expr() as value):
             _unconditional_node_ids_in_expr(value, out)
             return False
-        case ast.Return():
-            return False
+        case ast.Return(): return False
         case ast.Raise(exc=exc, cause=cause):
             if isinstance(exc, ast.expr): _unconditional_node_ids_in_expr(exc, out)
             if isinstance(cause, ast.expr): _unconditional_node_ids_in_expr(cause, out)
             return False
-        case ast.Break() | ast.Continue():
-            return False
+        case ast.Break() | ast.Continue(): return False
         case ast.Assert(test=test):
             _unconditional_node_ids_in_expr(test, out)
             return False
@@ -902,18 +841,14 @@ def _unconditional_node_ids_for_stmt(stmt: ast.stmt, out: set[int]) -> bool:
 
 def _is_mutating_mapping_call(node: ast.AST, prefixes: frozenset[str]) -> bool:
     match node:
-        case ast.Call(func=ast.Attribute(value=value, attr=attr)) if attr in _MUTATING_MAPPING_METHODS:
-            return chain_text in prefixes if (chain_text := _subject_expr_text(value)) is not None else False
+        case ast.Call(func=ast.Attribute(value=value, attr=attr)) if attr in _MUTATING_MAPPING_METHODS: return chain_text in prefixes if (chain_text := _subject_expr_text(value)) is not None else False
     return False
 
 def _node_mutates_subject(node: ast.AST, prefixes: frozenset[str], root_name: str) -> bool:
     match node:
-        case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == root_name:
-            return True
-        case ast.Subscript(value=value, ctx=ast.Store() | ast.Del()):
-            return chain_text in prefixes if (chain_text := _subject_expr_text(value)) is not None else False
-        case ast.Attribute(ctx=ast.Store() | ast.Del()):
-            return chain_text in prefixes if (chain_text := _subject_expr_text(node)) is not None else False
+        case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == root_name: return True
+        case ast.Subscript(value=value, ctx=ast.Store() | ast.Del()): return chain_text in prefixes if (chain_text := _subject_expr_text(value)) is not None else False
+        case ast.Attribute(ctx=ast.Store() | ast.Del()): return chain_text in prefixes if (chain_text := _subject_expr_text(node)) is not None else False
     return _is_mutating_mapping_call(node, prefixes)
 
 def _has_subject_mutation_in_stmts(stmts: Sequence[ast.stmt], prefixes: frozenset[str], root_name: str) -> bool:
@@ -967,32 +902,15 @@ def _module_top_level_names(module_node: ast.Module) -> frozenset[str]:
     names: set[str] = set()
     for stmt in module_node.body:
         match stmt:
-            case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                names.add(name)
+            case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name): names.add(name)
             case ast.Assign(targets=targets):
                 for target in targets: names.update(_bound_target_names(target))
-            case ast.AnnAssign(target=target):
-                names.update(_bound_target_names(target))
+            case ast.AnnAssign(target=target): names.update(_bound_target_names(target))
             case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
                 for alias in aliases: names.add(_alias_bound_name(alias))
     return frozenset(names)
 
-def _slug_identifier(raw: str) -> str:
-    parts = [part.lower() for part in _NON_IDENT_RE.split(raw) if part]
-    return 'record' if not (slug := '_'.join(parts)) or not slug[0].isalpha() else slug
-
-def _fresh_decoded_var(used_names: frozenset[str], subject_expr: str) -> str:
-    slug = _slug_identifier(subject_expr)
-    return require_fresh_declaration_name(f'_decoded_{slug}', used_names, kind='local variable', alternatives=(f'_{slug}_record', '_decoded_record', '_decoded_payload'))
-
 def _comp_node_contains_id(expr: ast.AST, target_ids: frozenset[int]) -> bool: return any((id(sub) in target_ids for sub in ast.walk(expr)))
-
-def _comp_occ_is_presence_guarded(occ: _ReadOccurrence, comp_site: _CompDecodeSite, canonical_subject: str) -> bool:
-    if _occurrence_is_presence_guarded(occ, canonical_subject): return True
-    occ_id_set = frozenset({id(occ.node)})
-    for idx, clause in enumerate(comp_site.post_ifs):
-        if _comp_node_contains_id(clause, occ_id_set): return any((_test_proves_key_present(prev, canonical_subject, occ.key) for prev in comp_site.post_ifs[:idx]))
-    return any((_test_proves_key_present(clause, canonical_subject, occ.key) for clause in comp_site.post_ifs))
 
 def _prove_comp_site(spec: MappingReadSiteSpec, comp_node: _ComprehensionNode, gen_idx: int, occurrences: tuple[_ReadOccurrence, ...], canonical_subject: str, prefixes: frozenset[str], root_name: str) -> tuple[_CompDecodeSite, frozenset[str], set[int]]:
     gen = comp_node.generators[gen_idx]
@@ -1004,12 +922,10 @@ def _prove_comp_site(spec: MappingReadSiteSpec, comp_node: _ComprehensionNode, g
     if isinstance(comp_node, ast.DictComp):
         comp_body_nodes.append(comp_node.key)
         comp_body_nodes.append(comp_node.value)
-    else:
-        comp_body_nodes.append(comp_node.elt)
+    else: comp_body_nodes.append(comp_node.elt)
     for node in comp_body_nodes:
         for sub in ast.walk(node):
-            if _node_mutates_subject(sub, prefixes, root_name):
-                raise NeedsInput(f'mapping subject `{spec.subject_expr}` is mutated inside comprehension', NeededInput.SOURCE_CHANGE)
+            if _node_mutates_subject(sub, prefixes, root_name): raise NeedsInput(f'mapping subject `{spec.subject_expr}` is mutated inside comprehension', NeededInput.SOURCE_CHANGE)
     later_bound: set[str] = set()
     for later in later_gens: later_bound.update(_bound_target_names(later.target))
     flat_ifs = _flatten_and_clauses(gen.ifs)
@@ -1023,17 +939,13 @@ def _prove_comp_site(spec: MappingReadSiteSpec, comp_node: _ComprehensionNode, g
     post_ifs = flat_ifs[split_idx:]
     comp_site = _CompDecodeSite(comp_node=comp_node, generator_index=gen_idx, pre_ifs=pre_ifs, post_ifs=post_ifs, later_bound=frozenset(later_bound))
     uncond_ids: set[int] = set()
-    if post_ifs:
-        _unconditional_node_ids_in_expr(post_ifs[0], uncond_ids)
-    elif later_gens:
-        _unconditional_node_ids_in_expr(later_gens[0].iter, uncond_ids)
+    if post_ifs: _unconditional_node_ids_in_expr(post_ifs[0], uncond_ids)
+    elif later_gens: _unconditional_node_ids_in_expr(later_gens[0].iter, uncond_ids)
     elif isinstance(comp_node, ast.DictComp):
         _unconditional_node_ids_in_expr(comp_node.key, uncond_ids)
         _unconditional_node_ids_in_expr(comp_node.value, uncond_ids)
-    else:
-        _unconditional_node_ids_in_expr(comp_node.elt, uncond_ids)
-    if not any((id(occ.node) in uncond_ids for occ in occurrences)):
-        raise NeedsInput(f'comprehension body gates every read of `{spec.subject_expr}` behind a conditional or short-circuit', NeededInput.SOURCE_CHANGE)
+    else: _unconditional_node_ids_in_expr(comp_node.elt, uncond_ids)
+    if not any((id(occ.node) in uncond_ids for occ in occurrences)): raise NeedsInput(f'comprehension body gates every read of `{spec.subject_expr}` behind a conditional or short-circuit', NeededInput.SOURCE_CHANGE)
     return (comp_site, frozenset((occ.key for occ in occurrences if not occ.is_get and id(occ.node) in uncond_ids)), uncond_ids)
 
 def _stmt_reads_subject_on_all_paths(insert_stmt: ast.stmt, container_body: Sequence[ast.stmt], first_idx: int, occurrences: Sequence[_ReadOccurrence]) -> bool:
@@ -1071,14 +983,10 @@ def _unify_key_specs_for_site(spec: MappingReadSiteSpec, ordered_keys: Sequence[
         sub_occs = [occ for occ in occs if not occ.is_get]
         get_occs = [occ for occ in occs if occ.is_get]
         if sub_occs and (not get_occs):
-            if key in uncond_sub_keys:
-                resolved.append(_KeyDecodeSpec.required(key))
-            elif all((decode_site.is_occ_presence_guarded(occ, canonical_subject) for occ in sub_occs)):
-                resolved.append(_KeyDecodeSpec.optional_get(key, 'None', False))
-            elif allow_conditional_required:
-                resolved.append(_KeyDecodeSpec.conditional_subscript(key))
-            else:
-                raise NeedsInput(f'subscript `{spec.subject_expr}[{key!r}]` is conditional; hoisting could raise KeyError', NeededInput.SOURCE_CHANGE)
+            if key in uncond_sub_keys: resolved.append(_KeyDecodeSpec.required(key))
+            elif all((decode_site.is_occ_presence_guarded(occ, canonical_subject) for occ in sub_occs)): resolved.append(_KeyDecodeSpec.optional_get(key, 'None', False))
+            elif allow_conditional_required: resolved.append(_KeyDecodeSpec.conditional_subscript(key))
+            else: raise NeedsInput(f'subscript `{spec.subject_expr}[{key!r}]` is conditional; hoisting could raise KeyError', NeededInput.SOURCE_CHANGE)
             continue
         if sub_occs and get_occs:
             if key in uncond_sub_keys:
@@ -1101,8 +1009,7 @@ def _unify_key_specs_for_site(spec: MappingReadSiteSpec, ordered_keys: Sequence[
                 continue
             raise NeedsInput(f'key {key!r} on `{spec.subject_expr}` mixes subscript/get or conflicting defaults', NeededInput.SOURCE_CHANGE)
         if first_get.is_expr_default:
-            if (default_node := first_get.default_expr_node) is None:
-                raise NeedsInput(f'`{spec.subject_expr}.get({key!r}, ...)` default expression is unavailable', NeededInput.PROOF)
+            if (default_node := first_get.default_expr_node) is None: raise NeedsInput(f'`{spec.subject_expr}.get({key!r}, ...)` default expression is unavailable', NeededInput.PROOF)
             if len(get_occs) > 1 and (not _is_pure_name_or_attr_expr(default_node)):
                 if allow_conditional_required:
                     resolved.append(_KeyDecodeSpec.conditional_subscript(key))
@@ -1140,10 +1047,8 @@ def _prove_single_decode_scope(*, spec: MappingReadSiteSpec, function_node: ast.
         common_len = min((len(occ.stmt_chain) for occ in scope_occurrences))
         while lca_depth < common_len:
             first_parent, first_body, _ = scope_occurrences[0].stmt_chain[lca_depth]
-            if all((occ.stmt_chain[lca_depth][0] is first_parent and occ.stmt_chain[lca_depth][1] == first_body for occ in scope_occurrences[1:])):
-                lca_depth += 1
-            else:
-                break
+            if all((occ.stmt_chain[lca_depth][0] is first_parent and occ.stmt_chain[lca_depth][1] == first_body for occ in scope_occurrences[1:])): lca_depth += 1
+            else: break
         if lca_depth == 0: raise NeedsInput(f'reads of `{spec.subject_expr}` share no common statement block in `{spec.function_name}`', NeededInput.PROOF)
         container_parent, container_body, _ = scope_occurrences[0].stmt_chain[lca_depth - 1]
         indices = [occ.stmt_chain[lca_depth - 1][2] for occ in scope_occurrences]
@@ -1182,36 +1087,28 @@ def _unify_scopes_key_specs(scopes: Sequence[_ScopedDecodePlan]) -> tuple[_KeyDe
     unified: list[_KeyDecodeSpec] = []
     scope_count = len(scopes)
     for key in ordered_keys:
-        if len((items := by_key[key])) < scope_count or any((item.conditional_required for item in items)):
-            unified.append(_KeyDecodeSpec.conditional_subscript(key))
-        elif all((not item.is_get for item in items)):
-            unified.append(_KeyDecodeSpec.required(key))
-        elif any((item.is_expr_default for item in items)):
-            unified.append(_KeyDecodeSpec.required(key))
+        if len((items := by_key[key])) < scope_count or any((item.conditional_required for item in items)): unified.append(_KeyDecodeSpec.conditional_subscript(key))
+        elif all((not item.is_get for item in items)): unified.append(_KeyDecodeSpec.required(key))
+        elif any((item.is_expr_default for item in items)): unified.append(_KeyDecodeSpec.required(key))
         elif all((item.is_get for item in items)):
             if len((defaults := {(item.default_repr, item.mutable_empty_default) for item in items})) == 1:
                 default_repr, mutable_empty = next(iter(defaults))
                 unified.append(_KeyDecodeSpec.optional_get(key, default_repr, mutable_empty))
-            else:
-                unified.append(_KeyDecodeSpec.conditional_subscript(key))
-        else:
-            unified.append(_KeyDecodeSpec.conditional_subscript(key))
+            else: unified.append(_KeyDecodeSpec.conditional_subscript(key))
+        else: unified.append(_KeyDecodeSpec.conditional_subscript(key))
     return tuple(unified)
 
 def _prove_mapping_read_site(snapshot: CodemodSourceSnapshot, spec: MappingReadSiteSpec, *, allow_conditional_required: bool, require_object_safe_consumers: bool=False) -> _MappingReadSiteProof:
     if (module_node := snapshot.module_nodes_by_file_path.get(spec.file_path)) is None or spec.file_path not in snapshot.sources_by_file_path:
         raise NeedsInput(f'source for {spec.file_path} is unavailable', NeededInput.PROOF)
-    if (found := _find_function_and_top_level(module_node, spec.function_name, spec.line)) is None:
-        raise NeedsInput(f'no unique function `{spec.function_name}` at {spec.file_path}:{spec.line}', NeededInput.PROOF)
+    if (found := _find_function_and_top_level(module_node, spec.function_name, spec.line)) is None: raise NeedsInput(f'no unique function `{spec.function_name}` at {spec.file_path}:{spec.line}', NeededInput.PROOF)
     function_node, top_level_stmt = found
     if (parsed_subject := _subject_root_and_prefixes(spec.subject_expr)) is None:
         raise NeedsInput(f'mapping subject `{spec.subject_expr}` is not a pure name, attribute, or constant-subscript chain', NeededInput.SOURCE_CHANGE)
     root_name, canonical_subject, prefixes = parsed_subject
     for node in ast.walk(function_node):
-        if isinstance(node, ast.Global | ast.Nonlocal) and root_name in node.names:
-            raise NeedsInput(f'mapping subject root `{root_name}` is declared global/nonlocal in `{spec.function_name}`', NeededInput.SOURCE_CHANGE)
-    if _has_nested_subject_mutation(function_node, prefixes, root_name):
-        raise NeedsInput(f'mapping subject `{spec.subject_expr}` is mutated inside a nested scope in `{spec.function_name}`', NeededInput.SOURCE_CHANGE)
+        if isinstance(node, ast.Global | ast.Nonlocal) and root_name in node.names: raise NeedsInput(f'mapping subject root `{root_name}` is declared global/nonlocal in `{spec.function_name}`', NeededInput.SOURCE_CHANGE)
+    if _has_nested_subject_mutation(function_node, prefixes, root_name): raise NeedsInput(f'mapping subject `{spec.subject_expr}` is mutated inside a nested scope in `{spec.function_name}`', NeededInput.SOURCE_CHANGE)
     occurrences, collect_failure = _collect_mapping_reads(function_node, canonical_subject, root_name, prefixes)
     if collect_failure is not None: raise NeedsInput(collect_failure, NeededInput.SOURCE_CHANGE)
     if len(occurrences) < 2: raise NeedsInput(f'fewer than 2 literal-key reads of `{spec.subject_expr}` found in `{spec.function_name}`', NeededInput.PROOF)
@@ -1226,18 +1123,20 @@ def _prove_mapping_read_site(snapshot: CodemodSourceSnapshot, spec: MappingReadS
         comp_nodes = [scope_key[0][0] for scope_key in scope_groups if scope_key[0] is not None]
         for outer_comp in comp_nodes:
             nested_ids = {id(sub) for sub in ast.walk(outer_comp) if sub is not outer_comp}
-            if any((id(other) in nested_ids for other in comp_nodes if other is not outer_comp)):
-                raise NeedsInput(f'mapping subject `{spec.subject_expr}` is bound in nested comprehensions', NeededInput.SOURCE_CHANGE)
+            if any((id(other) in nested_ids for other in comp_nodes if other is not outer_comp)): raise NeedsInput(f'mapping subject `{spec.subject_expr}` is bound in nested comprehensions', NeededInput.SOURCE_CHANGE)
     proved_scopes: list[_ScopedDecodePlan] = []
     for group_occs in scope_groups.values():
-        decoded_var = _fresh_decoded_var(frozenset(taken_names), canonical_subject)
+        used_names, subject_expr = (frozenset(taken_names), canonical_subject)
+        raw = subject_expr
+        parts = [part.lower() for part in _NON_IDENT_RE.split(raw) if part]
+        slug = 'record' if not (slug := '_'.join(parts)) or not slug[0].isalpha() else slug
+        decoded_var = require_fresh_declaration_name(f'_decoded_{slug}', used_names, kind='local variable', alternatives=(f'_{slug}_record', '_decoded_record', '_decoded_payload'))
         taken_names.add(decoded_var)
         proved_scopes.append(_prove_single_decode_scope(spec=spec, function_node=function_node, scope_occurrences=tuple(group_occs), canonical_subject=canonical_subject, prefixes=prefixes, root_name=root_name, can_use_conditional_required=can_use_conditional_required, decoded_var=decoded_var))
     unified_key_specs = _unify_scopes_key_specs(proved_scopes)
     seen_field_names: set[str] = set()
     for ks in unified_key_specs:
-        if (fname := ks.field_name) in seen_field_names:
-            raise NeedsInput(f'mapping key {ks.key!r} collides with sibling field `{fname}` in `{spec.function_name}`', NeededInput.SOURCE_CHANGE)
+        if (fname := ks.field_name) in seen_field_names: raise NeedsInput(f'mapping key {ks.key!r} collides with sibling field `{fname}` in `{spec.function_name}`', NeededInput.SOURCE_CHANGE)
         seen_field_names.add(fname)
     return _MappingReadSiteProof(spec=MappingReadSiteSpec(file_path=spec.file_path, line=spec.line, function_name=spec.function_name, subject_expr=canonical_subject), function_node=function_node, top_level_stmt=top_level_stmt, scopes=tuple(proved_scopes), key_specs=unified_key_specs, local_names=local_names)
 
@@ -1273,12 +1172,10 @@ def _module_top_level_bindings(module_node: ast.Module) -> tuple[set[tuple[str |
             case ast.Import(names=aliases):
                 for alias in aliases:
                     if not alias.asname: imported_modules.add(alias.name)
-            case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                top_defined.add(name)
+            case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name): top_defined.add(name)
             case ast.Assign(targets=targets):
                 for target in targets: top_defined.update(_bound_target_names(target))
-            case ast.AnnAssign(target=target):
-                top_defined.update(_bound_target_names(target))
+            case ast.AnnAssign(target=target): top_defined.update(_bound_target_names(target))
     return (imported_from, imported_modules, top_defined)
 
 def _dataclasses_member_ref(snapshot: CodemodSourceSnapshot, file_path: str, member: str, rationale: str) -> tuple[str, NominalSourceEdit | None]:
@@ -1306,8 +1203,7 @@ def _render_comp_decode_source(comp_site: _CompDecodeSite, decoded_var: str, dec
     if isinstance(rewritten, ast.DictComp):
         rewritten.key = _replace_ast_read_nodes(rewritten.key, span_to_occ, read_access, decoded_var)
         rewritten.value = _replace_ast_read_nodes(rewritten.value, span_to_occ, read_access, decoded_var)
-    else:
-        rewritten.elt = _replace_ast_read_nodes(rewritten.elt, span_to_occ, read_access, decoded_var)
+    else: rewritten.elt = _replace_ast_read_nodes(rewritten.elt, span_to_occ, read_access, decoded_var)
     decode_gen = ast.comprehension(target=ast.Name(id=decoded_var, ctx=ast.Store()), iter=ast.Tuple(elts=[decode_call_ast], ctx=ast.Load()), ifs=post_ifs, is_async=0)
     rewritten.generators.insert(g_idx + 1, decode_gen)
     ast.fix_missing_locations(rewritten)
@@ -1320,29 +1216,22 @@ def _build_site_edits(geometry: SourceTextGeometry, spec: MappingReadSiteSpec, s
 
 def _union_allows_none(inner: ast.expr) -> bool:
     match inner:
-        case ast.Tuple(elts=arms):
-            return any((_annotation_allows_none(arm) for arm in arms))
+        case ast.Tuple(elts=arms): return any((_annotation_allows_none(arm) for arm in arms))
     return _annotation_allows_none(inner)
 
 def _annotated_allows_none(inner: ast.expr) -> bool:
     match inner:
-        case ast.Tuple(elts=[first, *_]):
-            return _annotation_allows_none(first)
+        case ast.Tuple(elts=[first, *_]): return _annotation_allows_none(first)
     return _annotation_allows_none(inner)
-
 _NULLABLE_SUBSCRIPT_CHECKERS: dict[str, Callable[[ast.expr], bool]] = {'Optional': lambda _inner: True, 'Union': _union_allows_none, 'Annotated': _annotated_allows_none}
 
 def _annotation_allows_none(annotation: ast.expr) -> bool:
     """Return whether a dataclass field type annotation admits `None`."""
     match (resolved := _parse_annotation_expr(annotation)):
-        case ast.Constant(value=None):
-            return True
-        case ast.Name(id='None' | 'object' | 'Any'):
-            return True
-        case ast.Attribute(attr='Any'):
-            return True
-        case ast.BinOp(op=ast.BitOr(), left=left, right=right):
-            return _annotation_allows_none(left) or _annotation_allows_none(right)
+        case ast.Constant(value=None): return True
+        case ast.Name(id='None' | 'object' | 'Any'): return True
+        case ast.Attribute(attr='Any'): return True
+        case ast.BinOp(op=ast.BitOr(), left=left, right=right): return _annotation_allows_none(left) or _annotation_allows_none(right)
         case ast.Subscript(value=base, slice=inner):
             chain = ExpressionReference.decoded(base).attribute_chain
             return checker(inner) if (checker := (_NULLABLE_SUBSCRIPT_CHECKERS.get(chain[-1]) if chain else None)) is not None else False
@@ -1370,8 +1259,7 @@ def dataclass_field_properties(stmt: ast.AnnAssign) -> tuple[bool, bool]:
                 has_default = bool(_FIELD_DEFAULT_KWARGS & kw_map.keys())
                 return (has_default, not (isinstance((init_val := kw_map.get('init')), ast.Constant) and init_val.value is False))
             return (True, True)
-        case ast.AnnAssign(value=ast.expr()):
-            return (True, True)
+        case ast.AnnAssign(value=ast.expr()): return (True, True)
     return (False, True)
 
 def _is_zero_field_mixin_base(snapshot: CodemodSourceSnapshot, base_name: str, seen: frozenset[str]) -> bool:
@@ -1382,15 +1270,13 @@ def _is_zero_field_mixin_base(snapshot: CodemodSourceSnapshot, base_name: str, s
         return False
     for stmt in cls_node.body:
         match stmt:
-            case ast.FunctionDef(name='__post_init__' | '__init__') | ast.AsyncFunctionDef(name='__post_init__' | '__init__'):
-                return False
+            case ast.FunctionDef(name='__post_init__' | '__init__') | ast.AsyncFunctionDef(name='__post_init__' | '__init__'): return False
             case ast.FunctionDef(decorator_list=decorators) | ast.AsyncFunctionDef(decorator_list=decorators):
                 for dec in decorators:
                     if (dec_chain := ExpressionReference.decoded(dec).attribute_chain) and dec_chain[-1] == 'abstractmethod': return False
     next_seen = seen | {base_name}
     for base in cls_node.bases:
-        if not (base_chain := ExpressionReference.decoded(base.value if isinstance(base, ast.Subscript) else base).attribute_chain) or not _is_zero_field_mixin_base(snapshot, base_chain[-1], next_seen):
-            return False
+        if not (base_chain := ExpressionReference.decoded(base.value if isinstance(base, ast.Subscript) else base).attribute_chain) or not _is_zero_field_mixin_base(snapshot, base_chain[-1], next_seen): return False
     return True
 
 def _resolve_dataclass_authority_schema(snapshot: CodemodSourceSnapshot, authority: ResolvedClassTarget) -> _DataclassAuthoritySchema:
@@ -1422,17 +1308,13 @@ def _resolve_dataclass_authority_schema(snapshot: CodemodSourceSnapshot, authori
                     raise NeedsInput(f'authority `{authority.qualname}` defines `{method_name}` on `{indexed.qualname}`', NeededInput.SOURCE_CHANGE)
                 case ast.FunctionDef(name=method_name, decorator_list=decorators) | ast.AsyncFunctionDef(name=method_name, decorator_list=decorators):
                     is_abstract = any(((dec_chain := ExpressionReference.decoded(dec).attribute_chain) and dec_chain[-1] == 'abstractmethod' for dec in decorators))
-                    if is_abstract:
-                        abstract_methods.add(method_name)
-                    else:
-                        abstract_methods.discard(method_name)
+                    if is_abstract: abstract_methods.add(method_name)
+                    else: abstract_methods.discard(method_name)
                 case ast.Assign(targets=targets):
                     for target in targets:
                         match target:
-                            case ast.Name(id=attr_name):
-                                abstract_methods.discard(attr_name)
-                case ast.AnnAssign(target=ast.Name(id=attr_name)):
-                    abstract_methods.discard(attr_name)
+                            case ast.Name(id=attr_name): abstract_methods.discard(attr_name)
+                case ast.AnnAssign(target=ast.Name(id=attr_name)): abstract_methods.discard(attr_name)
         if not DataclassPayloadAuthorityTarget.node_is_dataclass(cls_node): continue
         for stmt in cls_node.body:
             if not isinstance(stmt, ast.AnnAssign) or not isinstance(stmt.target, ast.Name): continue
@@ -1497,33 +1379,26 @@ def _unify_multi_site_schema(site_proofs: Sequence[_MappingReadSiteProof]) -> tu
     for ks in site_proofs[0].key_specs:
         key = ks.key
         per_site = [next((item for item in proof.key_specs if item.key == key)) for proof in site_proofs]
-        if any((item.conditional_required for item in per_site)):
-            defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
-        elif all((not item.is_get for item in per_site)):
-            no_default_specs.append(_KeyDecodeSpec.required(key))
-        elif any((item.is_expr_default for item in per_site)):
-            no_default_specs.append(_KeyDecodeSpec.required(key))
+        if any((item.conditional_required for item in per_site)): defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
+        elif all((not item.is_get for item in per_site)): no_default_specs.append(_KeyDecodeSpec.required(key))
+        elif any((item.is_expr_default for item in per_site)): no_default_specs.append(_KeyDecodeSpec.required(key))
         elif all((item.is_get for item in per_site)):
             if len((defaults := {(item.default_repr, item.mutable_empty_default) for item in per_site})) == 1:
                 default_repr, mutable_empty = next(iter(defaults))
                 unified_spec = _KeyDecodeSpec.optional_get(key, default_repr, mutable_empty)
-                if mutable_empty:
-                    no_default_specs.append(unified_spec)
-                else:
-                    defaulted_specs.append(unified_spec)
-            else:
-                defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
-        else:
-            defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
+                if mutable_empty: no_default_specs.append(unified_spec)
+                else: defaulted_specs.append(unified_spec)
+            else: defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
+        else: defaulted_specs.append(_KeyDecodeSpec.conditional_subscript(key))
     return (*no_default_specs, *defaulted_specs)
 
 def _object_sentinel_name(stmt: ast.stmt) -> str | None:
     """The class attribute a `NAME = object()` class-body statement declares."""
     assignment = AssignmentStatement.decoded(stmt)
     return None if assignment is None or not any((ExpressionReference.decoded(call).callee.identifier == 'object' and (not ExpressionReference.decoded(call).arguments) for call in CallExpression.within(assignment.values))) else assignment.single_name
-
 _DECODE_PARAMETER_NAMES: frozenset[str | None] = frozenset({None, *_MAPPING_ANNOTATION_NAMES})
-"""What a decode classmethod's parameter may be annotated as: a mapping, or nothing it names."""
+"What a decode classmethod's parameter may be annotated as: a mapping, or nothing it names."
+
 def _body_nodes(function: FunctionDefinition) -> Iterator[ast.AST]: return (node for stmt in function.body for node in ast.walk(stmt))
 
 def _takes_one_parameter(function: FunctionDefinition) -> bool:
@@ -1572,10 +1447,8 @@ class _MappingRecordBase:
         declaring_dir = Path(declaring_file).parent
         for base in sorted(cls.declared_in(snapshot), key=lambda base: (Path(base.file_path).parent != declaring_dir, base.file_path)):
             if _name_conflicts_in_module(snapshot, declaring_file, base.file_path, base.class_name): continue
-            try:
-                import_edit = _import_edit_for_class(snapshot, declaring_file, base.file_path, base.class_name, rationale)
-            except NeedsInput:
-                continue
+            try: import_edit = _import_edit_for_class(snapshot, declaring_file, base.file_path, base.class_name, rationale)
+            except NeedsInput: continue
             return (base, import_edit)
         return None
     @classmethod
@@ -1592,16 +1465,11 @@ class _MappingRecordBase:
         required_lines: list[str] = []
         defaulted_lines: list[str] = []
         for ks in schema_specs:
-            if ks.conditional_required:
-                defaulted_lines.append(f'    {ks.field_name}: object = {self.sentinel_expr(self.class_name)}')
-            elif ks.has_immutable_field_default():
-                defaulted_lines.append(f'    {ks.field_name}: object = {ks.default_repr}')
-            elif ks.is_get and ks.mutable_empty_default:
-                defaulted_lines.append(f'    {ks.field_name}: object = {field_ref}(default_factory={_MUTABLE_EMPTY_FACTORIES[ks.default_repr]})')
-            else:
-                required_lines.append(f'    {ks.field_name}: object')
+            if ks.conditional_required: defaulted_lines.append(f'    {ks.field_name}: object = {self.sentinel_expr(self.class_name)}')
+            elif ks.has_immutable_field_default(): defaulted_lines.append(f'    {ks.field_name}: object = {ks.default_repr}')
+            elif ks.is_get and ks.mutable_empty_default: defaulted_lines.append(f'    {ks.field_name}: object = {field_ref}(default_factory={_MUTABLE_EMPTY_FACTORIES[ks.default_repr]})')
+            else: required_lines.append(f'    {ks.field_name}: object')
         return '\n'.join((decorator_line, f'class {record_name}({self.class_name}):', *required_lines, *defaulted_lines))
-
 _MUTABLE_EMPTY_FACTORIES = {'[]': 'list', '{}': 'dict'}
 
 def _render_plain_record_declaration(decorator_line: str, record_name: str, schema_specs: Sequence[_KeyDecodeSpec]) -> str:
@@ -1628,8 +1496,7 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
     sites: tuple[MappingReadSiteSpec, ...]
     def _declaring_file(self, snapshot: CodemodSourceSnapshot) -> str:
         if not self.sites: raise NeedsInput('extract_unmodeled_record requires at least one site', NeededInput.PROOF)
-        if (declaring_file := self.target.file_path) is None or declaring_file not in snapshot.sources_by_file_path:
-            raise NeedsInput(f'declaring module `{declaring_file}` is unavailable', NeededInput.PROOF)
+        if (declaring_file := self.target.file_path) is None or declaring_file not in snapshot.sources_by_file_path: raise NeedsInput(f'declaring module `{declaring_file}` is unavailable', NeededInput.PROOF)
         return declaring_file
     def _site_proofs(self, snapshot: CodemodSourceSnapshot) -> tuple[_MappingReadSiteProof, ...]: return tuple((_prove_mapping_read_site(snapshot, site, allow_conditional_required=True, require_object_safe_consumers=True) for site in self.sites))
     @staticmethod
@@ -1652,8 +1519,7 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
         schema_order = tuple((ks.key for ks in schema_specs))
         required_keys = frozenset((ks.key for ks in schema_specs if ks.conditional_required))
         use_from_mapping = self._decodes_through_base(site_proofs)
-        if self.record_name in _module_top_level_names(snapshot.module_nodes_by_file_path[declaring_file]):
-            raise NeedsInput(f'record name `{self.record_name}` already exists in `{declaring_file}`', NeededInput.PROOF)
+        if self.record_name in _module_top_level_names(snapshot.module_nodes_by_file_path[declaring_file]): raise NeedsInput(f'record name `{self.record_name}` already exists in `{declaring_file}`', NeededInput.PROOF)
         for sp in site_proofs:
             if self.record_name in sp.local_names: raise NeedsInput(f'record name `{self.record_name}` is shadowed locally in `{sp.spec.function_name}`', NeededInput.SOURCE_CHANGE)
             if _name_conflicts_in_module(snapshot, sp.spec.file_path, declaring_file, self.record_name):
@@ -1662,8 +1528,7 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
         import_edits: list[NominalSourceEdit] = []
         record_base: _MappingRecordBase | None = None
         if self._needs_record_base(site_proofs, schema_specs):
-            if (chosen := _MappingRecordBase.importable_into(snapshot, declaring_file, rationale)) is None:
-                raise NeedsInput(f'`{declaring_file}` can import no declared mapping-record base', NeededInput.SOURCE_CHANGE)
+            if (chosen := _MappingRecordBase.importable_into(snapshot, declaring_file, rationale)) is None: raise NeedsInput(f'`{declaring_file}` can import no declared mapping-record base', NeededInput.SOURCE_CHANGE)
             record_base, base_import_edit = chosen
             if base_import_edit is not None: import_edits.append(base_import_edit)
             if (shadowed := sorted({ks.field_name for ks in schema_specs} & record_base.member_names)):
@@ -1680,8 +1545,7 @@ class ExtractUnmodeledRecordOperation(RepositorySourceReprovedOperation):
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
         insertions: list[NominalSourceEdit] = []
         imported_files: set[str] = {declaring_file}
-        if not (declaring_sites := [sp for sp in site_proofs if sp.spec.file_path == declaring_file]):
-            raise NeedsInput(f'declaring module `{declaring_file}` must own at least one site', NeededInput.PROOF)
+        if not (declaring_sites := [sp for sp in site_proofs if sp.spec.file_path == declaring_file]): raise NeedsInput(f'declaring module `{declaring_file}` must own at least one site', NeededInput.PROOF)
         declaring_geometry = SourceTextGeometry(snapshot.sources_by_file_path[declaring_file])
         insertions.append(SourceInsertion(file_path=declaring_file, insertion_line=_stmt_start_line(declaring_geometry, min((sp.top_level_stmt for sp in declaring_sites), key=lambda stmt: _stmt_start_line(declaring_geometry, stmt))), inserted_lines=SourceTargetEditor.source_lines(f'{class_source}\n\n\n'), declared_member_names=(self.record_name,), rationale=rationale))
         for sp in site_proofs:
@@ -1719,19 +1583,16 @@ class DecodeMappingReadOperation(RepositorySourceReprovedOperation):
         authority = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         schema = _resolve_dataclass_authority_schema(snapshot, authority)
         site_proof = _prove_mapping_read_site(snapshot, self.site, allow_conditional_required=False)
-        read_keys = frozenset((ks.key for ks in site_proof.key_specs))
-        if (extra_keys := (read_keys - schema.all_init_fields)):
+        if (extra_keys := ((read_keys := frozenset((ks.key for ks in site_proof.key_specs))) - schema.all_init_fields)):
             raise NeedsInput(f'mapping reads keys {sorted(extra_keys)} not declared on `{authority.qualname}`', NeededInput.SOURCE_CHANGE)
         if not (matching_scopes := tuple((scope_plan for scope_plan in site_proof.scopes if not schema.required_fields - frozenset((ks.key for ks in scope_plan.key_specs))))):
-            if not (missing_required := (schema.required_fields - read_keys)):
-                missing_required = min((schema.required_fields - frozenset((ks.key for ks in sp.key_specs)) for sp in site_proof.scopes), key=len)
+            if not (missing_required := (schema.required_fields - read_keys)): missing_required = min((schema.required_fields - frozenset((ks.key for ks in sp.key_specs)) for sp in site_proof.scopes), key=len)
             raise NeedsInput(f'mapping read does not supply required `{authority.qualname}` field(s) {sorted(missing_required)}', NeededInput.SOURCE_CHANGE)
         for scope_plan in matching_scopes:
             for ks in scope_plan.key_specs:
                 if ks.is_get and ks.default_repr == 'None' and (ks.key not in schema.nullable_fields):
                     raise NeedsInput(f'mapping read `.get({ks.key!r})` may produce `None` for non-optional `{authority.qualname}.{ks.key}`', NeededInput.PROOF)
-        if authority.name in site_proof.local_names:
-            raise NeedsInput(f'authority name `{authority.name}` is shadowed locally in `{self.site.function_name}`', NeededInput.SOURCE_CHANGE)
+        if authority.name in site_proof.local_names: raise NeedsInput(f'authority name `{authority.name}` is shadowed locally in `{self.site.function_name}`', NeededInput.SOURCE_CHANGE)
         if _name_conflicts_in_module(snapshot, self.site.file_path, authority.file_path, authority.name):
             raise NeedsInput(f'authority name `{authority.name}` conflicts with an existing binding in `{self.site.file_path}`', NeededInput.SOURCE_CHANGE)
         rationale = self.rationale_text(f'Decode `{self.site.subject_expr}` into `{authority.qualname}` at the boundary in `{self.site.function_name}`.')
@@ -1788,8 +1649,6 @@ class MappingReadDecodeRecipeBuilder(OutcomeBackedSemanticMirrorRecipeBuilder, M
         operation = DecodeMappingReadOperation(target=SourceRewriteTarget(file_path=targets.authority.file_path, qualname=targets.authority.qualname), site=site_spec)
         try:
             recipe = RefactorRecipe(recipe_id=f'{self.finding.stable_id}-{operation.operation_key()}', reason=f'Decode raw mapping `{site_spec.subject_expr}` into `{targets.authority.qualname}` at the boundary in `{site_spec.function_name}`.').with_proved_operation(operation, self).with_authority_claim(ast_target_authority_claim_from_target(targets.authority))
-        except ValueError as error:
-            return SemanticMirrorBuilderOutcome(recipe=None, rejection_reason=str(error), rejection_needs=NeedsInput.needs_of(error) or (NeededInput.PROOF,))
+        except ValueError as error: return SemanticMirrorBuilderOutcome(recipe=None, rejection_reason=str(error), rejection_needs=NeedsInput.needs_of(error) or (NeededInput.PROOF,))
         return SemanticMirrorBuilderOutcome(recipe=recipe, rejection_reason='mapping read decode has an executable boundary-decode recipe', rejection_needs=())
-
 __all__ = ('DecodeMappingReadOperation', 'ExtractUnmodeledRecordOperation', 'MappingReadDecodeRecipeBuilder', 'MappingReadSiteSpec', 'dataclass_field_properties', 'OutcomeBackedSemanticMirrorRecipeBuilder', 'SemanticMirrorBuilderOutcome', 'UnmodeledRecordShapeFindingRecipeSynthesizer')

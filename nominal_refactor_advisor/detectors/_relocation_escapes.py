@@ -6,7 +6,6 @@ one whose name they wanted, class families built and asked at one site, and
 methods that rename an attribute of their receiver. No codemod performs these
 factorings; each finding carries the prescription.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import os
@@ -18,8 +17,8 @@ from functools import cached_property
 from pathlib import Path, PurePath
 from typing import ClassVar, Generic
 from nominal_refactor_advisor.resident_store import sheddable_lru_cache
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
-from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily, DefinedOrAbsent
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily, DefinedOrAbsent
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactModuleProjectionDetectorMixin, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._restated_facts import ContextT, RestatedFact, RestatedFactDetector, _listed
 from nominal_refactor_advisor.models import RefactorFinding
@@ -39,7 +38,6 @@ class ScanJoinedEscapeDetector(CompactModuleProjectionDetectorMixin[ScanModule[S
     @abstractmethod
     def joined(self, modules: Sequence[ScanModule[ScanSiteT, ScanFactsT]]) -> ContextT: """What the scan's module records add to each module's sites."""
     def _findings_from_compact_projections(self, projections: Sequence[ScanModule[ScanSiteT, ScanFactsT]], config: DetectorConfig) -> list[RefactorFinding]: return self.findings_from_sites((site for module in projections for site in module.sites), self.joined(projections))
-
 FileScopedEscapeDetector = declare_member('FileScopedEscapeDetector', (ScanJoinedEscapeDetector[ScanSiteT, ScanFactsT, ContextT],), restater_of=lambda self, site, context: (site.file_path, '', ''))
 GroupMembershipEscapeDetector = declare_member('GroupMembershipEscapeDetector', (FileScopedEscapeDetector[RestatingSite, ScanFactsT, frozenset[str]],), restates=lambda self, site, context: site.group in context)
 
@@ -73,8 +71,7 @@ class NumberedSiblingDetector(ScanJoinedEscapeDetector[NumberedDefinitionSite, M
                 else:
                     facts = NumberedDefinitionSiteFamily.facts(module)
                     class_names.update((name for name in facts.class_names if name in target_class_stems))
-                    if module.path not in target_paths:
-                        all_sites.extend((site for site in NumberedDefinitionSiteFamily.sites(module) if site.is_class_site and site.group in target_class_stems))
+                    if module.path not in target_paths: all_sites.extend((site for site in NumberedDefinitionSiteFamily.sites(module) if site.is_class_site and site.group in target_class_stems))
         context = DefinitionNames(class_names=frozenset(class_names), function_names_by_module=function_names_by_module)
         return [finding for finding in self.findings_from_sites(all_sites, context) if any((includes_path(Path(loc.file_path)) for loc in finding.evidence))]
     def joined(self, modules: Sequence[ScanModule[NumberedDefinitionSite, ModuleDefinitionNames]]) -> DefinitionNames: return DefinitionNames(class_names=frozenset((name for module in modules for name in module.facts.class_names)), function_names_by_module={module.module_name: frozenset(module.facts.function_names) for module in modules})
@@ -85,7 +82,6 @@ class NumberedSiblingDetector(ScanJoinedEscapeDetector[NumberedDefinitionSite, M
     def describe(self, sites: Sequence[NumberedDefinitionSite], context: DefinitionNames) -> str:
         files = len({site.file_path for site in sites})
         return f"`{sites[0].group}` is declared, and {len(sites)} more definition(s) in {files} file(s) take its name with a counter: {_listed((f'`{site.detail[0]}`' for site in sites))}."
-
 NamedElsewhere = declare_record('NamedElsewhere', [('modules_by_name', 'dict[str, frozenset[str]]'), ('attr_reads_by_name', 'dict[str, int]')], namespace={'admits': lambda self, site: site.admitted_by(self.modules_by_name, self.attr_reads_by_name)})
 _CallableFamilyOwner = declare_member('_CallableFamilyOwner', (DefinedOrAbsent[str],), defined=lambda self, owner, declaration: (owner.symbol,))
 
@@ -190,8 +186,7 @@ class MethodDeclarations:
         return frozenset((ancestor for ancestor in self.ancestors(owner) if method in self.declared_otherwise_by_class.get(ancestor, frozenset())))
     def mi_contract_ancestors(self, owner: str, method: str) -> frozenset[str]:
         """Contract ancestors inherited by `owner`, or co-inherited by a scanned descendant via MI."""
-        key = (owner, method)
-        if (cached := self._mi_contract_cache.get(key)) is not None: return cached
+        if (cached := self._mi_contract_cache.get((key := (owner, method)))) is not None: return cached
         if (direct := self.contract_ancestors(owner, method)):
             self._mi_contract_cache[key] = direct
             return direct
@@ -212,8 +207,7 @@ class AttributeAliasMethodDetector(ScanJoinedEscapeDetector[RestatingSite, tuple
     supports_focused_report_scope = True
     @classmethod
     def focused_context_modules_by_family(cls, scope_context: FocusedCompactScopeContext) -> dict[type[CollectedFamily], frozenset[str] | None]:
-        if not (target_methods := frozenset((site.group for item in scope_context.target_items_by_family.get(AttributeAliasSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))):
-            return {}
+        if not (target_methods := frozenset((site.group for item in scope_context.target_items_by_family.get(AttributeAliasSiteFamily, ()) if isinstance(item, ScanModule) for site in item.sites))): return {}
         method_mods = frozenset((mod_name for mod_name, src in scope_context.sources_by_mod.items() if 'class ' in src and any((name in src for name in target_methods))))
         method_paths = frozenset((scope_context.file_path_by_mod[mod_name] for mod_name in method_mods if mod_name in scope_context.file_path_by_mod))
         class_index = scope_context.class_index

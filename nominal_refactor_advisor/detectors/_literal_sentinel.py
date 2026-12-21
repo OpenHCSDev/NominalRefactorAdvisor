@@ -9,7 +9,6 @@ from nominal_refactor_advisor.detectors._base import DetectorConfig, IssueDetect
 from nominal_refactor_advisor.models import CapabilityTag, ObservationTag, RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex, package_of_module
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 from collections.abc import Iterable
 _ENUM_BASE_NAMES = frozenset({'Enum', 'StrEnum', 'IntEnum', 'Flag', 'IntFlag'})
@@ -25,22 +24,19 @@ type _CoercionHit = tuple[SourceLocation, str, _ScalarLiteral, str]
 def _simple_name_extractor_fn(_target: ast.AST):
     name = ''
     match _target:
-        case ast.Name() as node:
-            name = node.id
-        case ast.Attribute() as node:
-            name = node.attr
+        case ast.Name() as node: name = node.id
+        case ast.Attribute() as node: name = node.attr
     return name
 
 def _is_none_constant(node: ast.AST) -> bool: return ast.dump(node) == 'Constant(value=None)'
 
-def _self_attr_extractor_fn(_target: ast.AST):
+def _self_attr(node: ast.AST) -> str:
+    _target = node
     attr = ''
     match _target:
         case ast.Attribute() as node:
             if _simple_name_extractor_fn(node.value) == 'self': attr = node.attr
     return attr
-
-def _self_attr(node: ast.AST) -> str: return _self_attr_extractor_fn(node)
 
 def _domain_literal_extractor_fn(_target: ast.AST):
     found = False
@@ -138,8 +134,7 @@ class _OrOpProbe(ast.NodeVisitor):
 def _docstring_probe_fn(_target: ast.AST):
     is_docstring = False
     match _target:
-        case ast.Expr() as node:
-            is_docstring = _str_constant_probe(node.value)
+        case ast.Expr() as node: is_docstring = _str_constant_probe(node.value)
     return is_docstring
 
 def _str_constant_probe(root: ast.AST):
@@ -237,10 +232,8 @@ def _method_coercion_scanner(_roots: Iterable[ast.AST], *, class_name: str, opti
         for _ch in ast.iter_child_nodes(_cur): _visit(_ch)
     def _visit(_node: ast.AST) -> None:
         match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                _inspect_fn(_node)
-            case _:
-                _visit_children(_node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): _inspect_fn(_node)
+            case _: _visit_children(_node)
     for _root in _roots: _visit(_root)
     return hits
 
@@ -267,15 +260,6 @@ class _ModuleEnumCollector(ast.NodeVisitor):
                 for stmt in node.body: assign_col.visit(stmt)
                 return
 
-def _collect_enum_member_values(modules: ParsedModuleSet) -> dict[_ScalarLiteral, list[tuple[str, str]]]:
-    enum_values: dict[_ScalarLiteral, list[tuple[str, str]]] = defaultdict(list)
-    for mod in modules:
-        if 'class ' not in (source := mod.source) or not any((base in source for base in _ENUM_BASE_NAMES)): continue
-        collector = _ModuleEnumCollector(mod.module_name, enum_values)
-        with mod.transient_ast() as tree:
-            for stmt in tree.body: collector.visit(stmt)
-    return enum_values
-
 class LiteralSentinelCoercionDetector(IssueDetector):
     """Flag methods/properties coercing an optional `self.<attr>` (`None`) to a hardcoded literal."""
     detector_id = 'literal_sentinel_coercion'
@@ -293,7 +277,13 @@ class LiteralSentinelCoercionDetector(IssueDetector):
                 for stmt in tree.body: scanner.visit(stmt)
             hits.extend(scanner.hits)
         if not hits: return []
-        enum_values = _collect_enum_member_values(modules)
+        enum_values: dict[_ScalarLiteral, list[tuple[str, str]]] = defaultdict(list)
+        for _mod in modules:
+            if 'class ' not in (_source := _mod.source) or not any((base in _source for base in _ENUM_BASE_NAMES)): continue
+            collector = _ModuleEnumCollector(_mod.module_name, enum_values)
+            with _mod.transient_ast() as _tree:
+                for _stmt in _tree.body: collector.visit(_stmt)
+        enum_values = enum_values
         reader_index = MemberReaderIndex.from_modules_for_names(modules, frozenset((name for loc, attr_name, _lit_val, _mod_name in hits for name in (attr_name, loc.symbol.rpartition('.')[2]) if name and (not name.startswith('_')))))
         findings: list[RefactorFinding] = []
         for loc, attr_name, lit_val, mod_name in hits:
@@ -303,5 +293,4 @@ class LiteralSentinelCoercionDetector(IssueDetector):
             relocation_hint = reader_index.relocation_hint_for_members((attr_name, loc.symbol.rpartition('.')[2]), mod_name, local_fix_label='collapsing `None` into a hardcoded sentinel literal')
             findings.append(self.build_finding(f"`{loc.symbol}` coerces `self.{attr_name}` from `None` to hardcoded literal `{lit_val!r}`{enum_note}. Do not collapse `None` into a hardcoded domain sentinel; relocate the field to its owning layer or model the absent state nominally.{(f' {relocation_hint}' if relocation_hint else '')}", (loc,)))
         return findings
-
 __all__ = ('LiteralSentinelCoercionDetector',)

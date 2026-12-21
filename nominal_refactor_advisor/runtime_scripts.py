@@ -7,7 +7,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from nominal_refactor_advisor.cache_paths import advisor_cache_layout
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
-from typing import Any
 
 def install_isolated_scripts(python: Path, directory: Path, entry_points: Iterable[EntryPoint]) -> tuple[Path, ...]:
     """Keep the installer's quoting/long-shebang support, with Python -I at startup."""

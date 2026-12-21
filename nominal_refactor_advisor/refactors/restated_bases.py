@@ -8,7 +8,6 @@ code is read by `ClassCreationProof`; every other read in the repository must
 either test a named class other than the dropped one, or keep only bases that
 are subclasses of a named class the dropped one is not.
 """
-
 from __future__ import annotations
 import ast
 from dataclasses import dataclass
@@ -31,16 +30,13 @@ class RestatedBaseDrop:
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, overlap: OverlapClass) -> RestatedBaseDrop:
         """The class's restated bases, each proved: its order closes statically, its creation and every `__bases__` reader see nothing of the drop."""
-        node = overlap.node
-        if len((referenced := tuple(referenced_bases(node)))) != len(node.bases): raise NeedsInput(f'`{overlap.qualname}` has a computed base', NeededInput.SOURCE_CHANGE)
-        verdicts = snapshot.class_overlap_verdicts
-        if not (restated := verdicts.restated_bases(overlap.symbol, tuple((isinstance(base, (ast.Name, ast.Attribute)) for base, _parts in referenced)))):
+        if len((referenced := tuple(referenced_bases((node := overlap.node))))) != len(node.bases): raise NeedsInput(f'`{overlap.qualname}` has a computed base', NeededInput.SOURCE_CHANGE)
+        if not (restated := (verdicts := snapshot.class_overlap_verdicts).restated_bases(overlap.symbol, tuple((isinstance(base, (ast.Name, ast.Attribute)) for base, _parts in referenced)))):
             raise NeedsInput(f'`{overlap.qualname}` lists no base another base supplies', NeededInput.SOURCE_CHANGE)
         ancestry = require_static_c3(snapshot, overlap.facts)
         listed = verdicts.bases(overlap.symbol)
         dropped_symbols = tuple((listed[index] for index, _supplier in restated))
-        if not ClassHeaderSpanSourceAuthority(node, snapshot.sources_by_file_path[overlap.file_path]).can_rewrite:
-            raise NeedsInput(f'`{overlap.qualname}` has an unrewritable header', NeededInput.OPERATION)
+        if not ClassHeaderSpanSourceAuthority(node, snapshot.sources_by_file_path[overlap.file_path]).can_rewrite: raise NeedsInput(f'`{overlap.qualname}` has an unrewritable header', NeededInput.OPERATION)
         creation = ClassCreationProof.dropping(snapshot, overlap.facts, ancestry, dropped_symbols)
         creation.require_unchanged()
         BasesReaders(snapshot).require_unread(overlap.facts, dropped_symbols, creation.installed_packages())
@@ -60,11 +56,8 @@ class DropRestatedBasesOperation(RepositorySourceReprovedOperation):
         drops = [RestatedBaseDrop.proved(snapshot, target)]
         for indexed in snapshot.overlap_class_index.classes_by_symbol.values():
             if indexed.module_name != target.facts.module_name or indexed.symbol == target.symbol: continue
-            try:
-                drops.append(RestatedBaseDrop.proved(snapshot, OverlapClass.for_symbol(snapshot, indexed.symbol)))
-            except (NeedsInput, ValueError):
-                continue
+            try: drops.append(RestatedBaseDrop.proved(snapshot, OverlapClass.for_symbol(snapshot, indexed.symbol)))
+            except (NeedsInput, ValueError): continue
         rationale = self.rationale_text(' '.join((drop.rationale() for drop in drops)))
         return (*(edit for drop in drops for edit in drop.header_edits(snapshot, rationale)), *obsolete_import_edits(snapshot, target.file_path, tuple((base for drop in drops for base, _supplier in drop.dropped)), rationale))
-
 __all__ = ('DropRestatedBasesOperation', 'RestatedBaseDrop', 'RestatedBaseFindingRecipeSynthesizer')

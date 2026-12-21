@@ -3,7 +3,6 @@
 Each finding class owns its detection, its identity (for comparing against a baseline such
 as upstream), and its rendering. Findings shown in detail declare the ``Listed`` capability.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -26,8 +25,7 @@ from nominal_refactor_advisor.audit.repository import Repository
 
 def _operand(term: ast.expr) -> ast.expr:
     match term:
-        case ast.UnaryOp(op=ast.Not(), operand=inner):
-            return inner
+        case ast.UnaryOp(op=ast.Not(), operand=inner): return inner
     return term
 
 class TermKind(Family, ABC, root=True, affix='Term'):
@@ -47,16 +45,13 @@ class TypeTerm(TermKind):
     @classmethod
     def matches(cls, term: ast.expr) -> bool:
         match term:
-            case ast.Call(func=ast.Name(id='isinstance')) | ast.Compare(left=ast.Call(func=ast.Name(id='type'))):
-                return True
+            case ast.Call(func=ast.Name(id='isinstance')) | ast.Compare(left=ast.Call(func=ast.Name(id='type'))): return True
         return False
 
 def _rooted_at_self(node: ast.expr) -> bool:
     match node:
-        case ast.Name(id='self'):
-            return True
-        case ast.Attribute(value=inner) | ast.Subscript(value=inner) | ast.Call(func=ast.Attribute(value=inner)):
-            return _rooted_at_self(inner)
+        case ast.Name(id='self'): return True
+        case ast.Attribute(value=inner) | ast.Subscript(value=inner) | ast.Call(func=ast.Attribute(value=inner)): return _rooted_at_self(inner)
     return False
 
 class AbsenceTerm(TermKind):
@@ -66,10 +61,8 @@ class AbsenceTerm(TermKind):
     @classmethod
     def matches(cls, term: ast.expr) -> bool:
         match term:
-            case ast.Compare(ops=[ast.Is() | ast.IsNot()], comparators=[ast.Constant(value=None)]):
-                return True
-            case ast.Attribute() if not _rooted_at_self(term):
-                return True
+            case ast.Compare(ops=[ast.Is() | ast.IsNot()], comparators=[ast.Constant(value=None)]): return True
+            case ast.Attribute() if not _rooted_at_self(term): return True
         return False
 
 class FlagTerm(TermKind):
@@ -79,8 +72,7 @@ class FlagTerm(TermKind):
     @classmethod
     def matches(cls, term: ast.expr) -> bool:
         match term:
-            case ast.Attribute() if _rooted_at_self(term):
-                return True
+            case ast.Attribute() if _rooted_at_self(term): return True
         return False
 
 class SameValueTerm(TermKind):
@@ -90,8 +82,7 @@ class SameValueTerm(TermKind):
     @classmethod
     def matches(cls, term: ast.expr) -> bool:
         match term:
-            case ast.Compare(ops=[ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot()], left=left, comparators=[right]):
-                return not isinstance(left, ast.Constant) and (not isinstance(right, ast.Constant))
+            case ast.Compare(ops=[ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot()], left=left, comparators=[right]): return not isinstance(left, ast.Constant) and (not isinstance(right, ast.Constant))
         return False
 
 class PredicateTerm(TermKind):
@@ -101,8 +92,7 @@ class PredicateTerm(TermKind):
     @classmethod
     def matches(cls, term: ast.expr) -> bool:
         match term:
-            case ast.Call():
-                return True
+            case ast.Call(): return True
         return False
 
 class LiteralTerm(TermKind):
@@ -111,12 +101,9 @@ class LiteralTerm(TermKind):
     @classmethod
     def matches(cls, term: ast.expr) -> bool:
         match term:
-            case ast.Compare(comparators=[ast.Constant(value=str() | int() | float())]):
-                return True
-            case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[ast.Set() | ast.Tuple() | ast.List()]):
-                return True
+            case ast.Compare(comparators=[ast.Constant(value=str() | int() | float())]): return True
+            case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[ast.Set() | ast.Tuple() | ast.List()]): return True
         return False
-
 RuleTerm = declare_member('RuleTerm', (TermKind,), pattern='IMPL-14', clean_form='a rule family; the failed rule names itself', matches=classmethod(lambda cls, term: True))
 
 @dataclass(frozen=True)
@@ -149,33 +136,22 @@ class FunctionFacts(ast.NodeVisitor):
         self.generic_visit(node)
     def visit_Subscript(self, node: ast.Subscript) -> None:
         match node:
-            case ast.Subscript(value=container, slice=ast.Constant(value=str() as key)):
-                self.keys[ast.unparse(container)[:30]].add(key)
+            case ast.Subscript(value=container, slice=ast.Constant(value=str() as key)): self.keys[ast.unparse(container)[:30]].add(key)
         self.generic_visit(node)
     def visit_Call(self, node: ast.Call) -> None:
         match node.func:
-            case ast.Name(id=callee) | ast.Attribute(attr=callee):
-                self.constructed.add(callee)
+            case ast.Name(id=callee) | ast.Attribute(attr=callee): self.constructed.add(callee)
         match node:
-            case ast.Call(func=ast.Attribute(value=container, attr='get'), args=[ast.Constant(value=str() as key), *_]):
-                self.keys[ast.unparse(container)[:30]].add(key)
+            case ast.Call(func=ast.Attribute(value=container, attr='get'), args=[ast.Constant(value=str() as key), *_]): self.keys[ast.unparse(container)[:30]].add(key)
         self.generic_visit(node)
 
 def _string_literals(elements: list[ast.expr]) -> tuple[str, ...]:
     values = []
     for element in elements:
         match element:
-            case ast.Constant(value=str() as value):
-                values.append(value)
-            case _:
-                return ()
+            case ast.Constant(value=str() as value): values.append(value)
+            case _: return ()
     return tuple(sorted(values))
-
-def _entry_points(pyproject: str) -> frozenset[str]:
-    match tomllib.loads(pyproject):
-        case {'project': {'scripts': dict(scripts)}}:
-            return frozenset((target.partition(':')[0] for target in scripts.values()))
-    return frozenset()
 
 @dataclass(frozen=True)
 class Package:
@@ -191,10 +167,8 @@ class Package:
         for path in sorted(repo.python_paths(rev, root)):
             text = repo.source(rev, path)
             name = PythonModulePathIdentity.import_name_of(Path(path).relative_to(parent))
-            try:
-                modules.append(ParsedModule(path=Path(path), module_name=name, module=ast.parse(text), source=text))
-            except SyntaxError:
-                unparsed.append(path)
+            try: modules.append(ParsedModule(path=Path(path), module_name=name, module=ast.parse(text), source=text))
+            except SyntaxError: unparsed.append(path)
         return cls(repo, rev, root, tuple(modules), tuple(unparsed))
     @cached_property
     def functions(self) -> dict[str, tuple[FunctionFacts, ...]]:
@@ -216,8 +190,7 @@ class Package:
             for node in ast.walk(module.module):
                 match node:
                     case ast.ClassDef(name=name, body=body):
-                        if len((names := frozenset((ast.unparse(item.target) for item in body if isinstance(item, ast.AnnAssign))))) >= 2:
-                            index[f'{module.file_path}::{name}'] = names
+                        if len((names := frozenset((ast.unparse(item.target) for item in body if isinstance(item, ast.AnnAssign))))) >= 2: index[f'{module.file_path}::{name}'] = names
         return index
     @cached_property
     def sizes(self) -> dict[str, int]:
@@ -234,8 +207,7 @@ class Package:
         for module in self.modules:
             for node in ast.walk(module.module):
                 match node:
-                    case ast.Import(names=aliases):
-                        names.update((alias.name for alias in aliases))
+                    case ast.Import(names=aliases): names.update((alias.name for alias in aliases))
                     case ast.ImportFrom(module=target, level=level, names=aliases):
                         match module.module_path_identity.resolve_import_from_module(imported_module=target, level=level):
                             case str() as base:
@@ -243,20 +215,21 @@ class Package:
                                 names.update((f'{base}.{alias.name}' for alias in aliases))
         return frozenset(names)
     @cached_property
-    def entry_points(self) -> frozenset[str]: return _entry_points(self.repo.contents(self.rev, 'pyproject.toml').decode())
+    def entry_points(self) -> frozenset[str]:
+        pyproject = self.repo.contents(self.rev, 'pyproject.toml').decode()
+        match tomllib.loads(pyproject):
+            case {'project': {'scripts': dict(scripts)}}: return frozenset((target.partition(':')[0] for target in scripts.values()))
+        return frozenset()
     @cached_property
     def all_text(self) -> str: return '\n'.join((module.source for module in self.modules))
-
 Baseline = declare_record('Baseline', [('identities', 'frozenset[tuple]'), ('sizes', 'dict[str, int]')])
 
 class Origin(ABC):
     def tag(self) -> str: return self._tag
     def __init__(self, *, tag: str) -> None: self._tag = tag
-
 Grown = declare_record('Grown', [('before', 'int')], _bases=(Origin,), namespace={'tag': lambda self: f'(base {self.before:>5}) '})
 
-class Listed:
-    """Capability: shown in detail, not only counted."""
+class Listed: """Capability: shown in detail, not only counted."""
 
 @dataclass(frozen=True)
 class Finding(Family, ABC, root=True):
@@ -296,7 +269,6 @@ class DecidedFinding(PerFunctionFinding):
     @classmethod
     def from_facts(cls, facts: FunctionFacts, package: Package) -> Iterator[Self]:
         for subject, cases in cls.measure().decided(facts.node): yield cls.found(facts, subject, cases)
-
 StringDispatch = declare_record('StringDispatch', [('values', 'tuple[str, ...]')], _bases=(DecidedFinding,), namespace={'title': 'STRING DISPATCH: one subject compared against several literals', 'measure': classmethod(lambda cls: LiteralDispatch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:40], tuple(sorted(cases)))), 'rank': lambda self: len(self.values), 'line': lambda self: f'{len(self.values):>3}  {self.function}  on {self.subject}  {list(self.values[:8])}'})
 IsinstanceSwitch = declare_record('IsinstanceSwitch', [('checks', 'int')], _bases=(DecidedFinding,), namespace={'title': 'TYPE SWITCHES: several type tests on one subject', 'measure': classmethod(lambda cls: TypeSwitch), 'found': classmethod(lambda cls, facts, subject, cases: cls(facts.qualname, ast.unparse(subject)[:30], len(cases))), 'rank': lambda self: self.checks, 'line': lambda self: f'{self.checks:>3}  {self.function}  on {self.subject}'})
 
@@ -311,7 +283,6 @@ class ShapeModel(ABC):
     def hand_mapped_count(self):
         """Return 1 when this shape is hand-mapped into a class, else 0."""
         return 0
-
 ModeledBy = declare_record('ModeledBy', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': True, 'describe': lambda self: f'MATCHES {self.model}: a bypass, unless the data is copied into it elsewhere', 'bypass_count': lambda self: 1})
 HandMapped = declare_record('HandMapped', [('model', 'str')], _bases=(ShapeModel,), namespace={'bypasses': False, 'hand_mapped': True, 'describe': lambda self: f'HAND-MAPPED into {self.model} (check whether that class decodes this data or presents it)', 'hand_mapped_count': lambda self: 1})
 Unmodeled = declare_record('Unmodeled', _bases=(ShapeModel,), namespace={'bypasses': False, 'describe': lambda self: 'unmodeled'})
@@ -326,8 +297,7 @@ class RawShape(PerFunctionFinding):
     @classmethod
     def from_facts(cls, facts: FunctionFacts, package: Package) -> Iterator[Self]:
         for subject, keys in facts.keys.items():
-            if len(keys) >= cls.threshold and (not cls.external.search(subject)):
-                yield cls(facts.qualname, subject, tuple(sorted(keys)), cls.model_for(frozenset(keys), facts, package))
+            if len(keys) >= cls.threshold and (not cls.external.search(subject)): yield cls(facts.qualname, subject, tuple(sorted(keys)), cls.model_for(frozenset(keys), facts, package))
     @staticmethod
     def model_for(keys: frozenset[str], facts: FunctionFacts, package: Package) -> ShapeModel:
         fields = package.class_fields
@@ -355,8 +325,7 @@ class ExactKeySet(PerNodeFinding):
     @classmethod
     def from_node(cls, node: ast.AST, module: ParsedModule) -> Iterator[Self]:
         match node:
-            case ast.Compare(left=ast.Call(func=ast.Name(id='set')), comparators=[ast.Set(), *_], lineno=line):
-                yield cls(f'{module.file_path}:{line}')
+            case ast.Compare(left=ast.Call(func=ast.Name(id='set')), comparators=[ast.Set(), *_], lineno=line): yield cls(f'{module.file_path}:{line}')
     def identity(self) -> tuple: return (self.family_name, self.location)
 
 @dataclass(frozen=True)
@@ -367,12 +336,10 @@ class NamedAttribute(PerNodeFinding):
     @classmethod
     def from_node(cls, node: ast.AST, module: ParsedModule) -> Iterator[Self]:
         match node:
-            case ast.Call(args=[_, ast.Constant(value=str() as name), *_], lineno=line) if AttributeByName.matches(node):
-                yield cls(f'{module.file_path}:{line}', name)
+            case ast.Call(args=[_, ast.Constant(value=str() as name), *_], lineno=line) if AttributeByName.matches(node): yield cls(f'{module.file_path}:{line}', name)
     def identity(self) -> tuple: return (self.family_name, self.location.rpartition(':')[0], self.name)
     @classmethod
     def summary_note(cls, findings: list[Self]) -> str: return f"(most probed: {', '.join((f'{name} x{n}' for name, n in common))})" if (common := collections.Counter((f.name for f in findings)).most_common(6)) else ''
-
 LocatedTextFinding = declare_member('LocatedTextFinding', (Finding,), _kwds={'abstract': True}, _annotations={'location': 'str', 'text': 'str'}, identity=lambda self: (self.family_name, self.location.rpartition(':')[0], self.text))
 
 @dataclass(frozen=True)
@@ -386,8 +353,7 @@ class LongCondition(PerNodeFinding, LocatedTextFinding, Listed):
     @classmethod
     def from_node(cls, node: ast.AST, module: ParsedModule) -> Iterator[Self]:
         match node:
-            case ast.BoolOp(values=values, lineno=line) if len(values) >= cls.terms_threshold:
-                yield cls(f'{module.file_path}:{line}', len(values), ChainProfile.of(node), ' '.join(ast.unparse(node).split())[:90])
+            case ast.BoolOp(values=values, lineno=line) if len(values) >= cls.terms_threshold: yield cls(f'{module.file_path}:{line}', len(values), ChainProfile.of(node), ' '.join(ast.unparse(node).split())[:90])
     def rank(self) -> int: return self.terms
     def line(self) -> str: return f'{self.terms:>3} terms  {self.location}  [{self.profile.render()}] -> lead: {self.profile.lead}'
     @classmethod
@@ -412,7 +378,6 @@ class GodObject(PerNodeFinding, Listed):
     def rank(self) -> int: return self.size
     def line(self) -> str: return f'{self.size:>5}  {self.qualname}'
     def origin(self, baseline: Baseline) -> Origin: return Origin(tag='(new)        ') if (before := baseline.sizes.get(self.qualname)) is None else Grown(before)
-
 GodClass = declare_record('GodClass', _bases=(GodObject,), namespace={'title': f'GOD CLASSES (over {GodClassExcess.threshold} lines)', 'node_types': ClassDefinition.members, 'threshold': classmethod(lambda cls: GodClassExcess.threshold)})
 GodFunction = declare_record('GodFunction', _bases=(GodObject,), namespace={'title': f'GOD FUNCTIONS (over {LongFunction.lines} lines)', 'node_types': (ast.FunctionDef, ast.AsyncFunctionDef), 'threshold': classmethod(lambda cls: LongFunction.lines)})
 
@@ -426,7 +391,6 @@ class PerLineFinding(LocatedTextFinding):
         for module in package.modules:
             for number, text in enumerate(module.source.splitlines(), 1):
                 if cls.pattern.search(text): yield cls(f'{module.file_path}:{number}', text.strip()[:100])
-
 PerLineFinding.__abstractmethods__ = frozenset({'pattern'})
 LegacyMarker = declare_record('LegacyMarker', _bases=(PerLineFinding,), namespace={'title': 'LEGACY MARKERS', 'pattern': re.compile('legacy|compat\\w*|deprecat\\w*|backward|fallback|shim', re.I)})
 PositionalInsert = declare_record('PositionalInsert', _bases=(PerLineFinding,), namespace={'title': 'POSITIONAL INSERTS (column order implied)', 'pattern': re.compile('INSERT(?:\\s+OR\\s+\\w+)?\\s+INTO\\s+\\w+\\s+VALUES', re.I)})
@@ -441,8 +405,7 @@ class EmbeddedScript(PerNodeFinding):
     @classmethod
     def from_node(cls, node: ast.AST, module: ParsedModule) -> Iterator[Self]:
         match node:
-            case ast.Constant(value=str() as text, lineno=line) if len(text) > 200 and cls.javascript.search(text):
-                yield cls(f'{module.file_path}:{line}', len(text))
+            case ast.Constant(value=str() as text, lineno=line) if len(text) > 200 and cls.javascript.search(text): yield cls(f'{module.file_path}:{line}', len(text))
     def identity(self) -> tuple: return (self.family_name, self.location.rpartition(':')[0])
 
 @dataclass(frozen=True)
@@ -454,8 +417,7 @@ class ChildProcessSite(PerNodeFinding):
     @classmethod
     def from_node(cls, node: ast.AST, module: ParsedModule) -> Iterator[Self]:
         match node:
-            case ast.Call(func=function, lineno=line) if cls.calls.search(ast.unparse(function)):
-                yield cls(f'{module.file_path}:{line}', ast.unparse(function))
+            case ast.Call(func=function, lineno=line) if cls.calls.search(ast.unparse(function)): yield cls(f'{module.file_path}:{line}', ast.unparse(function))
     def identity(self) -> tuple: return (self.family_name, self.location.rpartition(':')[0], self.call)
 
 @dataclass(frozen=True)

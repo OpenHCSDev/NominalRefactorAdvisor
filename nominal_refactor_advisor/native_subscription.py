@@ -1,5 +1,6 @@
 """Native subscription families own their argument-effect obligations."""
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import builtins
@@ -7,7 +8,7 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 from types import BuiltinFunctionType, GenericAlias
-from typing import ClassVar, TYPE_CHECKING
+from typing import TYPE_CHECKING
 from nominal_refactor_advisor.captured_reference import CapturedReferenceResolution, CapturedReferenceViolation, NativeTypeCapture, OpaqueCapturedObjectOperations, CompletedSourceOperation
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 from nominal_refactor_advisor.native_compilation import CPythonContainerConstruction, CPythonTypingConstruction, NativeCreationBackend
@@ -42,17 +43,14 @@ class NativeSubscriptionAuthority(NativeDeclarationFamily, CompletedSourceOperat
     @classmethod
     def for_subscription(cls, environment: NativeReferenceEnvironment, context: CompactFlowContext, invocation: CompactSubscription) -> NativeSubscriptionAuthority: return cls.select_from_capture(environment.kernel._read_use(invocation.receiver_use, context, frozenset()))(environment, environment.source_operation(context, invocation))
     def require_operation_kind(self) -> None:
-        if not isinstance(self.operation.node, ast.Subscript) or not isinstance(self.operation.event, CompactSubscription):
-            raise TypeError('Subscription requires an actual load invocation')
+        if not isinstance(self.operation.node, ast.Subscript) or not isinstance(self.operation.event, CompactSubscription): raise TypeError('Subscription requires an actual load invocation')
         invocation = self.invocation
         if not any((item is invocation for item in self.context.flow.subscriptions)): raise ValueError('Subscription is absent from its actual flow')
         if invocation.position.branch_path or invocation.position.evaluation_path: raise ValueError('Conditional or repeated subscription remains unproved')
         previous = None
         for node, receipt in ((self.node.value, invocation.receiver_use), (self.node.slice, invocation.argument_use)):
-            if self.environment.source.value_operation(CompactFlowValue(self.context, receipt)).node is not node:
-                raise ValueError('Subscription operand is not its original production')
-            if not receipt.position.dominates(invocation.position) or (previous is not None and (not previous.dominates(receipt.position))):
-                raise ValueError('Subscription operands have no original ordered completion')
+            if self.environment.source.value_operation(CompactFlowValue(self.context, receipt)).node is not node: raise ValueError('Subscription operand is not its original production')
+            if not receipt.position.dominates(invocation.position) or (previous is not None and (not previous.dominates(receipt.position))): raise ValueError('Subscription operands have no original ordered completion')
             previous = receipt.position
     @cached_property
     def receiver(self) -> CapturedReferenceResolution: return self.environment.kernel._read_use(self.invocation.receiver_use, self.context, frozenset())

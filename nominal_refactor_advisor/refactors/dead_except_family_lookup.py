@@ -12,7 +12,7 @@ import ast
 from dataclasses import dataclass
 from nominal_refactor_advisor.ast_field_decoders import exception_types, import_modules
 from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
-from nominal_refactor_advisor.class_index import CompactCallableMemberDeclaration, CompactIndexedClass, DefinedOrAbsent
+from nominal_refactor_advisor.class_index import CompactIndexedClass, DefinedOrAbsent
 from nominal_refactor_advisor.codemod_reproof import SourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
@@ -43,8 +43,7 @@ def _top_level_binding(_roots: Iterable[ast.AST], name: str):
     imported_from: list[str] = []
     for _node in _roots:
         match _node:
-            case ast.ClassDef():
-                declared = declared or _node.name == name
+            case ast.ClassDef(): declared = declared or _node.name == name
             case ast.ImportFrom():
                 if _node.level: continue
                 imported_from.extend((module for module in import_modules(_node) for alias in _node.names if alias.name == name and alias.asname in (None, name)))
@@ -60,8 +59,7 @@ def _guarded_lookups(_roots: Iterable[ast.AST]):
                     probe = _lookup_receiver_probe(_node.func)
                     receivers.extend(probe)
                     other_sources = other_sources or not probe
-                case ast.Subscript():
-                    other_sources = True
+                case ast.Subscript(): other_sources = True
     return (other_sources, receivers)
 
 def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
@@ -98,8 +96,7 @@ class RaisedLookupError:
     @staticmethod
     def module_source(snapshot: CodemodSourceSnapshot, owner: CompactIndexedClass) -> ast.Module:
         if (scanned := snapshot.module_nodes_by_file_path.get(owner.file_path)) is not None: return scanned
-        if (installed := InstalledModule.source_path(owner.module_name)) is None:
-            raise NeedsInput(f'no source for `{owner.module_name}`, which declares `{owner.qualname}`', NeededInput.SOURCE_CHANGE)
+        if (installed := InstalledModule.source_path(owner.module_name)) is None: raise NeedsInput(f'no source for `{owner.module_name}`, which declares `{owner.qualname}`', NeededInput.SOURCE_CHANGE)
         return ast.parse(installed.read_text(encoding='utf-8'))
     @classmethod
     def declared_in(cls, snapshot: CodemodSourceSnapshot, module: ast.Module, owner: CompactIndexedClass, name: str) -> RaisedLookupError:

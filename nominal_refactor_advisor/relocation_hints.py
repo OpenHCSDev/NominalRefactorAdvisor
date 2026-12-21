@@ -54,8 +54,7 @@ class MemberReaderIndex:
         return tuple(sorted({mod_name for name in member_names for mod_name in self.readers_by_member.get(name, ()) if mod_name != owner_module}))
     def relocation_hint_for_members(self, member_names: Sequence[str], owner_module: str, *, local_fix_label: str) -> str:
         """Return a relocation prescription when all external readers live outside owner's package."""
-        if not (cleaned := tuple(dict.fromkeys((n for n in member_names if n and (not n.startswith('_')))))) or not (external_mods := self.external_reader_modules(cleaned, owner_module)):
-            return ''
+        if not (cleaned := tuple(dict.fromkeys((n for n in member_names if n and (not n.startswith('_')))))) or not (external_mods := self.external_reader_modules(cleaned, owner_module)): return ''
         owner_pkg = package_of_module(owner_module)
         reader_pkgs: set[str] = set()
         for mod_name in external_mods:

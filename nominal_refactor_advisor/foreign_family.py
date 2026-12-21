@@ -27,10 +27,8 @@ class LiteralSequence(ForeignAdapter):
         literals: list[ast.Constant] = []
         for node in elements:
             match node:
-                case ast.Constant(value=str()):
-                    literals.append(node)
-                case _:
-                    return None
+                case ast.Constant(value=str()): literals.append(node)
+                case _: return None
         return tuple(literals)
 
 class _SequenceDisplay(LiteralSequence):
@@ -255,10 +253,8 @@ class AssignmentStatement(ForeignAdapter):
     def single_name(self) -> str | None:
         """The identifier when exactly one target is a bare name."""
         match self.targets:
-            case [target]:
-                return ExpressionReference.decoded(target).identifier
-            case _:
-                return None
+            case [target]: return ExpressionReference.decoded(target).identifier
+            case _: return None
     def bind_target_name(self):
         """Resolve the target name when the statement is an unannotated single-name assignment."""
         return None if self.annotation is not None or self.single_name is None else (self.single_name, self.value)

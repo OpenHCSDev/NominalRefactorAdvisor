@@ -5,7 +5,7 @@ import copy
 import re
 import textwrap
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import cached_property
 from typing import cast
@@ -52,8 +52,7 @@ class _TypeKeyedBehaviorMethodDescent:
         if (safety := ClassMethodPromotionSafetyProfile.from_method(self.projection_method, self.source_module.fact(ClassLineBindingSnapshots).snapshots[self.projection_class.node.lineno], LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(self.projection_class.node.body), source_lines=tuple(self.source_module.source.splitlines()))).hazards:
             raise ValueError(f"projected method {self.projection_method.name!r} has ownership dependencies: {', '.join(safety.hazards)}")
         if (method := copy.deepcopy(self.projection_method)).decorator_list: raise ValueError(f'projected method {method.name!r} has decorators that may change ownership')
-        if len((positional_parameters := (*method.args.posonlyargs, *method.args.args))) < 2:
-            raise ValueError(f'projected method {method.name!r} lacks receiver and subject parameters')
+        if len((positional_parameters := (*method.args.posonlyargs, *method.args.args))) < 2: raise ValueError(f'projected method {method.name!r} lacks receiver and subject parameters')
         receiver_name, subject_name = (positional_parameters[0].arg, positional_parameters[1].arg)
         if subject_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(method.body): raise ValueError(f'projected method {method.name!r} rebinds its subject parameter')
         if any((isinstance(node, ast.Name) and node.id == receiver_name for statement in method.body for node in ast.walk(statement))):
@@ -67,7 +66,7 @@ class _TypeKeyedBehaviorMethodDescent:
         method.body, removed_guard = self._body_without_redundant_type_guard(method.body, subject_name=subject_name)
         method.body = [_TypeKeyedBehaviorSubjectRenamer(subject_name).visit(statement) for statement in method.body]
         ast.fix_missing_locations(method)
-        self._require_target_module_bindings(method)
+        DeclarationModuleBindingTransfer(source=DeclarationModuleBindingEnvironment(self.source_module, self.projection_class.node), destination=DeclarationModuleBindingEnvironment(self.target_module, self.target_class.node)).require_preserved(method)
         return self._rewritten_method_source(method, subject_name=subject_name, removed_guard=removed_guard)
     @staticmethod
     def _remove_receiver_parameter(method: ast.FunctionDef) -> None:
@@ -77,26 +76,22 @@ class _TypeKeyedBehaviorMethodDescent:
         method.args.args.pop(0)
     def _body_without_redundant_type_guard(self, body: list[ast.stmt], *, subject_name: str) -> tuple[list[ast.stmt], ast.If | None]:
         if not body or not isinstance(body[0], ast.If): return (body, None)
-        guard = body[0]
-        if (guarded_type := self._negative_isinstance_type(guard.test, subject_name=subject_name)) is None: return (body, None)
+        if (guarded_type := self._negative_isinstance_type((guard := body[0]).test, subject_name=subject_name)) is None: return (body, None)
         if not BuiltinCallName.ISINSTANCE.is_unshadowed(ModuleNominalBindingAuthority(self.source_module).snapshot_before(self.projection_method.lineno).resolves_unshadowed_builtin):
             raise ValueError(f'projected method {self.projection_method.name!r} uses a shadowed isinstance guard')
         if ModuleClassReferenceResolver(self.source_module, self.class_family_index).symbol_for_reference(guarded_type) != self.target_class.symbol:
             raise ValueError(f'projected method {self.projection_method.name!r} guards a type different from its registry key')
-        if guard.orelse or len(guard.body) != 1 or (not isinstance(guard.body[0], ast.Return)):
-            raise ValueError(f'projected method {self.projection_method.name!r} has a non-removable type guard')
+        if guard.orelse or len(guard.body) != 1 or (not isinstance(guard.body[0], ast.Return)): raise ValueError(f'projected method {self.projection_method.name!r} has a non-removable type guard')
         return (body[1:], guard)
     @staticmethod
     def _negative_isinstance_type(test: ast.expr, *, subject_name: str) -> ast.expr | None:
         if not isinstance(test, ast.UnaryOp) or not isinstance(test.op, ast.Not): return None
         return None if not (BuiltinCallName.isinstance_arguments((call := test.operand)) is not None and BuiltinCallName.is_isinstance_callee(call.func) and isinstance(call.args[0], ast.Name) and (call.args[0].id == subject_name)) else call.args[1]
-    def _require_target_module_bindings(self, method: ast.FunctionDef) -> None: DeclarationModuleBindingTransfer(source=DeclarationModuleBindingEnvironment(self.source_module, self.projection_class.node), destination=DeclarationModuleBindingEnvironment(self.target_module, self.target_class.node)).require_preserved(method)
     def _rewritten_method_source(self, transformed_method: ast.FunctionDef, *, subject_name: str, removed_guard: ast.If | None) -> str:
         source = self.source_module.source
         geometry = SourceTextGeometry(source)
         method_start, method_end = geometry.node_span_offsets(SourceNodeSpan(self.projection_method, Include))
-        if (parameter_span := geometry.function_parameter_span(self.projection_method)).contains_comment(source):
-            raise ValueError(f'projected method {self.projection_method.name!r} has parameter comments')
+        if (parameter_span := geometry.function_parameter_span(self.projection_method)).contains_comment(source): raise ValueError(f'projected method {self.projection_method.name!r} has parameter comments')
         replacements = [SourceTextSpanReplacement.from_offsets(start_offset=parameter_span.start_offset, end_offset=parameter_span.end_offset, replacement_source=self._parameter_source(transformed_method))]
         if (removed_guard_span := (None if removed_guard is None else SourceTextSpan.from_offsets(geometry.node_span_offsets(SourceNodeSpan(removed_guard))))) is not None:
             replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=removed_guard_span.start_offset, end_offset=removed_guard_span.end_offset, replacement_source=''))
@@ -109,8 +104,7 @@ class _TypeKeyedBehaviorMethodDescent:
         declaration.returns = None
         declaration.body = [ast.Pass()]
         ast.fix_missing_locations(declaration)
-        source = ast.unparse(declaration)
-        if not isinstance((node := ast.parse(source).body[0]), ast.FunctionDef): raise ValueError('cannot render descended method parameters')
+        if not isinstance((node := ast.parse((source := ast.unparse(declaration))).body[0]), ast.FunctionDef): raise ValueError('cannot render descended method parameters')
         return SourceTextGeometry(source).function_parameter_span(node).source_text(source)
 
 @dataclass(frozen=True)
@@ -139,7 +133,6 @@ class _ProjectionLookupSequence:
         return None if not (isinstance(statement, ast.Return) and isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Attribute) and isinstance(statement.value.func.value, ast.Name) and (statement.value.func.value.id == projection_name) and (len(statement.value.args) == 1) and (not statement.value.keywords) and (ast.dump(statement.value.args[0], include_attributes=False) == ast.dump(subject, include_attributes=False))) else statement.value.func.attr
     @property
     def direct_call_source(self) -> str: return ast.unparse(ast.Call(func=ast.Attribute(value=copy.deepcopy(self.subject), attr=self.behavior_method_name, ctx=ast.Load()), args=[], keywords=[]))
-
 _TypeKeyedBehaviorFacade = declare_record('_TypeKeyedBehaviorFacade', [('facade_method_name', 'str'), ('behavior_method_name', 'str')])
 
 @dataclass(frozen=True)
@@ -171,8 +164,7 @@ class _TypeKeyedBehaviorSourceDerivation:
         projections = CompactModuleClassProjectionFamily.collect_modules(snapshot.parsed_modules)
         if (component := TypeKeyedBehaviorProjectionComponentBuilder.from_projections(projections, build_compact_class_family_index(projections)).component_for_projection_root(projection_root_symbol)) is None:
             raise ValueError('type-keyed behavior projection is no longer source-proven')
-        if (projection_root := snapshot.required_class_family_index.class_for(component.projection_root.symbol)) is None:
-            raise ValueError('projection root has no current class declaration')
+        if (projection_root := snapshot.required_class_family_index.class_for(component.projection_root.symbol)) is None: raise ValueError('projection root has no current class declaration')
         cls._require_declared_target_contract(snapshot, projection_root, component)
         lookup_method = cls._required_mro_lookup_method(projection_root, component)
         return cls(snapshot=snapshot, component=component, projection_root=projection_root, lookup_method=lookup_method, facades=cls._facades(projection_root.node, lookup_method_name=lookup_method.name, behavior_method_names=frozenset(component.behavior_method_names)), operation=operation)
@@ -221,10 +213,49 @@ class _TypeKeyedBehaviorSourceDerivation:
         self.require_native_uses()
         replacements_by_path: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
         deleted_spans_by_path = self._deleted_family_spans(replacements_by_path)
-        self._method_insertions(replacements_by_path)
+        family_index = self.snapshot.required_class_family_index
+        parsed_modules = {module.file_path: module for module in self.snapshot.parsed_modules}
+        for binding in self.component.bindings:
+            projection_class = family_index.class_for(binding.projection_class.symbol)
+            target_class = family_index.class_for(binding.target_class.symbol)
+            if projection_class is None or target_class is None: raise ValueError('type-keyed behavior binding lost a class declaration')
+            methods_by_name = {statement.name: statement for statement in projection_class.node.body if isinstance(statement, ast.FunctionDef)}
+            if (collisions := sorted_tuple(frozenset((statement.name for statement in FunctionDefinition.within(target_class.node.body))).intersection(self.component.behavior_method_names))):
+                raise ValueError(f'target {target_class.simple_name!r} already owns methods {collisions!r}')
+            if len((member_sources := tuple((_TypeKeyedBehaviorMethodDescent(projection_method=methods_by_name[method_name], target_class=target_class, source_module=parsed_modules[projection_class.file_path], target_module=parsed_modules[target_class.file_path], class_family_index=family_index, projection_class=projection_class).transformed_source() for method_name in self.component.behavior_method_names if method_name in methods_by_name)))) != len(self.component.behavior_method_names):
+                raise ValueError(f'projection leaf {projection_class.simple_name!r} lost behavior methods')
+            insertion_point = ClassBodySourceAuthority(node=target_class.node, source=self.snapshot.sources_by_file_path[target_class.file_path])
+            replacements_by_path[target_class.file_path].append(insertion_point.member_insertion_replacement(member_sources))
         consumer_spans_by_path = self._consumer_replacements(replacements_by_path, deleted_spans_by_path=deleted_spans_by_path)
-        self._require_closed_family_references({file_path: (*deleted_spans_by_path.get(file_path, ()), *consumer_spans_by_path.get(file_path, ())) for file_path in set(deleted_spans_by_path) | set(consumer_spans_by_path)})
-        self._unused_import_replacements(replacements_by_path, deleted_spans_by_path=deleted_spans_by_path)
+        allowed_spans_by_path = {file_path: (*deleted_spans_by_path.get(file_path, ()), *consumer_spans_by_path.get(file_path, ())) for file_path in set(deleted_spans_by_path) | set(consumer_spans_by_path)}
+        family_symbols = frozenset((indexed_class.symbol for indexed_class in self._family_classes()))
+        family_names = frozenset((symbol.rsplit('.', 1)[-1] for symbol in family_symbols))
+        for module in self.snapshot.parsed_modules:
+            resolver = ModuleClassReferenceResolver(module, self.snapshot.required_class_family_index)
+            geometry = SourceTextGeometry(module.source)
+            allowed_spans = allowed_spans_by_path.get(module.file_path, ())
+            for node in ast.walk(module.module):
+                if isinstance(node, ast.Name | ast.Attribute):
+                    if (symbol := resolver.symbol_for_reference(node)) not in family_symbols: continue
+                    if not self._offsets_within_any((offsets := geometry.required_node_offsets(node)), allowed_spans): raise ValueError(f'projection family reference remains at {module.file_path}:{node.lineno}')
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in family_names) and (not self._offsets_within_any((offsets := geometry.required_node_offsets(node)), allowed_spans)):
+                    raise ValueError(f'string reference to projection family remains at {module.file_path}:{node.lineno}')
+        family_symbols = frozenset((indexed_class.symbol for indexed_class in self._family_classes()))
+        compact_projections = CompactModuleClassProjectionFamily.collect_modules(self.snapshot.parsed_modules)
+        compact_projection_by_path = {projection.file_path: projection for projection in compact_projections}
+        for module in self.snapshot.parsed_modules:
+            geometry = SourceTextGeometry(module.source)
+            if not (candidate_names := (frozenset((node.id for node in ast.walk(module.module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) if self._offsets_within_any(geometry.required_node_offsets(node), deleted_spans_by_path.get(module.file_path, ())))) | frozenset((local_name for local_name, target_symbol in compact_projection_by_path[module.file_path].import_aliases if target_symbol in family_symbols)))):
+                continue
+            primary_replacements = tuple(replacements_by_path.get(module.file_path, ()))
+            intermediate_module = ast.parse(geometry.source_with_replacements_in_span(0, geometry.end_offset, primary_replacements), filename=module.file_path)
+            removable_names = candidate_names - frozenset((node.id for node in ast.walk(intermediate_module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
+            for statement in module.module.body:
+                if not isinstance(statement, ast.ImportFrom) or len((remaining_aliases := tuple((alias for alias in statement.names if ImportBoundNameProjection(statement).alias_bound_name(alias) not in removable_names)))) == len(statement.names):
+                    continue
+                offsets = geometry.node_span_offsets(SourceNodeSpan(statement))
+                replacement_source = ImportFromSource(ImportFromModuleName.from_node(statement).source, remaining_aliases, ImportLayout.of(statement, module.file_path)).source
+                replacements_by_path[module.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=offsets[0], end_offset=offsets[1], replacement_source=replacement_source))
         return tuple((edit for file_path, replacements in sorted(replacements_by_path.items()) for edit in SourceTextGeometry(self.snapshot.sources_by_file_path[file_path]).physical_edits(file_path=file_path, replacements=replacements, rationale=self.rationale or 'Descend type-keyed behavior to its nominal type authority.')))
     def _family_classes(self) -> tuple[IndexedClass, ...]:
         family_index = self.snapshot.required_class_family_index
@@ -244,20 +275,6 @@ class _TypeKeyedBehaviorSourceDerivation:
             spans_by_path[indexed_class.file_path].append(span)
             replacements_by_path[indexed_class.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=''))
         return {file_path: tuple(spans) for file_path, spans in spans_by_path.items()}
-    def _method_insertions(self, replacements_by_path: dict[str, list[SourceTextSpanReplacement]]) -> None:
-        family_index = self.snapshot.required_class_family_index
-        parsed_modules = {module.file_path: module for module in self.snapshot.parsed_modules}
-        for binding in self.component.bindings:
-            projection_class = family_index.class_for(binding.projection_class.symbol)
-            target_class = family_index.class_for(binding.target_class.symbol)
-            if projection_class is None or target_class is None: raise ValueError('type-keyed behavior binding lost a class declaration')
-            methods_by_name = {statement.name: statement for statement in projection_class.node.body if isinstance(statement, ast.FunctionDef)}
-            if (collisions := sorted_tuple(frozenset((statement.name for statement in FunctionDefinition.within(target_class.node.body))).intersection(self.component.behavior_method_names))):
-                raise ValueError(f'target {target_class.simple_name!r} already owns methods {collisions!r}')
-            if len((member_sources := tuple((_TypeKeyedBehaviorMethodDescent(projection_method=methods_by_name[method_name], target_class=target_class, source_module=parsed_modules[projection_class.file_path], target_module=parsed_modules[target_class.file_path], class_family_index=family_index, projection_class=projection_class).transformed_source() for method_name in self.component.behavior_method_names if method_name in methods_by_name)))) != len(self.component.behavior_method_names):
-                raise ValueError(f'projection leaf {projection_class.simple_name!r} lost behavior methods')
-            insertion_point = ClassBodySourceAuthority(node=target_class.node, source=self.snapshot.sources_by_file_path[target_class.file_path])
-            replacements_by_path[target_class.file_path].append(insertion_point.member_insertion_replacement(member_sources))
     def _consumer_replacements(self, replacements_by_path: dict[str, list[SourceTextSpanReplacement]], *, deleted_spans_by_path: dict[str, tuple[SourceTextSpan, ...]]) -> dict[str, tuple[SourceTextSpan, ...]]:
         spans_by_path: dict[str, list[SourceTextSpan]] = defaultdict(list)
         facade_names = {facade.facade_method_name: facade.behavior_method_name for facade in self.facades}
@@ -279,8 +296,7 @@ class _TypeKeyedBehaviorSourceDerivation:
             if self._offsets_within_any(geometry.required_node_offsets(function), deleted_spans): continue
             body = function.body
             for index in range(len(body) - 2):
-                sequence = body[index:index + 3]
-                if (replacement_source := self._local_lookup_sequence_source(sequence, resolver=resolver)) is None: continue
+                if (replacement_source := self._local_lookup_sequence_source((sequence := body[index:index + 3]), resolver=resolver)) is None: continue
                 start_offset, _ = geometry.node_span_offsets(SourceNodeSpan(sequence[0]))
                 _, end_offset = geometry.node_span_offsets(SourceNodeSpan(sequence[-1]))
                 if (span := SourceTextSpan(start_offset, end_offset)).contains_comment(module.source): raise ValueError('type-keyed behavior consumer sequence contains comments')
@@ -293,47 +309,14 @@ class _TypeKeyedBehaviorSourceDerivation:
     def _offsets_within_any(offsets: tuple[int, int], spans: tuple[SourceTextSpan, ...]) -> bool:
         start_offset, end_offset = offsets
         return any((span.start_offset <= start_offset and end_offset <= span.end_offset for span in spans))
-    def _require_closed_family_references(self, allowed_spans_by_path: dict[str, tuple[SourceTextSpan, ...]]) -> None:
-        family_symbols = frozenset((indexed_class.symbol for indexed_class in self._family_classes()))
-        family_names = frozenset((symbol.rsplit('.', 1)[-1] for symbol in family_symbols))
-        for module in self.snapshot.parsed_modules:
-            resolver = ModuleClassReferenceResolver(module, self.snapshot.required_class_family_index)
-            geometry = SourceTextGeometry(module.source)
-            allowed_spans = allowed_spans_by_path.get(module.file_path, ())
-            for node in ast.walk(module.module):
-                if isinstance(node, ast.Name | ast.Attribute):
-                    if (symbol := resolver.symbol_for_reference(node)) not in family_symbols: continue
-                    if not self._offsets_within_any((offsets := geometry.required_node_offsets(node)), allowed_spans):
-                        raise ValueError(f'projection family reference remains at {module.file_path}:{node.lineno}')
-                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in family_names) and (not self._offsets_within_any((offsets := geometry.required_node_offsets(node)), allowed_spans)):
-                    raise ValueError(f'string reference to projection family remains at {module.file_path}:{node.lineno}')
-    def _unused_import_replacements(self, replacements_by_path: dict[str, list[SourceTextSpanReplacement]], *, deleted_spans_by_path: dict[str, tuple[SourceTextSpan, ...]]) -> None:
-        family_symbols = frozenset((indexed_class.symbol for indexed_class in self._family_classes()))
-        compact_projections = CompactModuleClassProjectionFamily.collect_modules(self.snapshot.parsed_modules)
-        compact_projection_by_path = {projection.file_path: projection for projection in compact_projections}
-        for module in self.snapshot.parsed_modules:
-            geometry = SourceTextGeometry(module.source)
-            if not (candidate_names := (frozenset((node.id for node in ast.walk(module.module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) if self._offsets_within_any(geometry.required_node_offsets(node), deleted_spans_by_path.get(module.file_path, ())))) | frozenset((local_name for local_name, target_symbol in compact_projection_by_path[module.file_path].import_aliases if target_symbol in family_symbols)))):
-                continue
-            primary_replacements = tuple(replacements_by_path.get(module.file_path, ()))
-            intermediate_module = ast.parse(geometry.source_with_replacements_in_span(0, geometry.end_offset, primary_replacements), filename=module.file_path)
-            removable_names = candidate_names - frozenset((node.id for node in ast.walk(intermediate_module) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)))
-            for statement in module.module.body:
-                if not isinstance(statement, ast.ImportFrom) or len((remaining_aliases := tuple((alias for alias in statement.names if ImportBoundNameProjection(statement).alias_bound_name(alias) not in removable_names)))) == len(statement.names):
-                    continue
-                offsets = geometry.node_span_offsets(SourceNodeSpan(statement))
-                replacement_source = ImportFromSource(ImportFromModuleName.from_node(statement).source, remaining_aliases, ImportLayout.of(statement, module.file_path)).source
-                replacements_by_path[module.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=offsets[0], end_offset=offsets[1], replacement_source=replacement_source))
 
 @dataclass(frozen=True, kw_only=True)
 class Typed(Descent):
     """Input: behavior in a projection keyed by the family's own classes."""
     supported_execution: DeclaredNativeUseInvariants = codemod_payload_field(PayloadRecordValueCodec(DeclaredNativeUseInvariants), default_factory=DeclaredNativeUseInvariants)
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]:
-        try:
-            resolutions = self.required_reproof(lambda: self.source_derivation(context.execution_snapshot()).native_use_resolutions)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
+        try: resolutions = self.required_reproof(lambda: self.source_derivation(context.execution_snapshot()).native_use_resolutions)
+        except CodemodOperationPreflightError as error: return (error.report,)
         return tuple((resolution.preflight_report() for resolution in resolutions))
     def native_use_requirements(self, snapshot: CodemodSourceSnapshot) -> tuple[NativeUseRequirement, ...]:
         """Expose exact unmet requirements without authoring their acceptance."""
@@ -346,5 +329,4 @@ class Typed(Descent):
         _target_identifier, target, _node = self.target_node_from_context(snapshot)
         if not target.node_kind.is_class: raise ValueError('type-keyed behavior projection target must be a class')
         return _TypeKeyedBehaviorSourceDerivation.required(snapshot, snapshot.source_index.symbol_for_target(target), operation=self)
-
 TypedMirror = declare_record('TypedMirror', _bases=(Mirror, Typed, DerivationBackedReprovedOperationABC), kw_only=True, namespace={'synthesis_proof': lambda self, snapshot: (self.source_derivation(snapshot), None)[1], 'family_root': lambda self, snapshot: FamilyRoot((root := self.required_derivation(snapshot).component.target_root).file_path, root.qualname)})

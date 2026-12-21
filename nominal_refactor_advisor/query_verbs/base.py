@@ -111,8 +111,7 @@ class _BatchTargetQueryVerb(SubtreeScoped):
     def _split_targets_and_root(cls, args: argparse.Namespace) -> tuple[tuple[str, ...], Path]:
         raw_targets = tuple((str(item) for item in args.targets))
         if (root_override := str(args.root_override or '')): return (raw_targets, resolve(None, root_override))
-        if (positional := (raw_targets[-1] if len(raw_targets) >= 2 and ExecutionWorkingDirectory.resolve(raw_targets[-1]).is_dir() else None)) is not None:
-            return (raw_targets[:-1], resolve(positional, None))
+        if (positional := (raw_targets[-1] if len(raw_targets) >= 2 and ExecutionWorkingDirectory.resolve(raw_targets[-1]).is_dir() else None)) is not None: return (raw_targets[:-1], resolve(positional, None))
         cls.require_implicit_root_targets(raw_targets)
         return (raw_targets, resolve(None, None))
     @classmethod
@@ -221,10 +220,8 @@ class IndexRepoMap:
         cur = source_path.parent
         while True:
             if (cur / '.git').exists():
-                try:
-                    return (cur, source_path.relative_to(cur).as_posix())
-                except ValueError:
-                    return None
+                try: return (cur, source_path.relative_to(cur).as_posix())
+                except ValueError: return None
             if cur.parent == cur: return None
             cur = cur.parent
 

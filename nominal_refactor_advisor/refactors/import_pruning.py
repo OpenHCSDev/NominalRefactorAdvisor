@@ -31,8 +31,7 @@ class _RemainingNameReferenceCollector(ast.NodeVisitor):
     def visit_Constant(self, node: ast.Constant) -> None:
         try:
             tokens = _IDENT_RE.findall(node.value)  # type: ignore[arg-type]
-        except TypeError:
-            return
+        except TypeError: return
         self.remaining.update(self._target_names.intersection(tokens))
 
 def prune_unused_imports_for_removed_nodes(snapshot: CodemodSourceSnapshot, *, removed_root_names_by_file: Mapping[str, set[str]], removed_node_ids_by_file: Mapping[str, set[int]], rationale_for_name: Callable[[str], str], skip_files: frozenset[str]=frozenset()) -> tuple[NominalSourceEdit, ...]:
@@ -59,10 +58,8 @@ def _loaded_name_collector_fn(_target: ast.AST) -> set[str]:
         case ast.Name() as node:
             if LoadContextProbe.is_load_context(node.ctx): names.add(node.id)
         case ast.Constant() as node:
-            try:
-                tokens = _IDENT_RE.findall(node.value)
-            except TypeError:
-                return names
+            try: tokens = _IDENT_RE.findall(node.value)
+            except TypeError: return names
             names.update(tokens)
     return names
 

@@ -12,7 +12,6 @@ Run with the project's Python.
 from __future__ import annotations
 import argparse
 import json
-import sys
 from pathlib import Path
 from nominal_refactor_advisor.audit.findings import Overlay, Package
 from nominal_refactor_advisor.audit.repository import Repository

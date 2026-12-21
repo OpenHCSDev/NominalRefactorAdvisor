@@ -6,7 +6,6 @@ test. The site families here collect each shape per module; the detectors in
 also knows how to collapse itself to its one arm, refusing when the tests it
 would delete could have an effect.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -62,18 +61,12 @@ def evaluates_without_effect(node: ast.AST) -> bool:
     taken as reads; a property with an effect is outside this decision.
     """
     match node:
-        case ast.Name() | ast.Constant():
-            return True
-        case ast.Attribute(value=value):
-            return evaluates_without_effect(value)
-        case ast.Compare(left=left, ops=ops, comparators=comparators):
-            return all((isinstance(op, (ast.Is, ast.IsNot)) for op in ops)) and all(map(evaluates_without_effect, (left, *comparators)))
-        case ast.BoolOp(values=values) | ast.Tuple(elts=values):
-            return all(map(evaluates_without_effect, values))
-        case ast.UnaryOp(op=ast.Not(), operand=operand):
-            return evaluates_without_effect(operand)
-        case ast.Call(func=callee, args=arguments, keywords=[]) if any((name.is_callee(callee) for name in BuiltinCallName.type_test_names())):
-            return all(map(evaluates_without_effect, arguments))
+        case ast.Name() | ast.Constant(): return True
+        case ast.Attribute(value=value): return evaluates_without_effect(value)
+        case ast.Compare(left=left, ops=ops, comparators=comparators): return all((isinstance(op, (ast.Is, ast.IsNot)) for op in ops)) and all(map(evaluates_without_effect, (left, *comparators)))
+        case ast.BoolOp(values=values) | ast.Tuple(elts=values): return all(map(evaluates_without_effect, values))
+        case ast.UnaryOp(op=ast.Not(), operand=operand): return evaluates_without_effect(operand)
+        case ast.Call(func=callee, args=arguments, keywords=[]) if any((name.is_callee(callee) for name in BuiltinCallName.type_test_names())): return all(map(evaluates_without_effect, arguments))
     return False
 
 def matches_without_effect(pattern: ast.pattern) -> bool:
@@ -83,22 +76,17 @@ def matches_without_effect(pattern: ast.pattern) -> bool:
     `len` and `__getitem__`; each can run user code.
     """
     match pattern:
-        case ast.MatchAs(pattern=None) | ast.MatchSingleton():
-            return True
-        case ast.MatchAs(pattern=ast.pattern() as inner):
-            return matches_without_effect(inner)
-        case ast.MatchOr(patterns=patterns):
-            return all(map(matches_without_effect, patterns))
-        case ast.MatchClass(cls=cls, patterns=patterns, kwd_patterns=keywords):
-            return evaluates_without_effect(cls) and all(map(matches_without_effect, (*patterns, *keywords)))
+        case ast.MatchAs(pattern=None) | ast.MatchSingleton(): return True
+        case ast.MatchAs(pattern=ast.pattern() as inner): return matches_without_effect(inner)
+        case ast.MatchOr(patterns=patterns): return all(map(matches_without_effect, patterns))
+        case ast.MatchClass(cls=cls, patterns=patterns, kwd_patterns=keywords): return evaluates_without_effect(cls) and all(map(matches_without_effect, (*patterns, *keywords)))
     return False
 
 def captures_names(pattern: ast.pattern) -> bool:
     """Whether matching `pattern` binds a name the arm can read."""
     for node in ast.walk(pattern):
         match node:
-            case ast.MatchAs(name=str()) | ast.MatchStar(name=str()) | ast.MatchMapping(rest=str()):
-                return True
+            case ast.MatchAs(name=str()) | ast.MatchStar(name=str()) | ast.MatchMapping(rest=str()): return True
     return False
 
 @dataclass(frozen=True)
@@ -112,15 +100,13 @@ class Scope:
         continuations = {id(node.orelse[0]) for node in self.nodes if isinstance(node, ast.If) and IfLadderArms.continues(node)}
         for node in self.nodes:
             match node:
-                case ast.If() if id(node) not in continuations:
-                    yield node
+                case ast.If() if id(node) not in continuations: yield node
     def blocks(self) -> Iterator[StatementList]:
         """The body and every statement block nested in it, definitions aside."""
         yield self.body
         for node in self.nodes:
             match node:
-                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                    continue
+                case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): continue
             for _name, value in ast.iter_fields(node):
                 if isinstance(value, list) and value and isinstance(value[0], ast.stmt): yield value
     @classmethod
@@ -136,8 +122,7 @@ class Scope:
                 elif isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
                     if stmt.orelse: pending.append(stmt.orelse)
                     pending.append(stmt.body)
-                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
-                    pending.append(stmt.body)
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)): pending.append(stmt.body)
                 elif isinstance(stmt, (ast.Try, ast.TryStar)):
                     if stmt.finalbody: pending.append(stmt.finalbody)
                     if stmt.orelse: pending.append(stmt.orelse)
@@ -173,10 +158,8 @@ class IdenticalArms(ABC):
         for head in scope.ladder_heads(): yield from IfLadderArms.found(head)
         for node in scope.nodes:
             match node:
-                case ast.IfExp(body=arm, orelse=other) if same_code([arm], [other]):
-                    yield ConditionalExpressionArms(node)
-                case ast.Match():
-                    yield from MatchArms.found(node)
+                case ast.IfExp(body=arm, orelse=other) if same_code([arm], [other]): yield ConditionalExpressionArms(node)
+                case ast.Match(): yield from MatchArms.found(node)
         for statements in scope.blocks(): yield from FallThroughArms.found(statements)
 
 @dataclass(frozen=True)
@@ -215,17 +198,14 @@ class IfLadderArms(StatementArms):
         rungs = [self.node]
         while True:
             match rungs[-1].orelse:
-                case [ast.If() as rung]:
-                    rungs.append(rung)
-                case _:
-                    return tuple(rungs)
+                case [ast.If() as rung]: rungs.append(rung)
+                case _: return tuple(rungs)
     @property
     def tests(self) -> tuple[ast.expr, ...]: return tuple((rung.test for rung in self.ladder))
     kept = AliasProperty[StatementList]('node.body')
     @classmethod
     def found(cls, node: ast.If) -> Iterator[IfLadderArms]:
-        arms = cls(node)
-        if (final := arms.ladder[-1].orelse) and all((same_code(rung.body, final) for rung in arms.ladder)): yield arms
+        if (final := (arms := cls(node)).ladder[-1].orelse) and all((same_code(rung.body, final) for rung in arms.ladder)): yield arms
 
 @dataclass(frozen=True)
 class MatchArms(StatementArms):
@@ -242,8 +222,7 @@ class MatchArms(StatementArms):
     def guards(self) -> Iterator[ast.expr]:
         for case in self.node.cases:
             match case:
-                case ast.match_case(guard=ast.expr() as guard):
-                    yield guard
+                case ast.match_case(guard=ast.expr() as guard): yield guard
     def refusals(self) -> Iterator[str]:
         for case in self.node.cases:
             if not matches_without_effect(case.pattern): yield f'matching `{ast.unparse(case.pattern)}` can have an effect'
@@ -251,8 +230,7 @@ class MatchArms(StatementArms):
     @classmethod
     def found(cls, node: ast.Match) -> Iterator[MatchArms]:
         match node.cases[-1]:
-            case ast.match_case(pattern=ast.MatchAs(pattern=None, name=None), guard=None) if all((same_code(case.body, node.cases[0].body) and (not captures_names(case.pattern)) for case in node.cases)):
-                yield cls(node)
+            case ast.match_case(pattern=ast.MatchAs(pattern=None, name=None), guard=None) if all((same_code(case.body, node.cases[0].body) and (not captures_names(case.pattern)) for case in node.cases)): yield cls(node)
 
 @dataclass(frozen=True)
 class ConditionalExpressionArms(IdenticalArms):
@@ -286,12 +264,10 @@ class FallThroughArms(IdenticalArms):
     def found(cls, statements: StatementList) -> Iterator[FallThroughArms]:
         for statement, following in zip(statements, statements[1:]):
             match statement:
-                case ast.If(body=[ast.Return() | ast.Raise() | ast.Continue() | ast.Break()], orelse=[]) if same_code(statement.body, [following]):
-                    yield cls(statement)
+                case ast.If(body=[ast.Return() | ast.Raise() | ast.Continue() | ast.Break()], orelse=[]) if same_code(statement.body, [following]): yield cls(statement)
 
 class IdenticalArmsSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """Branches whose every arm is the same code, one site per branch."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
@@ -308,10 +284,8 @@ class TypeTestRung:
     @classmethod
     def decoded(cls, branch: ast.If) -> Iterator[TypeTestRung]:
         match branch.test:
-            case ast.Call(func=callee, args=[subject, ast.Tuple(elts=classes)], keywords=[]) if BuiltinCallName.ISINSTANCE.is_callee(callee):
-                yield cls(branch, subject, tuple(classes))
-            case ast.Call(func=callee, args=[subject, single], keywords=[]) if BuiltinCallName.ISINSTANCE.is_callee(callee):
-                yield cls(branch, subject, (single,))
+            case ast.Call(func=callee, args=[subject, ast.Tuple(elts=classes)], keywords=[]) if BuiltinCallName.ISINSTANCE.is_callee(callee): yield cls(branch, subject, tuple(classes))
+            case ast.Call(func=callee, args=[subject, single], keywords=[]) if BuiltinCallName.ISINSTANCE.is_callee(callee): yield cls(branch, subject, (single,))
     body = AliasProperty[StatementList]('branch.body')
 
 @dataclass(frozen=True)
@@ -339,8 +313,7 @@ class UndistinguishedTypeArms(ABC):
     @staticmethod
     def deleted(geometry: SourceTextGeometry, rung: TypeTestRung) -> SourceTextSpanReplacement:
         """The `elif` rung's lines removed, test and body."""
-        line = rung.branch.lineno
-        if not geometry.lines[line - 1].lstrip().startswith('elif '): raise ValueError(f'The rung at line {line} is not written as `elif`')
+        if not geometry.lines[(line := rung.branch.lineno) - 1].lstrip().startswith('elif '): raise ValueError(f'The rung at line {line} is not written as `elif`')
         start, end = geometry.line_span_offsets(line, rung.body[-1].end_lineno or line)
         if geometry.span_contains_comment(SourceTextSpan(start, end)): raise ValueError(f'Deleting the rung at line {line} would drop a comment')
         return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source='')
@@ -382,12 +355,10 @@ class AdjacentTypeArms(UndistinguishedTypeArms):
         subject = node_source(geometry, self.subject)
         classes = ', '.join((node_source(geometry, tested) for rung in self.merged for tested in rung.classes))
         return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=fit.fitted(f'isinstance({subject}, ({classes}))', start, end)), *(self.deleted(geometry, rung) for rung in self.merged[1:]))
-
 TypeArmsLikeElse = declare_record('TypeArmsLikeElse', [('first', 'int')], _bases=(UndistinguishedTypeArms,), namespace={'merged': property(lambda self: self.rungs[self.first:]), 'collapsed': lambda self, geometry, fit: tuple((self.deleted(geometry, rung) for rung in self.merged))})
 
 class UndistinguishedTypeArmsSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """`isinstance` ladders with rungs that run the same code, one site per group."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         index = parsed_module.syntax_index
@@ -405,8 +376,7 @@ class ExceptionMatcherCall(StrEnum):
     def catches_with(cls, call: ast.AST, argument: ast.AST) -> bool:
         """Whether `call` matches exceptions against `argument`, its first argument."""
         match call:
-            case ast.Call(func=callee, args=[first, *_]) if first is argument:
-                return ExpressionReference.decoded(callee).terminal_name in set(cls)
+            case ast.Call(func=callee, args=[first, *_]) if first is argument: return ExpressionReference.decoded(callee).terminal_name in set(cls)
         return False
 
 class NameUseKind(StrEnum):
@@ -420,23 +390,17 @@ class NameUseKind(StrEnum):
     @classmethod
     def of(cls, node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> NameUseKind:
         match (parent := parents.get(node)):
-            case ast.Call(func=callee) if callee is node:
-                return cls.CONSTRUCT
-            case ast.Raise(exc=raised) if raised is node:
-                return cls.RAISE
-            case ast.Tuple() if cls.caught(parent, parents):
-                return cls.CATCH
-            case _ if cls.caught(node, parents):
-                return cls.CATCH
+            case ast.Call(func=callee) if callee is node: return cls.CONSTRUCT
+            case ast.Raise(exc=raised) if raised is node: return cls.RAISE
+            case ast.Tuple() if cls.caught(parent, parents): return cls.CATCH
+            case _ if cls.caught(node, parents): return cls.CATCH
         return cls.OTHER
     @staticmethod
     def caught(node: ast.AST, parents: Mapping[ast.AST, ast.AST]) -> bool:
         """Whether `node` is what an `except` clause or a raises-matcher catches."""
         match parents.get(node):
-            case ast.ExceptHandler(type=classes) if classes is node:
-                return True
-            case ast.Call() as call:
-                return ExceptionMatcherCall.catches_with(call, node)
+            case ast.ExceptHandler(type=classes) if classes is node: return True
+            case ast.Call() as call: return ExceptionMatcherCall.catches_with(call, node)
         return False
     @classmethod
     def only_builds(cls) -> frozenset[NameUseKind]:
@@ -445,10 +409,8 @@ class NameUseKind(StrEnum):
 
 def identity_read_of(node: ast.AST, bound: str) -> bool:
     match (BuiltinCall.type_query_subject(node), node):
-        case [ast.Name(id=read), _]:
-            return read == bound
-        case [None, ast.Attribute(value=ast.Name(id=read), attr='__class__')]:
-            return read == bound
+        case [ast.Name(id=read), _]: return read == bound
+        case [None, ast.Attribute(value=ast.Name(id=read), attr='__class__')]: return read == bound
     return False
 
 def caught_names(caught: ast.expr) -> Iterator[str]:
@@ -456,8 +418,7 @@ def caught_names(caught: ast.expr) -> Iterator[str]:
     match caught:
         case ast.Tuple(elts=elements):
             for element in elements: yield from caught_names(element)
-        case ast.Name(id=name) | ast.Attribute(attr=name):
-            yield name
+        case ast.Name(id=name) | ast.Attribute(attr=name): yield name
 
 @dataclass(frozen=True)
 class NameUse:
@@ -497,7 +458,6 @@ class SiblingTestFilter(ABC):
     is_empty: ClassVar[bool] = False
     @abstractmethod
     def matches(self, path: Path) -> bool: raise NotImplementedError
-
 AllSiblingTests = declare_record('AllSiblingTests', _bases=(SiblingTestFilter,), namespace={'matches': lambda self, path: True})
 ALL_SIBLING_TESTS = AllSiblingTests()
 EmptySiblingTests = declare_record('EmptySiblingTests', [('is_empty', 'ClassVar[bool]', True)], _bases=(SiblingTestFilter,), namespace={'matches': lambda self, path: False})
@@ -514,25 +474,19 @@ class MentioningSiblingTests(SiblingTestFilter):
         str_pattern = re.compile('|'.join((re.escape(name) for name in ordered)))
         return AsciiMentioningSiblingTests(str_pattern=str_pattern, bytes_pattern=re.compile(b'|'.join((re.escape(name.encode('ascii')) for name in ordered)))) if all((name.isascii() for name in ordered)) else cls(str_pattern=str_pattern)
     def matches_bytes(self, raw: bytes) -> bool:
-        try:
-            text = raw.decode('utf-8')
-        except UnicodeDecodeError:
-            return True
+        try: text = raw.decode('utf-8')
+        except UnicodeDecodeError: return True
         return True if self.str_pattern.search(text) is not None else self.str_pattern.search(unicodedata.normalize('NFKC', text)) is not None
     def matches(self, path: Path) -> bool:
         if ScanCache.active() is not None: return True if (raw := _cached_sibling_test_bytes(path)) is None else self.matches_bytes(raw)
-        try:
-            raw = path.read_bytes()
-        except OSError:
-            return True
+        try: raw = path.read_bytes()
+        except OSError: return True
         return self.matches_bytes(raw)
 
 @ScanCache.cached
 def _cached_sibling_test_bytes(path: Path) -> bytes | None:
-    try:
-        return path.read_bytes()
-    except OSError:
-        return None
+    try: return path.read_bytes()
+    except OSError: return None
 
 @dataclass(frozen=True)
 class AsciiMentioningSiblingTests(MentioningSiblingTests):
@@ -621,10 +575,9 @@ class SiblingTestModules(ParsedModuleSetFact):
     def derive(cls, modules: ParsedModuleSet) -> SiblingTestModules:
         """The tests beside one module set, read once for every proof over it: the set's own test parses, then the tests it does not hold."""
         return cls.beside(modules)
-
 SPELLED_WORD = re.compile('(?<![\\w])[A-Z]\\w*')
 BUILTIN_EXCEPTION_NAMES = frozenset((exception.__name__ for exception in (BaseException, *runtime_subclasses(BaseException)) if vars(builtins).get(exception.__name__) is exception))
-"""Every exception class the interpreter defines, by the name code spells it with."""
+'Every exception class the interpreter defines, by the name code spells it with.'
 
 @dataclass(frozen=True)
 class EmptySubclass:
@@ -638,16 +591,13 @@ class EmptySubclass:
     @classmethod
     def decoded(cls, node: ast.AST) -> Iterator[EmptySubclass]:
         match node:
-            case ast.ClassDef(bases=[ast.Name() as base], keywords=[], decorator_list=[], body=body) if all((cls.is_filler(statement) for statement in body)):
-                yield cls(node, base)
+            case ast.ClassDef(bases=[ast.Name() as base], keywords=[], decorator_list=[], body=body) if all((cls.is_filler(statement) for statement in body)): yield cls(node, base)
     @staticmethod
     def is_filler(statement: ast.stmt) -> bool:
         match statement:
-            case ast.Pass() | ast.Expr(value=ast.Constant(value=str() | EllipsisType())):
-                return True
+            case ast.Pass() | ast.Expr(value=ast.Constant(value=str() | EllipsisType())): return True
         return False
     name = AliasProperty[str]('node.name')
-
 EmptySubclassSiteModule = declare_record('EmptySubclassSiteModule', [('import_root', 'str'), ('file_path', 'str'), ('uses', 'tuple[NameUse, ...]', ())], _bases=(RestatingSiteModule,))
 EmptySubclassSiteFamily = declare_member('EmptySubclassSiteFamily', (PresenceSiteModuleFamilyMixin, ShapeFamily[EmptySubclassSiteModule]), item_type=EmptySubclassSiteModule, collect=classmethod(lambda cls, parsed_module: [EmptySubclassSiteModule(module_name=parsed_module.module_name, sites=tuple((RestatingSite(parsed_module.file_path, subclass.node.lineno, subclass.name, subclass.name, (f'{parsed_module.module_name}.{subclass.name}', subclass.base.id)) for statement in parsed_module.module.body if not SiblingTestModules.holds(parsed_module) for subclass in EmptySubclass.decoded(statement))), uses=tuple(sorted(NameUse.in_module(parsed_module), key=attrgetter('name', 'kind'))), import_root=str(parsed_module.module_path_identity.declared_import_root), file_path=parsed_module.file_path)]))
 _EmptySubclassBaseline = declare_record('_EmptySubclassBaseline', [('by_path', 'dict[str, EmptySubclassSiteModule]'), ('pair_counts', 'dict[tuple[str, NameUseKind], int]'), ('kinds_by_name', 'dict[str, frozenset[NameUseKind]]'), ('held', 'frozenset[Path]'), ('repositories', 'tuple[tuple[Path, Path | None], ...]'), ('test_paths_by_repo', 'tuple[tuple[Path, tuple[Path, ...]], ...]')])
@@ -694,8 +644,7 @@ class EmptySubclassIndex:
         class_index = CompactClassFamilyIndex.from_projection_groups(projections_by_family) if class_index is None else class_index
         modules = EmptySubclassSiteFamily.modules_in(projections_by_family)
         if ScanCache.active() is not None:
-            slot = _base_empty_subclass_slot()
-            if (base := slot[0]) is None and len(modules) >= 20:
+            if (base := (slot := _base_empty_subclass_slot())[0]) is None and len(modules) >= 20:
                 base = _build_empty_subclass_baseline(modules)
                 slot[0] = base
             if base is not None:
@@ -735,19 +684,14 @@ class EmptySubclassIndex:
                             prod_kinds = dict(base.kinds_by_name)
                             base_counts = base.pair_counts
                             for name in affected_names:
-                                if (live := frozenset((kind for kind in NameUseKind if base_counts.get((name, kind), 0) + delta_counts.get((name, kind), 0) > 0))):
-                                    prod_kinds[name] = live
-                                else:
-                                    prod_kinds.pop(name, None)
-                        else:
-                            prod_kinds = base.kinds_by_name
+                                if (live := frozenset((kind for kind in NameUseKind if base_counts.get((name, kind), 0) + delta_counts.get((name, kind), 0) > 0))): prod_kinds[name] = live
+                                else: prod_kinds.pop(name, None)
+                        else: prod_kinds = base.kinds_by_name
                     production_index = cls(class_index, prod_kinds, {})
-                    if not (candidates := [site for module in modules for site in module.sites if any(production_index.undistinguished_base(site.detail[0], site.group))]):
-                        return production_index
+                    if not (candidates := [site for module in modules for site in module.sites if any(production_index.undistinguished_base(site.detail[0], site.group))]): return production_index
                     watched = frozenset((name for site in candidates for name in (site.group, *cls.ancestor_names((site.detail[0], *class_index.ancestor_symbols(site.detail[0]))))))
                     test_filter = MentioningSiblingTests.for_names(watched)
-                    if not added_paths and (not removed_paths):
-                        test_paths_by_repo = base.test_paths_by_repo
+                    if not added_paths and (not removed_paths): test_paths_by_repo = base.test_paths_by_repo
                     else:
                         held = frozenset((Path(module.file_path).resolve() for module in modules))
                         repositories_set = SiblingTestModules.repositories(((module.import_root, module.file_path) for module in modules))
@@ -761,15 +705,13 @@ class EmptySubclassIndex:
                     if extra_kinds:
                         merged_kinds = dict(prod_kinds)
                         for name, added in extra_kinds.items(): merged_kinds[name] = merged_kinds.get(name, frozenset()) | added
-                    else:
-                        merged_kinds = prod_kinds
+                    else: merged_kinds = prod_kinds
                     return replace((index := cls(class_index, merged_kinds, {})), bases_by_symbol={site.detail[0]: base_sym for site in candidates for base_sym in index.undistinguished_base(site.detail[0], site.group)})
         kinds: dict[str, set[NameUseKind]] = defaultdict(set)
         for module in modules:
             for use in module.uses: kinds[use.name].add(use.kind)
         production_index = cls(class_index, {name: frozenset(found) for name, found in kinds.items()}, {})
-        if not (candidates := [site for module in modules for site in module.sites if any(production_index.undistinguished_base(site.detail[0], site.group))]):
-            return production_index
+        if not (candidates := [site for module in modules for site in module.sites if any(production_index.undistinguished_base(site.detail[0], site.group))]): return production_index
         watched = frozenset((name for site in candidates for name in (site.group, *cls.ancestor_names((site.detail[0], *class_index.ancestor_symbols(site.detail[0]))))))
         if ScanCache.active() is not None:
             test_filter = MentioningSiblingTests.for_names(watched)
@@ -788,10 +730,8 @@ class EmptySubclassIndex:
         """The base symbol, when `symbol` differs from it only by name."""
         if (indexed := self.class_index.classes_by_symbol.get(symbol)) is None or not self.only_built(symbol, name): return
         match indexed.resolved_base_symbols:
-            case []:
-                yield indexed.declared_base_names[0]
-            case [base] if not self.abstract(base) and (not self.is_unconstructed_polymorphic_base(self.class_index, base, symbol, self.kinds_by_name)):
-                yield base
+            case []: yield indexed.declared_base_names[0]
+            case [base] if not self.abstract(base) and (not self.is_unconstructed_polymorphic_base(self.class_index, base, symbol, self.kinds_by_name)): yield base
     @staticmethod
     def is_unconstructed_polymorphic_base(class_index: CompactClassFamilyIndex, base: str, symbol: str, kinds_by_name: Mapping[str, frozenset[NameUseKind]]) -> bool:
         """Whether `base` is an unconstructed family base with at least one non-empty sibling/descendant outside `symbol`'s own subtree (making `symbol` the explicit default/terminal state member rather than a false distinction)."""
@@ -799,8 +739,7 @@ class EmptySubclassIndex:
         excluded = frozenset((symbol, *class_index.descendant_symbols(symbol)))
         for descendant in class_index.descendant_symbols(base):
             if descendant in excluded: continue
-            if (other := class_index.classes_by_symbol.get(descendant)) is not None and (bool(other.body_declarations) or other.direct_base_count > 1 or bool(other.class_keyword_names)):
-                return True
+            if (other := class_index.classes_by_symbol.get(descendant)) is not None and (bool(other.body_declarations) or other.direct_base_count > 1 or bool(other.class_keyword_names)): return True
         return False
     def only_built(self, symbol: str, name: str) -> bool:
         """Unique in the scan, built by every spelling, and with a closed, unregistered lineage."""
@@ -816,8 +755,7 @@ class EmptySubclassIndex:
     @staticmethod
     def builtin(reference: object) -> bool:
         match reference:
-            case BoundNominalReference(root_binding=CompactNominalBinding(kind=CompactNominalBindingKind.BUILTIN)):
-                return True
+            case BoundNominalReference(root_binding=CompactNominalBinding(kind=CompactNominalBindingKind.BUILTIN)): return True
         return False
     def is_exception(self, lineage: tuple[str, ...]) -> bool:
         """Whether the lineage reaches a builtin exception. An exception type's name is the key an `except` selects on, in the scan or in any caller outside it, so raising it is never merely constructing its base."""
@@ -861,8 +799,7 @@ class LoneMemberUse(EnumMemberUse):
 def spelled_through(member: ast.Attribute, owner: str) -> bool:
     """Whether `member` is an `owner.MEMBER` access."""
     match member.value:
-        case ast.Name(id=spelled) | ast.Attribute(attr=spelled):
-            return spelled == owner
+        case ast.Name(id=spelled) | ast.Attribute(attr=spelled): return spelled == owner
     return False
 
 @dataclass(frozen=True)
@@ -892,8 +829,7 @@ class MemberGroup(ABC):
     def members_in(nodes: Sequence[ast.AST]) -> Iterator[ast.Attribute]:
         for node in nodes:
             match node:
-                case ast.Attribute(value=ast.Name() | ast.Attribute()):
-                    yield node
+                case ast.Attribute(value=ast.Name() | ast.Attribute()): yield node
     @staticmethod
     def is_identity_chain(values: Sequence[ast.expr]) -> bool:
         """`s is E.A or s is E.B ...`: every operand an `is` test of one subject."""
@@ -912,16 +848,11 @@ class GroupedMembers(MemberGroup):
     def source_without(self, geometry: SourceTextGeometry, owner: str, folded: frozenset[str]) -> str:
         """The grouped test's source with the folded members' spellings dropped."""
         match self.node:
-            case ast.Tuple(elts=elements):
-                return f'({remaining[0]},)' if len((remaining := self.kept(geometry, elements, owner, folded))) == 1 else f"({', '.join(remaining)})"
-            case ast.List(elts=elements):
-                return f"[{', '.join(self.kept(geometry, elements, owner, folded))}]"
-            case ast.Set(elts=elements):
-                return f"{{{', '.join(self.kept(geometry, elements, owner, folded))}}}"
-            case ast.MatchOr(patterns=patterns):
-                return ' | '.join(self.kept(geometry, patterns, owner, folded))
-            case ast.BoolOp(values=values):
-                return ' or '.join(self.kept(geometry, values, owner, folded))
+            case ast.Tuple(elts=elements): return f'({remaining[0]},)' if len((remaining := self.kept(geometry, elements, owner, folded))) == 1 else f"({', '.join(remaining)})"
+            case ast.List(elts=elements): return f"[{', '.join(self.kept(geometry, elements, owner, folded))}]"
+            case ast.Set(elts=elements): return f"{{{', '.join(self.kept(geometry, elements, owner, folded))}}}"
+            case ast.MatchOr(patterns=patterns): return ' | '.join(self.kept(geometry, patterns, owner, folded))
+            case ast.BoolOp(values=values): return ' or '.join(self.kept(geometry, values, owner, folded))
         raise ValueError('Folding met a node that is not a grouped test')
     @classmethod
     def kept(cls, geometry: SourceTextGeometry, parts: Sequence[ast.AST], owner: str, folded: frozenset[str]) -> list[str]:
@@ -930,8 +861,7 @@ class GroupedMembers(MemberGroup):
     @staticmethod
     def names_folded(part: ast.AST, owner: str, folded: frozenset[str]) -> bool:
         match part:
-            case ast.MatchValue(value=ast.Attribute() as member) | ast.Compare(comparators=[ast.Attribute() as member]) | (ast.Attribute() as member):
-                return member.attr in folded and spelled_through(member, owner)
+            case ast.MatchValue(value=ast.Attribute() as member) | ast.Compare(comparators=[ast.Attribute() as member]) | (ast.Attribute() as member): return member.attr in folded and spelled_through(member, owner)
         return False
 
 @dataclass(frozen=True)
@@ -955,16 +885,11 @@ class EnumUseKind(StrEnum):
             name or order, which a fold would change.
             """
         match (parent := parents.get(node)):
-            case ast.Attribute(value=owner) if owner is node:
-                return cls.MEMBER
-            case ast.arg(annotation=annotation) | ast.AnnAssign(annotation=annotation) if annotation is node:
-                return cls.TYPE
-            case ast.FunctionDef(returns=returned) | ast.AsyncFunctionDef(returns=returned) if returned is node:
-                return cls.TYPE
-            case ast.Call(func=callee, args=[_, tested]) if tested is node and any((name.is_callee(callee) for name in BuiltinCallName.type_test_names())):
-                return cls.TYPE
+            case ast.Attribute(value=owner) if owner is node: return cls.MEMBER
+            case ast.arg(annotation=annotation) | ast.AnnAssign(annotation=annotation) if annotation is node: return cls.TYPE
+            case ast.FunctionDef(returns=returned) | ast.AsyncFunctionDef(returns=returned) if returned is node: return cls.TYPE
+            case ast.Call(func=callee, args=[_, tested]) if tested is node and any((name.is_callee(callee) for name in BuiltinCallName.type_test_names())): return cls.TYPE
         return cls.OTHER
-
 EnumClassUse = declare_record('EnumClassUse', [('owner', 'str'), ('kind', 'EnumUseKind'), ('line', 'int')])
 
 @dataclass(frozen=True)
@@ -974,17 +899,14 @@ class EnumMembers:
     @classmethod
     def decoded(cls, node: ast.AST) -> Iterator[EnumMembers]:
         match node:
-            case ast.ClassDef(body=body, decorator_list=[]) if body and all((cls.binds_member(statement) or EmptySubclass.is_filler(statement) for statement in body)):
-                yield cls(node)
+            case ast.ClassDef(body=body, decorator_list=[]) if body and all((cls.binds_member(statement) or EmptySubclass.is_filler(statement) for statement in body)): yield cls(node)
     @staticmethod
     def binds_member(statement: ast.stmt) -> bool:
         match statement:
-            case ast.Assign(targets=[ast.Name()], value=ast.Constant()):
-                return True
+            case ast.Assign(targets=[ast.Name()], value=ast.Constant()): return True
         return False
     @property
     def statements_by_member(self) -> dict[str, ast.stmt]: return {target.id: statement for statement in self.node.body if self.binds_member(statement) for target in cast(ast.Assign, statement).targets if isinstance(target, ast.Name)}
-
 EnumUseModule = declare_record('EnumUseModule', [('import_root', 'str'), ('file_path', 'str'), ('member_uses', 'tuple[EnumMemberUse, ...]', ()), ('class_uses', 'tuple[EnumClassUse, ...]', ())], _bases=(RestatingSiteModule,))
 
 def enum_uses(parsed: ParsedModule, owners: Callable[[str], bool]) -> tuple[list[EnumMemberUse], list[EnumClassUse], list[MemberGroup]]:
@@ -997,9 +919,7 @@ def enum_uses(parsed: ParsedModule, owners: Callable[[str], bool]) -> tuple[list
     class_uses: list[EnumClassUse] = []
     groups: list[MemberGroup] = []
     for node_index in by_type.get(ast.Attribute, ()):
-        node = cast(ast.Attribute, depth_nodes[node_index])
-        val = node.value
-        if (owner := (val.id if isinstance(val, ast.Name) else val.attr if isinstance(val, ast.Attribute) else '')) and owners(owner):
+        if (owner := (val.id if isinstance((val := (node := cast(ast.Attribute, depth_nodes[node_index])).value), ast.Name) else val.attr if isinstance(val, ast.Attribute) else '')) and owners(owner):
             group = MemberGroup.of(node, parents)
             groups.append(group)
             member_uses.append(group.use(owner, node))

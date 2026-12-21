@@ -63,26 +63,20 @@ class NominalAnnotationSourceAuthority:
     @staticmethod
     def expression_or_none(annotation: ast.AST) -> ast.AST | None:
         if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-            try:
-                return ast.parse(annotation.value, mode='eval').body
-            except SyntaxError:
-                return None
+            try: return ast.parse(annotation.value, mode='eval').body
+            except SyntaxError: return None
         return annotation
     @classmethod
     def subscript_or_none(cls, annotation: ast.AST) -> ast.Subscript | None: return expression if isinstance((expression := cls.expression_or_none(annotation)), ast.Subscript) else None
     def reference_parts_or_none(self, annotation: ast.AST) -> tuple[str, ...] | None: return None if (reference := self.reference_or_none(annotation)) is None or self.terminal_name(reference) in self.erased_type_names else self.reference_parts(reference)
     def reference_parts_from_source(self, annotation_source: str) -> tuple[str, ...] | None:
-        try:
-            annotation = ast.parse(annotation_source, mode='eval').body
-        except SyntaxError:
-            return None
+        try: annotation = ast.parse(annotation_source, mode='eval').body
+        except SyntaxError: return None
         return self.reference_parts_or_none(annotation)
     def annotation_allows_callable(self, annotation_source: str) -> bool:
         """Whether a type annotation permits a callable value (`Callable[...]`, qualifiers, or unions)."""
-        try:
-            annotation = ast.parse(annotation_source, mode='eval').body
-        except SyntaxError:
-            return False
+        try: annotation = ast.parse(annotation_source, mode='eval').body
+        except SyntaxError: return False
         return _ast_annotation_allows_callable(annotation)
     @classmethod
     def reference_parts(cls, reference: ast.Name | ast.Attribute) -> tuple[str, ...] | None:
@@ -96,21 +90,16 @@ _TRANSPARENT_CALLABLE_WRAPPER_ROOTS = frozenset((TypeQualifier.CLASS_VARIABLE.va
 
 def _ast_annotation_allows_callable(node: ast.AST) -> bool:
     match node:
-        case ast.Name():
-            return node.id == 'Callable'
-        case ast.Attribute():
-            return node.attr == 'Callable'
-        case ast.Constant():
-            return False if (parsed := NominalAnnotationSourceAuthority.expression_or_none(node)) is None or parsed is node else _ast_annotation_allows_callable(parsed)
-        case ast.BinOp():
-            return _ast_annotation_allows_callable(node.left) or _ast_annotation_allows_callable(node.right)
+        case ast.Name(): return node.id == 'Callable'
+        case ast.Attribute(): return node.attr == 'Callable'
+        case ast.Constant(): return False if (parsed := NominalAnnotationSourceAuthority.expression_or_none(node)) is None or parsed is node else _ast_annotation_allows_callable(parsed)
+        case ast.BinOp(): return _ast_annotation_allows_callable(node.left) or _ast_annotation_allows_callable(node.right)
         case ast.Subscript():
             if _ast_annotation_allows_callable(node.value): return True
             root_name = CLASSVAR_ANNOTATION_AUTHORITY.annotation_root_name(node.value)
             parameters = _StringizedAnnotationLiteralCollector._subscript_parameters(node.slice)
             return bool(parameters) and _ast_annotation_allows_callable(parameters[0]) if root_name in _StringizedAnnotationLiteralCollector._TYPE_THEN_VALUE_PARAMETER_ROOTS else any((_ast_annotation_allows_callable(part) for part in parameters)) if root_name in _TRANSPARENT_CALLABLE_WRAPPER_ROOTS else False
-        case _:
-            return False
+        case _: return False
 
 ModuleNameReferenceScope = declare_record('ModuleNameReferenceScope', [('owner_classes', 'tuple[ast.ClassDef, ...]')], namespace={'resolves_module_name': lambda self, name, self_binding_owner: all((owner is self_binding_owner or name not in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.body) for owner in self.owner_classes))})
 
@@ -124,10 +113,8 @@ class StringizedAnnotationSurface(ModuleNameReferenceScope):
         return tuple((cls(literal=literal, owner_classes=owner_classes) for literal in _StringizedAnnotationLiteralCollector.collect(expression)))
     @cached_property
     def expression(self) -> ast.expr | None:
-        try:
-            expression = ast.parse(self.literal.value, mode='eval').body
-        except SyntaxError:
-            return None
+        try: expression = ast.parse(self.literal.value, mode='eval').body
+        except SyntaxError: return None
         return expression
     def reference_count(self, name: str) -> int: return 0 if (expression := self.expression) is None else count(expression, name)
     def renamed_source(self, literal_source: str, *, old_name: str, new_name: str) -> str:

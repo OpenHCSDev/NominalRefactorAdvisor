@@ -8,8 +8,8 @@ while `getattr(obj, 'ghost', default)` and `vars(obj).get('ghost', default)` alw
 evaluate to `default`. Likely typos (close matches against declared members) and
 2-argument `getattr(obj, 'ghost')` stop cleanly with `NeededInput.PROOF`.
 """
-
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import difflib
@@ -18,12 +18,11 @@ import re
 import textwrap
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextSpanReplacement
 from nominal_refactor_advisor.expression_span import ReceiverSpan
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.direct_attribute_access import _NONE_WORD_RE, _AttributeProbeOperation, _AttributeProbeProof, _ResolvedAttributeCall, _class_def_for_symbol, _class_provably_lacks_attribute, _collect_attribute_calls, name_is_shadowed_in_scope
@@ -36,10 +35,8 @@ _TYPO_CUTOFF = 0.8
 
 def _is_pure_receiver(expr: ast.expr) -> bool:
     match expr:
-        case ast.Name():
-            return True
-        case ast.Attribute(value=inner):
-            return _is_pure_receiver(inner)
+        case ast.Name(): return True
+        case ast.Attribute(value=inner): return _is_pure_receiver(inner)
     return False
 
 def _known_member_names_for_classes(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, symbols: Sequence[str]) -> frozenset[str]:
@@ -52,31 +49,14 @@ def _known_member_names_for_classes(snapshot: CodemodSourceSnapshot, class_index
                 match stmt:
                     case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
                         if not name.startswith('__'): names.add(name)
-                    case ast.AnnAssign(target=ast.Name(id=name)):
-                        names.add(name)
+                    case ast.AnnAssign(target=ast.Name(id=name)): names.add(name)
                     case ast.Assign(targets=targets):
                         for target in targets:
                             if isinstance(target, ast.Name): names.add(target.id)
             for node in ast.walk(class_node):
                 match node:
-                    case ast.Attribute(value=ast.Name(id='self'), attr=attr, ctx=ast.Store()):
-                        names.add(attr)
+                    case ast.Attribute(value=ast.Name(id='self'), attr=attr, ctx=ast.Store()): names.add(attr)
     return frozenset(names)
-
-def _verify_provably_absent_attribute(snapshot: CodemodSourceSnapshot, class_index: CompactClassFamilyIndex, receiver_source: str, attr_name: str, line_number: int, answer: object) -> None:
-    if not isinstance(answer, InferredReceiverType): raise NeedsInput(f'receiver `{receiver_source}` has no inferred type at line {line_number}', NeededInput.PROOF)
-    if not answer.instances or _NONE_WORD_RE.search(answer.spelled):
-        raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}`, which is not a closed non-None scanned instance', NeededInput.PROOF)
-    if not answer.classes or any((sym not in class_index.classes_by_symbol for sym in answer.classes)):
-        raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the scanned graph', NeededInput.PROOF)
-    reachable = tuple(sorted({reached for sym in answer.classes for reached in (sym, *class_index.descendant_symbols(sym))}))
-    concrete = tuple((sym for sym in reachable if (indexed := class_index.class_for(sym)) is not None and (not is_effectively_abstract_class(class_index, indexed))))
-    checked = concrete or reachable
-    if not all((_class_provably_lacks_attribute(snapshot, class_index, sym, attr_name) for sym in checked)):
-        raise NeedsInput(f'attribute `{attr_name}` is not provably absent from every concrete class of `{answer.spelled}`', NeededInput.PROOF)
-    if (close := difflib.get_close_matches(attr_name, sorted(_known_member_names_for_classes(snapshot, class_index, checked)), n=1, cutoff=_TYPO_CUTOFF)):
-        raise NeedsInput(f'absent attribute `{attr_name}` on `{receiver_source}` closely matches declared member `{close[0]}`; fix the attribute name or confirm deletion in source', NeededInput.PROOF)
-
 _STMT_LIST_FIELDS = frozenset({'body', 'orelse', 'finalbody'})
 
 def _enclosing_if_with_sole_test(scope_nodes: Sequence[ast.AST], call_node: ast.Call) -> tuple[ast.If, list[ast.stmt]] | None:
@@ -107,11 +87,9 @@ def _format_default_replacement(geometry: SourceTextGeometry, default_expr: ast.
         case ast.expr(lineno=int()):
             segment = geometry.segment_for_node(default_expr)
             text = segment if segment is not None else ast.unparse(default_expr)
-        case _:
-            return ast.unparse(default_expr)
+        case _: return ast.unparse(default_expr)
     match default_expr:
-        case ast.Name() | ast.Attribute() | ast.Call() | ast.Subscript() | ast.Constant():
-            return text
+        case ast.Name() | ast.Attribute() | ast.Call() | ast.Subscript() | ast.Constant(): return text
     return f'({text})'
 
 @dataclass(frozen=True)
@@ -140,7 +118,19 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
         for call, span in zip(calls, spans, strict=True):
             if not _is_pure_receiver(call.receiver_node):
                 raise NeedsInput(f'receiver `{receiver_source}` at line {call.call_node.lineno} may have side effects; cannot fold probe automatically', NeededInput.SOURCE_CHANGE)
-            _verify_provably_absent_attribute(snapshot, class_index, receiver_source, call.attr_name, call.call_node.lineno, inferred_map.get(span))
+            attr_name, line_number, answer = (call.attr_name, call.call_node.lineno, inferred_map.get(span))
+            if not isinstance(answer, InferredReceiverType): raise NeedsInput(f'receiver `{receiver_source}` has no inferred type at line {line_number}', NeededInput.PROOF)
+            if not answer.instances or _NONE_WORD_RE.search(answer.spelled):
+                raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}`, which is not a closed non-None scanned instance', NeededInput.PROOF)
+            if not answer.classes or any((sym not in class_index.classes_by_symbol for sym in answer.classes)):
+                raise NeedsInput(f'receiver `{receiver_source}` has inferred type `{answer.spelled}` outside the scanned graph', NeededInput.PROOF)
+            reachable = tuple(sorted({reached for sym in answer.classes for reached in (sym, *class_index.descendant_symbols(sym))}))
+            concrete = tuple((sym for sym in reachable if (indexed := class_index.class_for(sym)) is not None and (not is_effectively_abstract_class(class_index, indexed))))
+            checked = concrete or reachable
+            if not all((_class_provably_lacks_attribute(snapshot, class_index, sym, attr_name) for sym in checked)):
+                raise NeedsInput(f'attribute `{attr_name}` is not provably absent from every concrete class of `{answer.spelled}`', NeededInput.PROOF)
+            if (close := difflib.get_close_matches(attr_name, sorted(_known_member_names_for_classes(snapshot, class_index, checked)), n=1, cutoff=_TYPO_CUTOFF)):
+                raise NeedsInput(f'absent attribute `{attr_name}` on `{receiver_source}` closely matches declared member `{close[0]}`; fix the attribute name or confirm deletion in source', NeededInput.PROOF)
             offset_replacements.append(cls._replacement_for_call(geometry, scope_nodes, call, receiver_source))
             attributes.append(call.attr_name)
         offset_replacements.sort(key=lambda item: (item[0], item[1]))
@@ -149,8 +139,7 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
         return cls(file_path=file_path, receiver_source=receiver_source, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for start, end, text in offset_replacements)), attributes=tuple(dict.fromkeys(attributes)))
     @classmethod
     def _replacement_for_call(cls, geometry: SourceTextGeometry, scope_nodes: Sequence[ast.AST], call: _ResolvedAttributeCall, receiver_source: str) -> tuple[int, int, str]:
-        if (call_offsets := geometry.node_offsets(call.call_node)) is None:
-            raise NeedsInput(f'could not locate source span for absent probe at line {call.call_node.lineno}', NeededInput.PROOF)
+        if (call_offsets := geometry.node_offsets(call.call_node)) is None: raise NeedsInput(f'could not locate source span for absent probe at line {call.call_node.lineno}', NeededInput.PROOF)
         if call.builtin_name == _HASATTR_BUILTIN:
             return folded if (enclosing_if := _enclosing_if_with_sole_test(scope_nodes, call.call_node)) is not None and (folded := _fold_dead_if_statement(geometry, enclosing_if[0], enclosing_if[1])) is not None else (call_offsets[0], call_offsets[1], 'False')
         if (default_expr := call.default_arg()) is None:
@@ -159,6 +148,5 @@ class FoldAbsentAttributeProbeProof(_AttributeProbeProof):
             raise NeedsInput(f'absent probe `{call.builtin_name}` on `{receiver_source}` has no foldable fallback value', NeededInput.SOURCE_CHANGE)
         return (call_offsets[0], call_offsets[1], _format_default_replacement(geometry, default_expr))
     def rationale(self) -> str: return f"Fold provably-absent attribute probe(s) ({', '.join((repr(name) for name in self.attributes))}) on `{self.receiver_source}` whose closed receiver family never binds or stores the attribute."
-
 FoldAbsentAttributeProbeOperation = declare_record('FoldAbsentAttributeProbeOperation', [('operation_key_value', 'ClassVar[str]', 'fold_absent_attribute_probe')], _bases=(_AttributeProbeOperation,), kw_only=True, namespace={'source_edits_from_snapshot': lambda self, snapshot: (proof := FoldAbsentAttributeProbeProof.proved(snapshot, self.target, self.receiver_source, self.site_lines)).edits(snapshot, self.rationale_text(proof.rationale()))})
 __all__ = ('AbsentAttributeProbeFindingRecipeSynthesizer', 'FoldAbsentAttributeProbeOperation', 'FoldAbsentAttributeProbeProof')

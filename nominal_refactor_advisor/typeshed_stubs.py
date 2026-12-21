@@ -119,8 +119,7 @@ class RunningInterpreterBranches(ast.NodeTransformer):
                 combined = frozenset((False,))
                 for value in values: combined = frozenset((left or right for left in combined for right in self.outcomes(value)))
                 return combined
-            case ast.UnaryOp(op=ast.Not(), operand=operand):
-                return frozenset((not outcome for outcome in self.outcomes(operand)))
+            case ast.UnaryOp(op=ast.Not(), operand=operand): return frozenset((not outcome for outcome in self.outcomes(operand)))
             case ast.Compare(left=ast.Attribute(value=ast.Name(id='sys'), attr='version_info'), ops=[operator], comparators=[ast.Tuple(elts=items)]) if type(operator) in VERSION_TESTS:
                 if len((bound := tuple((item.value for item in items if isinstance(item, ast.Constant) and isinstance(item.value, int))))) == len(items):
                     return frozenset((VERSION_TESTS[type(operator)](RUNNING_VERSION[:len(bound)], bound),))

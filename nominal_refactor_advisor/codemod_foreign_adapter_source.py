@@ -19,6 +19,7 @@ from nominal_refactor_advisor.foreign_family import AssignmentStatement
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.observation_families import ShapeFamily, TypeArgumentResolver
 from nominal_refactor_advisor.observation_shapes import ForeignFamilySiteModule, ForeignFamilySiteShape
+
 def qualified_name(foreign: type) -> str: return f'{foreign.__module__}.{foreign.__qualname__}'
 PropertyBody = declare_record('PropertyBody', [('expression', 'ast.expr'), ('receiver', 'str')])
 
@@ -26,15 +27,11 @@ PropertyBody = declare_record('PropertyBody', [('expression', 'ast.expr'), ('rec
 def property_body(adapter: type[ForeignAdapter], name: str) -> PropertyBody | None:
     """The body `adapter` runs for property `name`, inherited when not overridden."""
     match (declaring := next((vars(klass)[name] for klass in adapter.__mro__ if name in vars(klass)), None)):
-        case property(fget=function) if function is not None:
-            declaration = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
-        case _:
-            return None
+        case property(fget=function) if function is not None: declaration = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
+        case _: return None
     match (declaration, body_without_docstring(declaration.body)):
-        case [ast.FunctionDef(args=ast.arguments(args=[receiver, *_])), [ast.Return(value=ast.expr() as expression)]]:
-            return PropertyBody(expression, receiver.arg)
+        case [ast.FunctionDef(args=ast.arguments(args=[receiver, *_])), [ast.Return(value=ast.expr() as expression)]]: return PropertyBody(expression, receiver.arg)
     return None
-
 SubjectAsNode = declare_record('SubjectAsNode', [('subject', 'str'), ('receiver', 'str')], _bases=(ast.NodeTransformer,), namespace={'visit_Name': lambda self, node: node if node.id != self.subject else ast.Attribute(value=ast.Name(id=self.receiver, ctx=ast.Load()), attr='node', ctx=ast.Load())})
 AdapterPropertyBodies = declare_record('AdapterPropertyBodies', [('family', 'type[ForeignAdapter]')], namespace={'property_names': cached_property(lambda self: tuple(sorted({name for adapter in self.family.adapters() for klass in adapter.__mro__[:adapter.__mro__.index(self.family) + 1] for name, declared in vars(klass).items() if isinstance(declared, property)}))), 'adapters_by_name': cached_property(lambda self: {qualified_name(foreign): adapter for foreign, adapter in self.family.__registry__.items()}), 'implements': lambda self, class_name, name, subject, expression: False if (body := property_body(self.adapters_by_name[class_name], name)) is None else ast.dump(SubjectAsNode(subject, body.receiver).visit(deepcopy(expression))) == ast.dump(body.expression)})
 
@@ -64,15 +61,11 @@ class BindArm:
             case ast.BoolOp(op=ast.And(), values=[ast.Call() as call, *rest]):
                 if not allow_residuals: return None
                 residuals = tuple((ast.dump(item) for item in rest))
-            case ast.Call():
-                call, residuals = (test, ())
-            case _:
-                return None
+            case ast.Call(): call, residuals = (test, ())
+            case _: return None
         match BuiltinCallName.isinstance_arguments(call):
-            case [ast.Name(id=subject), type_argument]:
-                pass
-            case _:
-                return None
+            case [ast.Name(id=subject), type_argument]: pass
+            case _: return None
         bindings: list[tuple[str, ast.expr]] = []
         for statement in body:
             if (bound := cls.binding(statement)) is None: return None
@@ -87,8 +80,7 @@ class BindArm:
             call = test.values[0] if isinstance(test, ast.BoolOp) else test
             assert isinstance(call, ast.Call)
             classes = resolver.qualified_names_of_test(call)
-        else:
-            classes = resolver.qualified_names(type_argument, resolver.scope_at(ancestors))
+        else: classes = resolver.qualified_names(type_argument, resolver.scope_at(ancestors))
         return None if classes is None else (subject, cls(classes, bindings, residuals))
     @staticmethod
     def binding(statement: ast.stmt) -> tuple[str, ast.expr] | None: return None if (assignment := AssignmentStatement.decoded(statement)) is None else assignment.bind_target_name()
@@ -122,14 +114,10 @@ class BindChain:
                 case [ast.If() as tail] if tail.col_offset == node.col_offset:
                     node = tail
                     continue
-                case []:
-                    guard = None
-                case [ast.Pass()]:
-                    guard = None
-                case [ast.Continue() | ast.Return(value=None | ast.Constant()) as other]:
-                    guard = other
-                case _:
-                    return None
+                case []: guard = None
+                case [ast.Pass()]: guard = None
+                case [ast.Continue() | ast.Return(value=None | ast.Constant()) as other]: guard = other
+                case _: return None
             break
         if len(subjects) != 1 or len(arms) < 2: return None
         return chain if (chain := cls(head, subjects.pop(), tuple(arms), guard)).binds_one_set_of_names else None
@@ -200,10 +188,8 @@ class AdapterBindChainAuthority(FunctionRewriteAuthority):
         reads = [f'{name} = {fresh}.{prop}' for name, prop in fold.properties]
         decode = f'{fresh} = {self.reference.class_name}.decoded({chain.subject})'
         match chain.guard:
-            case None:
-                lines = [decode, f'if {fresh} is not None:', *(step + r for r in reads)]
-            case _:
-                lines = [decode, f'if {fresh} is None:', step + ast.unparse(chain.guard), *reads]
+            case None: lines = [decode, f'if {fresh} is not None:', *(step + r for r in reads)]
+            case _: lines = [decode, f'if {fresh} is None:', step + ast.unparse(chain.guard), *reads]
         text = '\n'.join((indentation + item for item in lines))
         if not self.fit.fits('', text, ''): raise ValueError('Bind chain rewrite would exceed the line length')
         return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text + ('\n' if self.geometry.source[start:end].endswith('\n') else ''))
@@ -220,8 +206,7 @@ def _structural_conjunct_free_chain(head: ast.If) -> tuple[str, tuple[tuple[ast.
         arm_subject, type_argument, bindings, _ = parts
         if not subject:
             subject = arm_subject
-            first_names = tuple((name for name, _ in bindings))
-            if len((first_name_set := frozenset(first_names))) != len(first_names) or subject in first_name_set: return None
+            if len((first_name_set := frozenset((first_names := tuple((name for name, _ in bindings)))))) != len(first_names) or subject in first_name_set: return None
         elif arm_subject != subject or len((arm_names := tuple((name for name, _ in bindings)))) != len(first_names) or frozenset(arm_names) != first_name_set: return None
         arms.append((type_argument, bindings))
         match node.orelse:
@@ -230,10 +215,8 @@ def _structural_conjunct_free_chain(head: ast.If) -> tuple[str, tuple[tuple[ast.
                 continue
             case [] | [ast.Pass()]:
                 guard: ast.stmt | None = None
-            case [ast.Continue() | ast.Return(value=None | ast.Constant()) as other]:
-                guard = other
-            case _:
-                return None
+            case [ast.Continue() | ast.Return(value=None | ast.Constant()) as other]: guard = other
+            case _: return None
         break
     return None if len(arms) < 2 else (subject, tuple(arms), guard)
 
@@ -243,8 +226,7 @@ class ForeignAdapterBindChainModuleFamily(FocusedSiteModuleFamilyMixin, ShapeFam
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ForeignFamilySiteModule]:
         if 'isinstance' not in parsed_module.source: return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
-        if not (families_by_members := _adapter_families_by_members(ForeignAdapter.concrete_families())):
-            return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
+        if not (families_by_members := _adapter_families_by_members(ForeignAdapter.concrete_families())): return [ForeignFamilySiteModule(module_name=parsed_module.module_name, sites=())]
         candidates: list[tuple[ast.If, str, tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...], ast.stmt | None, tuple[FunctionNode, ...]]] = []
         enclosing: list[FunctionNode] = []
         def _walk_statements(statements: list[ast.stmt]) -> None:
@@ -254,8 +236,7 @@ class ForeignAdapterBindChainModuleFamily(FocusedSiteModuleFamilyMixin, ShapeFam
                         enclosing.append(statement)
                         _walk_statements(body)
                         enclosing.pop()
-                    case ast.ClassDef(body=body):
-                        _walk_statements(body)
+                    case ast.ClassDef(body=body): _walk_statements(body)
                     case ast.If(body=body, orelse=orelse):
                         if enclosing and (structural := _structural_conjunct_free_chain(statement)) is not None:
                             subject, arms, guard = structural
@@ -267,14 +248,12 @@ class ForeignAdapterBindChainModuleFamily(FocusedSiteModuleFamilyMixin, ShapeFam
                                 case [ast.If(col_offset=tail_col, body=tail_body, orelse=next_orelse)] if tail_col == statement.col_offset:
                                     _walk_statements(tail_body)
                                     tail_orelse = next_orelse
-                                case _:
-                                    break
+                                case _: break
                         if tail_orelse: _walk_statements(tail_orelse)
                     case ast.For(body=body, orelse=orelse) | ast.AsyncFor(body=body, orelse=orelse) | ast.While(body=body, orelse=orelse):
                         _walk_statements(body)
                         if orelse: _walk_statements(orelse)
-                    case ast.With(body=body) | ast.AsyncWith(body=body):
-                        _walk_statements(body)
+                    case ast.With(body=body) | ast.AsyncWith(body=body): _walk_statements(body)
                     case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody) | ast.TryStar(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
                         _walk_statements(body)
                         for handler in handlers: _walk_statements(handler.body)

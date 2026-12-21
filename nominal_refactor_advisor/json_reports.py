@@ -157,8 +157,7 @@ class JsonReportBindingSet(tuple[JsonReportBinding, ...]):
     def __new__(cls, bindings: Iterable[JsonReportBinding]=()) -> Self:
         binding_tuple = tuple(bindings)
         explicit_names = tuple((binding.field_name for binding in binding_tuple if not binding.flattened))
-        if (duplicate_names := tuple(sorted((name for name, count in Counter(explicit_names).items() if count > 1)))):
-            raise TypeError(f'Duplicate JSON report field declaration(s): {duplicate_names!r}')
+        if (duplicate_names := tuple(sorted((name for name, count in Counter(explicit_names).items() if count > 1)))): raise TypeError(f'Duplicate JSON report field declaration(s): {duplicate_names!r}')
         return super().__new__(cls, binding_tuple)
     @classmethod
     def from_dataclass(cls, owner_type: type[object]) -> Self:

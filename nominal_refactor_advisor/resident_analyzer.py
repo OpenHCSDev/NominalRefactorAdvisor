@@ -61,10 +61,8 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
         self._shed_caches()
         if NraHostProcesses.current_rss_kib() > self._RECYCLE_RSS_KIB: self._recycle_requested = True
     def _send_reply(self, reply: object) -> None:
-        try:
-            self._conn.send(reply)
-        except (BrokenPipeError, EOFError, OSError):
-            pass
+        try: self._conn.send(reply)
+        except (BrokenPipeError, EOFError, OSError): pass
     def enqueue_job(self, command: RunJob[Request, Answer]) -> None:
         job_id = command.job_id
         self._maybe_shed()
@@ -91,8 +89,7 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
             if was_cancelled:
                 self._shed_requested = False
                 self._shed_caches(recycle_if_fragmented=True)
-            else:
-                self._maybe_shed(recycle_if_fragmented=True)
+            else: self._maybe_shed(recycle_if_fragmented=True)
             flush_family_sqlite_stores()
             gc.collect()
             release_process_heap_pages()
@@ -113,18 +110,14 @@ class ResidentAnalyzer[Request, Answer](JobCommandTarget[Request, Answer]):
                 try:
                     if not self._conn.poll(self._IDLE_POLL_SECONDS): continue
                     command: ZygoteCommand[Request, Answer] = self._conn.recv()
-                except InterruptedError:
-                    continue
+                except InterruptedError: continue
                 if not isinstance(command, ZygoteCommand): raise TypeError(f'Expected a ZygoteCommand, got {type(command).__name__}')
                 if not command.apply(self): return
-        except (EOFError, OSError):
-            self.stop_all()
+        except (EOFError, OSError): self.stop_all()
         finally:
             self.stop_all()
-            try:
-                self._conn.close()
-            except OSError:
-                pass
+            try: self._conn.close()
+            except OSError: pass
 
 def run_resident_analyzer[Request, Answer](worker_end: Connection, run: Callable[[Request], Answer], failed: Callable[[str], Answer], warm: Callable[[], None]) -> None:
     """Install signal handlers before warming, then serve resident diff-base jobs until exit."""

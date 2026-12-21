@@ -71,8 +71,7 @@ class StoredFormat(DataclassJsonReport):
         match schema:
             case dict():
                 return {key: value if key in cls.data else sorted(value) if key == 'required' else cls.names(value) if key in cls.named else cls.unordered(value) for key, value in schema.items() if key not in cls.annotations}
-            case list():
-                return [cls.unordered(item) for item in schema]
+            case list(): return [cls.unordered(item) for item in schema]
         return schema
     def widens(self, earlier: StoredFormat) -> bool:
         """Every record the earlier format stored is one this format still reads: the same required keys, every earlier stored key still stored, and each field's schema the same except for alternatives and optional properties it added. Files on disk then hold nothing a carry could rewrite."""
@@ -91,15 +90,13 @@ class StoredFormat(DataclassJsonReport):
     def accepts_options(cls, later: object, earlier: object) -> bool:
         """Each earlier alternative is read by some later alternative."""
         match later, earlier:
-            case list(), list():
-                return all(any(cls.accepts(option, old) for option in later) for old in earlier)
+            case list(), list(): return all(any(cls.accepts(option, old) for option in later) for old in earlier)
         return later == earlier
     @classmethod
     def accepts_names(cls, later: object, earlier: object) -> bool:
         """Every earlier name is still declared and read; the later map may add names."""
         match (later, earlier):
-            case [dict(), dict()]:
-                return all((name in later and cls.accepts(later[name], schema) for name, schema in earlier.items()))
+            case [dict(), dict()]: return all((name in later and cls.accepts(later[name], schema) for name, schema in earlier.items()))
         return later == earlier
 
 @dataclass(frozen=True)
@@ -150,8 +147,7 @@ class Project[Guard](MechanismOwners, Repository, ABC):
     def measuring_code(self) -> bytes:
         """The measuring code (see measuring_sources), and every installed distribution: the checkers and everything they read, such as the stack client's Textual. A git install keeps its version across commits, so its recorded origin (direct_url.json) is digested too."""
         digest = hashlib.sha256(f'{sys.version}\x00{__name__}'.encode())
-        for installed in sorted((f"{dist.name}={dist.version}\x00{dist.read_text('direct_url.json')}" for dist in importlib.metadata.distributions())):
-            digest.update(b'\x00' + installed.encode())
+        for installed in sorted((f"{dist.name}={dist.version}\x00{dist.read_text('direct_url.json')}" for dist in importlib.metadata.distributions())): digest.update(b'\x00' + installed.encode())
         for path in self.measuring_sources(): digest.update(b'\x00' + str(path).encode() + b'\x00' + path.read_bytes())
         return digest.digest()
     def cached(self, *parts: str) -> Path:

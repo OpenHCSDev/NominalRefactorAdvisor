@@ -3,7 +3,6 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet, collect_family_items
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjection, CompactModuleClassProjectionFamily
@@ -29,7 +28,6 @@ from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 from nominal_refactor_advisor.semantic_match import as_ast
 CompactTypeErasedParamSite = declare_record('CompactTypeErasedParamSite', [('module_name', 'str'), ('param_name', 'str'), ('annotation_name', 'str'), ('assert_line', 'int'), ('asserted_type_source', 'str')], _bases=(RestatingSite,))
 CompactTypeErasedParamModule = declare_record('CompactTypeErasedParamModule', [('sites', 'tuple[CompactTypeErasedParamSite, ...]')], _bases=(RestatingSiteModule,))
-def _annotation_name_probe(node: ast.AST): return 'object' if (node := as_ast(node, ast.Name)) is None else node.id
 
 class _TypeErasedParamCollector(ShallowMethodVisitor):
     """Collect erased-parameter narrowing asserts from one module without retaining AST nodes."""
@@ -46,7 +44,8 @@ class _TypeErasedParamCollector(ShallowMethodVisitor):
         if not _is_dunder_name(node.name) and (erased := _function_erased_parameters(node)):
             for param_arg, assert_stmt, class_expr in _leading_narrowing_asserts(node, erased):
                 if (ann := param_arg.annotation) is None: continue
-                probe = _annotation_name_probe(ann)
+                _node = ann
+                probe = 'object' if (_node := as_ast(_node, ast.Name)) is None else _node.id
                 expr_source = ast.unparse(class_expr)
                 self.sites.append(CompactTypeErasedParamSite(file_path=self._module.file_path, lineno=ann.lineno, symbol=f'{func_symbol}.{param_arg.arg}', group=func_symbol, detail=(param_arg.arg, expr_source), module_name=self._module.module_name, param_name=param_arg.arg, annotation_name=probe, assert_line=assert_stmt.lineno, asserted_type_source=expr_source))
         self._prefix_stack.append(node.name)
@@ -80,8 +79,7 @@ class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeChe
         param_modules = tuple((projection for module in target_modules for projection in collect_family_items(module, TypeErasedParameterProjectionFamily)))
         return [] if not any((mod.sites for mod in param_modules)) else self._normalize_findings(self._findings_from_param_modules(param_modules, tuple((projection for module in target_modules for projection in collect_family_items(module, CompactModuleClassProjectionFamily))), CompactClassFamilyIndex.from_modules(tuple(modules))), config)
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation('type-erased parameter synthesis needs source context and signature/assert locations', (NeededInput.PROOF,))
+        if context is None or len(finding.evidence) < 2: return self.rejected_evaluation('type-erased parameter synthesis needs source context and signature/assert locations', (NeededInput.PROOF,))
         param_loc = finding.evidence[0]
         assert_loc = finding.evidence[1]
         file_path = param_loc.file_path
@@ -93,7 +91,5 @@ class TypeErasedParameterDetector(FindingEvidenceActionKeysMixin, PrewarmTypeChe
             proof = TightenTypeErasedParameterProof.proved(snapshot, target, param_name, assert_loc.line)
             operation = TightenTypeErasedParameterOperation(target=target, param_name=param_name, assert_line=assert_loc.line)
             return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-
+        except ValueError as error: return self.stopped_evaluation(error)
 __all__ = ('CompactTypeErasedParamModule', 'CompactTypeErasedParamSite', 'TypeErasedParameterDetector', 'TypeErasedParameterProjectionFamily')

@@ -6,7 +6,6 @@ stack double prefixes (`handle_handle_*`) or shovel six or more caller locals,
 class objects, or private helper functions into method parameters to silence a
 branch detector without owning cohesive behavior (Paper 1 Theorem 4.6; IMPL-12).
 """
-
 from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
@@ -22,6 +21,7 @@ from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.semantic_match import is_ast
 _TRAMPOLINE_PREFIXES = ('handle_', 'when_has_', 'for_row_')
 _MIN_TRAMPOLINE_PARAMS = 6
+
 def _is_trampoline_method_name(name: str) -> bool: return name.startswith(_TRAMPOLINE_PREFIXES) or name == 'when_applicable' or (name.startswith('for_') and name.endswith('_kept'))
 
 def _non_receiver_param_names(method: FunctionNode) -> tuple[str, ...]:
@@ -32,37 +32,28 @@ def _non_receiver_param_names(method: FunctionNode) -> tuple[str, ...]:
 
 def _noop_expr_probe(node: ast.AST, param_names: frozenset[str]):
     match node:
-        case ast.Constant():
-            return node.value is None
-        case ast.Name():
-            return node.id in param_names
-        case ast.Tuple():
-            return bool(node.elts) and all((_noop_expr_probe(elt, frozenset()) for elt in node.elts))
-        case _:
-            return False
+        case ast.Constant(): return node.value is None
+        case ast.Name(): return node.id in param_names
+        case ast.Tuple(): return bool(node.elts) and all((_noop_expr_probe(elt, frozenset()) for elt in node.elts))
+        case _: return False
 
 def _noop_stmt_probe(node: ast.AST, param_names: frozenset[str]):
     match node:
-        case ast.Pass():
-            return True
-        case ast.Expr():
-            return ast.unparse(node.value) == '...'
+        case ast.Pass(): return True
+        case ast.Expr(): return ast.unparse(node.value) == '...'
         case ast.Return():
             _result = False
             return True if not (returned := optional_values(node)) else _noop_expr_probe(returned[0], param_names)
-        case _:
-            return False
+        case _: return False
 
 def _is_noop_stub_method(method: FunctionNode, param_names: frozenset[str]) -> bool: return True if not (body := [stmt for stmt in statements_after_docstring(method.body) if not is_ast(stmt, ast.Delete)]) else False if len(body) != 1 else _noop_stmt_probe(body[0], param_names)
 
 class DispatchTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """Per-module collector for double-prefixed or high-arity caller-scope dispatch trampolines."""
-    item_type = RestatingSiteModule
     focused_report_local_only = True
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
-        index = parsed_module.syntax_index
-        if not (classes := tuple(index.indexed_nodes_of_type(ast.ClassDef))): return
+        if not (classes := tuple((index := parsed_module.syntax_index).indexed_nodes_of_type(ast.ClassDef))): return
         noop_method_names: set[str] = {stmt.name for _cls_index, class_node in classes for stmt in FunctionDefinition.within(class_node.body) if _is_trampoline_method_name(stmt.name) and _is_noop_stub_method(stmt, frozenset(_non_receiver_param_names(stmt)))}
         for cls_index, class_node in classes:
             cls_symbol = qualified(index.lexical_symbol(cls_index), class_node.name)
@@ -88,5 +79,4 @@ class DispatchTrampolineMethodDetector(SingleFamilyRestatedFactDetector):
         site = sites[0]
         kind, arity, sample = site.detail
         return f"`{site.symbol}` is a `{kind}` dispatch trampoline taking {arity} non-receiver parameter(s){(f' (captured: {sample})' if sample else '')}."
-
 __all__ = ('DispatchTrampolineMethodDetector', 'DispatchTrampolineSiteFamily')

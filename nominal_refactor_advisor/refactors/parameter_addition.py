@@ -21,7 +21,6 @@ with where it is:
   function handed on as a value, a receiver the typing cannot place), a `default`: the
   default covers it and the call is left as it is.
 """
-
 from __future__ import annotations
 import ast
 import builtins
@@ -47,7 +46,7 @@ from nominal_refactor_advisor.refactors.omitted_optional_arg import insert_keywo
 from nominal_refactor_advisor.refactors.parameter_rename import DirectCallProbe, as_function_node, declaring_class, geometry_for, overriding_declarations, require_free_parameter_name
 _BUILTIN_NAMES: frozenset[str] = frozenset(builtins.__dict__)
 type ResolvedCall = tuple[str, ast.Call]
-"""A call a proof resolves to the extended function, with the file it is in."""
+'A call a proof resolves to the extended function, with the file it is in.'
 
 @dataclass(frozen=True)
 class ExtendedMethod(FamilySuperReads):
@@ -59,8 +58,7 @@ class ExtendedMethod(FamilySuperReads):
     unseen: list[str] = field(default_factory=list)
     def reached_by_string(self, where: str) -> None: self.unseen.append(f'{where} reaches {self.name!r} by a string')
     def answers(self, symbols: tuple[str, ...], where: str, *, non_nominal: bool=False, member_name: str | None=None) -> bool:
-        try:
-            return super().answers(symbols, where, non_nominal=non_nominal, member_name=member_name)
+        try: return super().answers(symbols, where, non_nominal=non_nominal, member_name=member_name)
         except NeedsInput as missing:
             if not self.covered: raise
             self.unseen.append(str(missing))
@@ -72,8 +70,7 @@ class ExtendedMethod(FamilySuperReads):
         found: list[ResolvedCall] = []
         for receiver, binding in reached:
             if (site := receiver.site) is None: continue
-            try:
-                answered = site.answer(self, binding)
+            try: answered = site.answer(self, binding)
             except ValueError as uncalled:
                 self.unseen.append(str(uncalled))
                 continue
@@ -97,11 +94,8 @@ class ExtendedFunction:
                 if dynamic_access(call, self.name): self.unseen.append(f'{parsed.file_path}:{call.lineno} reaches {self.name!r} by a string')
             for node in (*index.names(self.name), *index.attributes_by_attr.get(self.name, ())):
                 if authority.qualified_name_at(node, line=node.lineno) != self.symbol: continue
-                parent = index.parents.get(node)
-                if (direct := (DirectCallProbe.matched_calls(parent, node) if parent is not None else [])):
-                    found.append((parsed.file_path, direct[0]))
-                else:
-                    self.unseen.append(f'{parsed.file_path}:{node.lineno} uses `{self.name}` other than by calling it')
+                if (direct := (DirectCallProbe.matched_calls(parent, node) if (parent := index.parents.get(node)) is not None else [])): found.append((parsed.file_path, direct[0]))
+                else: self.unseen.append(f'{parsed.file_path}:{node.lineno} uses `{self.name}` other than by calling it')
         return tuple(found)
 
 def caller_scope_index(parsed: ParsedModule) -> ModuleNodeIndex: return parsed.fact(ModuleNodeIndex)
@@ -131,8 +125,7 @@ def _expression(source: str, flag: str) -> tuple[str, frozenset[str]]:
     try:
         tree = ast.parse(stripped, mode='exec')
         ast.parse(stripped, mode='eval')
-    except SyntaxError as error:
-        raise NeedsInput(f'{flag} {source!r} is not a Python expression: {error}', NeededInput.SOURCE_CHANGE) from error
+    except SyntaxError as error: raise NeedsInput(f'{flag} {source!r} is not a Python expression: {error}', NeededInput.SOURCE_CHANGE) from error
     return (stripped, frozenset((surface.reference.id for surface in ModuleLexicalDependencyProjection.from_module(tree).name_bindings if surface.resolution is LexicalNameResolution.EXTERNAL)))
 
 @dataclass(frozen=True, kw_only=True)
@@ -151,13 +144,11 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
         default = None if self.default_source is None else _expression(self.default_source, '--default')[0]
         return (name if default is None else f'{name}={default}') if annotation is None else f'{name}: {annotation}' if default is None else f'{name}: {annotation} = {default}'
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        if not (name := self.parameter_name).isidentifier() or keyword_module.iskeyword(name):
-            raise NeedsInput(f'adding a parameter needs a Python identifier, not {name!r}', NeededInput.SOURCE_CHANGE)
+        if not (name := self.parameter_name).isidentifier() or keyword_module.iskeyword(name): raise NeedsInput(f'adding a parameter needs a Python identifier, not {name!r}', NeededInput.SOURCE_CHANGE)
         entry = self.declared_entry()
         passed, passed_names = _expression(self.caller_source, '--at-callers')
         _target_id, target, target_node = self.target_node_from_context(snapshot)
-        if (fn_node := as_function_node(target_node)) is None:
-            raise NeedsInput(f'{self.operation_key()} requires a function or method target, got {type(target_node).__name__}', NeededInput.SOURCE_CHANGE)
+        if (fn_node := as_function_node(target_node)) is None: raise NeedsInput(f'{self.operation_key()} requires a function or method target, got {type(target_node).__name__}', NeededInput.SOURCE_CHANGE)
         change = f'adding parameter {name!r} to `{target.qualname}`'
         declarations: list[tuple[str, FunctionNode]] = [(target.file_path, fn_node)]
         reach: ExtendedMethod | ExtendedFunction
@@ -167,13 +158,10 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
                 raise NeedsInput(f'{change} needs to start where dispatch starts: it overrides {method.overridden!r}, whose callers would not pass it', NeededInput.SOURCE_CHANGE)
             declarations.extend(overriding_declarations(method, method_name))
             reach = method
-        else:
-            reach = ExtendedFunction(snapshot, f'{snapshot.parsed_module_for_source_path(target.file_path).module_name}.{fn_node.name}', fn_node.name)
+        else: reach = ExtendedFunction(snapshot, f'{snapshot.parsed_module_for_source_path(target.file_path).module_name}.{fn_node.name}', fn_node.name)
         for decl_path, decl_fn in declarations: require_free_parameter_name(decl_fn, decl_path, name, change)
-        try:
-            calls = reach.calls()
-        except ValueError as error:
-            raise NeedsInput(f'{change} needs {error}', NeededInput.SOURCE_CHANGE) from error
+        try: calls = reach.calls()
+        except ValueError as error: raise NeedsInput(f'{change} needs {error}', NeededInput.SOURCE_CHANGE) from error
         geometries: dict[str, SourceTextGeometry] = {}
         replacements: dict[str, list[SourceTextSpanReplacement]] = {}
         for decl_path, decl_fn in declarations:
@@ -190,8 +178,7 @@ class AddParameterOperation(AnnotatedRenamePayloadMixin, RepositorySourceReprove
             if keywords.splats and takes_kwargs:
                 refusals.append(f'{where} passes `**`, which may already hold {name!r}')
                 continue
-            if caller_scope_enclosing_function((_caller_parsed := snapshot.parsed_module_for_source_path(file_path)), call) in extended:
-                source = name
+            if caller_scope_enclosing_function((_caller_parsed := snapshot.parsed_module_for_source_path(file_path)), call) in extended: source = name
             else:
                 if (unbound := sorted((read for read in passed_names if not caller_scope_binds(_caller_parsed, call, read)))):
                     refusals.append(f"{where} does not bind {', '.join(map(repr, unbound))} for `{passed}`")

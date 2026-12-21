@@ -1,12 +1,11 @@
 """Captured diff inputs: source identities and environment metadata, not a replay archive."""
 from __future__ import annotations
+from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import sys
 from dataclasses import dataclass, field
 from importlib.metadata import distributions
-from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.child_search_path import ChildSearchPath
-from nominal_refactor_advisor.detectors._base import DetectorConfig
 from nominal_refactor_advisor.heavy_run_messages import code_identity
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
 from nominal_refactor_advisor.submission_inputs import _DiscoveredDiffScope, SubmittedDiffSelectionFields, SubmittedGitRef

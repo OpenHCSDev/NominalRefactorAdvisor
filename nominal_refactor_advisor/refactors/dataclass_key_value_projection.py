@@ -9,7 +9,7 @@ from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextReplacement, SourceTextSpan
-from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 DataclassKeyValueSequenceProjectionCandidate = declare_record('DataclassKeyValueSequenceProjectionCandidate', [('projection', 'ReturnKeyValueSequenceProjectionTarget'), ('element_run', 'DataclassKeyValueElementRunProjection'), ('dataclasses_reference', 'DataclassesModuleReference'), ('source_replacement', 'SourceTextReplacement')])
 
@@ -30,8 +30,7 @@ class DataclassKeyValueSequenceProjectionDerivation(SourceDerivedDataclassProjec
         if (projection := from_return_node(boundary.function, return_node, boundary.authority.field_names)) is None: return None
         element_run = DataclassKeyValueElementRunProjection.from_targets(boundary.authority, projection)
         dataclasses_reference = DataclassesModuleReference.from_projection(context, projection)
-        if element_run is None or dataclasses_reference is None or (not element_run.instance.owner_has_nominal_authority_type(context, boundary.authority, projection, boundary.authority_import_source)):
-            return None
+        if element_run is None or dataclasses_reference is None or (not element_run.instance.owner_has_nominal_authority_type(context, boundary.authority, projection, boundary.authority_import_source)): return None
         source_replacement = cls._key_value_replacement(context, boundary.authority, projection, element_run, dataclasses_reference)
         return None if source_replacement is None else DataclassKeyValueSequenceProjectionCandidate(projection=projection, element_run=element_run, dataclasses_reference=dataclasses_reference, source_replacement=source_replacement)
     @staticmethod

@@ -1,5 +1,6 @@
 """Source-neutral query compilation inputs and their complete module facts."""
 from __future__ import annotations
+from nominal_refactor_advisor.query_records import CallSiteTuple, FieldAccessTuple, QueryModuleRecord, ReferenceSiteTuple
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import hashlib
@@ -10,10 +11,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property, partial
-from pathlib import Path
 from typing import ClassVar, Self
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace
-from nominal_refactor_advisor.query_records import CallSiteTuple, FieldAccessTuple, QueryModuleRecord, ReferenceSiteTuple
 from nominal_refactor_advisor.query_syntax import QuerySourceSnapshot, QuerySourceText, QuerySyntaxInput
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 

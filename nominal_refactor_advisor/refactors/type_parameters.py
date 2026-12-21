@@ -22,7 +22,7 @@ from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOpe
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
-from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, PhysicalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
+from nominal_refactor_advisor.codemod_source_edits import NominalSourceEdit, SourceTextGeometry, SourceTextSpanReplacement
 DroppedTypeParameter = declare_record('DroppedTypeParameter', [('target', 'SourceRewriteTarget'), ('parameter', 'str')], _bases=(CodemodPayloadRecord,), kw_only=True)
 
 @dataclass(frozen=True)
@@ -37,8 +37,7 @@ class GenericDeclaration:
         declared = {parameter.name: parameter for parameter in source_class.node.type_params}
         for name in parameters:
             if name not in declared: raise ValueError(f'{source_class.qualname!r} declares no type parameter {name!r}')
-            if not isinstance(declared[name], ast.TypeVar):
-                raise ValueError(f"{source_class.qualname!r}'s {name!r} is not a plain type variable; a variadic or parameter-spec argument has no fixed position to drop")
+            if not isinstance(declared[name], ast.TypeVar): raise ValueError(f"{source_class.qualname!r}'s {name!r} is not a plain type variable; a variadic or parameter-spec argument has no fixed position to drop")
         return cls(source_class, source_class.required_symbol(snapshot), parameters)
     @property
     def arity(self) -> int: return len(self.source_class.node.type_params)
@@ -51,8 +50,7 @@ class GenericDeclaration:
         last = geometry.required_node_offsets(node.type_params[-1])[1]
         opening = geometry.source.rindex('[', 0, first)
         closing = geometry.source.index(']', last)
-        if geometry.source[opening + 1:first].strip() or geometry.source[last:closing].strip(' \t\n,'):
-            raise ValueError(f"{self.source_class.qualname!r}'s type parameters carry comments")
+        if geometry.source[opening + 1:first].strip() or geometry.source[last:closing].strip(' \t\n,'): raise ValueError(f"{self.source_class.qualname!r}'s type parameters carry comments")
         kept = tuple((geometry.source[slice(*geometry.required_node_offsets(node.type_params[position]))] for position in self.kept_positions))
         return SourceTextSpanReplacement.from_offsets(start_offset=opening, end_offset=closing + 1, replacement_source=f"[{', '.join(kept)}]" if kept else '')
 
@@ -68,8 +66,7 @@ class DroppedArgument:
         kept = self.declaration.kept_positions
         return tuple((argument for position, argument in enumerate(self.arguments) if position not in kept))
     def replacement(self, geometry: SourceTextGeometry, where: str) -> SourceTextSpanReplacement:
-        if len(self.arguments) != self.declaration.arity:
-            raise ValueError(f'{where} passes {len(self.arguments)} arguments to {self.declaration.source_class.qualname!r}, which takes {self.declaration.arity}')
+        if len(self.arguments) != self.declaration.arity: raise ValueError(f'{where} passes {len(self.arguments)} arguments to {self.declaration.source_class.qualname!r}, which takes {self.declaration.arity}')
         start, end = geometry.required_node_offsets(self.subscript)
         value = geometry.source[slice(*geometry.required_node_offsets(self.subscript.value))]
         kept = tuple((geometry.source[slice(*geometry.required_node_offsets(self.arguments[position]))] for position in self.declaration.kept_positions))
@@ -119,8 +116,7 @@ class DropTypeParametersOperation(RepositorySourceReprovedOperation):
         declarations = self.declarations(snapshot)
         names = tuple((declaration.source_class.name for declaration in declarations.values()))
         modules = tuple((ModuleTypeArguments(snapshot, file_path, declarations) for file_path, source in snapshot.sources_by_file_path.items() if any((name in source for name in names))))
-        if (spelled := tuple((spelling for module in modules for spelling in module.string_spellings()))):
-            raise ValueError('String annotations subscript a class losing parameters: ' + ', '.join(spelled))
+        if (spelled := tuple((spelling for module in modules for spelling in module.string_spellings()))): raise ValueError('String annotations subscript a class losing parameters: ' + ', '.join(spelled))
         removed = frozenset().union(*(module.removed_reads for module in modules))
         if (failures := tuple((f'{declaration.source_class.file_path}:{name.lineno} {declaration.source_class.qualname} reads {name.id!r}' for declaration in declarations.values() for part in (*declaration.source_class.node.bases, *declaration.source_class.node.keywords, *declaration.source_class.node.body) for name in ast.walk(part) if isinstance(name, ast.Name) and name.id in declaration.dropped and (id(name) not in removed)))):
             raise ValueError('Type parameters are still read: ' + '; '.join(failures))

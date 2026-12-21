@@ -12,7 +12,6 @@ import ast
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from nominal_refactor_advisor.ast_projection import AstNodeVisitor
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import UseAccess
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
@@ -106,8 +105,7 @@ def _sibling_uses_super_call_rows(sibling: RepositoryQueryIndex, targets: tuple[
             if not (matching_targets := targets_by_member.get(member)): continue
             mro = sibling.c3_mro(enclosing_cls_fqn)
             for target in matching_targets:
-                if any((target.names_family_member(fqn) for fqn in mro)):
-                    yield _sibling_uses_row(sibling, location=f'{rel_path}:{line}', target=target, kind='super call', scope=scope, expr=f'super().{member}(...)')
+                if any((target.names_family_member(fqn) for fqn in mro)): yield _sibling_uses_row(sibling, location=f'{rel_path}:{line}', target=target, kind='super call', scope=scope, expr=f'super().{member}(...)')
 
 def _sibling_uses_untyped_receiver_rows(sibling: RepositoryQueryIndex, targets: tuple[ForeignTarget, ...]) -> Iterable[SiblingUse]:
     for target in targets:
@@ -170,10 +168,8 @@ def with_sibling_field_uses(result: QueryResult, index: RepositoryQueryIndex, si
         for field_name in field_names:
             for src_path, line, scope, mode, owner_hint, _depth, recv in sibling.accesses_by_name(UseAccess).get(field_name, ()):
                 use = SiblingUse(location=f'{sibling.relpath(src_path)}:{line}', repo=sibling.root.name, target=field_name, kind=f"{('typed' if recv else 'untyped')} {mode}", scope=scope, expr=f'{owner_hint}.{field_name}' + (f'  [{recv}]' if recv else ''))
-                if recv:
-                    typed_uses.append(use)
-                else:
-                    untyped_uses.append(use)
+                if recv: typed_uses.append(use)
+                else: untyped_uses.append(use)
         typed_sorted = tuple(sorted(set(typed_uses), key=lambda row: (row.target, row.location, row.kind)))
         untyped_sorted = tuple(sorted(set(untyped_uses), key=lambda row: (row.target, row.location, row.kind)))
         lines.append('')

@@ -75,8 +75,7 @@ def _method_owned_by_external_ancestor(sub_symbols: Sequence[str], method_name: 
     counts as owning the method: the detector reports only what it can read."""
     for sym in sub_symbols:
         for ext_name in external_base_qualified_names(class_index.classes_by_symbol[sym], class_index):
-            if (ancestry := installed_external_ancestry(ext_name, unscanned, ext_members_cache)) is None or ancestry.may_declare(method_name) or ancestry.dispatches(method_name):
-                return True
+            if (ancestry := installed_external_ancestry(ext_name, unscanned, ext_members_cache)) is None or ancestry.may_declare(method_name) or ancestry.dispatches(method_name): return True
     return False
 
 def _is_non_test_concrete_class(decl: CompactIndexedClass) -> bool: return False if decl.is_abstract else not PythonSourcePathPolicy.is_test_path(Path(decl.file_path))
@@ -100,9 +99,7 @@ def _repeated_sibling_methods_cache() -> dict[tuple[int, str, int], tuple[Compac
 def _unrooted_peers_by_suffix_cache() -> dict[int, tuple[CompactClassFamilyIndex, dict[str, tuple[tuple[CompactIndexedClass, dict[str, CompactCallableMemberDeclaration]], ...]], dict[str, tuple[str, dict[str, CompactCallableMemberDeclaration]]]]]: return {}
 
 def _unrooted_peers_index(class_index: CompactClassFamilyIndex) -> tuple[dict[str, tuple[tuple[CompactIndexedClass, dict[str, CompactCallableMemberDeclaration]], ...]], dict[str, tuple[str, dict[str, CompactCallableMemberDeclaration]]]]:
-    cache = _unrooted_peers_by_suffix_cache()
-    key = id(class_index)
-    if (cached := cache.get(key)) is not None and cached[0] is class_index: return (cached[1], cached[2])
+    if (cached := (cache := _unrooted_peers_by_suffix_cache()).get((key := id(class_index)))) is not None and cached[0] is class_index: return (cached[1], cached[2])
     grouped: dict[str, list[tuple[CompactIndexedClass, dict[str, CompactCallableMemberDeclaration]]]] = defaultdict(list)
     by_sym: dict[str, tuple[str, dict[str, CompactCallableMemberDeclaration]]] = {}
     for sym, decl in sorted(class_index.classes_by_symbol.items()):
@@ -116,9 +113,7 @@ def _unrooted_peers_index(class_index: CompactClassFamilyIndex) -> tuple[dict[st
 
 def repeated_sibling_methods_for_base(base_symbol: str, class_index: CompactClassFamilyIndex, *, min_siblings: int=2) -> tuple[tuple[str, int, str], ...]:
     """Return `(method_name, sibling_count, status)` for methods defined across `>= min_siblings` concrete descendants."""
-    cache = _repeated_sibling_methods_cache()
-    cache_key = (id(class_index), base_symbol, min_siblings)
-    if (cached := cache.get(cache_key)) is not None and cached[0] is class_index: return cached[1]
+    if (cached := (cache := _repeated_sibling_methods_cache()).get((cache_key := (id(class_index), base_symbol, min_siblings)))) is not None and cached[0] is class_index: return cached[1]
     if (base_cls := class_index.classes_by_symbol.get(base_symbol)) is None: return ()
     if len((desc_syms := [sym for sym in class_index.descendant_symbols(base_symbol) if sym in class_index.classes_by_symbol and _is_non_test_concrete_class(class_index.classes_by_symbol[sym])])) < min_siblings:
         cache[cache_key] = (class_index, ())
@@ -203,11 +198,9 @@ def _collect_sibling_method_duplication_candidates(class_index: CompactClassFami
                 if sub_sym in seen_subs: continue
                 seen_subs.add(sub_sym)
                 for anc_sym in class_index.ancestor_symbols(sub_sym):
-                    if anc_sym not in relevant_bases and anc_sym in classes and (len(class_index.descendant_symbols(anc_sym)) >= _MIN_SIBLING_METHOD_COUNT):
-                        relevant_bases.add(anc_sym)
+                    if anc_sym not in relevant_bases and anc_sym in classes and (len(class_index.descendant_symbols(anc_sym)) >= _MIN_SIBLING_METHOD_COUNT): relevant_bases.add(anc_sym)
         candidate_bases = sorted(relevant_bases)
-    else:
-        candidate_bases = sorted(classes)
+    else: candidate_bases = sorted(classes)
     best_group_by_sub_method: dict[tuple[str, str], tuple[int, str, CompactIndexedClass, tuple[CompactIndexedClass, ...]]] = {}
     unscanned = CompactRepositoryPublicExposureIndex(())
     ext_members_cache: dict[str, InstalledAncestry | None] = {}
@@ -232,8 +225,7 @@ def _collect_sibling_method_duplication_candidates(class_index: CompactClassFami
             sub_classes = tuple((class_index.classes_by_symbol[sym] for sym in sub_syms))
             specificity = (len(desc_syms), base_sym)
             for sub_cls in sub_classes:
-                key = (sub_cls.symbol, method_name)
-                if (existing := best_group_by_sub_method.get(key)) is None or specificity < (existing[0], existing[1]):
+                if (existing := best_group_by_sub_method.get((key := (sub_cls.symbol, method_name)))) is None or specificity < (existing[0], existing[1]):
                     best_group_by_sub_method[key] = (specificity[0], specificity[1], base_cls, sub_classes)
     candidates: list[SiblingMethodDuplicationCandidate] = []
     for (sub_sym, method_name), (_desc_len, _base_sym, base_cls, all_subs) in sorted(best_group_by_sub_method.items()):
@@ -281,10 +273,8 @@ class _BoundedByteCacheClassScanner(ast.NodeVisitor):
         has_table_type = any((marker in value_text for marker in ('OrderedDict', '{}', 'dict')))
         if has_table_name and has_table_type: self.has_table = True
         if 'bytes' in lower:
-            if any((token in lower for token in _BYTE_CAP_TOKENS)):
-                self.has_byte_cap = True
-            else:
-                self.has_byte_counter = True
+            if any((token in lower for token in _BYTE_CAP_TOKENS)): self.has_byte_cap = True
+            else: self.has_byte_counter = True
     def visit_Assign(self, node: ast.Assign) -> None:
         value_text = ast.unparse(node.value)
         for target in node.targets:
@@ -314,18 +304,15 @@ def _bounded_byte_cache_module_collector(_roots: Iterable[ast.AST], parsed_modul
                 symbol = f'{_module.module_name}.{qualname}'
                 scanner = _BoundedByteCacheClassScanner()
                 for stmt in _node.body: scanner.visit(stmt)
-                if scanner.is_bounded_byte_cache:
-                    sites.append(RestatingSite(file_path=_module.file_path, lineno=_node.lineno, symbol=qualname, group=symbol, detail=('bounded_byte_cache',)))
+                if scanner.is_bounded_byte_cache: sites.append(RestatingSite(file_path=_module.file_path, lineno=_node.lineno, symbol=qualname, group=symbol, detail=('bounded_byte_cache',)))
                 for child in _node.body: _visit(child)
                 _class_prefix.pop()
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     for _root in _roots: _visit(_root)
     return sites
 
 class BoundedByteCacheStateSiteFamily(RestatingSiteFamily):
     """Collect classes declaring a bounded-byte cache table + counter + cap state shape."""
-    item_type = RestatingSiteModule
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -395,8 +382,7 @@ class ParallelUnrootedFamilyDetector(
         bounded_peer_map: dict[str, tuple[CompactIndexedClass, ...]] = {}
         if bounded_module_count >= 2:
             for cls in unrooted_bounded:
-                if (peers := tuple((other for other in unrooted_bounded if other.symbol != cls.symbol and other.module_name != cls.module_name))):
-                    bounded_peer_map[cls.symbol] = peers
+                if (peers := tuple((other for other in unrooted_bounded if other.symbol != cls.symbol and other.module_name != cls.module_name))): bounded_peer_map[cls.symbol] = peers
         return self._findings_from_index_and_bounded(class_index, bounded_peer_map)
 
 # ---------------------------------------------------------------------------
@@ -443,14 +429,10 @@ def _numeric_constant_probe_fn(node: ast.AST) -> int | float | None:
 
 def _halving_operator_kind_probe(node: ast.AST):
     match node:
-        case ast.FloorDiv():
-            return 'floordiv'
-        case ast.Mult():
-            return 'mult'
-        case ast.RShift():
-            return 'rshift'
-        case _:
-            return ''
+        case ast.FloorDiv(): return 'floordiv'
+        case ast.Mult(): return 'mult'
+        case ast.RShift(): return 'rshift'
+        case _: return ''
 
 def _except_type_is_oom(handler: ast.ExceptHandler) -> bool:
     if not handler.type: return False
@@ -474,7 +456,6 @@ class _OomRetryHandlerVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
 
 class OomRetryLoopSiteFamily(PresenceSiteModuleFamilyMixin, RestatingSiteFamily):
     """Collect functions hand-rolling OOM `except` backoff/retry handlers."""
-    item_type = RestatingSiteModule
     focused_report_local_only = False
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
@@ -543,7 +524,6 @@ class _ManualNbytesVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
 
 class ManualTensorNbytesSiteFamily(RestatingSiteFamily):
     """Collect `<x>.numel() * <x>.element_size()` sites restating `Tensor.nbytes`."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'numel' not in (source := parsed_module.source) or 'element_size' not in source: return

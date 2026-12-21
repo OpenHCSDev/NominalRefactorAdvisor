@@ -41,15 +41,11 @@ class CompactClassMemberDeclaration(NamedTuple):
     def annotation_reference_parts(self) -> tuple[str, ...] | None:
         """Project the one nominal type named by this member annotation."""
         if self.annotation_expression is None: return None
-        try:
-            annotation = ast.parse(self.annotation_expression, mode='eval').body
-        except SyntaxError:
-            return None
+        try: annotation = ast.parse(self.annotation_expression, mode='eval').body
+        except SyntaxError: return None
         if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
-            try:
-                annotation = ast.parse(annotation.value, mode='eval').body
-            except SyntaxError:
-                return None
+            try: annotation = ast.parse(annotation.value, mode='eval').body
+            except SyntaxError: return None
         if isinstance(annotation, ast.Subscript) and CLASSVAR_ANNOTATION_AUTHORITY.matches(annotation): annotation = annotation.slice
         return NOMINAL_ANNOTATION_SOURCE_AUTHORITY.reference_parts_or_none(annotation)
     @property
@@ -58,33 +54,25 @@ class CompactClassMemberDeclaration(NamedTuple):
         return False if self.expression is not None and _is_lambda_source(self.expression) else not NOMINAL_ANNOTATION_SOURCE_AUTHORITY.annotation_allows_callable(self.annotation_expression) if self.annotation_expression is not None else False if self.constructor_name is not None or self.expression is None else _is_non_callable_literal_source(self.expression)
     def for_member_public_boolean_class_member(self, node, module, caller) -> bool | None:
         """Handle member presence for SourceProductFlowRepository.public_boolean_class_member."""
-        if self.annotation_expression is None or (annotation := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(ast.parse(self.annotation_expression, mode='eval').body)) is None:
-            return False
+        if self.annotation_expression is None or (annotation := NOMINAL_ANNOTATION_SOURCE_AUTHORITY.subscript_or_none(ast.parse(self.annotation_expression, mode='eval').body)) is None: return False
         class_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
         wrapper = caller.reference_or_builtin_witness_at(module, annotation.value, line=self.line, preceding_class_bound_names=class_names)
         return None if wrapper is None else False if wrapper.qualified_name != 'typing.ClassVar' else caller._boolean_annotation(module, annotation.slice, line=self.line, class_names=class_names)
 
 def _is_lambda_source(expression_source: str) -> bool:
-    try:
-        node = ast.parse(expression_source, mode='eval').body
-    except SyntaxError:
-        return False
+    try: node = ast.parse(expression_source, mode='eval').body
+    except SyntaxError: return False
     return is_ast(node, ast.Lambda)
 
 def _is_non_callable_literal_ast(node: ast.AST) -> bool:
     match node:
-        case ast.Tuple() | ast.List() | ast.Dict() | ast.Set() | ast.Constant() | ast.JoinedStr():
-            return True
-        case ast.UnaryOp():
-            return _is_non_callable_literal_ast(node.operand)
-        case _:
-            return False
+        case ast.Tuple() | ast.List() | ast.Dict() | ast.Set() | ast.Constant() | ast.JoinedStr(): return True
+        case ast.UnaryOp(): return _is_non_callable_literal_ast(node.operand)
+        case _: return False
 
 def _is_non_callable_literal_source(expression_source: str) -> bool:
-    try:
-        node = ast.parse(expression_source, mode='eval').body
-    except SyntaxError:
-        return False
+    try: node = ast.parse(expression_source, mode='eval').body
+    except SyntaxError: return False
     return _is_non_callable_literal_ast(node)
 
 CompactClassSyntaxFacets = declare_record('CompactClassSyntaxFacets', [('closed_axis_branch_functions', 'tuple[CompactClosedAxisBranchFunction, ...]', ()), ('exact_type_guards', 'tuple[CompactExactTypeGuard, ...]', ()), ('autoregister_reference_index', 'CompactAutoRegisterReferenceIndex | None', None)])
@@ -115,12 +103,9 @@ def _compact_base_argument_sources(node: ast.ClassDef) -> tuple[tuple[str, ...],
     sources: list[tuple[str, ...]] = []
     for base, _parts in referenced_bases(node):
         match base:
-            case ast.Subscript(slice=ast.Tuple(elts=arguments)):
-                sources.append(tuple((ast.unparse(argument) for argument in arguments)))
-            case ast.Subscript(slice=argument):
-                sources.append((ast.unparse(argument),))
-            case _:
-                sources.append(())
+            case ast.Subscript(slice=ast.Tuple(elts=arguments)): sources.append(tuple((ast.unparse(argument) for argument in arguments)))
+            case ast.Subscript(slice=argument): sources.append((ast.unparse(argument),))
+            case _: sources.append(())
     return tuple(sources)
 
 def _compact_base_key_type_names(node: ast.ClassDef) -> tuple[str | None, ...]:
@@ -176,8 +161,7 @@ def annotation_type_names(node: ast.AST) -> tuple[str, ...]:
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr): return sorted_tuple({*annotation_type_names(node.left), *annotation_type_names(node.right)})
     if isinstance(node, ast.Subscript):
         if TypeWrapper.wraps((base_name := _terminal_reference_name(node.value))): return annotation_type_names(node.slice)
-        if base_name == 'Annotated':
-            return annotation_type_names(node.slice.elts[0]) if isinstance(node.slice, ast.Tuple) and node.slice.elts else annotation_type_names(node.slice)
+        if base_name == 'Annotated': return annotation_type_names(node.slice.elts[0]) if isinstance(node.slice, ast.Tuple) and node.slice.elts else annotation_type_names(node.slice)
     return ()
 
 def _compact_keyed_table_axes(parsed_module: ParsedModule) -> tuple[CompactKeyedTableAxis, ...]:
@@ -208,8 +192,7 @@ def _exact_type_predicate(node: ast.AST) -> tuple[ast.AST, ast.AST, bool, str] |
     else:
         negated = False
         comparison = node
-    if not (isinstance(comparison, ast.Compare) and len(comparison.ops) == 1 and (len(comparison.comparators) == 1)) or not isinstance((operator := comparison.ops[0]), (ast.Is, ast.Eq, ast.IsNot, ast.NotEq)):
-        return None
+    if not (isinstance(comparison, ast.Compare) and len(comparison.ops) == 1 and (len(comparison.comparators) == 1)) or not isinstance((operator := comparison.ops[0]), (ast.Is, ast.Eq, ast.IsNot, ast.NotEq)): return None
     left = comparison.left
     right = comparison.comparators[0]
     subject = BuiltinCall.type_query_subject(left)
@@ -238,8 +221,7 @@ class _BranchReferenceTally(ABC):
         names_by_key: dict[str, set[str]] = defaultdict(set)
         for node in branch:
             for subnode in self.referenced_nodes(node):
-                parts = ExpressionReference.decoded(subnode).attribute_chain
-                if (reference := (None if parts is None else self.reference(parts, receiver))) is not None: names_by_key[reference[0]].add(reference[1])
+                if (reference := (None if (parts := ExpressionReference.decoded(subnode).attribute_chain) is None else self.reference(parts, receiver))) is not None: names_by_key[reference[0]].add(reference[1])
         for key, names in names_by_key.items():
             self.site_counts[function_id][key] += 1
             self.names[function_id][key].update(names)
@@ -264,8 +246,7 @@ def _attribute_chain_parts(node: ast.Attribute) -> tuple[str, ...] | None:
             cur = cur.value  # type: ignore[attr-defined]
         elif cur_type is ast.Subscript:
             cur = cur.value  # type: ignore[attr-defined]
-        else:
-            break
+        else: break
     if type(cur) is not ast.Name: return None
     parts.append(cur.id)  # type: ignore[attr-defined]
     parts.reverse()
@@ -447,11 +428,9 @@ def _compact_class_syntax_facets(parsed_module: ParsedModule, *, collect_autoreg
         for tally in (enum_member_tally, receiver_field_tally): tally.add(active_function_id, branch, receivers_by_function_id[active_function_id])
     for node_index in indices_by_type.get(ast.If, ()) if is_test_module else merge(indices_by_type.get(ast.If, ()), indices_by_type.get(ast.Assert, ())):
         if not active_function_ids_by_scope[(scope_id := syntax_index.scope_ids[node_index])]: continue
-        node = syntax_index.depth_first_nodes[node_index]
-        if (predicate := _exact_type_predicate(node.test)) is None: continue
+        if (predicate := _exact_type_predicate((node := syntax_index.depth_first_nodes[node_index]).test)) is None: continue
         if isinstance(node, ast.If):
-            if not (not (matches_exact_type_when_true := predicate[2]) and _fail_loud_block(node.body) or (matches_exact_type_when_true and _fail_loud_block(node.orelse))):
-                continue
+            if not (not (matches_exact_type_when_true := predicate[2]) and _fail_loud_block(node.body) or (matches_exact_type_when_true and _fail_loud_block(node.orelse))): continue
         elif not predicate[2]: continue
         if parsed_module.fact(ModuleFunctionScopeBindings).binds_name('type', active_function_ids_by_scope[scope_id]): continue
         subject, type_reference, matches_exact_type_when_true, expression = predicate
@@ -462,8 +441,7 @@ def _compact_class_syntax_facets(parsed_module: ParsedModule, *, collect_autoreg
     for qualname, function in syntax_index.named_functions:
         axes = enum_member_tally.facts(id(function))
         receiver_field_reads = receiver_field_tally.facts(id(function))
-        if axes or receiver_field_reads:
-            closed_axis_functions.append(CompactClosedAxisBranchFunction(file_path=file_path, line=function.lineno, qualname=qualname, axes=axes, receiver_field_reads=receiver_field_reads))
+        if axes or receiver_field_reads: closed_axis_functions.append(CompactClosedAxisBranchFunction(file_path=file_path, line=function.lineno, qualname=qualname, axes=axes, receiver_field_reads=receiver_field_reads))
     return CompactClassSyntaxFacets(autoregister_reference_index=autoregister_index, closed_axis_branch_functions=tuple(closed_axis_functions), exact_type_guards=tuple(exact_type_guards))
 
 def _compact_class_member_declarations(node: ast.ClassDef) -> tuple[CompactClassMemberDeclaration, ...]:
@@ -492,6 +470,5 @@ def _compact_sorted_key_calls(parsed_module: ParsedModule) -> tuple[CompactSorte
             for child in ast.walk(keyword.value):
                 if not (isinstance(child, ast.Call) and isinstance(child.func, ast.Name) and (child.func.id == 'attrgetter')): continue
                 key_attribute_names.update((argument.value for argument in child.args if isinstance(argument, ast.Constant) and isinstance(argument.value, str)))
-        if key_attribute_names:
-            calls.append(CompactSortedKeyCall(file_path=parsed_module.file_path, line=node.lineno, registry_owner_names=registry_owner_names, key_attribute_names=sorted_tuple(key_attribute_names)))
+        if key_attribute_names: calls.append(CompactSortedKeyCall(file_path=parsed_module.file_path, line=node.lineno, registry_owner_names=registry_owner_names, key_attribute_names=sorted_tuple(key_attribute_names)))
     return tuple(calls)

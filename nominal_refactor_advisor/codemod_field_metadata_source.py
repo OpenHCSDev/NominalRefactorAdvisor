@@ -42,16 +42,13 @@ class FieldMetadataKeywordRemoval(SourceTextGeometry):
         syntax = self.snapshot.parsed_module_for_source_path(self.owner.file_path).syntax_index
         calls = []
         for index, call in syntax.indexed_nodes_of_type(ast.Call):
-            ancestors = syntax.ancestor_nodes(index)
-            if self.field not in ancestors or any((isinstance(ancestor, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for ancestor in ancestors)):
-                continue
+            if self.field not in (ancestors := syntax.ancestor_nodes(index)) or any((isinstance(ancestor, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for ancestor in ancestors)): continue
             calls.append(call)
         return tuple(calls)
     @cached_property
     def call(self) -> ast.Call:
         symbol = self.snapshot.source_index.symbol_for_target(self.callee)
-        if len((calls := tuple((call for call in self.candidates() if self.stable_name(call.func) == symbol)))) != 1:
-            raise ValueError(f'Expected one metadata call to {symbol!r}; found {len(calls)}')
+        if len((calls := tuple((call for call in self.candidates() if self.stable_name(call.func) == symbol)))) != 1: raise ValueError(f'Expected one metadata call to {symbol!r}; found {len(calls)}')
         self.selection_count.require_actual_count(len(calls))
         call, = calls
         if CallKeywords.of(call.keywords).splats: raise ValueError('Expanded keyword arguments leave metadata removal ambiguous')
@@ -76,8 +73,7 @@ class PrunedFieldMetadataKeywordRemoval(FieldMetadataKeywordRemoval):
     def annotation(self) -> ast.Subscript:
         annotation = self.field.annotation
         name = f'{Annotated.__module__}.{Annotated.__qualname__}'
-        if not isinstance(annotation, ast.Subscript) or self.stable_name(annotation.value) != name:
-            raise ValueError('Selected field must directly use the original typing.Annotated')
+        if not isinstance(annotation, ast.Subscript) or self.stable_name(annotation.value) != name: raise ValueError('Selected field must directly use the original typing.Annotated')
         if not isinstance(annotation.slice, ast.Tuple) or len(annotation.slice.elts) < 2: raise ValueError('Selected annotation has no metadata entries')
         return annotation
     @property
@@ -88,6 +84,5 @@ class PrunedFieldMetadataKeywordRemoval(FieldMetadataKeywordRemoval):
         value, = self.entries[:1]
         start, end = self.required_node_offsets(self.annotation)
         value_start, value_end = self.required_node_offsets(value)
-        if any((self.span_contains_comment(span) for span in (SourceTextSpan(start, value_start), SourceTextSpan(value_end, end)))):
-            raise ValueError('Annotation elision would remove a comment')
+        if any((self.span_contains_comment(span) for span in (SourceTextSpan(start, value_start), SourceTextSpan(value_end, end)))): raise ValueError('Annotation elision would remove a comment')
         return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=self.source[value_start:value_end]),)

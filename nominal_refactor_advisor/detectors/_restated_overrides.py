@@ -2,10 +2,9 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
-from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from collections.abc import Iterator
+from dataclasses import replace
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.detectors._base import CompactClassRepositoryContext, CompactMultiProjectionCandidateDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
@@ -24,7 +23,6 @@ from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynt
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.finding_recipes import PrewarmTypeCheckerMixin
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
@@ -45,13 +43,11 @@ def _own_dict_key_read_collector(_root: ast.AST, parsed_module: ParsedModule):
     for _node in iter_ast_preorder(_root):
         match _node:
             case ast.Call():
-                if _node.args and isinstance(_node.func, ast.Attribute) and (_node.func.attr in {'get', 'pop'}) and _is_own_namespace_expr(_node.func.value):
-                    _record_key_expr(_node.args[0], _node.lineno)
+                if _node.args and isinstance(_node.func, ast.Attribute) and (_node.func.attr in {'get', 'pop'}) and _is_own_namespace_expr(_node.func.value): _record_key_expr(_node.args[0], _node.lineno)
             case ast.Subscript():
                 if _is_own_namespace_expr(_node.value): _record_key_expr(_node.slice, _node.lineno)
             case ast.Compare():
-                if len(_node.ops) == 1 and len(_node.comparators) == 1 and isinstance(_node.ops[0], (ast.In, ast.NotIn)) and _is_own_namespace_expr(_node.comparators[0]):
-                    _record_key_expr(_node.left, _node.lineno)
+                if len(_node.ops) == 1 and len(_node.comparators) == 1 and isinstance(_node.ops[0], (ast.In, ast.NotIn)) and _is_own_namespace_expr(_node.comparators[0]): _record_key_expr(_node.left, _node.lineno)
     return keys
 
 class OwnDictKeyReadProjectionFamily(RestatingSiteFamily[OwnDictKeyReadModule]):
@@ -105,8 +101,7 @@ class RestatedOverrideDetector(
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[RestatedOverrideCandidate, ...]:
         verdicts = self._verdicts(context)
         if ScanCache.active() is not None:
-            slot = _base_restated_override_slot()
-            if (base_entry := slot[0]) is not None:
+            if (base_entry := _base_restated_override_slot()[0]) is not None:
                 base_projs, base_index, base_by_symbol = base_entry
                 base_by_path = {p.file_path: p for p in base_projs}
                 cur_projs = tuple(context.projections)
@@ -123,8 +118,7 @@ class RestatedOverrideDetector(
                     for sym in old_by_sym.keys() | new_by_sym.keys():
                         old_c = old_by_sym.get(sym)
                         new_c = new_by_sym.get(sym)
-                        if old_c is None or new_c is None or _ro_sig(old_c) != _ro_sig(new_c):
-                            semantically_changed.add(sym)
+                        if old_c is None or new_c is None or _ro_sig(old_c) != _ro_sig(new_c): semantically_changed.add(sym)
                         elif old_c.line != new_c.line: line_shifted[sym] = new_c
                     affected: set[str] = set(semantically_changed)
                     for sym in semantically_changed:
@@ -144,9 +138,7 @@ class RestatedOverrideDetector(
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None: return self.rejected_evaluation('deleting a restated member needs source context and its class', (NeededInput.PROOF,))
-        index = context.execution_snapshot().overlap_class_index
-        symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
-        if (indexed := (None if symbol is None else index.classes_by_symbol.get(symbol))) is None:
+        if (indexed := (None if (symbol := (index := context.execution_snapshot().overlap_class_index).symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)) is None else index.classes_by_symbol.get(symbol))) is None:
             return self.rejected_evaluation(f'`{evidence.symbol}` left the source', (NeededInput.PROOF,))
         operation = DeleteRestatedOverridesOperation(target=source_rewrite_target(indexed))
         return self.prove_operation_for_finding(finding, context, operation, 'The class inherits the same declaration: every lookup reaches an identical copy.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')

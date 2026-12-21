@@ -2,14 +2,12 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
-from .ast_projection import ShallowAstNodeProbe
 import tokenize
 import sys
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
 from nominal_refactor_advisor.ast_field_decoders import end_column_offsets
@@ -175,12 +173,10 @@ def _statement_comment(source: str, statement: ast.stmt) -> tuple[str, bool] | N
     line rather than inside the alias list.
     """
     if statement.lineno == statement.end_lineno:
-        for end_column in end_column_offsets(statement):
-            return (tail, True) if (tail := source.splitlines()[statement.lineno - 1].encode()[end_column:].decode().strip()).startswith('#') else None
+        for end_column in end_column_offsets(statement): return (tail, True) if (tail := source.splitlines()[statement.lineno - 1].encode()[end_column:].decode().strip()).startswith('#') else None
         return None
     end_lineno = statement.end_lineno or statement.lineno
-    if len((comments := [token for token in SourceTextGeometry(source).tokens if token.type == tokenize.COMMENT and statement.lineno <= token.start[0] <= end_lineno])) != 1:
-        return None
+    if len((comments := [token for token in SourceTextGeometry(source).tokens if token.type == tokenize.COMMENT and statement.lineno <= token.start[0] <= end_lineno])) != 1: return None
     return (comment_token.string.strip(), True) if (comment_token := comments[0]).start[0] == statement.lineno else (comment_token.string.strip(), False) if comment_token.start[0] == end_lineno else None
 
 def node_contains_comment(source: str, node: ast.AST) -> bool:
@@ -201,10 +197,8 @@ class _TopLevelImportSectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.stopped = False
     def scan_statement(self, statement: ast.stmt) -> None: self.visit(statement)
     def _record_import(self, node: ImportStatement) -> None:
-        if self.saw_bootstrap:
-            self.post_bootstrap.append(node)
-        else:
-            self.pre_bootstrap.append(node)
+        if self.saw_bootstrap: self.post_bootstrap.append(node)
+        else: self.pre_bootstrap.append(node)
     def visit_Import(self, node: ast.Import) -> None: self._record_import(node)
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None: self._record_import(node)
     def visit_If(self, node: ast.If) -> None:
@@ -220,18 +214,15 @@ def _obsolete_name_partitioner(root: ast.AST, replaced_spans: tuple[_AstNodeSpan
         span = _located_span(node)
         in_replaced = any((_ast_span_contains(outer, span) for outer in replaced_spans))
         in_kept = any((_ast_span_contains(outer, span) for outer in kept_capture_spans))
-        if in_replaced and (not in_kept):
-            _r_removed_names.add(node.id)
-        else:
-            _r_outside_names.add(node.id)
+        if in_replaced and (not in_kept): _r_removed_names.add(node.id)
+        else: _r_outside_names.add(node.id)
     return (_r_removed_names, _r_outside_names)
 
 def _function_def_collector(_root: ast.AST):
     functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
     for _node in iter_ast_preorder(_root):
         match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                functions.append(_node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): functions.append(_node)
     return functions
 
 def _direct_local_import_collector(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[tuple[ImportStatement, int]]:
@@ -246,28 +237,17 @@ def _direct_local_import_collector(fn: ast.FunctionDef | ast.AsyncFunctionDef) -
         _suite_len = previous
     def _visit(_node):
         match _node:
-            case ast.Import() as node:
-                imports.append((node, _suite_len))
-            case ast.ImportFrom() as node:
-                imports.append((node, _suite_len))
-            case ast.If() as node:
-                _visit_suites(node.body, node.orelse)
-            case ast.For() as node:
-                _visit_suites(node.body, node.orelse)
-            case ast.AsyncFor() as node:
-                _visit_suites(node.body, node.orelse)
-            case ast.While() as node:
-                _visit_suites(node.body, node.orelse)
-            case ast.With() as node:
-                _visit_suites(node.body)
-            case ast.AsyncWith() as node:
-                _visit_suites(node.body)
-            case ast.Try() as node:
-                _visit_suites(node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
-            case ast.TryStar() as node:
-                _visit_suites(node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
-            case ast.Match() as node:
-                _visit_suites(*(case.body for case in node.cases))
+            case ast.Import() as node: imports.append((node, _suite_len))
+            case ast.ImportFrom() as node: imports.append((node, _suite_len))
+            case ast.If() as node: _visit_suites(node.body, node.orelse)
+            case ast.For() as node: _visit_suites(node.body, node.orelse)
+            case ast.AsyncFor() as node: _visit_suites(node.body, node.orelse)
+            case ast.While() as node: _visit_suites(node.body, node.orelse)
+            case ast.With() as node: _visit_suites(node.body)
+            case ast.AsyncWith() as node: _visit_suites(node.body)
+            case ast.Try() as node: _visit_suites(node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
+            case ast.TryStar() as node: _visit_suites(node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
+            case ast.Match() as node: _visit_suites(*(case.body for case in node.cases))
     _visit_suites(fn.body)
     return imports
 
@@ -389,25 +369,20 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         source_lines = source.splitlines()
         for fn in _function_def_collector(module):
             fn_span = _located_span(fn)
-            if not any((_ast_span_contains(fn_span, span) for span in replaced_spans)) or not (obsolete_local := _obsolete_names_in_tree(fn, replaced_spans, kept_capture_spans, introduced_names)):
-                continue
+            if not any((_ast_span_contains(fn_span, span) for span in replaced_spans)) or not (obsolete_local := _obsolete_names_in_tree(fn, replaced_spans, kept_capture_spans, introduced_names)): continue
             for stmt, block_len in _direct_local_import_collector(fn):
                 if node_contains_comment(source, stmt): continue
-                end_line = stmt.end_lineno or stmt.lineno
-                if stmt.lineno == end_line:
+                if stmt.lineno == (end_line := (stmt.end_lineno or stmt.lineno)):
                     raw_line = source_lines[stmt.lineno - 1].strip()
                     if (seg := ast.get_source_segment(source, stmt)) is not None and raw_line != seg.strip(): continue
                 requested = RequestedImportStatement(stmt, scope=ModuleImportScope.RUNTIME)
                 original_aliases = tuple((ImportAlias.from_alias(a) for a in stmt.names))
-                if (retained := tuple((alias for alias in original_aliases if not frozenset(alias.bound_names_in(requested.declaration)) & obsolete_local))) == original_aliases:
-                    continue
+                if (retained := tuple((alias for alias in original_aliases if not frozenset(alias.bound_names_in(requested.declaration)) & obsolete_local))) == original_aliases: continue
                 prune_rationale = self.rationale or f'Prune unused local import in {self.file_path!r}.'
                 stmt_span = SourceLineSpan(stmt.lineno, end_line)
                 if not retained:
-                    if block_len == 1:
-                        edits.append(self._span_replacement(stmt_span, (f'{_line_indentation(source, stmt.lineno)}pass\n',), prune_rationale))
-                    else:
-                        edits.append(self._span_deletion(stmt_span, prune_rationale))
+                    if block_len == 1: edits.append(self._span_replacement(stmt_span, (f'{_line_indentation(source, stmt.lineno)}pass\n',), prune_rationale))
+                    else: edits.append(self._span_deletion(stmt_span, prune_rationale))
                 else:
                     indented = _indented_source_for_statement(source, stmt, requested.with_aliases(retained).source_in(self.file_path))
                     edits.append(self._span_replacement(stmt_span, SourceTextGeometry(source).generated_lines(indented), prune_rationale))
@@ -439,8 +414,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         aliases_by_statement = {id(statement): [ImportAlias.from_alias(alias) for alias in statement.names] for statement in import_statements}
         for statement in import_from_statements:
             scope = scope_by_statement_id[id(statement)]
-            module_name = ImportFromModuleName.from_node(statement)
-            if (removed_names := removals_by_module.get((scope, module_name), frozenset())) and '*' not in removed_names and any((alias.name == '*' for alias in statement.names)):
+            if (removed_names := removals_by_module.get((scope, (module_name := ImportFromModuleName.from_node(statement))), frozenset())) and '*' not in removed_names and any((alias.name == '*' for alias in statement.names)):
                 raise ValueError(f'Cannot remove named imports from star import {module_name.source!r}')
             aliases_by_statement[id(statement)] = [alias for alias in aliases_by_statement[id(statement)] if alias.name not in removed_names]
         if (unmatched_removals := {(scope_key, module_key): names for (scope_key, module_key), names in removals_by_module.items() if names and (not any((scope_by_statement_id[id(statement)] is scope_key and ImportFromModuleName.from_node(statement) == module_key for statement in import_from_statements)))}):
@@ -453,8 +427,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
             for alias in aliases_by_statement[id(statement)]:
                 if (removals := requested_bound_name_removals.intersection((ImportBoundNameRemoval(name=bound_name, scope=scope) for bound_name in alias.bound_names_in(requested_statement.declaration)))):
                     matched_bound_name_removals |= removals
-                else:
-                    retained_aliases.append(alias)
+                else: retained_aliases.append(alias)
             aliases_by_statement[id(statement)] = retained_aliases
         if (unmatched_bound_name_removals := tuple(sorted(requested_bound_name_removals - matched_bound_name_removals))):
             raise ValueError(f'Import bindings no longer resolve for removal: {tuple(((item.scope.value, item.name) for item in unmatched_bound_name_removals))!r}')
@@ -462,10 +435,8 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
         package = '' if importing_file is None else '.'.join(importing_file.module_path_identity.package_parts)
         def imported_module(name: ImportFromModuleName) -> str:
             """The module a from-import names, whether spelled absolute or relative."""
-            try:
-                return name.resolve_from_package(lambda: package)
-            except ValueError:
-                return name.source
+            try: return name.resolve_from_package(lambda: package)
+            except ValueError: return name.source
         pending_additions: list[RequestedImportStatement] = []
         for addition in additions:
             matching_from_statements = tuple((statement for statement in import_from_statements if scope_by_statement_id[id(statement)] is addition.scope if addition.module_name is not None and imported_module(addition.module_name) == imported_module(ImportFromModuleName.from_node(statement))))
@@ -509,8 +480,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
                 replacement_source = f'{rewritten[0]}  {comment_text}\n' if len(rewritten) == 1 else '\n'.join((f'{rewritten[0]}  {comment_text}', *rewritten[1:])) + '\n' if on_opening_line else '\n'.join((*rewritten[:-1], f'{rewritten[-1]}  {comment_text}')) + '\n'
             if scope.is_guarded and replacement_source: replacement_source = _indented_source_for_statement(source, statement, replacement_source)
             replacements.append(self._span_replacement(SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno), SourceTextGeometry(source).generated_lines(replacement_source), self.rationale or f'Update import bindings in {self.file_path!r}.'))
-        if pending_additions:
-            replacements.extend(self._pending_addition_edits(source=source, module=module, pending_additions=tuple(pending_additions), guard_projection=guard_projection))
+        if pending_additions: replacements.extend(self._pending_addition_edits(source=source, module=module, pending_additions=tuple(pending_additions), guard_projection=guard_projection))
         replacements.extend(local_prune_edits)
         return tuple(replacements)
     def _pending_addition_edits(self, *, source: str, module: ast.Module, pending_additions: tuple[RequestedImportStatement, ...], guard_projection: TypeCheckingGuardProjection) -> tuple[SourceInsertion, ...]:
@@ -576,8 +546,7 @@ class ImportSourceGroup(AttributedStrEnum):
     @classmethod
     def from_module_reference(cls, reference: ImportFromModuleName, first_party: frozenset[str]) -> ImportSourceGroup:
         """Require one declaration-owned match, independent of source-order rank."""
-        if len((matches := tuple((group for group in cls if group._reference_matcher(reference, first_party))))) != 1:
-            raise ValueError(f'Import reference has no unique canonical source group: {reference.source!r}')
+        if len((matches := tuple((group for group in cls if group._reference_matcher(reference, first_party))))) != 1: raise ValueError(f'Import reference has no unique canonical source group: {reference.source!r}')
         return matches[0]
 
 @dataclass(frozen=True)
@@ -660,8 +629,7 @@ class ImportLayout(ABC):
         """The layout of `statement` as written in `file_path`: a parenthesised
         import stays a column, a one-line import stays one line while it fits."""
         match statement:
-            case ast.ImportFrom(lineno=int(start), end_lineno=int(end)) if end != start:
-                return ColumnImportLayout()
+            case ast.ImportFrom(lineno=int(start), end_lineno=int(end)) if end != start: return ColumnImportLayout()
             case ast.ImportFrom(col_offset=int(indent)):
                 return FittedImportLayout(
                     DeclaredRoot.line_length_for(Path(file_path)) - indent

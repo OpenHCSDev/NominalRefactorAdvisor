@@ -2,7 +2,6 @@
 
 Dispatches every `QueryVerb` the `query_verbs` package registers over `RepositoryQueryIndex`.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member
 import argparse
@@ -70,7 +69,6 @@ class _ProgrammaticQueryArgumentParser(argparse.ArgumentParser):
     """ArgumentParser variant that raises `ValueError` instead of calling `sys.exit`."""
     def error(self, message: str) -> Never: raise ValueError(message)
     def exit(self, status: int=0, message: str | None=None) -> Never: raise ValueError((message or f'Query argument error (exit {status})').strip())
-
 _QUERY_HELP_DESCRIPTION = "Answer questions about Python code from a cached static index without importing\nthe target code. Cold loads build the index; warm queries reuse it. Use --timing\nfor actual load/cache measurements. Progress goes to stderr; JSON stays on stdout.\nAsk here before opening files or grepping.\nUse each verb's --help for its target and scope options.\n\n" + render_sections((UNDERSTAND,)) + '\n\nEvery verb, with its own --help:'
 
 def _build_query_parser(verbs: Mapping[str, type[QueryVerb]], *, parser_cls: type[argparse.ArgumentParser]=argparse.ArgumentParser) -> argparse.ArgumentParser:
@@ -88,9 +86,8 @@ def _build_query_parser(verbs: Mapping[str, type[QueryVerb]], *, parser_cls: typ
 
 def parse_query_argv(argv: Sequence[str]) -> tuple[type[QueryVerb], argparse.Namespace]:
     """Parse `nra query` argv without exiting and resolve its `QueryVerb` class."""
-    verbs = _verbs_for_argv(argv)
-    args = _build_query_parser(verbs, parser_cls=_ProgrammaticQueryArgumentParser).parse_args(list(argv))
-    if (verb_cls := verbs.get(args.verb or '')) is None: raise ValueError(f'Unknown query verb: {args.verb!r}')
+    if (verb_cls := (verbs := _verbs_for_argv(argv)).get((args := _build_query_parser(verbs, parser_cls=_ProgrammaticQueryArgumentParser).parse_args(list(argv))).verb or '')) is None:
+        raise ValueError(f'Unknown query verb: {args.verb!r}')
     normalize(args)
     verb_cls.resolve_root(args)
     return (verb_cls, args)
@@ -133,10 +130,7 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
     if not argv:
         _build_query_parser(registered_query_verbs()).print_help()
         return 0
-    verbs = _verbs_for_argv(argv)
-    parser = _build_query_parser(verbs)
-    args = parser.parse_args(list(argv))
-    if not (verb_cls := verbs.get(args.verb or '')):
+    if not (verb_cls := (verbs := _verbs_for_argv(argv)).get((args := (parser := _build_query_parser(verbs)).parse_args(list(argv))).verb or '')):
         parser.print_help()
         return 2
     try:
@@ -144,8 +138,7 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
         root_path = verb_cls.resolve_root(args)
         resolved_with_roots = tuple((ExecutionWorkingDirectory.resolve(root) for root in args.with_roots))
         for root in (root_path, *resolved_with_roots): SourceRoot.admit(root)
-    except (ValueError, OSError) as error:
-        parser.error(str(error))
+    except (ValueError, OSError) as error: parser.error(str(error))
     def _run_local() -> int:
         with QueryProgress.run():
             if not resolved_with_roots:
@@ -153,30 +146,23 @@ def run_query_argv(argv: Sequence[str], *, use_heavy_run: bool=False) -> int:
                 if (fast_hit := verb_cls.fast_absent_result(root_path, args, include_tests=bool(args.include_tests))) is not None:
                     fast_result, coverage = fast_hit
                     record_ghost_hit(f'nra:query:{verb_cls.verb_name}', repo='NominalRefactorAdvisor')
-                    if not verb_cls.suppresses_read_footer(args):
-                        fast_result = fast_result.extended(['', f"READ: {coverage} (add --with ROOT to count a consumer repository's uses)"], read_roots=[coverage])
+                    if not verb_cls.suppresses_read_footer(args): fast_result = fast_result.extended(['', f"READ: {coverage} (add --with ROOT to count a consumer repository's uses)"], read_roots=[coverage])
                     if args.timing: print(f'[nra query] modules=0 cached=0 parsed=0 load={time.perf_counter() - fast_t0:.3f}s', file=sys.stderr)
-                    if args.json:
-                        print(json.dumps(fast_result.json_payload, indent=2, sort_keys=True))
-                    else:
-                        print(fast_result.text)
+                    if args.json: print(json.dumps(fast_result.json_payload, indent=2, sort_keys=True))
+                    else: print(fast_result.text)
                     return fast_result.exit_code
             cache_dir_override = ExecutionWorkingDirectory.resolve(args.cache_dir) if args.cache_dir else None
             try:
                 index = RepositoryQueryIndex.load(root_path, include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
                 siblings = load_sibling_indexes(tuple((str(root) for root in resolved_with_roots)), include_tests=bool(args.include_tests), use_cache=not bool(args.no_cache), cache_dir=cache_dir_override)
-            except (ValueError, OSError, SyntaxError) as error:
-                parser.error(str(error))
+            except (ValueError, OSError, SyntaxError) as error: parser.error(str(error))
             if (skipped_foreign := (*index.skipped_foreign_syntax, *(item for sibling in siblings for item in sibling.skipped_foreign_syntax))):
                 print(f'[nra query] skipped {len(skipped_foreign)} non-Python-3 file(s) with foreign syntax (e.g. {skipped_foreign[0].format_notice()}); pass --root <owned_file_or_dir> to scope to owned sources', file=sys.stderr)
             QueryProgress.phase(f'Resolving {args.verb} query')
             result = execute_query_with_index(index, verb_cls, args, siblings)
-            if args.timing:
-                print(f'[nra query] modules={len(index.modules)} cached={index.cache_hit_count} parsed={index.parsed_count} load={index.load_seconds:.3f}s', file=sys.stderr)
-            if args.json:
-                print(json.dumps(result.json_payload, indent=2, sort_keys=True))
-            else:
-                print(result.text)
+            if args.timing: print(f'[nra query] modules={len(index.modules)} cached={index.cache_hit_count} parsed={index.parsed_count} load={index.load_seconds:.3f}s', file=sys.stderr)
+            if args.json: print(json.dumps(result.json_payload, indent=2, sort_keys=True))
+            else: print(result.text)
             return result.exit_code
     return _run_query_through_heavy_server(tuple(argv), root_path, resolved_with_roots, _run_local) if use_heavy_run else _run_local()
 
@@ -186,5 +172,4 @@ def process_main() -> int:
     sys.stdout.flush()
     sys.stderr.flush()
     raise SystemExit(code)
-
 if __name__ == '__main__': process_main()

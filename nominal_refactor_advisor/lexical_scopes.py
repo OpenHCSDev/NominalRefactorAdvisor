@@ -3,9 +3,8 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from enum import StrEnum
 from functools import cached_property
 from typing import ClassVar, Self
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY, ScopeBindingCollector
@@ -96,8 +95,7 @@ class LexicalScopeContext:
         """Return the decision and its determining frame from the same lookup."""
         class_namespace_visible = True
         for scope in reversed(self.scopes):
-            if (resolution := scope.resolve_name(name, class_namespace_visible=class_namespace_visible)) is not None:
-                return (resolution, scope.node if resolution is LexicalNameResolution.INTERNAL else None)
+            if (resolution := scope.resolve_name(name, class_namespace_visible=class_namespace_visible)) is not None: return (resolution, scope.node if resolution is LexicalNameResolution.INTERNAL else None)
             class_namespace_visible &= not scope.hides_enclosing_class_namespace
         return (LexicalNameResolution.EXTERNAL, None)
     @property

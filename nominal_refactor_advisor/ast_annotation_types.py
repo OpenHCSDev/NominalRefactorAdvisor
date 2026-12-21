@@ -7,7 +7,6 @@ Used in two places:
 2. As a refinement when `mypy` returns `Any` because `follow_imports = "skip"`
    left a sibling repository module or imported symbol unanalyzed.
 """
-
 from __future__ import annotations
 import ast
 import builtins
@@ -22,7 +21,7 @@ from nominal_refactor_advisor.lexical_bindings import ScopeBindingCollector
 from nominal_refactor_advisor.ast_field_decoders import end_column_offsets, end_line_numbers
 from nominal_refactor_advisor.ast_projection import EXIT_STATEMENT_NODES, YIELD_EXPRESSION_NODES, ExpressionReference
 from nominal_refactor_advisor.declared_root import DeclaredRoot
-from nominal_refactor_advisor.probe_owner import FailedReceiverType, InferredReceiverType, ReceiverType
+from nominal_refactor_advisor.probe_owner import InferredReceiverType
 _BUILTIN_TYPE_NAMES: frozenset[str] = frozenset((name for name, value in vars(builtins).items() if isinstance(value, type)))
 _METACLASS_BASES: frozenset[str] = frozenset({'builtins.type', 'typing.Type', 'abc.ABCMeta', 'enum.EnumMeta', 'enum.EnumType', 'metaclass_registry.AutoRegisterMeta'})
 _PROTOCOL_BASES: frozenset[str] = frozenset({'typing.Protocol', 'typing_extensions.Protocol'})
@@ -60,15 +59,14 @@ def _extract_imports(module_name: str, tree: ast.Module) -> dict[str, str]:
     return imports
 
 def _is_classmethod(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in fn.decorator_list))
+
 def _is_staticmethod(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool: return any((isinstance(dec, ast.Name) and dec.id == 'staticmethod' for dec in fn.decorator_list))
 _PROPERTY_DECORATOR_NAMES = frozenset({'property', 'cached_property'})
 
 def _parse_annotation_expr(node: ast.expr) -> ast.expr:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        try:
-            return ast.parse(node.value, mode='eval').body
-        except SyntaxError:
-            return node
+        try: return ast.parse(node.value, mode='eval').body
+        except SyntaxError: return node
     return node
 
 def _dotted_name(node: ast.expr) -> str | None: return node.id if isinstance(node, ast.Name) else f'{prefix}.{node.attr}' if isinstance(node, ast.Attribute) and (prefix := _dotted_name(node.value)) is not None else None
@@ -93,12 +91,9 @@ class _AstModuleIndex:
         module_ann: dict[str, ast.expr] = {}
         module_assign: dict[str, ast.expr] = {}
         for stmt in tree.body:
-            if isinstance(stmt, ast.ClassDef):
-                classes[stmt.name] = stmt
-            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                functions[stmt.name] = stmt
-            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-                module_ann[stmt.target.id] = stmt.annotation
+            if isinstance(stmt, ast.ClassDef): classes[stmt.name] = stmt
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)): functions[stmt.name] = stmt
+            elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name): module_ann[stmt.target.id] = stmt.annotation
             elif isinstance(stmt, ast.Assign):
                 for target in stmt.targets:
                     if isinstance(target, ast.Name): module_assign[target.id] = stmt.value
@@ -162,14 +157,10 @@ class AstAnnotationResolver:
             return idx
         if (resolved_mod_name := (self._module_by_path.get(file_path) or self._module_by_path.get(norm))) is None: return None
         if (file_text := self.text_by_module.get(resolved_mod_name)) is None:
-            try:
-                file_text = Path(file_path).read_text(encoding='utf-8')
-            except OSError:
-                return None
-        try:
-            tree = ast.parse(file_text, filename=file_path)
-        except SyntaxError:
-            return None
+            try: file_text = Path(file_path).read_text(encoding='utf-8')
+            except OSError: return None
+        try: tree = ast.parse(file_text, filename=file_path)
+        except SyntaxError: return None
         idx = _AstModuleIndex.build(file_path, resolved_mod_name, tree)
         self._indices_by_path[file_path] = idx
         self._indices_by_path[norm] = idx
@@ -183,8 +174,7 @@ class AstAnnotationResolver:
         if (ext_path := DeclaredRoot.module_file(repo_root, module_name)) is None:
             self._external_indices_by_module[module_name] = None
             return None
-        try:
-            tree = ast.parse(ext_path.read_text(encoding='utf-8'), filename=str(ext_path))
+        try: tree = ast.parse(ext_path.read_text(encoding='utf-8'), filename=str(ext_path))
         except (OSError, SyntaxError):
             self._external_indices_by_module[module_name] = None
             return None
@@ -202,8 +192,7 @@ class AstAnnotationResolver:
         return f'{idx.imports[head]}.{tail}' if head in idx.imports else f'{idx.module_name}.{dotted}' if head in idx.classes else None
     def _resolve_base_symbol(self, dotted: str, idx: _AstModuleIndex) -> str | None:
         """Resolve a class-base spelling without discarding `Protocol` or `object`."""
-        if '.' not in dotted:
-            return f'{idx.module_name}.{dotted}' if dotted in idx.classes else idx.imports[dotted] if dotted in idx.imports else f'builtins.{dotted}' if dotted in _BUILTIN_TYPE_NAMES else None
+        if '.' not in dotted: return f'{idx.module_name}.{dotted}' if dotted in idx.classes else idx.imports[dotted] if dotted in idx.imports else f'builtins.{dotted}' if dotted in _BUILTIN_TYPE_NAMES else None
         head, _, tail = dotted.partition('.')
         return f'{idx.imports[head]}.{tail}' if head in idx.imports else f'{idx.module_name}.{dotted}' if head in idx.classes else dotted if head == 'builtins' else None
     def _inherits_metaclass(self, symbol: str, anchor_file_path: str, seen: set[str]) -> bool:
@@ -239,16 +228,12 @@ class AstAnnotationResolver:
         return is_non_class
     def _resolve_annotation(self, ann: ast.expr, idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...], expanding: frozenset[str]=frozenset()) -> InferredReceiverType | None:
         """The type an annotation declares. A bare name the module binds once by assignment (`Value = str | Rows | None`) is what it is bound to; `expanding` holds the aliases being expanded, so two that name each other resolve to nothing."""
-        if isinstance((expr := _parse_annotation_expr(ann)), ast.BinOp) and isinstance(expr.op, ast.BitOr):
-            return self._merge_union_branches((expr.left, expr.right), idx, cls_stack, expanding)
+        if isinstance((expr := _parse_annotation_expr(ann)), ast.BinOp) and isinstance(expr.op, ast.BitOr): return self._merge_union_branches((expr.left, expr.right), idx, cls_stack, expanding)
         if isinstance(expr, ast.Subscript):
-            base_name = _dotted_name(expr.value)
-            if (short := (base_name.rpartition('.')[2] if base_name else '')) == 'Optional':
-                return self._merge_union_branches((expr.slice, ast.Constant(value=None)), idx, cls_stack)
+            if (short := (base_name.rpartition('.')[2] if (base_name := _dotted_name(expr.value)) else '')) == 'Optional': return self._merge_union_branches((expr.slice, ast.Constant(value=None)), idx, cls_stack)
             if short == 'Union': return self._merge_union_branches(tuple(expr.slice.elts) if isinstance(expr.slice, ast.Tuple) else (expr.slice,), idx, cls_stack)
             if short in _TRANSPARENT_QUALIFIERS: return self._resolve_annotation(expr.slice, idx, cls_stack)
-            if short in _ANNOTATED_QUALIFIERS:
-                return self._resolve_annotation(expr.slice.elts[0] if isinstance(expr.slice, ast.Tuple) and expr.slice.elts else expr.slice, idx, cls_stack)
+            if short in _ANNOTATED_QUALIFIERS: return self._resolve_annotation(expr.slice.elts[0] if isinstance(expr.slice, ast.Tuple) and expr.slice.elts else expr.slice, idx, cls_stack)
             if short in _TYPE_WRAPPERS:
                 return None if (inner := self._resolve_annotation(expr.slice, idx, cls_stack)) is None or not inner.classes else InferredReceiverType(spelled=f'type[{inner.spelled}]', classes=inner.classes, instances=False, families=inner.classes)
             return InferredReceiverType(spelled=sym, classes=(sym,), instances=self._is_non_class_instance_symbol(sym, idx.file_path), families=()) if base_name is not None and (sym := self._resolve_dotted_symbol(base_name, idx, cls_stack)) is not None else None
@@ -260,10 +245,8 @@ class AstAnnotationResolver:
     def _merge_union_branches(self, branches: tuple[ast.expr, ...], idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...], expanding: frozenset[str]=frozenset()) -> InferredReceiverType | None:
         flat: list[ast.expr] = []
         for branch in branches:
-            if isinstance((parsed := _parse_annotation_expr(branch)), ast.BinOp) and isinstance(parsed.op, ast.BitOr):
-                flat.extend((parsed.left, parsed.right))
-            else:
-                flat.append(parsed)
+            if isinstance((parsed := _parse_annotation_expr(branch)), ast.BinOp) and isinstance(parsed.op, ast.BitOr): flat.extend((parsed.left, parsed.right))
+            else: flat.append(parsed)
         classes: list[str] = []
         families: list[str] = []
         spelled_parts: list[str] = []
@@ -278,8 +261,7 @@ class AstAnnotationResolver:
             spelled_parts.append(resolved.spelled)
             for sym in resolved.classes:
                 if sym not in classes: classes.append(sym)
-            if resolved.instances:
-                all_types = False
+            if resolved.instances: all_types = False
             else:
                 all_instances = False
                 for fam in resolved.families:
@@ -301,8 +283,7 @@ class AstAnnotationResolver:
         cls_stack = (cls_node,)
         for stmt in cls_node.body:
             if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and (stmt.target.id == attr):
-                if isinstance((ann_expr := _parse_annotation_expr(stmt.annotation)), ast.Subscript) and (ann_base := _dotted_name(ann_expr.value)) is not None and (ann_base.rpartition('.')[2] == 'InitVar'):
-                    continue
+                if isinstance((ann_expr := _parse_annotation_expr(stmt.annotation)), ast.Subscript) and (ann_base := _dotted_name(ann_expr.value)) is not None and (ann_base.rpartition('.')[2] == 'InitVar'): continue
                 return self._resolve_annotation(stmt.annotation, idx, cls_stack)
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == attr and any((ExpressionReference.decoded(dec).terminal_name in _PROPERTY_DECORATOR_NAMES for dec in stmt.decorator_list)) and (stmt.returns is not None):
                 return self._resolve_annotation(stmt.returns, idx, cls_stack)
@@ -323,8 +304,7 @@ class AstAnnotationResolver:
             if all((item is not None and item.classes == first.classes for item in assigned_types)): return first
         for base in cls_node.bases:
             if (dotted := _dotted_name(base)) is None: continue
-            if (base_sym := self._resolve_dotted_symbol(dotted, idx, ())) is not None and (inherited := self._resolve_class_attribute(base_sym, attr, anchor_file_path, seen)) is not None:
-                return inherited
+            if (base_sym := self._resolve_dotted_symbol(dotted, idx, ())) is not None and (inherited := self._resolve_class_attribute(base_sym, attr, anchor_file_path, seen)) is not None: return inherited
         return None
     def _resolve_method_return(self, class_symbol: str, method_name: str, anchor_file_path: str, visited: set[str] | None=None) -> tuple[_AstModuleIndex, tuple[ast.ClassDef, ...], ast.expr] | None:
         if class_symbol in (seen := (visited if visited is not None else set())): return None
@@ -335,8 +315,7 @@ class AstAnnotationResolver:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name and (stmt.returns is not None): return (idx, (cls_node,), stmt.returns)
         for base in cls_node.bases:
             if (dotted := _dotted_name(base)) is None: continue
-            if (base_sym := self._resolve_dotted_symbol(dotted, idx, ())) is not None and (inherited := self._resolve_method_return(base_sym, method_name, anchor_file_path, seen)) is not None:
-                return inherited
+            if (base_sym := self._resolve_dotted_symbol(dotted, idx, ())) is not None and (inherited := self._resolve_method_return(base_sym, method_name, anchor_file_path, seen)) is not None: return inherited
         return None
     def _resolve_call_return_annotation(self, call: ast.Call, idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...], fn_stack: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...], depth: int) -> tuple[_AstModuleIndex, tuple[ast.ClassDef, ...], ast.expr] | None:
         if isinstance(call.func, ast.Name):
@@ -356,8 +335,7 @@ class AstAnnotationResolver:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == method_name: return (idx, (cls_node,), stmt)
         for base in cls_node.bases:
             if (dotted := _dotted_name(base)) is None: continue
-            if (base_sym := self._resolve_dotted_symbol(dotted, idx, ())) is not None and (inherited := self._find_method(base_sym, method_name, anchor_file_path, seen)) is not None:
-                return inherited
+            if (base_sym := self._resolve_dotted_symbol(dotted, idx, ())) is not None and (inherited := self._find_method(base_sym, method_name, anchor_file_path, seen)) is not None: return inherited
         return None
     @classmethod
     def _body_always_exits(cls, body: list[ast.stmt]) -> bool:
@@ -382,29 +360,16 @@ class AstAnnotationResolver:
             candidate: InferredReceiverType | None
             if (candidate := (InferredReceiverType(spelled=called_class_symbol, classes=(called_class_symbol,), instances=self._is_non_class_instance_symbol(called_class_symbol, fn_idx.file_path), families=()) if cls_param_name is not None and called_class_symbol is not None and isinstance(ret.value, ast.Call) and isinstance(ret.value.func, ast.Name) and (ret.value.func.id == cls_param_name) else self._resolve_expr(ret.value, fn_idx, fn_cls_stack, (fn,), depth + 1))) is None or not candidate.instances or len(candidate.classes) != 1:
                 return None
-            if resolved_type is None:
-                resolved_type = candidate
+            if resolved_type is None: resolved_type = candidate
             elif resolved_type.classes != candidate.classes: return None
         return resolved_type
-    def _resolve_unannotated_call_return(self, call: ast.Call, idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...], fn_stack: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...], depth: int) -> InferredReceiverType | None:
-        if isinstance(call.func, ast.Name):
-            return self._infer_function_body_return(fn, idx, (), depth + 1) if (fname := call.func.id) in idx.functions and (fn := idx.functions[fname]).returns is None else self._infer_function_body_return(found[1], found[0], (), depth + 1) if fname in idx.imports and (found := self._find_function(idx.imports[fname], idx.file_path)) is not None and (found[1].returns is None) else None
-        if isinstance(call.func, ast.Attribute) and (receiver := self._resolve_expr(call.func.value, idx, cls_stack, fn_stack, depth + 1)) is not None and (len(receiver.classes) == 1):
-            class_symbol = receiver.classes[0]
-            if (found_method := self._find_method(class_symbol, call.func.attr, idx.file_path)) is not None and found_method[2].returns is None:
-                m_idx, m_cls_stack, m_fn = found_method
-                return self._infer_function_body_return(m_fn, m_idx, m_cls_stack, depth + 1, called_class_symbol=class_symbol if receiver.families else None)
-        return None
     def _resolve_unpacked_element(self, rhs: ast.expr, element_index: int, idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...], fn_stack: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...], depth: int) -> InferredReceiverType | None:
         if isinstance(rhs, ast.Call):
             if (ret := self._resolve_call_return_annotation(rhs, idx, cls_stack, fn_stack, depth)) is None: return None
             ret_idx, ret_cls_stack, ret_ann = ret
-            if isinstance((parsed := _parse_annotation_expr(ret_ann)), ast.Subscript):
-                base_name = _dotted_name(parsed.value)
-                if (base_name.rpartition('.')[2] if base_name else '') in _TUPLE_NAMES and isinstance(parsed.slice, ast.Tuple):
-                    if len((elts := parsed.slice.elts)) == 2 and isinstance(elts[1], ast.Constant) and (elts[1].value is Ellipsis):
-                        return self._resolve_annotation(elts[0], ret_idx, ret_cls_stack)
-                    if element_index < len(elts): return self._resolve_annotation(elts[element_index], ret_idx, ret_cls_stack)
+            if isinstance((parsed := _parse_annotation_expr(ret_ann)), ast.Subscript) and ((base_name.rpartition('.')[2] if (base_name := _dotted_name(parsed.value)) else '') in _TUPLE_NAMES and isinstance(parsed.slice, ast.Tuple)):
+                if len((elts := parsed.slice.elts)) == 2 and isinstance(elts[1], ast.Constant) and (elts[1].value is Ellipsis): return self._resolve_annotation(elts[0], ret_idx, ret_cls_stack)
+                if element_index < len(elts): return self._resolve_annotation(elts[element_index], ret_idx, ret_cls_stack)
         return None
     def _resolve_local_binding(self, name: str, before_line: int, idx: _AstModuleIndex, cls_stack: tuple[ast.ClassDef, ...], fn_stack: tuple[ast.FunctionDef | ast.AsyncFunctionDef, ...], depth: int) -> InferredReceiverType | None:
         for fn_pos in range(len(fn_stack) - 1, -1, -1):
@@ -460,7 +425,13 @@ class AstAnnotationResolver:
             if (ret := self._resolve_call_return_annotation(expr, idx, cls_stack, fn_stack, depth)) is not None:
                 ret_idx, ret_cls_stack, ret_ann = ret
                 return self._resolve_annotation(ret_ann, ret_idx, ret_cls_stack)
-            return self._resolve_unannotated_call_return(expr, idx, cls_stack, fn_stack, depth)
+            call = expr
+            if isinstance(call.func, ast.Name):
+                return self._infer_function_body_return(fn, idx, (), depth + 1) if (_fname := call.func.id) in idx.functions and (fn := idx.functions[_fname]).returns is None else self._infer_function_body_return(found[1], found[0], (), depth + 1) if _fname in idx.imports and (found := self._find_function(idx.imports[_fname], idx.file_path)) is not None and (found[1].returns is None) else None
+            if (isinstance(call.func, ast.Attribute) and (receiver := self._resolve_expr(call.func.value, idx, cls_stack, fn_stack, depth + 1)) is not None and (len(receiver.classes) == 1)) and ((found_method := self._find_method((class_symbol := receiver.classes[0]), call.func.attr, idx.file_path)) is not None and found_method[2].returns is None):
+                m_idx, m_cls_stack, m_fn = found_method
+                return self._infer_function_body_return(m_fn, m_idx, m_cls_stack, depth + 1, called_class_symbol=class_symbol if receiver.families else None)
+            return None
         if isinstance(expr, ast.Attribute):
             if isinstance(expr.value, ast.Name) and expr.value.id in idx.imports and (self._find_class((target := f'{idx.imports[expr.value.id]}.{expr.attr}'), idx.file_path) is not None):
                 return InferredReceiverType(spelled=f'type[{target}]', classes=(target,), instances=False, families=(target,))
@@ -490,16 +461,13 @@ def build_ast_resolver_for_files(paths: Iterable[str], parsed_trees: Mapping[str
     path_by_module: dict[str, str] = {}
     parsed_by_path: dict[str, tuple[str, ast.Module]] = {}
     for file_path in sorted(paths):
-        p = Path(file_path)
-        if (repo_root := DeclaredRoot.enclosing_repo_root(p)) is not None:
+        if (repo_root := DeclaredRoot.enclosing_repo_root((p := Path(file_path)))) is not None:
             try:
                 if (parts := list(p.resolve().relative_to(repo_root.resolve()).with_suffix('').parts)) and parts[0] == 'src' and (len(parts) > 1): parts = parts[1:]
                 if parts and parts[-1] == '__init__': parts = parts[:-1]
                 mod_name = '.'.join(parts) or p.stem
-            except ValueError:
-                mod_name = p.stem
-        else:
-            mod_name = p.stem
+            except ValueError: mod_name = p.stem
+        else: mod_name = p.stem
         path_by_module[mod_name] = file_path
         if file_path in trees: parsed_by_path[file_path] = (mod_name, trees[file_path])
     return AstAnnotationResolver(path_by_module=path_by_module, text_by_module={}, parsed_by_path=parsed_by_path)

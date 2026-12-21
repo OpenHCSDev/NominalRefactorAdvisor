@@ -3,7 +3,6 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import cache
 import inspect
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer

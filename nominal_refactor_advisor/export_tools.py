@@ -2,7 +2,6 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import inspect
-from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 PYTHON_PUBLIC_EXPORT_ASSIGNMENT = '__all__'

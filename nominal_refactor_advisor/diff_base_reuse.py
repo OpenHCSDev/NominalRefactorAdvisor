@@ -28,8 +28,7 @@ def relative_module_sources_digest(modules: ParsedModuleSet, roots: tuple[Path, 
     """Checkout-relative digest of parsed module sources so worktrees share merge-base keys."""
     digest = hashlib.blake2s(digest_size=16)
     rel_paths = checkout_relative_paths(tuple((module.path for module in modules)), roots)
-    for entry in sorted(((rel_path, module.module_name, module.source_signature) for rel_path, module in zip(rel_paths, modules, strict=True))):
-        digest.update(('\x00'.join(entry) + '\n').encode('utf-8'))
+    for entry in sorted(((rel_path, module.module_name, module.source_signature) for rel_path, module in zip(rel_paths, modules, strict=True))): digest.update(('\x00'.join(entry) + '\n').encode('utf-8'))
     return digest.hexdigest()
 
 def relative_declaration_files_digest(modules: ParsedModuleSet, repo_root: Path, declaration_names: tuple[str, ...]) -> str:
@@ -40,10 +39,8 @@ def relative_declaration_files_digest(modules: ParsedModuleSet, repo_root: Path,
     for directory in directories:
         for name in declaration_names:
             if not (declaration := (directory / name)).is_file(): continue
-            try:
-                label = f'repo:{declaration.relative_to(resolved_root).as_posix()}'
-            except ValueError:
-                label = f'abs:{declaration.as_posix()}'
+            try: label = f'repo:{declaration.relative_to(resolved_root).as_posix()}'
+            except ValueError: label = f'abs:{declaration.as_posix()}'
             entries.append((label, hashlib.blake2s(declaration.read_bytes(), digest_size=16).digest()))
     digest = hashlib.blake2s(digest_size=16)
     for label, content_digest in sorted(entries):
@@ -247,8 +244,7 @@ def _normalize_type_for_line_shift(obj: type) -> type: return obj
 def _normalize_tuple_for_line_shift(obj: tuple[object, ...]) -> tuple[object, ...]:
     try:
         nt_fields: tuple[str, ...] = obj._fields  # type: ignore[attr-defined]
-    except AttributeError:
-        return tuple(_normalize_value_for_line_shift(item) for item in obj)
+    except AttributeError: return tuple(_normalize_value_for_line_shift(item) for item in obj)
     return _normalize_record_fields(type(obj), nt_fields, dict(zip(nt_fields, obj)))
 
 @_normalize_value_for_line_shift.register(list)
@@ -286,8 +282,7 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
     so `target_scope` filtering and downstream path normalization match raw analysis output.
     """
     if source_scope.analysis_roots != target_scope.analysis_roots: return {}
-    if not (same_report_roots := (source_scope.report_roots == target_scope.report_roots)) and (not all((source_scope.includes_report_path(root) for root in target_scope.resolved_report_roots))):
-        return {}
+    if not (same_report_roots := (source_scope.report_roots == target_scope.report_roots)) and (not all((source_scope.includes_report_path(root) for root in target_scope.resolved_report_roots))): return {}
     eligible = _eligible_carry_forward_detectors(config, same_report_roots=same_report_roots)
     if exclude_detector_ids:
         eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in eligible if (detector_id := detector_type.effective_detector_id()) is not None and detector_id not in exclude_detector_ids))
@@ -341,8 +336,7 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
                 if (match_status := _family_items_match_status_across_diff(gate_family, semantic_differing_pairs, skip_disk_cache_read=True)).is_clean:
                     semantic_clean_families.add(gate_family)
                     if match_status.is_exact: semantic_exact_families.add(gate_family)
-                else:
-                    surviving_eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in surviving_eligible if gate_family not in detector_families))
+                else: surviving_eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in surviving_eligible if gate_family not in detector_families))
         shared_fanout: Counter[type[CollectedFamily]] = Counter((family for _, detector_families in surviving_eligible for family in detector_families if family not in report_local_families and family not in checked_repo_wide))
         if (shared_repo_wide := tuple((family for family, count in shared_fanout.most_common() if count >= 2))):
             if diff_modules: CollectedFamilyCacheContext.preload_families_batches(diff_modules, shared_repo_wide)
@@ -352,8 +346,7 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
                 if (match_status := _family_items_match_status_across_diff(family, semantic_differing_pairs, skip_disk_cache_read=bool(diff_modules))).is_clean:
                     semantic_clean_families.add(family)
                     if match_status.is_exact: semantic_exact_families.add(family)
-                else:
-                    surviving_eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in surviving_eligible if family not in detector_families))
+                else: surviving_eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in surviving_eligible if family not in detector_families))
         if (remaining_repo_wide := tuple(dict.fromkeys((family for _, detector_families in surviving_eligible for family in detector_families if family not in report_local_families and family not in checked_repo_wide)))):
             if diff_modules: CollectedFamilyCacheContext.preload_families_batches(diff_modules, remaining_repo_wide)
             for family in remaining_repo_wide:
@@ -361,8 +354,7 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
                 if (match_status := _family_items_match_status_across_diff(family, semantic_differing_pairs, skip_disk_cache_read=bool(diff_modules))).is_clean:
                     semantic_clean_families.add(family)
                     if match_status.is_exact: semantic_exact_families.add(family)
-                else:
-                    surviving_eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in surviving_eligible if family not in detector_families))
+                else: surviving_eligible = tuple(((detector_type, detector_families) for detector_type, detector_families in surviving_eligible if family not in detector_families))
     semantic_unchanged_by_id: dict[str, tuple[type[CollectedFamily], ...]] = {detector_id: detector_families for detector_type, detector_families in surviving_eligible if (detector_id := detector_type.effective_detector_id()) is not None and all((family in semantic_clean_families for family in detector_families))}
     if not semantic_unchanged_by_id: return {}
     resolved_root = source_findings_repo_root.resolve() if source_findings_repo_root is not None else None
@@ -377,11 +369,9 @@ def carry_forward_pure_compact_detector_findings(*, source_modules: ParsedModule
     for finding in source_findings_raw:
         if finding.detector_id not in semantic_unchanged_by_id: continue
         rebased = finding.with_normalized_paths(_rebase) if resolved_root is not None else finding
-        if semantic_differing_paths and any((str(Path(item.file_path).resolve()) in semantic_differing_paths for item in rebased.evidence)):
-            detectors_touching_semantic_diff.add(rebased.detector_id)
+        if semantic_differing_paths and any((str(Path(item.file_path).resolve()) in semantic_differing_paths for item in rebased.evidence)): detectors_touching_semantic_diff.add(rebased.detector_id)
         if not same_report_roots and (not any((target_scope.includes_report_file_path(item.file_path) for item in rebased.evidence))): continue
-        if formatting_only_paths and any((str(Path(item.file_path).resolve()) in formatting_only_paths for item in rebased.evidence)):
-            detectors_touching_formatting_only.add(rebased.detector_id)
+        if formatting_only_paths and any((str(Path(item.file_path).resolve()) in formatting_only_paths for item in rebased.evidence)): detectors_touching_formatting_only.add(rebased.detector_id)
         grouped[rebased.detector_id].append(rebased)
     unchanged_ids = set(semantic_unchanged_by_id)
     for detector_id in detectors_touching_semantic_diff:

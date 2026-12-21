@@ -7,29 +7,22 @@ Shares one `AstFreeCollectedFamily` per-module projection (`RedundantProtocolMod
    exactly one minimal inheritance root owner in scanned production code and whose owner
    module is acyclically importable from every referencing module.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjectionFamily
-from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, path_outside_scope as _path_outside_scope, CompactProjectionGroups, DetectorConfig, finding_spec_template
+from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, ParsedModule
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
+from nominal_refactor_advisor.detectors._base import SingleProjectionSpecDetector, path_outside_scope as _path_outside_scope, finding_spec_template
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.patterns import PatternId
-from nominal_refactor_advisor.refactors.collapse_mixin import _CollapseAstProbe, _SingleValueAstProbe, _base_simple_name, _declares_open_extension_attr
+from nominal_refactor_advisor.refactors.collapse_mixin import _CollapseAstProbe, _base_simple_name, _declares_open_extension_attr
 from nominal_refactor_advisor.refactors.collapse_protocol import _AllExportFinder, _AnyReferenceFinder, _ContractBodyInspector, _ThinModuleStatementProbe, _StructuralSatisfierIndex, _TopLevelClassCollector, _is_protocol_class, _minimal_inheritance_roots, _mro_member_sets_for_class, _structural_satisfiers, evaluate_collapse_protocol_finding
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer, PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.collapse_protocol import CollapseProtocolOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -63,28 +56,24 @@ def _module_name_and_import_collector(_root, module_name: str):
                 for alias in node.names:
                     names_bucket.add(alias.name)
                     imported_modules.add(f'{base_mod}.{alias.name}')
-            case ast.Name() as node:
-                referenced_names.add(node.id)
+            case ast.Name() as node: referenced_names.add(node.id)
             case ast.Attribute() as node:
                 referenced_names.add(node.attr)
                 _visit(node.value)
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return (imported_modules, imported_names, bare_imported_modules, referenced_names)
 
 def _subscript_base_name_probe(_node: ast.AST):
     value = ''
     match _node:
-        case ast.Subscript():
-            value = _base_simple_name(_node.value)
+        case ast.Subscript(): value = _base_simple_name(_node.value)
     return value
 
 def _class_is_direct_protocol(node: ast.ClassDef) -> bool: return any((_base_simple_name(base) == _PROTOCOL_BASE_NAME for base in node.bases))
 
 def _module_only_declares_protocols(tree_mod: ast.Module, file_path: str) -> bool:
-    if Path(file_path).name in _PROTECTED_FILENAMES or not (top_classes := _TopLevelClassCollector.in_module(tree_mod)) or (not all((_class_is_direct_protocol(c) for c in top_classes))):
-        return False
+    if Path(file_path).name in _PROTECTED_FILENAMES or not (top_classes := _TopLevelClassCollector.in_module(tree_mod)) or (not all((_class_is_direct_protocol(c) for c in top_classes))): return False
     class_ids = frozenset((id(c) for c in top_classes))
     return all((not not _ThinModuleStatementProbe.is_boilerplate(stmt) for stmt in tree_mod.body if not id(stmt) in class_ids))
 
@@ -138,8 +127,7 @@ class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolMo
                         candidate_pairs.append((proj, proto, proto_sym))
                         continue
                     if proto.is_generic or not proto.required_methods or len((req_all := (proto.required_methods | proto.required_attrs))) < 2: continue
-                    if any((proto.required_methods.issubset(call_m) and req_all.issubset(all_m) for all_m, call_m in in_scope_member_sets)):
-                        candidate_pairs.append((proj, proto, proto_sym))
+                    if any((proto.required_methods.issubset(call_m) and req_all.issubset(all_m) for all_m, call_m in in_scope_member_sets)): candidate_pairs.append((proj, proto, proto_sym))
             if not candidate_pairs: return []
         else:
             for proj in proto_projs:
@@ -206,8 +194,7 @@ class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolMo
                 matches.append((summary, (SourceLocation(proj.file_path, proto.line, proto.qualname),)))
                 continue
             if proto.is_generic or (owner_sym := self._unique_owner_symbol(class_index, proto_sym, proto, explicit_descendants, _get_satisfier_index)) is None: continue
-            owner_cls = class_index.classes_by_symbol[owner_sym]
-            if _path_outside_scope((proj.file_path, owner_cls.file_path), in_scope_paths): continue
+            if _path_outside_scope((proj.file_path, (owner_cls := class_index.classes_by_symbol[owner_sym]).file_path), in_scope_paths): continue
             owner_mod = owner_cls.module_name
             prod_ref_mods = set(importers_prod.get((proj.module_name, proto.simple_name), ()))
             if proto.has_same_module_ref: prod_ref_mods.add(proj.module_name)
@@ -226,5 +213,4 @@ class RedundantProtocolDetector(SingleProjectionSpecDetector[RedundantProtocolMo
             return None if len(req_all) >= 2 and proto.required_methods and [s for s in _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index()) if s not in owner_lineage] else owner_sym
         if len((req_all := (proto.required_methods | proto.required_attrs))) < 2 or not proto.required_methods: return None
         return None if len((roots := _minimal_inheritance_roots(class_index, _structural_satisfiers(class_index, proto_sym, proto.required_methods, proto.required_attrs, satisfier_index=get_satisfier_index())))) != 1 else roots[0]
-
 RedundantProtocolFindingRecipeSynthesizer = declare_member('RedundantProtocolFindingRecipeSynthesizer', (PrimaryEvidenceActionKeysMixin, FindingRecipeSynthesizer), target_detector_types=classmethod(lambda cls: (RedundantProtocolDetector,)), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('collapsing a redundant protocol requires source context', (NeededInput.PROOF,)) if context is None else evaluate_collapse_protocol_finding(self, finding, context))

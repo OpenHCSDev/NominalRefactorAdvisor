@@ -8,7 +8,6 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import AstFreeCollectedFamily, CollectedFamilyCacheContext, ParsedModule
 from nominal_refactor_advisor.codemod_paths import SourcePathCandidateSet, SourcePathResolutionAuthority
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
@@ -48,20 +47,17 @@ def _shortest_directed_path(edges_by_module: Mapping[str, frozenset[str]], start
                 parent[nxt] = current
                 queue.append(nxt)
     return None
-
 _TopLevelRuntimeImportSpec = declare_record('_TopLevelRuntimeImportSpec', [('lineno', 'int'), ('resolved_module', 'str'), ('submodule_candidate', 'str')], slots=True)
 
 def _runtime_import_specs_visitor_probe(node: ast.AST, identity: PythonModulePathIdentity, lineno: int) -> list[_TopLevelRuntimeImportSpec]:
     match node:
-        case ast.Import():
-            return [_TopLevelRuntimeImportSpec(lineno, alias.name, '') for alias in node.names]
+        case ast.Import(): return [_TopLevelRuntimeImportSpec(lineno, alias.name, '') for alias in node.names]
         case ast.ImportFrom():
             _result: list[_TopLevelRuntimeImportSpec] = []
             if (resolved_module := identity.resolve_import_from_module(imported_module=node.module, level=node.level)) is None: return _result
             for alias in node.names: _result.append(_TopLevelRuntimeImportSpec(lineno, resolved_module, f'{resolved_module}.{alias.name}' if alias.name != '*' else ''))
             return _result
-        case _:
-            return []
+        case _: return []
 
 class TopLevelRuntimeImportSpecsFamily(AstFreeCollectedFamily[_TopLevelRuntimeImportSpec]):
     """Disk-cached top-level runtime import specs per module."""
@@ -95,7 +91,6 @@ def _runtime_statement_edges_visitor(_roots: Iterable[ast.AST], graph: SourceMod
                     submodule_target = f'{resolved_module}.{alias.name}' if alias.name != '*' else ''
                     edges.update(_graph._runtime_targets_for_reference(importer_module=_importer, importer_ancestors=_ancestors, target_module=submodule_target if submodule_target and submodule_target in known else resolved_module))
     return edges
-
 IntroducedImportCycle = declare_record('IntroducedImportCycle', [('importer', 'str'), ('file_path', 'str'), ('lineno', 'int'), ('cycle', 'tuple[str, ...]')], namespace={'summary': lambda self: f"{self.file_path}:{self.lineno}: {' -> '.join(self.cycle)}"})
 
 @dataclass(frozen=True)
@@ -301,10 +296,8 @@ class SourceModuleImportGraph:
     def introduced_external_roots_for_import_source(self, *, importing_file_path: str, import_source: str) -> tuple[str, ...]:
         """Sorted third-party package roots that adding `import_source` to `importing_file_path` would introduce (directly for third-party imports or transitively for scanned imports)."""
         if (importing_file := self.source_file_for_path(importing_file_path)) is None: return ()
-        try:
-            parsed = ast.parse(import_source)
-        except SyntaxError:
-            return ()
+        try: parsed = ast.parse(import_source)
+        except SyntaxError: return ()
         repo_roots = frozenset((module_name.split('.', 1)[0] for module_name in self.known_module_names))
         stdlib_roots = sys.stdlib_module_names
         added: set[str] = set()
@@ -368,8 +361,7 @@ class SourceModuleImportGraph:
                     continue
                 lineno = head_lines.get((importer, target), 1)
                 cycle = (importer, *path)
-                site_key = (importer, lineno)
-                if (previous := best_by_site.get(site_key)) is None or len(cycle) < len(previous.cycle):
+                if (previous := best_by_site.get((site_key := (importer, lineno)))) is None or len(cycle) < len(previous.cycle):
                     best_by_site[site_key] = IntroducedImportCycle(importer=importer, file_path=source_file.file_path, lineno=lineno, cycle=cycle)
         return tuple((best_by_site[key] for key in sorted(best_by_site)))
     @staticmethod
@@ -431,10 +423,8 @@ class SourceModuleImportGraph:
                 if not import_sources or (source_file := self.unique_source_file_for_module_name(mod_name)) is None: continue
                 extra: set[str] = set()
                 for import_source in import_sources:
-                    try:
-                        parsed = ast.parse(import_source)
-                    except SyntaxError:
-                        continue
+                    try: parsed = ast.parse(import_source)
+                    except SyntaxError: continue
                     for stmt in parsed.body: extra.update(self.runtime_statement_edges(source_file, stmt))
                 if extra: runtime_edges[mod_name] = runtime_edges.get(mod_name, frozenset()) | extra
         triggered = self._runtime_targets_for_reference(importer_module=importer_module, importer_ancestors=_strict_ancestor_packages(importer_module), target_module=target_module)
@@ -471,10 +461,8 @@ class SourceModuleImportGraph:
         path_by_module: dict[str, str] = {}
         unmapped: list[str] = []
         for path in unique_paths:
-            if (module_name := self.module_name_for_file_path(path)) is None or module_name in path_by_module:
-                unmapped.append(path)
-            else:
-                path_by_module[module_name] = path
+            if (module_name := self.module_name_for_file_path(path)) is None or module_name in path_by_module: unmapped.append(path)
+            else: path_by_module[module_name] = path
         members = frozenset(path_by_module)
         edges = self.import_edges_by_module
         in_degree: dict[str, int] = {mod: 0 for mod in members}

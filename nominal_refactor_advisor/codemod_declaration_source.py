@@ -33,10 +33,8 @@ class PythonExpressionSourceFormatter:
         if find_spec('black') is None: return None
         black = import_module_by_name('black')
         mode = black.Mode(line_length=max(40, self.line_length - len(line_prefix)), target_versions={black.TargetVersion.PY311})
-        try:
-            formatted = black.format_str(f'def _nra_expression():\n    return {expression_source}\n', mode=mode)
-        except (black.InvalidInput, black.NothingChanged, SyntaxError, ValueError):
-            return None
+        try: formatted = black.format_str(f'def _nra_expression():\n    return {expression_source}\n', mode=mode)
+        except (black.InvalidInput, black.NothingChanged, SyntaxError, ValueError): return None
         return self.return_expression_source(formatted)
     @staticmethod
     def return_expression_source(formatted_wrapper_source: str) -> str | None:
@@ -78,8 +76,7 @@ class NamedDeclarationSourceAuthority:
         declaration_tokens = iter((token for token in geometry.tokens if token.start[0] >= self.node.lineno and token.start[0] <= (self.node.end_lineno or self.node.lineno)))
         declaration_keyword = next((token for token in declaration_tokens if token.type == tokenize.NAME and token.string in {'class', 'def'}), None)
         name_token = next(declaration_tokens, None)
-        if declaration_keyword is None or name_token is None or name_token.type != tokenize.NAME or (name_token.string != self.node.name):
-            raise ValueError(f'Cannot resolve declaration name token for {self.node.name!r}')
+        if declaration_keyword is None or name_token is None or name_token.type != tokenize.NAME or (name_token.string != self.node.name): raise ValueError(f'Cannot resolve declaration name token for {self.node.name!r}')
         return SourceTextSpan(start_offset=geometry.token_position_offset(name_token.start), end_offset=geometry.token_position_offset(name_token.end))
 
 @dataclass(frozen=True)
@@ -133,10 +130,8 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
     @property
     def rendered_header_is_parseable(self) -> bool:
         header_source = f"{''.join(self.header_lines(self.base_items, ''))}    pass\n"
-        try:
-            ast.parse(header_source)
-        except SyntaxError:
-            return False
+        try: ast.parse(header_source)
+        except SyntaxError: return False
         return True
     def with_added_base(self, base_name: str) -> tuple[str, ...]: return self.current_header_lines if base_name in self.base_items else self.with_base_items((*self.base_items, base_name))
     def with_prepended_base(self, base_name: str) -> tuple[str, ...]: return self.current_header_lines if base_name in self.base_items else self.with_base_items((base_name, *self.base_items))
@@ -219,7 +214,6 @@ class ClassBodySourceAuthority(ClassSourceAuthority):
         leading = '' if prefix.endswith((':\n', '\n\n')) else '\n'
         trailing = '\n' if offset < self.body_end_offset and (not suffix.startswith('\n')) else ''
         return SourceTextSpanReplacement.from_offsets(start_offset=offset, end_offset=offset, replacement_source=leading + ''.join(rendered) + trailing)
-
 ClassBodyTailSourceAuthority = declare_member('ClassBodyTailSourceAuthority', (ClassBodySourceAuthority,), member_insertion_offset=AliasProperty[int]('body_end_offset'))
 
 @dataclass(frozen=True)
@@ -233,10 +227,8 @@ class ClassMemberSource:
         try:
             block = PythonBlockSource(source)
             statements = block.statements
-        except SyntaxError as error:
-            raise ValueError(f'Class member source is not valid Python: {error}') from error
-        if len(statements) != 1 or not isinstance(statements[0], ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.Assign | ast.AnnAssign):
-            raise ValueError('Class member source must contain one declaration')
+        except SyntaxError as error: raise ValueError(f'Class member source is not valid Python: {error}') from error
+        if len(statements) != 1 or not isinstance(statements[0], ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.Assign | ast.AnnAssign): raise ValueError('Class member source must contain one declaration')
         if len((names := LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(statements))) != 1: raise ValueError('Class member source must bind exactly one member name')
         return cls(name=next(iter(names)), source=block.indented_source(indentation))
 
@@ -258,8 +250,7 @@ class ClassMemberInsertion(NominalSourceEdit):
         members_by_name: dict[str, ClassMemberSource] = {}
         for insertion in insertions:
             for member in insertion.members:
-                if (existing := members_by_name.get(member.name)) is not None and existing.source != member.source:
-                    raise PhysicalSourceEditConflictError(f'Class member {member.name!r} has competing derived sources')
+                if (existing := members_by_name.get(member.name)) is not None and existing.source != member.source: raise PhysicalSourceEditConflictError(f'Class member {member.name!r} has competing derived sources')
                 members_by_name.setdefault(member.name, member)
         return replace(insertions[0], members=cls.member_sequence(members_by_name.values()), rationale=_joined_rationales((insertion.rationale for insertion in insertions)), contributors=NominalSourceEdit.merged_contributors(insertions), origins=NominalSourceEdit.merged_origins(insertions))
     def source_mutation(self, context: CodemodSelectorContext) -> SourceTextMutation:
@@ -301,20 +292,17 @@ class DeclarationRegionSourceAuthority(NamedDeclarationSourceAuthority, ABC):
     def replacement(self, source: str, /) -> SourceTextSpanReplacement:
         """Derive the declaration-owned span and its replacement source."""
         raise NotImplementedError
-
 FunctionRegionSourceAuthority = declare_record('FunctionRegionSourceAuthority', _bases=(FunctionSourceAuthority, DeclarationRegionSourceAuthority))
 
 @dataclass(frozen=True)
 class FunctionAliasSourceAuthority(FunctionRegionSourceAuthority):
     """Replace a complete function declaration with a same-scope alias."""
     def replacement(self, implementation_name: str, /) -> SourceTextSpanReplacement:
-        if (reference := LexicalValueReference.from_expression(ast.parse(implementation_name, mode='eval').body)) is None or reference.attribute_path:
-            raise ValueError('Function alias requires one implementation name')
+        if (reference := LexicalValueReference.from_expression(ast.parse(implementation_name, mode='eval').body)) is None or reference.attribute_path: raise ValueError('Function alias requires one implementation name')
         node_span = SourceNodeSpan(self.node, Include)
         span = SourceTextSpan(*self.geometry.node_span_offsets(node_span))
         if self.geometry.span_contains_comment(span): raise ValueError('Function alias would discard comments')
         return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=f"{_SingleLogicalLineSource.parse(self.geometry.lines[self.geometry.node_start_line(node_span) - 1], 'Function alias').indent}{self.node.name} = {reference.root_name}{_SingleLogicalLineSource.parse(self.geometry.lines[node_span.end_line - 1], 'Function alias').newline}")
-
 _LINE_BREAK_CHARS = ('\n', '\r')
 
 @dataclass(frozen=True)
@@ -326,11 +314,9 @@ class DeclarationDecoratorsSourceAuthority(DeclarationRegionSourceAuthority):
         if self.geometry.span_contains_comment(span): raise ValueError('Declaration decorator replacement would discard comments')
         header = _SingleLogicalLineSource.parse(self.geometry.lines[self.node.lineno - 1], 'Declaration header')
         if (prefix := decorators_source) and (not prefix.endswith(_LINE_BREAK_CHARS)): prefix += header.newline or '\n'
-        scaffold = PythonBlockSource(prefix + 'def _decorated(): pass\n')
-        if len((module := scaffold.parsed_module).body) != 1 or not isinstance(module.body[0], ast.FunctionDef):
+        if len((module := (scaffold := PythonBlockSource(prefix + 'def _decorated(): pass\n')).parsed_module).body) != 1 or not isinstance(module.body[0], ast.FunctionDef):
             raise ValueError('Replacement must contain only declaration decorators')
         return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=''.join(scaffold.indented_source(header.indent).splitlines(keepends=True)[:module.body[0].lineno - 1]))
-
 FunctionDecoratorsSourceAuthority = declare_record('FunctionDecoratorsSourceAuthority', _bases=(FunctionRegionSourceAuthority, DeclarationDecoratorsSourceAuthority))
 
 @dataclass(frozen=True)
@@ -343,12 +329,9 @@ class FunctionSignatureSourceAuthority(FunctionRegionSourceAuthority):
             raise ValueError("Replacement function signature suffix must start with '(' and end with ':'")
         declaration_start = self.geometry.required_node_offsets(self.node)[0]
         prefix = self.source[declaration_start:span.start_offset]
-        try:
-            ast.parse(f'{prefix}{suffix}\n    pass\n')
-        except SyntaxError as error:
-            raise ValueError(f'Replacement function signature is not valid Python: {error}') from error
+        try: ast.parse(f'{prefix}{suffix}\n    pass\n')
+        except SyntaxError as error: raise ValueError(f'Replacement function signature is not valid Python: {error}') from error
         return SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=suffix)
-
 FunctionSuiteLayout = declare_record('FunctionSuiteLayout', [('span', 'SourceTextSpan'), ('indentation', 'str'), ('newline', 'str'), ('is_inline', 'bool')], namespace={'render': lambda self, source: body if (body := PythonBlockSource(source).indented_source(self.indentation)).endswith(_LINE_BREAK_CHARS) else body + self.newline})
 
 @dataclass(frozen=True)
@@ -367,7 +350,6 @@ class FunctionSuiteSourceAuthority(FunctionRegionSourceAuthority):
             start_offset = self.geometry.line_offsets[header_line]
             indentation = self.geometry.line_indent(self.geometry.line_offsets[first_statement_line - 1])
         return FunctionSuiteLayout(span=SourceTextSpan(start_offset, self.geometry.node_span_offsets(SourceNodeSpan(self.node))[1]), indentation=indentation, newline=newline, is_inline=is_inline)
-
 FunctionBodySourceAuthority = declare_record('FunctionBodySourceAuthority', _bases=(FunctionSuiteSourceAuthority,), namespace={'replacement': lambda self, body_source, /: SourceTextSpanReplacement.from_offsets(start_offset=self.layout.span.start_offset, end_offset=self.layout.span.end_offset, replacement_source=(self.layout.newline if self.layout.is_inline else '') + self.layout.render(body_source))})
 
 @dataclass(frozen=True)
@@ -425,12 +407,10 @@ class AuthoredExpressionReadProjection(FunctionReadProjectionABC):
     """A general expression; evaluation and effects remain author-owned."""
     @property
     def required_parameter_roots(self) -> frozenset[str]:
-        if any((isinstance(node, ast.Name) and (not isinstance(node.ctx, ast.Load)) for node in ast.walk(self.expression))):
-            raise ValueError('Binding projection expressions cannot bind or delete names')
+        if any((isinstance(node, ast.Name) and (not isinstance(node.ctx, ast.Load)) for node in ast.walk(self.expression))): raise ValueError('Binding projection expressions cannot bind or delete names')
         return frozenset()
     @property
     def replacement_source(self) -> str: return f'({ast.unparse(self.expression)})'
-
 FunctionProjectedRead = declare_record('FunctionProjectedRead', [('read', 'ast.expr'), ('projection', 'FunctionReadProjectionABC'), ('expression', 'ast.expr')], namespace={'external_roots': cached_property(lambda self: ModuleLexicalDependencyProjection.from_module(ast.Module(body=[ast.Expr(value=self.expression)], type_ignores=[])).external_name_references)})
 
 @dataclass(frozen=True)
@@ -448,8 +428,7 @@ class FunctionBindingProjectionSourceAuthority(FunctionSourceAuthority):
         reads = tuple((expression for root in roots if (expression := selector.select_expression(root, parents)) is not None))
         for read in reads:
             if not isinstance(read.ctx, ast.Load): raise ValueError('Access projection cannot migrate a direct write or delete')
-            if self.geometry.span_contains_comment(SourceTextSpan.from_offsets(self.geometry.required_node_offsets(read))):
-                raise ValueError('Access projection would discard a comment')
+            if self.geometry.span_contains_comment(SourceTextSpan.from_offsets(self.geometry.required_node_offsets(read))): raise ValueError('Access projection would discard a comment')
         return reads
     def replacements_for(self, binding: FunctionBindingABC, reference: LexicalValueReference, *, attribute_path: tuple[str, ...]=()) -> tuple[SourceTextSpanReplacement, ...]: return self.replacements_for_projections((ParameterAccessReadProjection(binding, reference.as_expression(), attribute_path),))
     def replacements_for_expression(self, binding: FunctionBindingABC, expression: ast.expr, *, attribute_path: tuple[str, ...]=()) -> tuple[SourceTextSpanReplacement, ...]:
@@ -469,9 +448,8 @@ class FunctionBindingProjectionSourceAuthority(FunctionSourceAuthority):
         owners: dict[str, type[FunctionNamedBindingsABC]] = {}
         parameter_names = set(LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(self.node))
         for projection in projections:
-            binding = projection.binding
-            selection_type = type(binding).selection_type
-            if owners.setdefault(binding.binding_name, selection_type) is not selection_type: raise ValueError(f'Binding {binding.binding_name!r} has conflicting source roles')
+            if owners.setdefault((binding := projection.binding).binding_name, (selection_type := type(binding).selection_type)) is not selection_type:
+                raise ValueError(f'Binding {binding.binding_name!r} has conflicting source roles')
             groups[selection_type].add(binding.binding_name)
             parameter_names.update(projection.required_parameter_roots)
         selected = FunctionBindingSelections(source_node, tuple((selection_type(source_node, frozenset(names)) for selection_type, names in groups.items())))

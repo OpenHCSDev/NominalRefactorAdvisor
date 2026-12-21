@@ -46,8 +46,7 @@ class ReturnedTupleSourceAuthority:
         projected_roots = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[ast.Expr(value=projected_expression)], type_ignores=[])).external_name_references
         destination_parameter_roots = frozenset(FunctionParameterBindings(projected_destination, frozenset((root.id for root in original_roots if root in self.source_parameter_roots))).required_references())
         for original, projected in zip(original_roots, projected_roots, strict=True):
-            if original in self.source_parameter_roots and projected not in destination_parameter_roots:
-                raise ValueError(f'Tuple parameter {original.id!r} is captured by the destination body')
+            if original in self.source_parameter_roots and projected not in destination_parameter_roots: raise ValueError(f'Tuple parameter {original.id!r} is captured by the destination body')
             if (original in self.source_globals) != (projected in destination_globals):
                 raise ValueError(f'Tuple element name {original.id!r} changes its lexical bound/free role; supply its binding projection or destination binding first')
         start, end = self.geometry.required_node_offsets(expression)
@@ -77,8 +76,7 @@ class CopyReturnedTupleElementsOperation(SourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         if (source := FunctionReturnProjectionTarget.from_return_location(snapshot, source_path=self.target.file_path, function_qualname=self.target.qualname, line=self.return_line)) is None:
             raise ValueError('Tuple source must select one exact function return')
-        if not (expressions := source.required_tuple_elements()) or len(expressions) != len(self.destinations):
-            raise ValueError('Each nonempty tuple element needs one ordered destination')
+        if not (expressions := source.required_tuple_elements()) or len(expressions) != len(self.destinations): raise ValueError('Each nonempty tuple element needs one ordered destination')
         destinations = tuple((self.destination_return(snapshot, target) for target in self.destinations))
         if len({destination.target.target_id for destination in destinations}) != len(destinations): raise ValueError('Tuple destinations must be distinct declarations')
         authority = self.source_authority(snapshot, source, destinations)
@@ -107,8 +105,7 @@ class CopyProjectedReturnedTupleElementsOperation(CopyReturnedTupleElementsOpera
         source_text = snapshot.sources_by_file_path[source.source_path]
         receiving = destinations[0].node
         signature = ast.dump(receiving.args, include_attributes=False)
-        if any((ast.dump(destination.node.args, include_attributes=False) != signature for destination in destinations)):
-            raise ValueError('Projected tuple destinations need the same declared argument frame')
+        if any((ast.dump(destination.node.args, include_attributes=False) != signature for destination in destinations)): raise ValueError('Projected tuple destinations need the same declared argument frame')
         if any((projection.target.required_target_id(snapshot.source_index) != source.target.target_id for projection in self.projections)):
             raise ValueError('Tuple binding projections must select the original source function')
         context_node = copy.copy(source.node)
@@ -117,9 +114,7 @@ class CopyProjectedReturnedTupleElementsOperation(CopyReturnedTupleElementsOpera
         replacements = authority.replacements_for_projections(tuple((projection.read_projection(source.node) for projection in self.projections)))
         edits = authority.geometry.physical_edits(file_path=source.source_path, replacements=replacements, rationale=self.rationale or 'Project tuple reads into the declared receiving frame.')
         rendered = SourceTargetEditor(snapshot.sources_by_file_path, source.target).replacement_source(NominalEditBatch(snapshot, edits).windows)
-        frame_source = f'if True:\n{rendered}' if source.node.col_offset else rendered
-        outer = ast.parse(frame_source).body[0]
-        if not isinstance((frame := (outer.body[0] if isinstance(outer, ast.If) else outer)), ast.FunctionDef | ast.AsyncFunctionDef):
+        if not isinstance((frame := (outer.body[0] if isinstance((outer := ast.parse((frame_source := (f'if True:\n{rendered}' if source.node.col_offset else rendered))).body[0]), ast.If) else outer)), ast.FunctionDef | ast.AsyncFunctionDef):
             raise ValueError('Rendered binding projection must remain a function declaration')
         original_returns = tuple((node for node in walk_function_body_nodes(source.node.body) if isinstance(node, ast.Return)))
         projected_returns = tuple((node for node in walk_function_body_nodes(frame.body) if isinstance(node, ast.Return)))

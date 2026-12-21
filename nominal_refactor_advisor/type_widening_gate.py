@@ -3,7 +3,7 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_checkout import relative_posix_path

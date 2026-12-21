@@ -9,10 +9,9 @@ from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
 import re
 from nominal_refactor_advisor.ast_field_decoders import exception_types
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._relocation_escapes import GroupMembershipEscapeDetector, is_test_module_path
@@ -42,10 +41,8 @@ def _base_leaf_probe(expr: ast.expr) -> str:
     def _visit(_node):
         nonlocal leaf
         match _node:
-            case ast.Subscript() as node:
-                leaf = ExpressionReference.decoded(node.value).terminal_name or ''
-            case _:
-                _generic_visit(_node)
+            case ast.Subscript() as node: leaf = ExpressionReference.decoded(node.value).terminal_name or ''
+            case _: _generic_visit(_node)
     _visit(expr)
     return leaf
 
@@ -55,10 +52,8 @@ def _caught_names_probe(node: ast.AST) -> list[str]:
             _result: list[str] = []
             _result.append(node.id)
             return _result
-        case ast.Tuple():
-            return [name for elt in node.elts if (name := ExpressionReference.decoded(elt).identifier)]
-        case _:
-            return []
+        case ast.Tuple(): return [name for elt in node.elts if (name := ExpressionReference.decoded(elt).identifier)]
+        case _: return []
 
 def _iter_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
     """Walk compound statement bodies without descending into expression subtrees."""
@@ -67,8 +62,7 @@ def _iter_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
         stmt = stack.pop()
         yield stmt
         match stmt:
-            case ast.FunctionDef(body=nested) | ast.AsyncFunctionDef(body=nested) | ast.ClassDef(body=nested) | ast.With(body=nested) | ast.AsyncWith(body=nested):
-                stack.extend(reversed(nested))
+            case ast.FunctionDef(body=nested) | ast.AsyncFunctionDef(body=nested) | ast.ClassDef(body=nested) | ast.With(body=nested) | ast.AsyncWith(body=nested): stack.extend(reversed(nested))
             case ast.If(body=nested, orelse=orelse) | ast.For(body=nested, orelse=orelse) | ast.AsyncFor(body=nested, orelse=orelse) | ast.While(body=nested, orelse=orelse):
                 if orelse: stack.extend(reversed(orelse))
                 stack.extend(reversed(nested))

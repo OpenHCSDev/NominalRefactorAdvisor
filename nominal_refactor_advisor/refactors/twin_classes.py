@@ -20,7 +20,6 @@ class created through registration (its own or an ancestor's
 import in a module that reads it, a stored record that can hold it, and a
 string, comment or test spelling the deleted name.
 """
-
 from __future__ import annotations
 import ast
 from collections import Counter
@@ -41,9 +40,9 @@ from nominal_refactor_advisor.refactors.false_distinctions import ClassRedirectO
 from nominal_refactor_advisor.stored_records import StoredRecords
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 IDENTITY_FREE_DECORATORS = frozenset(('dataclass', 'dataclasses.dataclass', 'final', 'typing.final', 'total_ordering', 'functools.total_ordering'))
-"""Decorators that build the class from its body alone and register it nowhere."""
+'Decorators that build the class from its body alone and register it nowhere.'
 PICKLING_MODULES = frozenset(('pickle', 'copyreg', 'shelve', 'dill', 'cloudpickle', 'joblib'))
-"""Modules that write an instance's class by its qualified name."""
+"Modules that write an instance's class by its qualified name."
 PICKLING_PROTOCOL = frozenset(('__reduce__', '__reduce_ex__', '__getstate__', '__setstate__', '__getnewargs__', '__getnewargs_ex__'))
 NAME_READS = frozenset(('__name__', '__qualname__', '__module__'))
 
@@ -72,8 +71,7 @@ class TwinClasses:
     def header_refusals(self) -> Iterator[str]:
         """A decorator that may register the class by its identity."""
         for decorator in self.kept.decorator_list:
-            if (spelled := ast.unparse(decorator).partition('(')[0]) not in IDENTITY_FREE_DECORATORS:
-                yield f'line {decorator.lineno}: decorator `{spelled}` runs once per class and may record each by identity'
+            if (spelled := ast.unparse(decorator).partition('(')[0]) not in IDENTITY_FREE_DECORATORS: yield f'line {decorator.lineno}: decorator `{spelled}` runs once per class and may record each by identity'
 
 @dataclass(frozen=True)
 class TwinIdentityUses:
@@ -100,14 +98,12 @@ class TwinIdentityUses:
                 if (ancestor := self.index.class_for(ancestor_symbol)) is None: continue
                 if ancestor_symbol != symbol and '__init_subclass__' in ancestor.method_names:
                     yield f'{ancestor.file_path}:{ancestor.line} `{ancestor.qualname}` declares `__init_subclass__`, which runs once per class: merging changes what it records'
-                for method in sorted(PICKLING_PROTOCOL.intersection(ancestor.method_names)):
-                    yield f'{ancestor.file_path}:{ancestor.line} `{ancestor.qualname}.{method}` pickles instances by their class'
+                for method in sorted(PICKLING_PROTOCOL.intersection(ancestor.method_names)): yield f'{ancestor.file_path}:{ancestor.line} `{ancestor.qualname}.{method}` pickles instances by their class'
     def sites(self) -> tuple[ClassReferenceSite, ...]: return ClassReferenceSites(self.snapshot, self.symbols).sites
     def read_identity(self) -> Iterator[str]:
         """`type(x) is C` and a class used as a key; `isinstance` and class patterns answer for both twins once merged, as intended."""
         for site in self.sites():
-            if site.role.tells_twins_apart(site.parent):
-                yield f'{site.location} reads `{ast.unparse(site.node)}` as a {site.role.value} that tells the twins apart (an exact-class test or a key)'
+            if site.role.tells_twins_apart(site.parent): yield f'{site.location} reads `{ast.unparse(site.node)}` as a {site.role.value} that tells the twins apart (an exact-class test or a key)'
     def name_reads(self) -> Iterator[str]:
         """`C.__name__`, `C.__qualname__`, `C.__module__`: the class's name as a value."""
         names = frozenset((symbol.rpartition('.')[2] for symbol in self.symbols))
@@ -126,8 +122,7 @@ class TwinIdentityUses:
             for header in tuple(ClassDefinition.within(site.source.parsed_module.syntax_index.parent_index.ancestors(site.node)))[:1]:
                 resolved = ((base, symbol) for base in header.bases if (symbol := resolver.symbol_for_node(base)) is not None)
                 for base, symbol in resolved:
-                    if self.repeats_kept(symbol):
-                        yield f'{site.location} `{header.name}` lists `{ast.unparse(base)}` beside `{ast.unparse(site.node)}`: rebasing would repeat `{self.kept_symbol}` in its bases'
+                    if self.repeats_kept(symbol): yield f'{site.location} `{header.name}` lists `{ast.unparse(base)}` beside `{ast.unparse(site.node)}`: rebasing would repeat `{self.kept_symbol}` in its bases'
     def repeats_kept(self, base_symbol: str) -> bool:
         """Whether a base beside the deleted twin is the kept twin or below it."""
         return base_symbol != self.dropped_symbol and (base_symbol == self.kept_symbol or self.kept_symbol in self.index.ancestor_symbols(base_symbol))
@@ -139,8 +134,7 @@ class TwinIdentityUses:
         nodes = parsed_module.syntax_index.depth_first_nodes
         for statement in ImportStatement.within(nodes):
             for alias in statement.names:
-                if alias.name.partition('.')[0] in PICKLING_MODULES:
-                    yield f"{parsed_module.file_path}:{statement.lineno} imports `{alias.name}`, which writes instances by their class's qualified name"
+                if alias.name.partition('.')[0] in PICKLING_MODULES: yield f"{parsed_module.file_path}:{statement.lineno} imports `{alias.name}`, which writes instances by their class's qualified name"
         for from_statement in ImportFromStatement.within(nodes):
             module_name = from_statement.module or ''
             if from_statement.level == 0 and module_name.partition('.')[0] in PICKLING_MODULES:
@@ -158,8 +152,7 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
         index = snapshot.compact_class_index
         found = {name: index.symbol_for(file_path=file_path, qualname=name) for name in (first, second)}
         symbols = {name: symbol for name, symbol in found.items() if symbol is not None}
-        if (missing := [name for name in (first, second) if name not in symbols]):
-            raise NeedsInput(f'{file_path} declares no top-level class ' + ', '.join((f'`{name}`' for name in missing)), NeededInput.SOURCE_CHANGE)
+        if (missing := [name for name in (first, second) if name not in symbols]): raise NeedsInput(f'{file_path} declares no top-level class ' + ', '.join((f'`{name}`' for name in missing)), NeededInput.SOURCE_CHANGE)
         if not keep:
             reads = Counter((site.symbol for site in ClassReferenceSites(snapshot, frozenset(symbols.values())).sites))
             lines = {name: indexed.line for name, symbol in symbols.items() if (indexed := index.class_for(symbol)) is not None}
@@ -172,8 +165,7 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
         kept = next((statement for statement in ClassDefinition.within(module.body) if statement.name == self.kept), None)
         if dropped is None or kept is None:
             raise NeedsInput(f'{target.file_path} needs `{target.qualname}` and `{self.kept}` as top-level classes; twins in two modules merge once one moves beside the other (`nra codemod move`/`extract`)', NeededInput.SOURCE_CHANGE)
-        twins = TwinClasses(kept=kept, dropped=dropped)
-        if (differences := tuple(twins.differences())): raise NeedsInput('not twins: ' + '; '.join(differences), NeededInput.SOURCE_CHANGE)
+        if (differences := tuple((twins := TwinClasses(kept=kept, dropped=dropped)).differences())): raise NeedsInput('not twins: ' + '; '.join(differences), NeededInput.SOURCE_CHANGE)
         index = snapshot.compact_class_index
         kept_symbol = index.symbol_for(file_path=target.file_path, qualname=kept.name)
         dropped_symbol = index.symbol_for(file_path=target.file_path, qualname=dropped.name)
@@ -185,5 +177,4 @@ class MergeTwinClassesOperation(ClassRedirectOperationABC):
             raise NeedsInput(f'`{kept.name}` and `{dropped.name}` are told apart: ' + '; '.join(dict.fromkeys(refusals)), NeededInput.SOURCE_CHANGE)
         rationale = self.rationale or f'Merge `{dropped.name}` into its twin `{kept.name}`: same bases, decorators, keywords and members.'
         return (SourceSpanDeletion.for_statement(snapshot, target, rationale=rationale), *(edit for module_proof in proof.modules for edit in self.module_edits(module_proof, kept.name, rationale)))
-
 __all__ = ('MergeTwinClassesOperation', 'TwinClassMergeFindingRecipeSynthesizer', 'TwinClasses', 'TwinIdentityUses')

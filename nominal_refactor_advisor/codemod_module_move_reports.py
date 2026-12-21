@@ -1,7 +1,6 @@
 """Proof-bearing dependency reports for module-move refactors."""
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from nominal_refactor_advisor.ast_tools import ModuleAnnotationEvaluationMode

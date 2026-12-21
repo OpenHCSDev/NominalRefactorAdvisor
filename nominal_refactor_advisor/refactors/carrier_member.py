@@ -6,7 +6,7 @@ import copy
 from dataclasses import dataclass
 from functools import cached_property
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import CallKeywords, ExpressionReference
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
 from nominal_refactor_advisor.codemod_selection_context import ResolvedClassTarget
@@ -22,8 +22,7 @@ def _text_annotation_probe(annotation: ast.expr) -> bool | None:
     def _is_str_name(node: ast.expr) -> bool: return ExpressionReference.decoded(node).identifier == 'str'
     def _is_none_const(node: ast.expr) -> bool:
         match node:
-            case ast.Constant(value=None):
-                return True
+            case ast.Constant(value=None): return True
         return False
     def _visit(_node):
         nonlocal optional
@@ -65,8 +64,7 @@ class CarrierField:
     def carried(self, file_path: str, value: ast.expr, parents: dict[ast.AST, ast.AST], where: str) -> CarriedMember | None:
         """The member a written value carries; None for an admitted None; refuses anything else."""
         if isinstance(value, ast.Constant) and value.value is None and self.optional: return None
-        if isinstance(value, ast.Attribute) and value.attr == DECLARED_NAME and ((symbol := self.answered.class_symbol(file_path, value.value, parents)) in self.members):
-            return CarriedMember(value.value, symbol)
+        if isinstance(value, ast.Attribute) and value.attr == DECLARED_NAME and ((symbol := self.answered.class_symbol(file_path, value.value, parents)) in self.members): return CarriedMember(value.value, symbol)
         raise ValueError(f"{where} writes {ast.unparse(value)!r} to {self.answered.name!r}, not a {self.family.qualname} member's declared_name")
 
 @dataclass(frozen=True, kw_only=True)
@@ -118,8 +116,7 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
         family_name = carrier.family.node.name
         replace(source_path, declaration.annotation, f'type[{family_name}] | None' if carrier.optional else f'type[{family_name}]')
         for optional_value in optional_values(declaration):
-            if (member := carrier.carried(source_path, optional_value, source_parents, f'{source_path}:{declaration.lineno}')) is not None:
-                replace(source_path, optional_value, member.source)
+            if (member := carrier.carried(source_path, optional_value, source_parents, f'{source_path}:{declaration.lineno}')) is not None: replace(source_path, optional_value, member.source)
         index = snapshot.required_class_family_index
         spellings = {index.classes_by_symbol[symbol].simple_name for symbol in answered.family}
         for parsed in snapshot.parsed_modules:
@@ -138,8 +135,7 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
         """Rewrite the field's keyword in a constructor of the class family; refuse a write the keywords cannot show."""
         answered = carrier.answered
         where = f'{file_path}:{call.lineno}'
-        if attribute_lookup_callee_name(call.func) == 'replace' and any((keyword.arg == answered.name for keyword in call.keywords)):
-            raise ValueError(f'{where} replaces {answered.name!r} through replace()')
+        if attribute_lookup_callee_name(call.func) == 'replace' and any((keyword.arg == answered.name for keyword in call.keywords)): raise ValueError(f'{where} replaces {answered.name!r} through replace()')
         if answered.class_symbol(file_path, call.func, parents) not in answered.family: return
         if call.args: raise ValueError(f'{where} constructs {answered.symbol} positionally; keyword it first')
         if CallKeywords.of(call.keywords).splats: raise ValueError(f'{where} splats keywords into {answered.symbol}')
@@ -148,8 +144,7 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
     def rewritten_use(self, carrier: CarrierField, use: AnsweredUse, replace) -> None:
         parents = carrier.snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents
         if isinstance((attribute := use.attribute).ctx, ast.Store):
-            if not isinstance((assigned := parents.get(attribute)), (ast.Assign, ast.AnnAssign)) or assigned.value is None:
-                raise ValueError(f'{use.where} writes {carrier.answered.name!r} other than by assignment')
+            if not isinstance((assigned := parents.get(attribute)), (ast.Assign, ast.AnnAssign)) or assigned.value is None: raise ValueError(f'{use.where} writes {carrier.answered.name!r} other than by assignment')
             if (member := carrier.carried(use.file_path, assigned.value, parents, use.where)) is not None: replace(use.file_path, assigned.value, member.source)
             return
         if isinstance((compare := parents.get(attribute)), ast.Compare) and (rewritten := self.compared(carrier, use.file_path, compare, attribute, parents)) is not None:
@@ -175,8 +170,7 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
                     rewritten = copy.deepcopy(compare)
                     rewritten.comparators = [type(other)(elts=[copy.deepcopy(member.expression) for member in members if member is not None])]
                     return ast.unparse(rewritten)
-        except ValueError:
-            return None
+        except ValueError: return None
         return None
     def family_import(self, snapshot: CodemodSourceSnapshot, carrier: CarrierField, source_path: str) -> tuple[ModuleImportMutation, ...]:
         """The family's import into the field's module, when it does not bind it."""

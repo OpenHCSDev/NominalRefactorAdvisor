@@ -125,8 +125,7 @@ class AssertedSubject(_NonRestatingSubject):
     def asserts(ancestors: Sequence[ast.AST]) -> bool:
         """Whether the innermost statement holding the test is an `assert` and the test is in its condition, not its message. `ancestors` run from the module down."""
         for position in range(len(ancestors) - 1, -1, -1):
-            if isinstance((statement := ancestors[position]), ast.stmt):
-                return isinstance(statement, ast.Assert) and position + 1 < len(ancestors) and (ancestors[position + 1] is statement.test)
+            if isinstance((statement := ancestors[position]), ast.stmt): return isinstance(statement, ast.Assert) and position + 1 < len(ancestors) and (ancestors[position + 1] is statement.test)
         return False
 
 @dataclass(frozen=True)
@@ -155,14 +154,10 @@ class NoBranchSubject(AssertedSubject):
         for position in range(len(ancestors) - 2, -1, -1):
             holder, held = (ancestors[position], ancestors[position + 1])
             match holder:
-                case ast.BoolOp() | ast.UnaryOp(op=ast.Not()):
-                    continue
-                case ast.If(test=test, body=[ast.Raise()], orelse=[]):
-                    return test is held
-                case ast.comprehension(ifs=filters):
-                    return any((condition is held for condition in filters))
-                case ast.Lambda(body=body) if body is held:
-                    return position > 0 and NoBranchSubject.passed(ancestors[:position + 1])
+                case ast.BoolOp() | ast.UnaryOp(op=ast.Not()): continue
+                case ast.If(test=test, body=[ast.Raise()], orelse=[]): return test is held
+                case ast.comprehension(ifs=filters): return any((condition is held for condition in filters))
+                case ast.Lambda(body=body) if body is held: return position > 0 and NoBranchSubject.passed(ancestors[:position + 1])
             return False
         return False
     @staticmethod
@@ -170,10 +165,8 @@ class NoBranchSubject(AssertedSubject):
         """Whether the last node, a lambda, is a call's positional or keyword argument."""
         lambda_node, holder = (ancestors[-1], ancestors[-2])
         match holder:
-            case ast.Call(args=arguments):
-                return any((argument is lambda_node for argument in arguments))
-            case ast.keyword(value=value) if value is lambda_node:
-                return len(ancestors) > 2 and isinstance(ancestors[-3], ast.Call)
+            case ast.Call(args=arguments): return any((argument is lambda_node for argument in arguments))
+            case ast.keyword(value=value) if value is lambda_node: return len(ancestors) > 2 and isinstance(ancestors[-3], ast.Call)
         return False
 
 @dataclass(frozen=True)
@@ -195,20 +188,16 @@ class ForeignSubject(_NonRestatingSubject):
     def proved_a_class(subject: ast.expr, ancestors: Sequence[ast.AST]) -> bool:
         """Whether an `issubclass` test follows `isinstance(subject, type)` in the same `and`: the code did not know the subject was a class, so it is foreign until these tests decode it (an annotation's argument, a codec's target)."""
         match ancestors[-1]:
-            case ast.Call(func=ast.Name(id='issubclass')):
-                pass
-            case _:
-                return False
+            case ast.Call(func=ast.Name(id='issubclass')): pass
+            case _: return False
         tested = ast.dump(subject)
         for position in range(len(ancestors) - 2, -1, -1):
             match ancestors[position]:
                 case ast.BoolOp(op=ast.And(), values=values):
                     for value in values[:values.index(ancestors[position + 1])]:
                         match value:
-                            case ast.Call(func=ast.Name(id='isinstance'), args=[first, ast.Name(id='type')]) if ast.dump(first) == tested:
-                                return True
-                case _:
-                    return False
+                            case ast.Call(func=ast.Name(id='isinstance'), args=[first, ast.Name(id='type')]) if ast.dump(first) == tested: return True
+                case _: return False
         return False
 
 ForeignUnionSubject = declare_record('ForeignUnionSubject', [('members', 'tuple[str, ...]')], _bases=(ForeignSubject,), namespace={'restated': lambda self, names, scope: () if scope.union_has_foreign_member(self.members) else names})

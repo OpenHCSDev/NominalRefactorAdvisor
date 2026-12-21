@@ -41,10 +41,8 @@ _SINGLE_ELEM_CONTAINER_NAMES = frozenset(('Iterable', 'Sequence', 'Collection'))
 def _extract_zero_one_element_type(returns: ast.expr) -> ast.expr:
     """Extract `T` from `tuple[T, ...]` or `Iterable[T]`/`Sequence[T]`/`Collection[T]`."""
     match returns:
-        case ast.Subscript(value=wrapper, slice=ast.Tuple(elts=[elem_type, ast.Constant(value=val)])) if ExpressionReference.decoded(wrapper).terminal_name in ('tuple', 'Tuple') and val is Ellipsis:
-            return elem_type
-        case ast.Subscript(value=wrapper, slice=slice_expr) if ExpressionReference.decoded(wrapper).terminal_name in _SINGLE_ELEM_CONTAINER_NAMES and (not isinstance(slice_expr, ast.Tuple)):
-            return slice_expr
+        case ast.Subscript(value=wrapper, slice=ast.Tuple(elts=[elem_type, ast.Constant(value=val)])) if ExpressionReference.decoded(wrapper).terminal_name in ('tuple', 'Tuple') and val is Ellipsis: return elem_type
+        case ast.Subscript(value=wrapper, slice=slice_expr) if ExpressionReference.decoded(wrapper).terminal_name in _SINGLE_ELEM_CONTAINER_NAMES and (not isinstance(slice_expr, ast.Tuple)): return slice_expr
     raise NeedsInput(f'return annotation `{ast.unparse(returns)}` is not `tuple[T, ...]` or `Iterable[T]`/`Sequence[T]`', NeededInput.PROOF)
 
 @dataclass(frozen=True)
@@ -76,12 +74,9 @@ def _collect_override_zero_one_returns(function: FunctionNode, qualname: str) ->
     for child in function_nodes(function):
         match child:
             case ast.Return(value=ast.Tuple(elts=elements) as tup) if len(elements) <= 1 and (not any((isinstance(el, ast.Starred) for el in elements))):
-                if not elements:
-                    rewrites.append(_AbsentTupleReturn(node=tup))
-                else:
-                    rewrites.append(_HeldTupleReturn(node=tup, item_expr=elements[0]))
-            case ast.Return():
-                raise NeedsInput(f'override `{qualname}` at line {child.lineno} returns a non-0/1 value; overriding hierarchy is not pure 0/1', NeededInput.PROOF)
+                if not elements: rewrites.append(_AbsentTupleReturn(node=tup))
+                else: rewrites.append(_HeldTupleReturn(node=tup, item_expr=elements[0]))
+            case ast.Return(): raise NeedsInput(f'override `{qualname}` at line {child.lineno} returns a non-0/1 value; overriding hierarchy is not pure 0/1', NeededInput.PROOF)
     if not rewrites: raise NeedsInput(f'override `{qualname}` has no return statement; overriding hierarchy is not pure 0/1', NeededInput.PROOF)
     return tuple(rewrites)
 
@@ -116,10 +111,8 @@ def _quoted_annotation_unwrapper_fn(expr: ast.expr) -> ast.expr:
     unwrapped: ast.expr | None = None
     match expr:
         case ast.Constant() as node:
-            try:
-                unwrapped = ast.parse(node.value + '', mode='eval').body
-            except (SyntaxError, TypeError):
-                unwrapped = None
+            try: unwrapped = ast.parse(node.value + '', mode='eval').body
+            except (SyntaxError, TypeError): unwrapped = None
     return expr if unwrapped is None else unwrapped
 
 def _element_type_assignable(snapshot: CodemodSourceSnapshot, sub_mod: ParsedModule, sub_elem: ast.expr, sub_line: int, root_mod: ParsedModule, root_elem: ast.expr, root_line: int) -> bool:
@@ -136,8 +129,7 @@ def _resolve_zero_one_hierarchy(snapshot: CodemodSourceSnapshot, source_path: st
     """Resolve either a standalone function or an entire pure-0/1 overriding hierarchy."""
     if (owner_symbol := enclosure.declaring_class_symbol(snapshot)) is None:
         return _ResolvedZeroOneHierarchy(family_file_path=source_path, family_anchor_line=function.lineno, element_type=primary_element_type, members=(_HierarchyOverrideMember(file_path=source_path, class_symbol='', function=function, return_annotations=(primary_return_annotation,), return_rewrites=_collect_zero_one_returns(function)),), reaching_symbols=frozenset(), owner_qualnames_by_file={})
-    index = snapshot.compact_class_index
-    if owner_symbol not in (classes := index.classes_by_symbol): raise NeedsInput(f'`{owner_symbol}` is not in the scanned class index', NeededInput.PROOF)
+    if owner_symbol not in (classes := (index := snapshot.compact_class_index).classes_by_symbol): raise NeedsInput(f'`{owner_symbol}` is not in the scanned class index', NeededInput.PROOF)
     declared_syms: set[str] = {owner_symbol}
     queue = [owner_symbol]
     while queue:
@@ -156,8 +148,7 @@ def _resolve_zero_one_hierarchy(snapshot: CodemodSourceSnapshot, source_path: st
     is_async = isinstance(function, ast.AsyncFunctionDef)
     located: list[tuple[str, str, ast.ClassDef, FunctionNode]] = []
     for sym in sorted_syms:
-        decl = classes[sym]
-        if (found := _locate_class_method(snapshot.parsed_module_for_source_path(decl.file_path), sym, function.name)) is None:
+        if (found := _locate_class_method(snapshot.parsed_module_for_source_path((decl := classes[sym]).file_path), sym, function.name)) is None:
             raise NeedsInput(f'could not locate `def {function.name}` on `{decl.qualname}`; overriding hierarchy is not rewritten', NeededInput.PROOF)
         cls_node, method_fn = found
         if isinstance(method_fn, ast.AsyncFunctionDef) != is_async: raise NeedsInput(f'`{decl.qualname}.{function.name}` mixes sync and async overrides', NeededInput.PROOF)
@@ -197,12 +188,9 @@ def _collect_zero_one_returns(function: FunctionNode) -> tuple[_ZeroOneReturnRew
     for child in function_nodes(function):
         match child:
             case ast.Return(value=ast.Tuple(elts=elements) as tup) if len(elements) <= 1 and (not any((isinstance(el, ast.Starred) for el in elements))):
-                if not elements:
-                    rewrites.append(_AbsentTupleReturn(node=tup))
-                else:
-                    rewrites.append(_HeldTupleReturn(node=tup, item_expr=elements[0]))
-            case ast.Return():
-                raise NeedsInput(f'return at line {child.lineno} in `{function.name}` is not a 0/1 tuple', NeededInput.PROOF)
+                if not elements: rewrites.append(_AbsentTupleReturn(node=tup))
+                else: rewrites.append(_HeldTupleReturn(node=tup, item_expr=elements[0]))
+            case ast.Return(): raise NeedsInput(f'return at line {child.lineno} in `{function.name}` is not a 0/1 tuple', NeededInput.PROOF)
     if {rw.arity() for rw in rewrites} != {0, 1}: raise NeedsInput(f'`{function.name}` does not return both `()` and `(x,)`', NeededInput.PROOF)
     return tuple(rewrites)
 
@@ -285,23 +273,20 @@ def _try_build_pushed_for_loop(caller_mod: ParsedModule, caller_node_index: Modu
     for node in function_nodes(caller_fn):
         if id(node) in for_node_ids: continue
         if isinstance(node, ast.Name):
-            if isinstance(node.ctx, (ast.Store, ast.Del)):
-                outer_bound.add(node.id)
+            if isinstance(node.ctx, (ast.Store, ast.Del)): outer_bound.add(node.id)
             elif isinstance(node.ctx, ast.Load): outer_reads.add(node.id)
     body_stores: set[str] = set()
     body_loads_ordered: list[str] = []
     for stmt in for_stmt.body:
         for node in ast.walk(stmt):
             if isinstance(node, ast.Name):
-                if isinstance(node.ctx, (ast.Store, ast.Del)):
-                    body_stores.add(node.id)
+                if isinstance(node.ctx, (ast.Store, ast.Del)): body_stores.add(node.id)
                 elif isinstance(node.ctx, ast.Load) and node.id not in body_loads_ordered: body_loads_ordered.append(node.id)
     if loop_var in body_stores: return fallback
     if body_stores & (outer_bound | outer_reads): return fallback
     captured_raw = tuple((name for name in body_loads_ordered if name != loop_var and name not in body_stores and (name in outer_bound)))
     self_alias: str | None = None
-    if 'self' in captured_raw:
-        self_alias = require_fresh_declaration_name('owner', set(captured_raw) | body_stores | {loop_var, 'self'}, kind='parameter', alternatives=('caller', 'host', 'context', 'receiver'))
+    if 'self' in captured_raw: self_alias = require_fresh_declaration_name('owner', set(captured_raw) | body_stores | {loop_var, 'self'}, kind='parameter', alternatives=('caller', 'host', 'context', 'receiver'))
     param_names = tuple((self_alias if name == 'self' and self_alias is not None else name for name in captured_raw))
     all_anns = _function_param_and_local_annotations(caller_fn)
     param_anns: dict[str, ast.expr] = {param_name: all_anns[raw_name] for raw_name, param_name in zip(captured_raw, param_names, strict=True) if raw_name in all_anns}
@@ -316,8 +301,7 @@ def _is_iterable_protocol_context(caller_node_index: ModuleNodeIndex, parent: as
         return isinstance(grandparent, ast.Starred) and grandparent.value is parent or (isinstance(grandparent, ast.For) and grandparent.iter is parent) or (isinstance(grandparent, ast.comprehension) and grandparent.iter is parent) or (isinstance(grandparent, ast.YieldFrom) and grandparent.value is parent)
     if isinstance(parent, ast.Call):
         if (kw := CallKeywords.of(parent.keywords)).named or kw.splats: return False
-        if parent.args == [consumer_expr]:
-            return isinstance(parent.func, ast.Name) and parent.func.id in _PURE_ITER_BUILTINS or (isinstance(parent.func, ast.Attribute) and parent.func.attr == 'extend')
+        if parent.args == [consumer_expr]: return isinstance(parent.func, ast.Name) and parent.func.id in _PURE_ITER_BUILTINS or (isinstance(parent.func, ast.Attribute) and parent.func.attr == 'extend')
     return False
 
 def _classify_consumer_use(caller_mod: ParsedModule, caller_node_index: ModuleNodeIndex, call_node: ast.Call, *, is_async: bool, function_name: str, source_path: str) -> _ZeroOneConsumer:
@@ -325,8 +309,7 @@ def _classify_consumer_use(caller_mod: ParsedModule, caller_node_index: ModuleNo
     parent = caller_node_index.parents.get(call_node)
     consumer_expr: ast.expr = call_node
     if is_async:
-        if not (isinstance(parent, ast.Await) and parent.value is call_node):
-            raise NeedsInput(f'{caller_mod.file_path}:{call_node.lineno} does not await `{function_name}(...)` directly', NeededInput.PROOF)
+        if not (isinstance(parent, ast.Await) and parent.value is call_node): raise NeedsInput(f'{caller_mod.file_path}:{call_node.lineno} does not await `{function_name}(...)` directly', NeededInput.PROOF)
         consumer_expr = parent
         parent = caller_node_index.parents.get(consumer_expr)
     if isinstance(parent, ast.For) and parent.iter is consumer_expr: return _try_build_pushed_for_loop(caller_mod, caller_node_index, parent, consumer_expr, source_path)
@@ -343,8 +326,7 @@ def _call_compatible_with_function(call: ast.Call, fn: FunctionNode) -> bool:
     if any((name not in _SIGNATURE_PRESERVING_DECORATORS for name in dec_names)): return True
     if 'staticmethod' in dec_names:
         bound_counts: tuple[int, ...] = (0,)
-    else:
-        bound_counts = (1,) if 'classmethod' in dec_names else (1, 0)
+    else: bound_counts = (1,) if 'classmethod' in dec_names else (1, 0)
     pos_count = len(call.args)
     kw_names = frozenset(kw.named)
     args = fn.args
@@ -431,8 +413,7 @@ def _resolved_non_reaching_receiver(
         qualified = ".".join((local_import_base, *parts[1:]))
     elif witness is not None:
         qualified = witness.qualified_name  # type: ignore[attr-defined]
-    else:
-        return False
+    else: return False
     if qualified in reaching_symbols: return False
     return (
         qualified in classes
@@ -472,8 +453,7 @@ def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str,
     deferred_checks: list[tuple[ParsedModule, ModuleNodeIndex, ast.Attribute, ast.Call | None, ReceiverSpan]] = []
     for mod in snapshot.parsed_modules:
         if function.name not in mod.source: continue
-        node_index = mod.fact(ModuleNodeIndex)
-        if not (attr_nodes := node_index.attributes_by_attr.get(function.name, ())): continue
+        if not (attr_nodes := (node_index := mod.fact(ModuleNodeIndex)).attributes_by_attr.get(function.name, ())): continue
         reaching_class_ranges: list[tuple[int, int]] = []
         if mod.file_path in reaching_files:
             for _cls_idx, cls_node in mod.syntax_index.indexed_nodes_of_type(ast.ClassDef):
@@ -502,8 +482,7 @@ def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str,
     for mod, node_index, node, parent_call in all_hits:
         if parent_call is None: raise NeedsInput(f'{mod.file_path}:{node.lineno} references `.{function.name}` as a value; callers are not closed', NeededInput.PROOF)
         consumers.append(_classify_consumer_use(mod, node_index, parent_call, is_async=is_async, function_name=function.name, source_path=hierarchy.family_file_path))
-    if not is_private and (not consumers):
-        raise NeedsInput(f'public method `{owner_qualname}.{function.name}` has no scanned callers; cannot prove callers are closed', NeededInput.PROOF)
+    if not is_private and (not consumers): raise NeedsInput(f'public method `{owner_qualname}.{function.name}` has no scanned callers; cannot prove callers are closed', NeededInput.PROOF)
     return tuple(consumers)
 
 @dataclass(frozen=True, kw_only=True)
@@ -519,10 +498,8 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
             if not cls.is_non_dunder_identifier(ident): raise ValueError(f'{label} `{ident}` is not a valid non-dunder identifier')
         if not family_docstring.strip(): raise ValueError('family_docstring must be non-empty')
         source_path, enclosure, function = TypeTestDispatchProof.locate_function(snapshot, target)
-        if function.name.startswith('__') and function.name.endswith('__'):
-            raise NeedsInput(f'`{function.name}` is a dunder method whose signature is fixed by Python', NeededInput.PROOF)
-        if not (returns_tuple := declared_annotations(function)):
-            raise NeedsInput(f'`{target.qualname}` has no return annotation; annotate `tuple[T, ...]` or `Iterable[T]` first', NeededInput.PROOF)
+        if function.name.startswith('__') and function.name.endswith('__'): raise NeedsInput(f'`{function.name}` is a dunder method whose signature is fixed by Python', NeededInput.PROOF)
+        if not (returns_tuple := declared_annotations(function)): raise NeedsInput(f'`{target.qualname}` has no return annotation; annotate `tuple[T, ...]` or `Iterable[T]` first', NeededInput.PROOF)
         return_annotation = returns_tuple[0]
         hierarchy = _resolve_zero_one_hierarchy(snapshot, source_path, enclosure, function, return_annotation, _extract_zero_one_element_type(return_annotation))
         family_file_path = hierarchy.family_file_path
@@ -544,13 +521,10 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
             ext_bound = _module_top_level_bound_names(snapshot.parsed_module_for_source_path(ext_file).module)
             for name in needed_names:
                 if name in ext_bound: raise NeedsInput(f'`{name}` is already bound in override module `{ext_file}`; pick another family name', NeededInput.OWNER_PICK)
-                try:
-                    import_src = import_graph.required_import_source(importing_file_path=ext_file, imported_file_path=family_file_path, imported_name=name)
-                except ValueError as error:
-                    raise NeedsInput(str(error), NeededInput.SOURCE_CHANGE) from error
+                try: import_src = import_graph.required_import_source(importing_file_path=ext_file, imported_file_path=family_file_path, imported_name=name)
+                except ValueError as error: raise NeedsInput(str(error), NeededInput.SOURCE_CHANGE) from error
                 cross_module_imports.append((ext_file, import_src))
-        if (insert_before := _top_level_enclosing_stmt(family_module.module, hierarchy.family_anchor_line)) is None:
-            raise NeedsInput(f'could not locate top-level anchor for `{target.qualname}`', NeededInput.PROOF)
+        if (insert_before := _top_level_enclosing_stmt(family_module.module, hierarchy.family_anchor_line)) is None: raise NeedsInput(f'could not locate top-level anchor for `{target.qualname}`', NeededInput.PROOF)
         consumers = _collect_closed_consumers(snapshot, source_path, enclosure, function, hierarchy)
         pushed_candidates = [pushed for consumer in consumers if (pushed := consumer.pushed_loop()) is not None]
         if len(pushed_candidates) != 1:
@@ -593,10 +567,8 @@ class ZeroOneTupleProof(EnclosedFunctionMixin, SourceEditProofABC, _ZeroOneHiera
         for name, expected_qnames, import_src in required_imports:
             if (witness := bindings.reference_or_builtin_witness_at(family_module, ast.Name(id=name, ctx=ast.Load()), line=self.insert_before_stmt.lineno)) is None:
                 extra_edits.append(ModuleImportMutation.from_source(file_path=self.family_file_path, import_source=import_src, rationale=rationale))
-            elif witness.qualified_name not in expected_qnames:
-                raise NeedsInput(f'`{name}` is bound to `{witness.qualified_name}` in `{self.family_file_path}`', NeededInput.SOURCE_CHANGE)
-        for ext_file, import_src in self.cross_module_imports:
-            extra_edits.append(ModuleImportMutation.from_source(file_path=ext_file, import_source=import_src, rationale=rationale))
+            elif witness.qualified_name not in expected_qnames: raise NeedsInput(f'`{name}` is bound to `{witness.qualified_name}` in `{self.family_file_path}`', NeededInput.SOURCE_CHANGE)
+        for ext_file, import_src in self.cross_module_imports: extra_edits.append(ModuleImportMutation.from_source(file_path=ext_file, import_source=import_src, rationale=rationale))
         return (*extra_edits, *tuple((SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(sorted(reps, key=lambda item: (item.start_offset, item.end_offset))), rationale=rationale) for file_path, reps in replacements_by_file.items())))
 
 @dataclass(frozen=True, kw_only=True)
@@ -605,8 +577,7 @@ class ZeroOneTupleToFamilyOperation(NewNominalFamilyOperationABC):
     method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec(), default='apply')
     def __post_init__(self) -> None:
         for label, ident in (('family_name', self.family_name), ('method_name', self.method_name)):
-            if not ident.isidentifier() or keyword_module.iskeyword(ident) or (ident.startswith('__') and ident.endswith('__')):
-                raise ValueError(f'{label} `{ident}` must be a valid non-dunder identifier')
+            if not ident.isidentifier() or keyword_module.iskeyword(ident) or (ident.startswith('__') and ident.endswith('__')): raise ValueError(f'{label} `{ident}` must be a valid non-dunder identifier')
         if not self.family_docstring.strip(): raise ValueError('family_docstring must be non-empty')
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]: return (proof := ZeroOneTupleProof.proved(snapshot, self.target, self.family_name, self.family_docstring, self.method_name, self.method_docstring)).edits(snapshot, self.rationale_text(proof.rationale()))
 

@@ -47,7 +47,6 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 _MIN_BASE_LEAVES = 2
 _MIN_DIRECT_LEAF_MI_SITES = 2
 _MIN_DOMINANCE_NUMERATOR = 1
@@ -151,8 +150,7 @@ def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, 
         for sub_sym in base_leaves:
             if len((direct_bases := classes[sub_sym].resolved_base_symbols)) < 2: continue
             for mixin_sym in direct_bases:
-                if mixin_sym in base_mro or mixin_sym not in classes or (not _is_public_top_level_class(classes[mixin_sym])) or (not _has_behavior(mixin_sym)) or (base_sym in (mixin_mro := mro_sets[mixin_sym])):
-                    continue
+                if mixin_sym in base_mro or mixin_sym not in classes or (not _is_public_top_level_class(classes[mixin_sym])) or (not _has_behavior(mixin_sym)) or (base_sym in (mixin_mro := mro_sets[mixin_sym])): continue
                 if any((other != mixin_sym and other in mro_sets and (base_sym in mro_sets[other]) and (mixin_sym not in mro_sets[other]) and (other not in mixin_mro) for other in direct_bases)):
                     attach_by_mixin[mixin_sym].add(sub_sym)
         for mixin_sym, attach_sites in sorted(attach_by_mixin.items()):
@@ -263,8 +261,7 @@ def _suitcase_module_collector(_root, parsed_module: ParsedModule):
                     names.append('.'.join(chain))
                 scope_symbol = _enclosing_symbol()
                 sites.append(SubclassImportSuitcaseSite(file_path=_module.file_path, lineno=node.lineno, symbol=scope_symbol, group=scope_symbol, detail=tuple(names), module_name=_module.module_name, reference_chains=tuple(chains)))
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return sites
 
@@ -296,8 +293,7 @@ class SubclassImportSuitcaseDetector(CompactClassIndexMultiProjectionDetector, I
     module_projection_families = (SubclassImportSuitcaseSiteFamily, CompactModuleClassProjectionFamily)
     supports_focused_report_scope = True
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
-        if not (local_modules := tuple((item for m in modules if includes_path(m.path) for item in collect_family_items(m, SubclassImportSuitcaseSiteFamily) if item.sites))):
-            return []
+        if not (local_modules := tuple((item for m in modules if includes_path(m.path) for item in collect_family_items(m, SubclassImportSuitcaseSiteFamily) if item.sites))): return []
         class_projections = tuple((item for m in modules for item in collect_family_items(m, CompactModuleClassProjectionFamily)))
         return self._findings_from_compact_projection_groups_context({SubclassImportSuitcaseSiteFamily: local_modules, CompactModuleClassProjectionFamily: class_projections}, CompactClassFamilyIndex.from_projection_groups({CompactModuleClassProjectionFamily: class_projections}), DetectorConfig())
     finding_spec = finding_spec_template(PatternId.SUBCLASS_IMPORT_SUITCASE, 'Hand-maintained `_ = (SubA, SubB, ...)` suitcase pins family subclasses for registration (MEMB-1)', 'Assigning a tuple/list/set of subclass references to `_` solely to keep their imports loaded for `__subclasses__()` or `DeclaredFamily` discovery forces every new subclass to edit two places (edit locations >= 2) and silently drops any omitted subclass (Paper1 Theorem 4.6, Corollary 6.2; MEMB-1).', 'derive subclass discovery from the family owner (package/module discovery or `DeclaredFamily` auto-load) and delete the `_ = (...)` suitcase so adding a subclass stays at edit locations = 1', '`_ = (SubA, SubB, ...)` where >= 2 referenced classes resolve to indexed subclasses of a shared family root', (CapabilityTag.CLASS_LEVEL_REGISTRATION, CapabilityTag.NOMINAL_IDENTITY), (ObservationTag.CLASS_FAMILY,))

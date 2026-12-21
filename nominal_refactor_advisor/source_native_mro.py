@@ -73,13 +73,11 @@ class SourceNativeClassMro:
         try:
             for symbol in TopologicalSorter(dependencies).static_order():
                 if symbol not in projected: projected[symbol] = DeclarationMroType.from_declaration(classes[symbol], tuple((projected[base] for base in dependencies[symbol])))
-        except (CycleError, TypeError) as error:
-            raise ValueError('Replacement has no consistent native C3 order') from error
+        except (CycleError, TypeError) as error: raise ValueError('Replacement has no consistent native C3 order') from error
         if not isinstance((result := projected[source_class.symbol]), DeclarationMroType): raise ValueError('Replacement target is not a source class')
         return result
     def require_inherited_method(self, substitution: NativeClassBaseSubstitution, method_name: str) -> None:
         projected = replace(self, substitution=substitution).for_source_class(substitution.owner)
-        if (owner := NativeClassMroDeclaration(substitution.replacement.declaration).member_owner(method_name)) is None:
-            raise ValueError('Native replacement has no declared method owner')
+        if (owner := NativeClassMroDeclaration(substitution.replacement.declaration).member_owner(method_name)) is None: raise ValueError('Native replacement has no declared method owner')
         expected_owner = NativeClassMroDeclaration(owner)
         ClassMemberLookupProof(projected, (ClassNamespaceDelta(substitution.owner, removed_names=frozenset((method_name,))),)).require_owner(method_name, expected_owner)

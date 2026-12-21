@@ -26,8 +26,7 @@ class Rung:
     @property
     def title(self) -> str:
         match self.TITLE.match(self.text):
-            case re.Match() as found:
-                return found[1].removesuffix(' rung')
+            case re.Match() as found: return found[1].removesuffix(' rung')
         raise ValueError(f"{self.path} does not open with its '# Title' line")
     @property
     def entries(self) -> tuple[Entry, ...]: return tuple((Entry(found[1], found[2]) for found in self.ENTRY.finditer(self.text)))

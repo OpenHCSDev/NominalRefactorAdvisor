@@ -31,10 +31,8 @@ class RefactorConcept(ABC):
     def declaration_for_key(cls, key: str) -> type[RefactorConcept]:
         """Resolve one exact declaration from the declaration-derived key view."""
         declarations_by_key = UniqueIdentityIndexAuthority.declarations_by_handle(cls.declaration_types(), lambda declaration: declaration.concept_key())
-        try:
-            return declarations_by_key[key]
-        except KeyError as error:
-            raise ValueError(f'Unknown refactor concept {key!r}') from error
+        try: return declarations_by_key[key]
+        except KeyError as error: raise ValueError(f'Unknown refactor concept {key!r}') from error
     @classmethod
     def leaf_concept_for_declaration(cls, declaration_type: type[RefactorConcept]) -> type[RefactorConcept]:
         concepts = tuple((concept for concept in cls.declaration_types() if issubclass(declaration_type, concept)))

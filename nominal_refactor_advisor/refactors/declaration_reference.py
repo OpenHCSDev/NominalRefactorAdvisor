@@ -37,7 +37,6 @@ class SpanRewrite:
     def expected(self, node: ast.AST) -> ast.AST:
         """What the replaced node is after the rewrite, in the old module's tree."""
         return self.reference
-
 ImportSpanRewrite = declare_record('ImportSpanRewrite', _bases=(SpanRewrite,), namespace={'expected': lambda self, node: node})
 
 @dataclass(frozen=True)
@@ -72,8 +71,8 @@ class DeclarationReferenceOperation(SourceReprovedOperation):
     """Rewrite one file's spelled declarations as references, from its current source."""
     position_tags: ClassVar[frozenset[str]] = frozenset()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        path = self.required_source_path(snapshot, type(self).__name__)
-        if not (rewrites := self.proved_rewrites(snapshot, path)): raise NeedsInput(f'{path} spells no declaration this operation can reference', NeededInput.PROOF)
+        if not (rewrites := self.proved_rewrites(snapshot, (path := self.required_source_path(snapshot, type(self).__name__)))):
+            raise NeedsInput(f'{path} spells no declaration this operation can reference', NeededInput.PROOF)
         return ((geometry := SourceTextGeometry(snapshot.sources_by_file_path[path])).nominal_edit(file_path=path, replacements=tuple((rewrite.replacement(geometry) for rewrite in rewrites)), rationale=self.rationale_text(self.default_rationale)),)
     def rewritten_lines(self, snapshot: CodemodSelectorContext) -> tuple[int, ...]:
         """The lines whose spellings this operation rewrites in the current source."""
@@ -100,8 +99,7 @@ class DeclarationReferenceOperation(SourceReprovedOperation):
         if not rewrites: return
         geometry = SourceTextGeometry(source)
         rewritten = source
-        for start, end, replacement in sorted(((*rewrite.offsets(geometry), rewrite.replacement_source) for rewrite in rewrites), reverse=True):
-            rewritten = rewritten[:start] + replacement + rewritten[end:]
+        for start, end, replacement in sorted(((*rewrite.offsets(geometry), rewrite.replacement_source) for rewrite in rewrites), reverse=True): rewritten = rewritten[:start] + replacement + rewritten[end:]
         references = {SpanRewrite.span(rewrite.node): rewrite for rewrite in rewrites if not isinstance(rewrite, (ImportedNamesRewrite, InsertedImportsRewrite))}
         imports = {SpanRewrite.span(rewrite.statement): rewrite for rewrite in rewrites if isinstance(rewrite, ImportedNamesRewrite)}
         insertions = {SpanRewrite.span(rewrite.node): rewrite for rewrite in rewrites if isinstance(rewrite, InsertedImportsRewrite)}
@@ -179,8 +177,7 @@ class ReferenceNamedClassOperation(DeclarationReferenceOperation):
                 continue
             replacement, how = named
             found[id(node)] = SpanRewrite(self.replaced(node, parsed), replacement)
-            if how.statement is not None:
-                imported.setdefault(how.statement, {})[how.name] = None
+            if how.statement is not None: imported.setdefault(how.statement, {})[how.name] = None
             elif how.created: created.setdefault(how.created, {})[how.name] = None
         source = context.sources_by_file_path[path]
         last_import = identities.class_names.by_path[path].last_import
@@ -215,8 +212,7 @@ class ReferenceClassNameOperation(ReferenceNamedClassOperation):
         binding, holding, literal = detail[-3:]
         reference = f'{literal}.{self.NAME_OF_CLASS}'
         if binding: return (reference, NameImport(literal))
-        owners = identities.class_names
-        if (statement := owners.importable(path, int(holding), literal)) is not None: return (reference, NameImport(literal, statement=statement.index))
+        if (statement := (owners := identities.class_names).importable(path, int(holding), literal)) is not None: return (reference, NameImport(literal, statement=statement.index))
         return (reference, NameImport(literal, created=owner)) if (owner := owners.new_import(path, int(holding), literal)) is not None else None
 
 @dataclass(frozen=True, kw_only=True)
@@ -255,7 +251,6 @@ class ReferenceLookedUpMemberOperation(ReferenceNamedClassOperation):
         if (member := identities.own_member(receiver, literal)) is None: return None
         return None if (how := identities.class_import(path, int(holding), member)) is None else (how.name, how)
     def replaced(self, node, parsed): return parsed.syntax_index.parent_by_node[node]
-
 ReferenceMemberSpellingOperation = declare_record('ReferenceMemberSpellingOperation', [('position_tags', 'ClassVar[frozenset[str]]', frozenset((MemberSpelling.tag,))), ('default_rationale', 'ClassVar[str]', "Reference the declaring class's spelling attribute instead of restating the string literal.")], _bases=(ReferenceNamedClassOperation,), kw_only=True, namespace={'named': lambda self, detail, identities, path: identities.member_spelling_reference(detail, path)})
 
 class DeclarationReferenceFindingRecipeSynthesizer(FindingRecipeSynthesizer, NominalBoundaryConcept):
@@ -292,12 +287,9 @@ class DeclarationReferenceFindingRecipeSynthesizer(FindingRecipeSynthesizer, Nom
         for operation_type, files in carried:
             for file_path in files:
                 operation = operation_type(target=SourceRewriteTarget(file_path=file_path))
-                try:
-                    rewritten = operation.rewritten_lines(context)
-                except SyntaxError as error:
-                    return self.rejected_evaluation(f'{operation_type.__name__} on {file_path}: {error}', (NeededInput.SOURCE_CHANGE,))
-                except ValueError as error:
-                    return self.rejected_evaluation(f'{operation_type.__name__} on {file_path}: {error}', NeedsInput.needs_of(error))
+                try: rewritten = operation.rewritten_lines(context)
+                except SyntaxError as error: return self.rejected_evaluation(f'{operation_type.__name__} on {file_path}: {error}', (NeededInput.SOURCE_CHANGE,))
+                except ValueError as error: return self.rejected_evaluation(f'{operation_type.__name__} on {file_path}: {error}', NeedsInput.needs_of(error))
                 if not rewritten: return self.rejected_evaluation(f'{operation_type.__name__} no longer rewrites {file_path}', (NeededInput.PROOF,))
                 recipe = recipe.with_operation(operation)
         return self.executable_evaluation(recipe)

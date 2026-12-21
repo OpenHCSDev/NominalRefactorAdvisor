@@ -4,16 +4,15 @@
 members filtered out. `from_live_vram` takes its batch ceiling from the native query and its
 modes from `modes_for_vram`, which reads the unfiltered one: two answers to "which modes may
 this envelope run", combined as if they agreed."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import re
 from collections import defaultdict, deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
@@ -33,19 +32,15 @@ def _reads_tuple(node: ast.AST) -> tuple[str, ...]:
         if isinstance((inner := stack.pop()), ast.Name):
             if isinstance(inner.ctx, ast.Load): found.add(inner.id)
             continue
-        if isinstance(inner, ast.Call) and isinstance((func := inner.func), ast.Attribute) and isinstance(func.value, ast.Name):
-            found.add(f'{func.value.id}.{func.attr}@{inner.lineno}')
+        if isinstance(inner, ast.Call) and isinstance((func := inner.func), ast.Attribute) and isinstance(func.value, ast.Name): found.add(f'{func.value.id}.{func.attr}@{inner.lineno}')
         stack.extend(ast.iter_child_nodes(inner))
     return tuple(sorted(found))
 
 def _target_names(target: ast.AST) -> Iterator[str]:
     stack: list[ast.AST] = [target]
     while stack:
-        if isinstance((inner := stack.pop()), ast.Name):
-            yield inner.id
-        else:
-            stack.extend(ast.iter_child_nodes(inner))
-
+        if isinstance((inner := stack.pop()), ast.Name): yield inner.id
+        else: stack.extend(ast.iter_child_nodes(inner))
 _LEAF_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Name, ast.Constant, ast.Load, ast.Store, ast.Del, ast.arg, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Import, ast.ImportFrom))
 
 def _extract_function_facts(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[tuple[MethodCall, ...], tuple[tuple[str, tuple[str, ...]], ...], tuple[str, ...], tuple[str, ...]]:
@@ -59,8 +54,7 @@ def _extract_function_facts(function: ast.FunctionDef | ast.AsyncFunctionDef) ->
     iter_children = ast.iter_child_nodes
     queue: deque[ast.AST] = deque((function,))
     while queue:
-        node = queue.popleft()
-        if (node_type := type(node)) in skip_types: continue
+        if (node_type := type((node := queue.popleft()))) in skip_types: continue
         queue.extend(iter_children(node))
         if node_type is ast.Call:
             match node:
@@ -80,12 +74,10 @@ def _extract_function_facts(function: ast.FunctionDef | ast.AsyncFunctionDef) ->
                     for target_name in _target_names(target): flows.append((target_name, sources))
         elif node_type is ast.AnnAssign or node_type is ast.AugAssign:
             match node:
-                case ast.AnnAssign(target=ast.Name(id=name), value=value) | ast.AugAssign(target=ast.Name(id=name), value=value) if value is not None:
-                    flows.append((name, _reads_tuple(value)))
+                case ast.AnnAssign(target=ast.Name(id=name), value=value) | ast.AugAssign(target=ast.Name(id=name), value=value) if value is not None: flows.append((name, _reads_tuple(value)))
         elif node_type is ast.NamedExpr:
             match node:
-                case ast.NamedExpr(target=ast.Name(id=name), value=value):
-                    flows.append((name, _reads_tuple(value)))
+                case ast.NamedExpr(target=ast.Name(id=name), value=value): flows.append((name, _reads_tuple(value)))
         elif node_type is ast.For or node_type is ast.AsyncFor:
             match node:
                 case ast.For(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method))) | ast.AsyncFor(iter=ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method))) if receiver in _OWN_RECEIVERS:
@@ -97,8 +89,7 @@ def _extract_function_facts(function: ast.FunctionDef | ast.AsyncFunctionDef) ->
             assert isinstance(node, COMPREHENSION_NODES)
             for generator in node.generators:
                 match generator.iter:
-                    case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS:
-                        filters.add(method)
+                    case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS: filters.add(method)
     subset: set[str] = set()
     for ret_value in returns: subset.update(_subset(ret_value, bound))
     return (tuple(calls), tuple(flows), tuple(sorted(filters)), tuple(sorted(subset)))
@@ -127,7 +118,6 @@ class FunctionCallsSite(DetailNamedSite, RestatingSite):
                     derived.add(target)
                     changed = True
         return frozenset(derived)
-
 FunctionCallsModule = declare_record('FunctionCallsModule', [('sites', 'tuple[FunctionCallsSite, ...]')], _bases=(RestatingSiteModule,))
 
 def _parameters(function: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, ...]:
@@ -139,18 +129,14 @@ def _filtered_methods(node: ast.AST) -> Iterator[str]:
         for generator in node.generators:
             if not generator.ifs: continue
             match generator.iter:
-                case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS:
-                    yield method
+                case ast.Call(func=ast.Attribute(value=ast.Name(id=receiver), attr=method)) if receiver in _OWN_RECEIVERS: yield method
 
 def _subset(node: ast.expr | None, bound: dict[str, ast.expr], seen: frozenset[str]=frozenset()) -> Iterator[str]:
     """The query a returned expression is a pure subset of: a comprehension yielding its own loop target, directly, through a local name, or as the left side of `or fallback`. `seen` stops at a name bound from itself (`x = x or y`)."""
     match node:
-        case ast.Name(id=name) if name in bound and name not in seen:
-            yield from _subset(bound[name], bound, seen | {name})
-        case ast.BoolOp(op=ast.Or(), values=[first, *_]):
-            yield from _subset(first, bound, seen)
-        case ast.Call(func=ast.Name(id='tuple' | 'list' | 'set' | 'frozenset'), args=[inner]):
-            yield from _subset(inner, bound, seen)
+        case ast.Name(id=name) if name in bound and name not in seen: yield from _subset(bound[name], bound, seen | {name})
+        case ast.BoolOp(op=ast.Or(), values=[first, *_]): yield from _subset(first, bound, seen)
+        case ast.Call(func=ast.Name(id='tuple' | 'list' | 'set' | 'frozenset'), args=[inner]): yield from _subset(inner, bound, seen)
         case ast.GeneratorExp(elt=ast.Name(id=element), generators=[ast.comprehension(target=ast.Name(id=target))]) | ast.ListComp(elt=ast.Name(id=element), generators=[ast.comprehension(target=ast.Name(id=target))]) | ast.SetComp(elt=ast.Name(id=element), generators=[ast.comprehension(target=ast.Name(id=target))]) if element == target:
             yield from _filtered_methods(node)
 
@@ -172,7 +158,6 @@ class FunctionCallsProjectionFamily(RestatingSiteFamily[FunctionCallsModule]):
                     symbol = f"{parsed_module.module_name}.{'.'.join((*qualname, name))}"
                     calls, flows, filters, subset_of = _extract_function_facts(statement)
                     yield FunctionCallsSite(parsed_module.file_path, statement.lineno, symbol, class_symbol or symbol, (name,), class_symbol, _parameters(statement), calls, flows, filters, subset_of)
-
 SiblingQueryRead = declare_record('SiblingQueryRead', [('reader', 'FunctionCallsSite'), ('filtered', 'FunctionCallsSite'), ('query', 'FunctionCallsSite'), ('filtered_call', 'MethodCall'), ('query_call', 'MethodCall')], namespace={'through': lambda self: '', 'sites': lambda self: (self.reader, self.filtered, self.query)})
 
 @dataclass(frozen=True)
@@ -196,8 +181,7 @@ class _MethodResolver:
         if call.receiver in _OWN_RECEIVERS:
             if (receiver := caller.class_symbol) not in self.known: return None
         elif not (receiver := self.single_by_leaf.get(call.receiver, '')): return None
-        key = (receiver, call.method)
-        if (cached := self._cache.get(key)) is not None or key in self._cache: return cached
+        if (cached := self._cache.get((key := (receiver, call.method)))) is not None or key in self._cache: return cached
         resolved: FunctionCallsSite | None = None
         for owner in self.authority.lookup_prefix(receiver):
             if (method := self.methods.get((owner.symbol, call.method))) is not None:
@@ -220,8 +204,7 @@ def _sibling_reads(class_index: CompactClassFamilyIndex, modules: Sequence[Funct
         filtered_names.add(filtered.name)
     wrapper_inner_keys: dict[tuple[str, int, str], frozenset[tuple[str, int, str]]] = {}
     def _inner_keys(wrapper: FunctionCallsSite) -> frozenset[tuple[str, int, str]]:
-        key = _site_key(wrapper)
-        if (cached := wrapper_inner_keys.get(key)) is not None: return cached
+        if (cached := wrapper_inner_keys.get((key := _site_key(wrapper)))) is not None: return cached
         resolved_keys = frozenset((_site_key(inner_method) for inner_call in wrapper.calls if (inner_method := resolver.resolve(wrapper, inner_call)) is not None))
         wrapper_inner_keys[key] = resolved_keys
         return resolved_keys
@@ -247,8 +230,7 @@ def _sibling_reads(class_index: CompactClassFamilyIndex, modules: Sequence[Funct
             candidates: list[SiblingQueryRead] = [SiblingQueryRead(reader, filtered, query, filtered_call, call) for call in calls_by_key.get(query_key, ())]
             for call, wrapper, wrapper_key in resolved:
                 if wrapper_key == filtered_key or wrapper_key == query_key: continue
-                if query_key in (inner_keys := _inner_keys(wrapper)) and filtered_key not in inner_keys:
-                    candidates.append(WrappedSiblingQueryRead(reader, filtered, query, filtered_call, call, wrapper))
+                if query_key in (inner_keys := _inner_keys(wrapper)) and filtered_key not in inner_keys: candidates.append(WrappedSiblingQueryRead(reader, filtered, query, filtered_call, call, wrapper))
             for read in candidates:
                 if bool(reader.derived_from(read.filtered_call).intersection(read.query_call.arguments) or reader.derived_from(read.query_call).intersection(read.filtered_call.arguments)):
                     yield read
@@ -277,8 +259,7 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
             for call in site.calls:
                 if (receiver := (site.class_symbol if call.receiver in _OWN_RECEIVERS else single_by_leaf.get(call.receiver, ''))) not in known: continue
                 for owner in authority.lookup_prefix(receiver):
-                    if (owner_cls := known.get(owner.symbol)) is None or (call.method not in owner_cls.method_names and call.method not in owner_cls.abstract_method_names):
-                        continue
+                    if (owner_cls := known.get(owner.symbol)) is None or (call.method not in owner_cls.method_names and call.method not in owner_cls.abstract_method_names): continue
                     hop1_mods.add(owner_cls.module_name)
                     if site.class_symbol and owner_cls.module_name not in target_mods and (site.name not in watch_reader_names) and ('for ' in (owner_src := sources_by_mod.get(owner_cls.module_name, ''))) and ('if ' in owner_src) and (re.search(f'\\b(?:{own_recv_group})\\s*\\.\\s*{re.escape(call.method)}\\s*\\(', owner_src) is not None):
                         watch_reader_names.add(site.name)
@@ -301,11 +282,11 @@ class SiblingQueriesDisagreeDetector(CompactClassIndexMultiProjectionDetector):
         return {FunctionCallsProjectionFamily: frozenset(req_mods)}
     module_projection_families = (FunctionCallsProjectionFamily, CompactModuleClassProjectionFamily)
     finding_spec = finding_spec_template(PatternId.SIBLING_QUERIES_DISAGREE_IN_ONE_FUNCTION, 'One function reads a query and its filtered sibling (IDEN-5)', "A method filters another method's result, and one function reads both: the filtered answer and the unfiltered answer to one question disagree on every member the filter drops, and the function combines them as if they agreed.", 'read one of the two queries everywhere in the function, through one local binding, or pass the chosen query into the wrapper that reads the other', 'function reading a query and its filtered sibling', (CapabilityTag.NOMINAL_IDENTITY, CapabilityTag.FAIL_LOUD_CONTRACTS), (ObservationTag.CLASS_FAMILY,))
-    def _findings_for_modules(self, class_index: CompactClassFamilyIndex, modules: Sequence[FunctionCallsModule], includes_path: Callable[[Path], bool] | None=None) -> list[RefactorFinding]:
+    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
+        class_index, modules, includes_path = (CompactClassFamilyIndex.require(context), FunctionCallsProjectionFamily.modules_in(projections_by_family), None)
         findings: list[RefactorFinding] = []
         for read in _sibling_reads(class_index, modules):
             read_sites = read.sites()
             if includes_path is not None and (not any((includes_path(Path(site.file_path)) for site in read_sites))): continue
             findings.append(self.build_finding(f'`{read.reader.symbol}` reads `{read.filtered.symbol}` (line {read.filtered_call.lineno}) and{read.through()} `{read.query.symbol}` (line {read.query_call.lineno}), the unfiltered query it filters: two answers to one question that disagree on every member the filter drops.', tuple((site.location for site in read_sites))))
         return findings
-    def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]: return self._findings_for_modules(CompactClassFamilyIndex.require(context), FunctionCallsProjectionFamily.modules_in(projections_by_family))

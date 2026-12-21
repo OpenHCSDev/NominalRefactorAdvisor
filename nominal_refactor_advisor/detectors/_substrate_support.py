@@ -13,12 +13,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Generic, TypeVar
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement, statements_without_docstring, _walk_nodes
+from nominal_refactor_advisor.ast_tools import ParsedModule, is_docstring_statement, statements_without_docstring
 from nominal_refactor_advisor.builtin_calls import BuiltinCall
 from nominal_refactor_advisor.class_families.parsed_index import ClassFamilyIndex, IndexedClass
 from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA, ClassNameAlgebra
+from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 ProjectionT = TypeVar('ProjectionT')
 
@@ -30,8 +30,7 @@ class _SelectorAttributeProjection(_AstNodeProjection[str | None]):
     def __call__(self, node: ast.AST) -> str | None:
         if isinstance(node, ast.Attribute):
             if isinstance(node.value, ast.Name) and node.value.id in {'self', 'cls'}: return node.attr
-            if isinstance(node.value, ast.Call) and isinstance((queried := BuiltinCall.decoded(node.value).queried_type_subject), ast.Name) and (queried.id == 'self'):
-                return node.attr
+            if isinstance(node.value, ast.Call) and isinstance((queried := BuiltinCall.decoded(node.value).queried_type_subject), ast.Name) and (queried.id == 'self'): return node.attr
         return None
 
 _DataclassDecoratorProjection = declare_member('_DataclassDecoratorProjection', (_AstNodeProjection[bool],), __call__=lambda self, node: node.id == 'dataclass' if isinstance(node, ast.Name) else self(node.func) if isinstance(node, ast.Call) else node.attr == 'dataclass' if isinstance(node, ast.Attribute) else False)

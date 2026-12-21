@@ -377,8 +377,7 @@ class NamespaceEvidenceABC(ClassArgumentTransportABC):
     def require_slot_release(self, resolver: CapturedReferenceKernel, key: NativeDictionaryKey, context: CompactFlowContext, position: CompactFlowPosition) -> CapturedReferenceResolution | None:
         """Resolve destination storage and release under its admitted active frame."""
         if isinstance((prefix := resolver._admitted_prefix(context, position)), OpenCapturedReference): prefix.require_closed()
-        prefix = cast(AdmittedExecutionPrefixABC, prefix)
-        if (previous := resolver._namespace_resolution(self, key, prefix, frozenset())) is not None:
+        if (previous := resolver._namespace_resolution(self, key, (prefix := cast(AdmittedExecutionPrefixABC, prefix)), frozenset())) is not None:
             previous.require_release_from(resolver, CapturedSlotQuery(self, key, prefix, frozenset()))
         return previous
     @staticmethod
@@ -388,10 +387,8 @@ class NamespaceEvidenceABC(ClassArgumentTransportABC):
         return MappingProxyType(entries.copy())
     @staticmethod
     def require_key(key: NativeDictionaryKey) -> None:
-        try:
-            NativeCreationBackend.current().require_dictionary_key(key)
-        except ValueError as error:
-            raise TypeError(str(error)) from error
+        try: NativeCreationBackend.current().require_dictionary_key(key)
+        except ValueError as error: raise TypeError(str(error)) from error
     def member(self, key: NativeDictionaryKey) -> CapturedReferenceResolution | None:
         self.require_key(key)
         return self._member(key)
@@ -502,14 +499,10 @@ class NativeNamespace(RecordedNamespace):
     def is_initial_storage(self, storage: object) -> bool: return self.storage is storage
     def current_entries(self) -> Mapping[NativeDictionaryKey, object]:
         """Validate current keys before a native lookup; do not cache validation."""
-        try:
-            return self.capture_initial_entries(self.storage)
-        except TypeError as error:
-            raise ValueError('Native dictionary acquired an unproved key protocol') from error
+        try: return self.capture_initial_entries(self.storage)
+        except TypeError as error: raise ValueError('Native dictionary acquired an unproved key protocol') from error
     def require_current_binding(self, key: NativeDictionaryKey) -> None:
-        current = self.current_entries()
-        original = self.initial_entries
-        if (key in current) != (key in original) or (key in original and current[key] is not original[key]):
+        if (key in (current := self.current_entries())) != (key in (original := self.initial_entries)) or (key in original and current[key] is not original[key]):
             raise ValueError('Native dictionary binding changed after source entry')
     def _require_current_dictionary_contents(self) -> None:
         if len((current := self.current_entries())) != len(self.initial_entries) or any((key not in self.initial_entries or value is not self.initial_entries[key] for key, value in current.items())):
@@ -565,13 +558,11 @@ class SourceActivationAuthorityABC(ABC):
         """Require this owner's original node, event and flow membership."""
         raise NotImplementedError
     def require_original_operation(self) -> None:
-        if self.environment.source_operation(self.activation_context, self.operation.event) is not self.operation:
-            raise ValueError('Operation requires its original canonical source operation')
+        if self.environment.source_operation(self.activation_context, self.operation.event) is not self.operation: raise ValueError('Operation requires its original canonical source operation')
         self.require_operation_kind()
     def require_condition_activation(self, entry: SourceModuleEntryPremise) -> None:
         """Authenticate the original activation without substituting another cut."""
-        if self.environment.source is not entry.source or self.environment.kernel.initial is not entry.initial:
-            raise ValueError('Operation condition belongs to a different source activation')
+        if self.environment.source is not entry.source or self.environment.kernel.initial is not entry.initial: raise ValueError('Operation condition belongs to a different source activation')
         self.require_original_operation()
         endpoint = self.activation_prefix.endpoint
         if self.activation_context is not endpoint.context or endpoint.context is not entry.source.context_for_owner(self.operation.owner) or endpoint.position != self.activation_position or (endpoint.frame.globals is not entry):
@@ -690,10 +681,8 @@ class AdmittedExecutionPrefixABC(ABC):
             for interval in intervals:
                 initial.require_frame(interval.frame)
                 if (activation := (id(interval.context), id(interval.frame))) in cuts:
-                    if (earlier := cuts[activation]).position is None or interval.after != earlier.position:
-                        raise ValueError('Execution intervals must join the same activation cut')
-                else:
-                    interval.require_initial_interval()
+                    if (earlier := cuts[activation]).position is None or interval.after != earlier.position: raise ValueError('Execution intervals must join the same activation cut')
+                else: interval.require_initial_interval()
                 cuts[activation] = interval
             return cuts
         def remember(node: AdmittedExecutionPrefixABC, cuts: Mapping[tuple[int, int], SingleFlowPrefix]) -> None: admitted[id(node)] = (node, cuts)
@@ -760,8 +749,7 @@ class SingleFlowPrefix(AdmittedExecutionPrefixABC):
     after: CompactFlowPosition | None = None
     def require_definition_activation_frame(self, activation: SourceDefinitionFunctionActivation) -> None:
         """Join this exact frame/context after application provenance is proved."""
-        if self.frame is not activation.activation.entry.frame or self.context is not activation.callee.context:
-            raise ValueError('Argument transport requires its original application frame')
+        if self.frame is not activation.activation.entry.frame or self.context is not activation.callee.context: raise ValueError('Argument transport requires its original application frame')
     def capture_kernel(self, observer: CapturedReferenceKernel) -> CapturedReferenceKernel:
         if (selected := observer).initial is not observer.initial: raise ValueError('Interval capture belongs to a different native admission')
         selected.require_interval_frame(self)
@@ -783,8 +771,7 @@ class SingleFlowPrefix(AdmittedExecutionPrefixABC):
         """Project actual writes at this immutable interval's own cuts once."""
         return tuple((ContextualMutation(self, mutation) for mutation in self.context.flow.mutations if self.contains(mutation)))
     def __post_init__(self) -> None:
-        if self.after is not None and self.position is not None and (self.after != self.position) and (not self.after.dominates(self.position)):
-            raise ValueError('Flow interval requires proved ordered cuts')
+        if self.after is not None and self.position is not None and (self.after != self.position) and (not self.after.dominates(self.position)): raise ValueError('Flow interval requires proved ordered cuts')
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]: return ()
     def _expand_intervals(self, pending: list[AdmittedExecutionPrefixABC], intervals: list[SingleFlowPrefix]) -> None: intervals.append(self)
@@ -851,8 +838,7 @@ class FunctionInvocationPrefix(AdmittedExecutionPrefixABC):
     def __post_init__(self) -> None:
         parent = self.parent.endpoint
         child = self.child.intervals[0]
-        if not any((self.invocation is call for call in parent.context.flow.calls)) or parent.position != self.invocation.position:
-            raise ValueError('Function entry requires its original parent invocation cut')
+        if not any((self.invocation is call for call in parent.context.flow.calls)) or parent.position != self.invocation.position: raise ValueError('Function entry requires its original parent invocation cut')
         if child.context.flow.owner is not self.declaration: raise ValueError("Function entry requires the callee declaration's fresh body interval")
         child.require_fresh_body_interval()
     @property
@@ -872,8 +858,7 @@ class InitializerInvocationPrefix(AdmittedExecutionPrefixABC):
         activation.require_original_entry()
         parent = activation.caller_prefix.endpoint
         invocation = activation.construction.call
-        if not any((invocation is call for call in parent.context.flow.calls)) or parent.position != invocation.position:
-            raise ValueError('Initializer entry requires its original class-call cut')
+        if not any((invocation is call for call in parent.context.flow.calls)) or parent.position != invocation.position: raise ValueError('Initializer entry requires its original class-call cut')
         activation.require_fresh_callee_interval(self.child.intervals[0])
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]: return (self.activation.caller_prefix, self.child)
@@ -923,8 +908,7 @@ class DefinitionApplicationPrefix(AdmittedExecutionPrefixABC):
         if child.context.flow.owner is not self.declaration: raise ValueError("Function entry requires the callee declaration's fresh body interval")
         child.require_fresh_body_interval()
     def require_definition_argument_frame(self, activation: SourceDefinitionFunctionActivation) -> None:
-        if self.application is not activation.application or self.declaration is not activation.callee.declaration:
-            raise ValueError('Argument transport requires its original application frame')
+        if self.application is not activation.application or self.declaration is not activation.callee.declaration: raise ValueError('Argument transport requires its original application frame')
         self.endpoint.require_definition_activation_frame(activation)
     @property
     def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]: return (self.application.application_prefix, self.child)
@@ -1015,10 +999,8 @@ class InitialNativeIsland:
         return OpenCapturedReference(CapturedReferenceViolation.UNADMITTED_IMPORT) if bound_module is None or origin.requested_module_name not in self.modules_by_name else OpenCapturedReference(CapturedReferenceViolation.UNPROVED_IMPORT_TRAVERSAL) if '.' in bound_module else self.module(bound_module)
     @staticmethod
     def _has_module_data_descriptor(attribute: str) -> bool:
-        try:
-            descriptor = inspect.getattr_static(ModuleType, attribute)
-        except AttributeError:
-            return False
+        try: descriptor = inspect.getattr_static(ModuleType, attribute)
+        except AttributeError: return False
         return inspect.isdatadescriptor(descriptor)
     def attribute_namespace(self, receiver: CapturedNativeObject, attribute: str) -> NativeNamespace | OpenCapturedReference:
         if type(attribute) is not str: raise TypeError('Native attribute access requires an exact string key')
@@ -1073,24 +1055,20 @@ class CapturedSlotQuery:
             if index < anchor: continue
             for occurrence in interval.mutation_occurrences():
                 mutation = occurrence.mutation
-                if self.installed is not None and index == anchor and (occurrence.same_installation(self.installed) or not self.installed.mutation.position.may_precede(mutation.position)):
-                    continue
+                if self.installed is not None and index == anchor and (occurrence.same_installation(self.installed) or not self.installed.mutation.position.may_precede(mutation.position)): continue
                 yield occurrence
     def intervening_value(self, resolver: CapturedReferenceKernel) -> CapturedReferenceResolution | None:
         for occurrence in self.mutations_after_installation():
             if isinstance(occurrence, OpenCapturedReference): return occurrence
-            mutation = occurrence.mutation
-            if (visit := CompactBindingVisit(occurrence.source.context, mutation)) in self.pending and mutation.target.bound_name is None:
+            if (visit := CompactBindingVisit(occurrence.source.context, (mutation := occurrence.mutation))) in self.pending and mutation.target.bound_name is None:
                 return OpenCapturedReference(CapturedReferenceViolation.CYCLIC_BINDING, mutation)
             if (failure := mutation.resolve(resolver, (replace(self, pending=self.pending | {visit}), occurrence))) is not None: return failure
         return None
     def write_effect(self, namespace: NamespaceEvidenceABC, key: NativeDictionaryKey, mutation: CompactMutation) -> OpenCapturedReference | None: return OpenCapturedReference(CapturedReferenceViolation.POSSIBLE_SLOT_WRITE, mutation) if namespace is self.namespace and key == self.key else None
     def item_key_write_effect(self, resolver: CapturedReferenceKernel, key: CapturedReferenceResolution, occurrence: ContextualMutation) -> CapturedReferenceResolution | None:
         """Admitted key identity selects the slot; unknown key protocols stay open."""
-        try:
-            name = key.require_dictionary_key()
-        except ValueError as error:
-            return OpenCapturedReference(CapturedReferenceViolation.POSSIBLE_SLOT_WRITE, occurrence.mutation, error)
+        try: name = key.require_dictionary_key()
+        except ValueError as error: return OpenCapturedReference(CapturedReferenceViolation.POSSIBLE_SLOT_WRITE, occurrence.mutation, error)
         return self.matching_item_write(resolver, occurrence) if name == self.key else None
 
 ImportQuery: TypeAlias = tuple[CompactFlowContext, CompactMutation, frozenset[CompactBindingVisit[CompactFlowContext]]]
@@ -1110,11 +1088,9 @@ class InstalledValueSlotQuery(CapturedSlotQuery):
     def matching_item_write(self, resolver: CapturedReferenceKernel, occurrence: ContextualMutation) -> CapturedReferenceResolution:
         try:
             self.prefix.require_admitted(resolver.initial)
-            if self.prefix.require_event(occurrence.source.context, occurrence.mutation, occurrence.source.frame) is not occurrence.source:
-                raise ValueError('Item installation has a foreign execution occurrence')
+            if self.prefix.require_event(occurrence.source.context, occurrence.mutation, occurrence.source.frame) is not occurrence.source: raise ValueError('Item installation has a foreign execution occurrence')
             return suffix if (suffix := replace(self, pending=self.pending - {CompactBindingVisit(occurrence.source.context, occurrence.mutation)}, installed=occurrence).intervening_value(resolver)) is not None else resolver.effects.item_installation_value(occurrence)
-        except ValueError as error:
-            return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING, occurrence.mutation, error)
+        except ValueError as error: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING, occurrence.mutation, error)
 
 class NamespaceContentsABC(ABC):
     """Complete contents of one admitted observation, not a new storage identity."""
@@ -1188,8 +1164,7 @@ class NamespaceMemberInventory(CompactMutationResolverABC[NamespaceMembershipCon
         self._write(context, receiver.attribute_namespace(kernel.initial, name), name)
     def _item_mutation_resolution(self, context: NamespaceMembershipContext, mutation: CompactMutation[CompactItemTarget]) -> None:
         occurrence, _ = context
-        kernel = occurrence.source.capture_kernel(self.kernel)
-        if isinstance((namespace := kernel._read_use(mutation.target.receiver_use, occurrence.source.context, frozenset()).dictionary_namespace(kernel.initial)), OpenCapturedReference):
+        if isinstance((namespace := (kernel := occurrence.source.capture_kernel(self.kernel))._read_use(mutation.target.receiver_use, occurrence.source.context, frozenset()).dictionary_namespace(kernel.initial)), OpenCapturedReference):
             namespace.require_closed()
         if namespace is not self.namespace: return
         self._write(context, namespace, kernel._read_use(mutation.target.index_use, occurrence.source.context, frozenset()).require_dictionary_key())
@@ -1232,8 +1207,7 @@ class CapturedReferenceKernel(
     def _call_result_value_resolution(self, value: CallResultValue, context: ValueQuery) -> CapturedReferenceResolution:
         read, _ = context
         call = value.invocation
-        if not any((call is candidate for candidate in read.context.flow.calls)) or not call.position.dominates(read.use.position):
-            return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
+        if not any((call is candidate for candidate in read.context.flow.calls)) or not call.position.dominates(read.use.position): return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_BINDING)
         return prefix if isinstance((prefix := self._admitted_prefix(read.context, call.position)), OpenCapturedReference) else self.effects.call_result(read.context, call)
     def _unproved_value_resolution(self, context: ValueQuery) -> CapturedReferenceResolution: return OpenCapturedReference(CapturedReferenceViolation.UNPROVED_ACCESS)
     def _lexical_value_resolution(self, reference: LexicalValueReference, context: ValueQuery) -> CapturedReferenceResolution:

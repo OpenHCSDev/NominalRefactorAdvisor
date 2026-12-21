@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import CollectedFamilyCacheContext, NonNestedScopeVisitor, ParsedModule, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
@@ -88,8 +88,7 @@ class _OmittedArgBlockWalker(NonNestedScopeVisitor):
             _probe_receiver_parts, _probe_method_name = _attr_call_extractor_probe(call.func)
             method_name = _probe_method_name
             parts = _probe_receiver_parts
-            if not method_name or not parts or method_name.startswith('_') or (method_name == self._function_name) or ((passed_keywords := _explicit_keyword_names(call)) is None):
-                continue
+            if not method_name or not parts or method_name.startswith('_') or (method_name == self._function_name) or ((passed_keywords := _explicit_keyword_names(call)) is None): continue
             self._out.append(CompactOptionalArgCall(file_path=self._file_path, lineno=call.lineno, symbol=self._caller_symbol, group=self._caller_symbol, detail=(*parts, method_name), enclosing_class_symbol=self._enclosing_class_symbol, has_self=self._has_self, has_cls=self._has_cls, in_init=self._in_init, receiver_parts=parts, method_name=method_name, passed_keywords=passed_keywords, bound_locals=frozenset(self._current_locals), bound_init_self_attrs=frozenset(self._current_init_self), excluded_self_attrs=frozenset(self._current_excluded_self), assigned_locals=assigned_locals, assigned_self_attrs=assigned_self_attrs))
     def _visit_compound(self, stmt: ast.stmt, blocks: Sequence[Sequence[ast.stmt]]) -> None:
         assigned_locals, assigned_self_attrs = _statement_assigned_targets(stmt)
@@ -250,30 +249,22 @@ class OmittedOptionalCapabilityArgDetector(FindingRecipeSynthesizer, NominalBoun
             for proj in mod.sites:
                 for call in proj.calls:
                     if call.method_name not in method_names: continue
-                    if call.targets_enclosing_class():
-                        receiver_symbol = call.enclosing_class_symbol
+                    if call.targets_enclosing_class(): receiver_symbol = call.enclosing_class_symbol
                     else:
-                        if not (resolved := class_resolver.symbol_for(module_name=proj.module_name, reference_parts=call.receiver_parts)) or resolved not in class_index.classes_by_symbol:
-                            continue
+                        if not (resolved := class_resolver.symbol_for(module_name=proj.module_name, reference_parts=call.receiver_parts)) or resolved not in class_index.classes_by_symbol: continue
                         receiver_symbol = resolved
                     if not (method_info := catalog.resolve_method(class_index, receiver_symbol, call.method_name)) or (includes_path is not None and (not (includes_path(Path(call.file_path)) or includes_path(Path(method_info.owner_file_path))))):
                         continue
-                    if call.in_init:
-                        available_self_attrs = call.bound_init_self_attrs
+                    if call.in_init: available_self_attrs = call.bound_init_self_attrs
                     elif call.enclosing_class_symbol:
-                        if call.enclosing_class_symbol not in owned_self_cache:
-                            owned_self_cache[call.enclosing_class_symbol] = catalog.owned_self_attrs(class_index, call.enclosing_class_symbol)
+                        if call.enclosing_class_symbol not in owned_self_cache: owned_self_cache[call.enclosing_class_symbol] = catalog.owned_self_attrs(class_index, call.enclosing_class_symbol)
                         available_self_attrs = owned_self_cache[call.enclosing_class_symbol] - call.excluded_self_attrs
-                    else:
-                        available_self_attrs = frozenset()
+                    else: available_self_attrs = frozenset()
                     for param_name in method_info.optional_kwonly_names:
                         if param_name in call.passed_keywords or param_name in call.assigned_locals or param_name in call.assigned_self_attrs: continue
-                        if param_name in call.bound_locals:
-                            binding_source = param_name
-                        elif call.has_self and param_name in available_self_attrs:
-                            binding_source = f'self.{param_name}'
-                        else:
-                            continue
+                        if param_name in call.bound_locals: binding_source = param_name
+                        elif call.has_self and param_name in available_self_attrs: binding_source = f'self.{param_name}'
+                        else: continue
                         findings.append(self.build_finding(f'`{call.symbol}` calls `{method_info.method_name}` on `{method_info.owner_symbol}` without `{param_name}={binding_source}` even though `{binding_source}` is already bound in scope (IMPL-12); forward `{param_name}={binding_source}` or derive it on the receiver.', (SourceLocation(call.file_path, call.lineno, f'{call.symbol}.{param_name}'), SourceLocation(method_info.owner_file_path, method_info.owner_line, f'{method_info.owner_symbol}.{method_info.method_name}'))))
         return findings
     def _findings_from_compact_projection_groups_context(self, projections_by_family: CompactProjectionGroups, context: object | None, config: DetectorConfig) -> list[RefactorFinding]:
@@ -345,8 +336,7 @@ class OmittedOptionalCapabilityArgDetector(FindingRecipeSynthesizer, NominalBoun
         if not finding.evidence: return ()
         return FindingRecipeActionKey.from_finding_file_subjects(finding, (((caller := finding.evidence[0]).file_path, f'{caller.symbol}@{caller.line}'),))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation('omitted optional arg synthesis needs source context and call/callee locations', (NeededInput.PROOF,))
+        if context is None or len(finding.evidence) < 2: return self.rejected_evaluation('omitted optional arg synthesis needs source context and call/callee locations', (NeededInput.PROOF,))
         call_loc = finding.evidence[0]
         file_path = call_loc.file_path
         param_name = call_loc.symbol.rsplit('.', 1)[-1]
@@ -357,7 +347,6 @@ class OmittedOptionalCapabilityArgDetector(FindingRecipeSynthesizer, NominalBoun
             proof = PassAvailableOptionalArgProof.proved(snapshot, target, call_loc.line, param_name)
             operation = PassAvailableOptionalArgOperation(target=target, call_line=call_loc.line, param_name=param_name)
             return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot))
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
 
 __all__ = ('CompactOptionalArgCall', 'OmittedOptionalArgProjectionModule', 'OmittedOptionalArgProjectionSite', 'OmittedOptionalArgProjectionFamily', 'OmittedOptionalCapabilityArgDetector')

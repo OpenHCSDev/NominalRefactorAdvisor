@@ -1,8 +1,9 @@
 """MCP request decoding and stdio framing, shared by the runtime gateway and worker."""
 from __future__ import annotations
+from collections.abc import Sequence
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import IO, ClassVar
 from nominal_refactor_advisor.query_records import ForeignValueAdapter

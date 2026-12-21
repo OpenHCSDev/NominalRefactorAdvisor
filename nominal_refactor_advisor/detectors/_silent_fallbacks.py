@@ -19,18 +19,15 @@ registries pass static checks silently:
 """
 
 from __future__ import annotations
+from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
-from abc import ABC, abstractmethod
 import ast
 from nominal_refactor_advisor.foreign_family import StatementBlock
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
 from ..restated_fact_observations import PathJoinMethod
 from nominal_refactor_advisor.ast_field_decoders import optional_values
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass
 from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, DetectorConfig, PerModuleIssueDetector, finding_spec_template
@@ -69,8 +66,7 @@ def _docstring_node_ids(tree: ast.Module) -> frozenset[int]: return frozenset((i
 
 def _string_literal_text(node: ast.AST) -> str | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str): return node.value
-    if isinstance(node, ast.JoinedStr):
-        return ''.join(parts) if (parts := [part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)]) else None
+    if isinstance(node, ast.JoinedStr): return ''.join(parts) if (parts := [part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)]) else None
     return None
 
 def _embedded_code_language(text: str) -> tuple[str, int, int] | None:
@@ -85,16 +81,13 @@ _OPTIONAL_PATH_READ_METHODS = frozenset({'read_text', 'read_bytes'})
 def _positive_existence_call_node(node: ast.AST) -> ast.Call | None:
     """Return a positive (non-negated) `.is_file()` / `.exists()` / `.is_dir()` call inside a boolean guard expression, ignoring negated checks (`if not p.exists()`)."""
     match node:
-        case ast.UnaryOp(op=ast.Not()):
-            return None
-        case ast.Call(func=ast.Attribute(attr=attr), args=[], keywords=[]) if attr in _EXISTENCE_METHODS:
-            return node
+        case ast.UnaryOp(op=ast.Not()): return None
+        case ast.Call(func=ast.Attribute(attr=attr), args=[], keywords=[]) if attr in _EXISTENCE_METHODS: return node
         case ast.BoolOp(values=values):
             for value in values:
                 if (hit := _positive_existence_call_node(value)) is not None: return hit
             return None
-        case _:
-            return None
+        case _: return None
 
 _DerivedChildPathExprVisitor = declare_member('_DerivedChildPathExprVisitor', (ast.NodeVisitor,), generic_visit=lambda self, node: False, visit_Div=lambda self, node: True, visit_BinOp=lambda self, node: bool(self.visit(node.op)), visit_NamedExpr=lambda self, node: bool(self.visit(node.value)), visit_Call=lambda self, node: False if not node.args else _JoinCallableVisitor(len(node.args)).matches(node.func))
 
@@ -127,23 +120,18 @@ def _comprehension_derived_path_binding(generator: ast.comprehension) -> tuple[s
 def _is_explicit_optional_path_read(existence_call: ast.Call, ifexp: ast.IfExp) -> bool:
     """Whether `ifexp` is `path.read_text(...)[.strip()] if path.is_file() else None`."""
     match ifexp.orelse:
-        case ast.Constant(value=None):
-            pass
-        case _:
-            return False
+        case ast.Constant(value=None): pass
+        case _: return False
     match existence_call:
-        case ast.Call(func=ast.Attribute(value=tested_path)):
-            tested_source = ast.unparse(tested_path)
-        case _:
-            return False
+        case ast.Call(func=ast.Attribute(value=tested_path)): tested_source = ast.unparse(tested_path)
+        case _: return False
     current: ast.expr = ifexp.body
     while isinstance(current, ast.Call):
         match current.func:
             case ast.Attribute(value=receiver, attr=attr):
                 if attr in _OPTIONAL_PATH_READ_METHODS and ast.unparse(receiver) == tested_source: return True
                 current = receiver
-            case _:
-                return False
+            case _: return False
     return False
 
 def _is_empty_or_sentinel_fallback(expr: ast.expr) -> bool:
@@ -165,8 +153,7 @@ def _is_silent_fallback_statement(statement: ast.stmt, caught_name: str | None) 
     if isinstance(statement, (ast.Pass, ast.Continue)): return True
     if isinstance(statement, ast.Return):
         return True if (value := statement.value) is None else value.id != caught_name if isinstance(value, ast.Name) else isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)
-    if isinstance(statement, ast.Assign):
-        return value.id != caught_name if isinstance((value := statement.value), ast.Name) else isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)
+    if isinstance(statement, ast.Assign): return value.id != caught_name if isinstance((value := statement.value), ast.Name) else isinstance(value, ast.Constant) or _is_empty_or_sentinel_fallback(value)
     return False
 
 def _always_raises(statements: list[ast.stmt]) -> bool:
@@ -193,12 +180,9 @@ def _exception_boundary_visitor(_roots, caught_name: str):
                 if (target_name := _NAME_ID_VISITOR.visit(node.target)) is None: return
                 for assigned_value in optional_values(node):
                     if _expr_references_any_name(assigned_value, frozenset(carried)): carried.add(target_name)
-            case ast.Expr() as node:
-                _visit(node.value)
-            case ast.Await() as node:
-                _visit(node.value)
-            case ast.Call() as node:
-                calls.append(node)
+            case ast.Expr() as node: _visit(node.value)
+            case ast.Await() as node: _visit(node.value)
+            case ast.Call() as node: calls.append(node)
             case ast.If() as node:
                 _visit_block(node.body)
                 _visit_block(node.orelse)
@@ -211,10 +195,8 @@ def _exception_boundary_visitor(_roots, caught_name: str):
             case ast.Try() as node:
                 _visit_block(node.body)
                 _visit_block(node.orelse)
-            case ast.With() as node:
-                _visit_block(node.body)
-            case ast.AsyncWith() as node:
-                _visit_block(node.body)
+            case ast.With() as node: _visit_block(node.body)
+            case ast.AsyncWith() as node: _visit_block(node.body)
     for _item in _roots: _visit(_item)
     return (carried, calls)
 
@@ -254,8 +236,7 @@ def _is_exception_boundary(handler: ast.ExceptHandler) -> bool:
 
 def _is_broad_swallow_body(handler: ast.ExceptHandler) -> bool:
     """Whether a broad `except` handler swallows errors into a fallback or degraded return."""
-    if not handler.body or _always_raises(handler.body) or any((isinstance(node, ast.Attribute) and node.attr in _TRACEBACK_CAPTURE_ATTRS for node in ast.walk(handler))) or _is_exception_boundary(handler):
-        return False
+    if not handler.body or _always_raises(handler.body) or any((isinstance(node, ast.Attribute) and node.attr in _TRACEBACK_CAPTURE_ATTRS for node in ast.walk(handler))) or _is_exception_boundary(handler): return False
     if len(handler.body) == 1: return True if _is_silent_fallback_statement((stmt := handler.body[0]), handler.name) else isinstance(stmt, ast.Return)
     return isinstance(handler.body[-1], (ast.Return, ast.Continue, ast.Pass))
 
@@ -281,8 +262,7 @@ class EmbeddedCodeLiteralDetector(PerModuleIssueDetector, SourceDesignLeadRecipe
         joined_child_ids = {id(part) for _node_index, joined in index.indexed_nodes_of_type(ast.JoinedStr) for part in joined.values}
         findings: list[RefactorFinding] = []
         for node_index, node in sorted((*index.indexed_nodes_of_type(ast.Constant), *index.indexed_nodes_of_type(ast.JoinedStr))):
-            if id(node) in docstrings or id(node) in joined_child_ids or (text := _string_literal_text(node)) is None or ((detected := _embedded_code_language(text)) is None):
-                continue
+            if id(node) in docstrings or id(node) in joined_child_ids or (text := _string_literal_text(node)) is None or ((detected := _embedded_code_language(text)) is None): continue
             language, line_count, char_count = detected
             symbol = index.lexical_symbol(node_index)
             findings.append(self.build_finding(f'`{symbol}` embeds {line_count} lines ({char_count:,} chars) of {language} code in a Python string literal (BOUND-5); move it to an owned source asset.', (SourceLocation(module.file_path, node.lineno, symbol),)))
@@ -301,12 +281,9 @@ class SilentMissingPathFallbackDetector(PerModuleIssueDetector, SourceDesignLead
             for generator in node.generators:
                 bound_name, is_derived = _comprehension_derived_path_binding(generator)
                 if bound_name is not None:
-                    if is_derived:
-                        derived_path_names.add(bound_name)
-                    else:
-                        derived_path_names.discard(bound_name)
-                if any((isinstance(node, ast.Attribute) and node.attr in _FILESYSTEM_DISCOVERY_SOURCES or (isinstance(node, ast.Name) and node.id in {'os', 'glob'}) for node in ast.walk(generator.iter))):
-                    continue
+                    if is_derived: derived_path_names.add(bound_name)
+                    else: derived_path_names.discard(bound_name)
+                if any((isinstance(node, ast.Attribute) and node.attr in _FILESYSTEM_DISCOVERY_SOURCES or (isinstance(node, ast.Name) and node.id in {'os', 'glob'}) for node in ast.walk(generator.iter))): continue
                 frozen_derived = frozenset(derived_path_names)
                 existence_call = next((hit for condition in generator.ifs if (hit := _positive_existence_call_node(condition)) is not None and (not _is_derived_child_path_probe(hit, frozen_derived))), None)
                 if existence_call is not None:
@@ -369,8 +346,7 @@ def _method_scans_subclasses_by_key(func: ast.FunctionDef) -> str | None:
     """Return the matched key attribute when a `@classmethod` scans `cls.__subclasses__()` by key."""
     if not _has_classmethod_decorator(func) or len(func.args.args) < 2: return None
     param_names = {arg.arg for arg in (*func.args.args[1:], *func.args.kwonlyargs)}
-    if not any((isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (node.func.attr == '__subclasses__') and (not node.args) for node in ast.walk(func))):
-        return None
+    if not any((isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and (node.func.attr == '__subclasses__') and (not node.args) for node in ast.walk(func))): return None
     for node in ast.walk(func):
         match node:
             case ast.Compare(left=ast.Attribute(value=ast.Name(id=member_var), attr=attr_name), ops=[ast.Eq() | ast.Is()], comparators=[ast.Name(id=rhs)]) if rhs in param_names and member_var not in param_names and (not attr_name.startswith('__')):
@@ -404,10 +380,8 @@ def _describe_manual_to_wire(item: ast.FunctionDef, symbol: str, declared_fields
 
 def _switched_wire_string_values(expr: ast.expr) -> tuple[str, ...]:
     match expr:
-        case ast.Constant(value=str() as item):
-            return (item,)
-        case ast.Tuple(elts=elts) | ast.Set(elts=elts) | ast.List(elts=elts):
-            return tuple((elt.value for elt in elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)))
+        case ast.Constant(value=str() as item): return (item,)
+        case ast.Tuple(elts=elts) | ast.Set(elts=elts) | ast.List(elts=elts): return tuple((elt.value for elt in elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)))
     return ()
 
 def _describe_manual_coerce_wire_field(item: ast.FunctionDef, symbol: str, declared_fields: frozenset[str]) -> str | None:
@@ -420,10 +394,8 @@ def _describe_manual_from_wire(item: ast.FunctionDef, symbol: str, declared_fiel
     read_keys: set[str] = set()
     for node in ast.walk(item):
         match node:
-            case ast.Subscript(slice=ast.Constant(value=str() as key)):
-                read_keys.add(key)
-            case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str() as key), *_]):
-                read_keys.add(key)
+            case ast.Subscript(slice=ast.Constant(value=str() as key)): read_keys.add(key)
+            case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str() as key), *_]): read_keys.add(key)
     matched = sorted(read_keys & declared_fields)
     return None if len(matched) < 3 else f"`{symbol}` manually unpacks {len(matched)} declared dataclass fields ({', '.join((repr(k) for k in matched[:6]))}) from a raw mapping (BOUND-2 / MEMB-5); derive decoding via `FieldCodec` / `WireRecord`."
 
@@ -449,8 +421,7 @@ class ManualWireCodecDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynth
         return findings
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence: return self.rejected_evaluation('manual wire codec derivation needs source context and method evidence', (NeededInput.PROOF,))
-        if (match := _SUMMARY_SYMBOL_RE.match(finding.summary)) is None:
-            return self.rejected_evaluation('could not extract class and method name from manual_wire_codec summary', (NeededInput.PROOF,))
+        if (match := _SUMMARY_SYMBOL_RE.match(finding.summary)) is None: return self.rejected_evaluation('could not extract class and method name from manual_wire_codec summary', (NeededInput.PROOF,))
         _class_name, method_name = (match.group(1), match.group(2))
         snapshot = context.execution_snapshot()
         target = SourceRewriteTarget.from_evidence(snapshot.source_index, finding.evidence[0])
@@ -458,8 +429,7 @@ class ManualWireCodecDetector(FindingEvidenceActionKeysMixin, FindingRecipeSynth
             proof = _prove_manual_wire_codec(snapshot, target, method_name)
             operation = DeriveWireRecordOperation(target=target, method_name=method_name)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 __all__ = ('ClonedDeclaredFamilyCandidate', 'ClonedDeclaredFamilyDetector', 'EmbeddedCodeLiteralDetector', 'ManualWireCodecDetector', 'SilentExceptionFallbackDetector', 'SilentMissingPathFallbackDetector', 'SubclassLookupFamilyDetector')

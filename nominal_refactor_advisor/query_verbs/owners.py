@@ -86,8 +86,7 @@ class OwnersQueryVerb(SubtreeScopedQueryVerb):
     def build_mcp_argv(cls, *, targets: Sequence[str], root: str) -> list[str]: return [cls.verb_name, ' '.join(targets), root]
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        if not (words := sorted(terms(args.intent))):
-            return QueryResult.from_lines([f'OWNERS: no searchable words in {args.intent!r} (three letters or more)'], {'intent': args.intent, 'words': [], 'candidates': []})
+        if not (words := sorted(terms(args.intent))): return QueryResult.from_lines([f'OWNERS: no searchable words in {args.intent!r} (three letters or more)'], {'intent': args.intent, 'words': [], 'candidates': []})
         candidates = [candidate for candidate in owner_candidates(index) if cls.in_scope(args, candidate.location)]
         for candidate in candidates: candidate.score(words)
         ranked = args.limit.take(sorted((candidate for candidate in candidates if candidate.evidence), key=lambda candidate: (candidate.rank, candidate.fqn), reverse=True))

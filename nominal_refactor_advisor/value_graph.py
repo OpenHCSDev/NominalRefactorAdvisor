@@ -66,17 +66,13 @@ def _dataclass_slot_setter(cls: type) -> Callable[[object, tuple[object, ...]], 
     for name in names:
         found = None
         for owner in cls.__mro__:
-            desc = owner.__dict__.get(name)
-            if desc is not None and hasattr(desc, '__set__'):
+            if (desc := owner.__dict__.get(name)) is not None and hasattr(desc, '__set__'):
                 found = desc.__set__
                 break
-        if found is None:
-            has_missing_descriptor = True
-        else:
-            descriptors.append(found)
+        if found is None: has_missing_descriptor = True
+        else: descriptors.append(found)
     if has_missing_descriptor:
-        has_instance_dict = any(('__dict__' in owner.__dict__ for owner in cls.__mro__))
-        if has_instance_dict and (not descriptors):
+        if any(('__dict__' in owner.__dict__ for owner in cls.__mro__)) and (not descriptors):
             if len(names) == 1:
                 k0 = names[0]
                 def _dict_set1(obj: object, state: tuple[object, ...]) -> None:
@@ -144,8 +140,7 @@ def _dataclass_slot_setter(cls: type) -> Callable[[object, tuple[object, ...]], 
         def _fallback_setstate(obj: object, state: tuple[object, ...], _names: tuple[str, ...]=names) -> None:
             for field_name, value in zip(_names, state, strict=True): object.__setattr__(obj, field_name, value)
         return _fallback_setstate
-    n = len(descriptors)
-    if n == 0:
+    if (n := len(descriptors)) == 0:
         def _set0(obj: object, state: tuple[object, ...]) -> None:
             del obj
             if state: raise ValueError(f'Expected 0 slot values, got {len(state)}')
@@ -254,8 +249,7 @@ class DataclassGraphNode(FastSlottedState, ABC):
         while pending:
             if id((value := pending.pop())) in seen: continue
             seen.add(id(value))
-            if type(value) is tuple:
-                pending.extend(reversed(value))
+            if type(value) is tuple: pending.extend(reversed(value))
             elif issubclass(type(value), DataclassGraphNode):
                 yield value
                 pending.extend(reversed(value.graph_children))

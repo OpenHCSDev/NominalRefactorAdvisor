@@ -51,7 +51,6 @@ class _DiskContextualRule(ABC, metaclass=AutoRegisterMeta):
     @classmethod
     @abstractmethod
     def matches(cls, callee_dotted: str, call_expr: str) -> bool: ...
-
 _OpenWriteDiskRule = declare_member('_OpenWriteDiskRule', (_DiskContextualRule,), leaf_name='open', matches=classmethod(lambda cls, callee_dotted, call_expr: any((marker in call_expr for marker in _DISK_WRITE_MODE_MARKERS))))
 _DottedMemberDiskRule = declare_member('_DottedMemberDiskRule', (_DiskContextualRule,), matches=classmethod(lambda cls, callee_dotted, call_expr: '.' in callee_dotted))
 _DumpDiskRule = declare_member('_DumpDiskRule', (_DottedMemberDiskRule,), leaf_name='dump')
@@ -64,7 +63,6 @@ class _PathReplaceDiskRule(_DiskContextualRule):
     def matches(cls, callee_dotted: str, call_expr: str) -> bool:
         if not callee_dotted.endswith('.replace'): return False
         return (head := callee_dotted.rsplit('.', 1)[0].lower()) == 'os' or any((tok in head for tok in _DISK_RECEIVER_TOKENS))
-
 _DiskSinkCategory = declare_member('_DiskSinkCategory', (_SinkCategory,), category_name='disk', exact_dotted=frozenset({'json.dump', 'np.save', 'np.savetxt', 'np.savez', 'np.savez_compressed', 'numpy.save', 'os.fdatasync', 'os.fsync', 'os.link', 'os.makedirs', 'os.mkdir', 'os.remove', 'os.rename', 'os.replace', 'os.rmdir', 'os.symlink', 'os.unlink', 'pickle.dump', 'safetensors.torch.save_file', 'shutil.copy', 'shutil.copy2', 'shutil.copyfile', 'shutil.copytree', 'shutil.move', 'shutil.rmtree', 'sqlite3.connect', 'torch.save'}), leaf_names=frozenset({'copy2', 'copyfile', 'copytree', 'fdatasync', 'fsync', 'makedirs', 'mkdir', 'rmtree', 'save_checkpoint', 'save_file', 'save_pretrained', 'savetxt', 'savez', 'savez_compressed', 'to_csv', 'to_json', 'to_parquet', 'to_pickle', 'touch', 'unlink', 'write', 'write_bytes', 'write_text', 'writelines'}), _match_contextual=classmethod(lambda cls, callee_leaf, callee_dotted, call_expr: cls.category_name if (rule := _DiskContextualRule.__registry__.get(callee_leaf)) is not None and rule.matches(callee_dotted, call_expr) else ''))
 _CudaSinkCategory = declare_member('_CudaSinkCategory', (_SinkCategory,), category_name='cuda', exact_dotted=frozenset({'torch.cuda.empty_cache', 'torch.cuda.ipc_collect', 'torch.cuda.max_memory_allocated', 'torch.cuda.mem_get_info', 'torch.cuda.memory_allocated', 'torch.cuda.reset_peak_memory_stats', 'torch.cuda.synchronize'}), leaf_names=frozenset({'cpu', 'empty_cache', 'ipc_collect', 'item', 'max_memory_allocated', 'mem_get_info', 'memory_allocated', 'new_tensor', 'numpy', 'record_stream', 'synchronize', 'tolist', 'wait_event', 'wait_stream'}), _match_contextual=classmethod(lambda cls, callee_leaf, callee_dotted, call_expr: cls.category_name if callee_leaf == 'to' and '.' in callee_dotted and any((marker in call_expr for marker in _CUDA_DEVICE_MARKERS)) else ''))
 _ProcSinkCategory = declare_member('_ProcSinkCategory', (_SinkCategory,), category_name='proc', dotted_prefixes=('subprocess.',), exact_dotted=frozenset({'asyncio.create_subprocess_exec', 'asyncio.create_subprocess_shell', 'os.execv', 'os.execve', 'os.execvp', 'os.fork', 'os.kill', 'os.killpg', 'os.spawnv', 'os.system', 'subprocess.Popen', 'subprocess.call', 'subprocess.check_call', 'subprocess.check_output', 'subprocess.run'}), leaf_names=frozenset({'Popen', 'check_call', 'check_output', 'create_subprocess_exec', 'create_subprocess_shell', 'killpg'}))
@@ -78,7 +76,6 @@ class _AllSinkCategory(_SinkCategory):
             if cat is cls: continue
             if (matched := cat.matched_category(callee_leaf, callee_dotted, call_expr)): return matched
         return ''
-
 _SinkHitRow = declare_record('_SinkHitRow', [('category', 'str'), ('in_loop', 'bool'), ('callee', 'str'), ('depth', 'int'), ('chain', 'tuple[str, ...]')], _bases=(CallSiteRow,))
 
 class _InterproceduralCallResolver:
@@ -136,8 +133,7 @@ class _InterproceduralCallResolver:
                     for tgt in self._method_targets(target_sym, callee_leaf): _add(tgt)
         if '.' not in callee_dotted and (not resolved):
             mod_name = cur_scope.split('.', 1)[0]
-            if (mod_rec := self.index.modules_by_name.get(cur_cls.rsplit('.', 1)[0] if cur_cls else cur_scope.rsplit('.', 1)[0])) is not None:
-                _add(f'{mod_rec.import_name}.{callee_dotted}')
+            if (mod_rec := self.index.modules_by_name.get(cur_cls.rsplit('.', 1)[0] if cur_cls else cur_scope.rsplit('.', 1)[0])) is not None: _add(f'{mod_rec.import_name}.{callee_dotted}')
             elif mod_name: _add(f'{mod_name}.{callee_dotted}')
         return tuple(resolved)
 
@@ -184,8 +180,7 @@ def _resolve_entrypoint_scopes(index: RepositoryQueryIndex, target: str) -> tupl
         cls_part, member_name = target.rsplit('.', 1)
         if (cls_hits := index.find_classes(cls_part)):
             if len(cls_hits) > 1: return ((), QueryResult.ambiguous_classes(index, cls_part, cls_hits))
-            cls_rec = cls_hits[0]
-            if (found := index.method_owner(cls_rec.fqn, member_name)) is not None:
+            if (found := index.method_owner(cls_hits[0].fqn, member_name)) is not None:
                 owner_cls, member = found
                 return (((f'{owner_cls.fqn}.{member[0]}', index.relpath(index.module_source_path(owner_cls.owner_module)), member[2]),), None)
     if len((sym_hits := [sym for sym in index.find_symbols(target) if sym.declares(CallableDecl)])) == 1:

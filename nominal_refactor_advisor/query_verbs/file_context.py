@@ -81,8 +81,7 @@ class _MroAlertReadHandler(_MroAlertAccessHandler):
     @classmethod
     def record(cls, *, attr_name: str, src_path: str, lineno: int, owner_hint: str, recv: str, mod_source_path: str, file_class_fqns: set[str], mro_ancestors: set[str], writes_by_cls: dict[str, set[str]], reads_by_cls: dict[str, list[_MroAlertRead]]) -> None:
         if recv not in file_class_fqns: return
-        if (form := _MroAlertReceiverForm.naming(owner_hint, recv)) is not None and form.admits_site(src_path, mod_source_path):
-            reads_by_cls[recv].append(_MroAlertRead(form, src_path, lineno, owner_hint, attr_name))
+        if (form := _MroAlertReceiverForm.naming(owner_hint, recv)) is not None and form.admits_site(src_path, mod_source_path): reads_by_cls[recv].append(_MroAlertRead(form, src_path, lineno, owner_hint, attr_name))
 
 def _injects_subclass_attrs(cls_rec: QueryClassRecord, index: RepositoryQueryIndex) -> bool:
     """An `__init_subclass__` that calls `setattr` can give every descendant attributes no body declares."""
@@ -141,8 +140,7 @@ def _collect_file_mro_alerts(mod: QueryModuleRecord, classes: Sequence[QueryClas
         own_attrs_by_cls[cls_rec.fqn] = own
     alerts_by_cls: dict[str, list[_MroAlert]] = defaultdict(list)
     for cls_rec in classes:
-        if not (checked := [read for read in reads_by_cls.get(cls_rec.fqn, ()) if read.form.checks_class(cls_rec, index)]) or (closed := _closed_mro(cls_rec, index, writes_by_cls)) is None:
-            continue
+        if not (checked := [read for read in reads_by_cls.get(cls_rec.fqn, ()) if read.form.checks_class(cls_rec, index)]) or (closed := _closed_mro(cls_rec, index, writes_by_cls)) is None: continue
         subclass_fqns = {sub.fqn for sub in index.all_subclasses(cls_rec.fqn)}
         seen_sites: set[tuple[str, int, str]] = set()
         for read in sorted(checked, key=lambda item: (item.src_path != mod.source_path, item.src_path, item.lineno, item.attr_name)):
@@ -196,10 +194,8 @@ class FileContextQueryVerb(_FileTargetQueryVerb):
             unrooted_peers: list[str] = []
             if (suffix := trailing_role_suffix(cls_rec.short_name)) and _query_class_is_unrooted_concrete(cls_rec, index) and (len((own_methods := _query_class_non_dunder_methods(cls_rec))) >= 2):
                 for other_fqn, other in sorted(index.classes_by_fqn.items()):
-                    if other_fqn == cls_rec.fqn or other.owner_module == cls_rec.owner_module or trailing_role_suffix(other.short_name) != suffix or (not _query_class_is_unrooted_concrete(other, index)):
-                        continue
-                    if len((shared := sorted(own_methods & _query_class_non_dunder_methods(other)))) >= 2:
-                        unrooted_peers.append(f"{other.local_qualname} ({', '.join(shared[:3])})")
+                    if other_fqn == cls_rec.fqn or other.owner_module == cls_rec.owner_module or trailing_role_suffix(other.short_name) != suffix or (not _query_class_is_unrooted_concrete(other, index)): continue
+                    if len((shared := sorted(own_methods & _query_class_non_dunder_methods(other)))) >= 2: unrooted_peers.append(f"{other.local_qualname} ({', '.join(shared[:3])})")
             bases_text = ', '.join(cls_rec.raw_bases) if cls_rec.raw_bases else 'object'
             parts = [f'{cls_rec.local_qualname} ({rel_file}:{cls_rec.start_line}-{cls_rec.stop_line}): mro_len={mro_len} | bases=[{bases_text}]']
             if primary_base: parts.append(f'siblings={sibling_count} under {primary_base}')

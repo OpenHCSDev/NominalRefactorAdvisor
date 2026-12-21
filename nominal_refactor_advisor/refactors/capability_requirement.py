@@ -19,25 +19,20 @@ class RequirementAnswer:
     def of(cls, node: ast.stmt, where: str) -> RequirementAnswer:
         if not isinstance(node, ast.FunctionDef): raise ValueError(f'{where} binds the name other than by a method')
         match node.decorator_list:
-            case [ast.Name(id='classmethod')]:
-                pass
-            case _:
-                raise ValueError(f'{where} is not a plain classmethod')
-        if len((arguments := node.args).args) != 2 or arguments.posonlyargs or arguments.kwonlyargs or arguments.vararg or arguments.kwarg:
-            raise ValueError(f'{where} does not take exactly one argument')
+            case [ast.Name(id='classmethod')]: pass
+            case _: raise ValueError(f'{where} is not a plain classmethod')
+        if len((arguments := node.args).args) != 2 or arguments.posonlyargs or arguments.kwonlyargs or arguments.vararg or arguments.kwarg: raise ValueError(f'{where} does not take exactly one argument')
         body = list(node.body)
         if (docstring := ast.get_docstring(node, clean=False)) is not None: body = body[1:]
         match body:
-            case [ast.Return(value=returned)] if returned is not None:
-                return cls(node, docstring, returned)
+            case [ast.Return(value=returned)] if returned is not None: return cls(node, docstring, returned)
         raise ValueError(f'{where} does more than return its answer')
     @property
     def parameter(self) -> str: return self.method.args.args[1].arg
     def required(self, where: str) -> ast.expr:
         """The class the override requires its argument to be."""
         match self.returned:
-            case ast.Call(func=ast.Name(id='issubclass'), args=[ast.Name(id=name), required], keywords=[]) if name == self.parameter:
-                return required
+            case ast.Call(func=ast.Name(id='issubclass'), args=[ast.Name(id=name), required], keywords=[]) if name == self.parameter: return required
         raise ValueError(f'{where} answers `{ast.unparse(self.returned)}`, not `issubclass({self.parameter}, C)`; name the capability it requires first')
 
 @dataclass(frozen=True, kw_only=True)
@@ -66,8 +61,7 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
         base_symbol = base.required_symbol(snapshot)
         classes = index.classes_by_symbol
         family = (base_symbol, *index.descendant_symbols(base_symbol), *index.ancestor_symbols(base_symbol))
-        if (bound := [symbol for symbol in family if self.attribute_name in classes[symbol].member_binding_names]):
-            raise ValueError(f'{sorted(bound)!r} already bind {self.attribute_name!r}')
+        if (bound := [symbol for symbol in family if self.attribute_name in classes[symbol].member_binding_names]): raise ValueError(f'{sorted(bound)!r} already bind {self.attribute_name!r}')
         if (base_method := next((node for node in base.node.body if _binds(node, method_name)), None)) is None: raise ValueError(f'`{base.qualname}` declares no {method_name!r}')
         if not (isinstance((answer := RequirementAnswer.of(base_method, f'{base.qualname}.{method_name}')).returned, ast.Constant) and answer.returned.value is True):
             raise ValueError(f'`{base.qualname}.{method_name}` does not answer True by default')
@@ -94,12 +88,9 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
 
 def _binds(statement: ast.stmt, name: str) -> bool:
     match statement:
-        case ast.FunctionDef(name=bound) | ast.AsyncFunctionDef(name=bound) | ast.ClassDef(name=bound):
-            return bound == name
-        case ast.Assign(targets=targets):
-            return any((isinstance(target, ast.Name) and target.id == name for target in targets))
-        case ast.AnnAssign(target=ast.Name(id=bound)):
-            return bound == name
+        case ast.FunctionDef(name=bound) | ast.AsyncFunctionDef(name=bound) | ast.ClassDef(name=bound): return bound == name
+        case ast.Assign(targets=targets): return any((isinstance(target, ast.Name) and target.id == name for target in targets))
+        case ast.AnnAssign(target=ast.Name(id=bound)): return bound == name
     return False
 
 def _whole_lines(geometry: SourceTextGeometry, method: ast.FunctionDef) -> tuple[int, int]:

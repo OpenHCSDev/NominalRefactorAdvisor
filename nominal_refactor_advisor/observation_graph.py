@@ -4,7 +4,6 @@ The advisor normalizes collected semantic shapes into structural observations an
 then groups them into fibers and witness cohorts. Detectors use these groupings to
 reason about partial views, confusability, and coherence.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from abc import ABC, abstractmethod
@@ -18,10 +17,8 @@ from nominal_refactor_advisor.export_tools import PublicExportPolicy, derive_pub
 from nominal_refactor_advisor.registry_identity import RegistryProtocolMixin
 from metaclass_registry import AutoRegisterMeta
 from nominal_refactor_advisor.json_reports import SemanticRecord
-
 if TYPE_CHECKING:
     from nominal_refactor_advisor.ast_tools import ParsedModule
-
 ObservationKind = StrEnum('ObservationKind', {'BUILDER_CALL': 'builder_call', 'DYNAMIC_METHOD_INJECTION': 'dynamic_method_injection', 'FIELD': 'field', 'LITERAL_DISPATCH': 'literal_dispatch', 'SENTINEL_TYPE': 'sentinel_type'}, module=__name__)
 StructuralExecutionLevel = StrEnum('StructuralExecutionLevel', {'CLASS_BODY': 'class_body', 'INIT_BODY': 'init_body', 'FUNCTION_BODY': 'function_body', 'MODULE_BODY': 'module_body'}, module=__name__)
 _ObservationAxis: TypeAlias = tuple[ObservationKind, StructuralExecutionLevel]
@@ -43,7 +40,6 @@ class ObservationGroup(RegistryProtocolMixin, SemanticRecord, metaclass=AutoRegi
     observation_kind: ObservationKind
     execution_level: StructuralExecutionLevel
     observations: tuple[StructuralObservation, ...]
-
 ObservationFiber = declare_record('ObservationFiber', [('fiber_key', 'str')], _bases=(ObservationGroup,), namespace={'observed_name': property(lambda self: self.observations[0].observed_name), 'nominal_witnesses': property(lambda self: sorted_tuple({item.nominal_witness for item in self.observations}))})
 NominalWitnessGroup = declare_record('NominalWitnessGroup', [('nominal_witness', 'str')], _bases=(ObservationGroup,), namespace={'observed_names': property(lambda self: sorted_tuple({item.observed_name for item in self.observations})), 'fiber_keys': property(lambda self: sorted_tuple({item.fiber_key for item in self.observations}))})
 _WitnessGroupsByAxis: TypeAlias = dict[_ObservationAxis, tuple[NominalWitnessGroup, ...]]
@@ -70,16 +66,11 @@ class ObservationGraph:
     @cached_property
     def _witness_groups_by_axis(self) -> _WitnessGroupsByAxis:
         grouped_by_axis: dict[_ObservationAxis, dict[str, list[StructuralObservation]]] = {}
-        for observation in self.observations:
-            grouped_by_axis.setdefault((observation.observation_kind, observation.execution_level), {}).setdefault(observation.nominal_witness, []).append(observation)
+        for observation in self.observations: grouped_by_axis.setdefault((observation.observation_kind, observation.execution_level), {}).setdefault(observation.nominal_witness, []).append(observation)
         return {(observation_kind, execution_level): sorted_tuple([NominalWitnessGroup(observation_kind=observation_kind, execution_level=execution_level, nominal_witness=nominal_witness, observations=sorted_tuple(items, key=lambda item: (item.file_path, item.line, item.owner_symbol))) for nominal_witness, items in grouped.items()], key=lambda item: item.nominal_witness) for (observation_kind, execution_level), grouped in grouped_by_axis.items()}
     def coherence_cohorts_for(self, observation_kind: ObservationKind, execution_level: StructuralExecutionLevel, minimum_witnesses: int=2, minimum_fibers: int=2) -> tuple[ObservationCohort, ...]:
         cache_key = _CoherenceCohortCacheKey(observation_kind=observation_kind, execution_level=execution_level, minimum_witnesses=minimum_witnesses, minimum_fibers=minimum_fibers)
         if (cached := self._coherence_cohorts_cache.get(cache_key)) is not None: return cached
-        cohorts = self._build_coherence_cohorts_for(observation_kind, execution_level, minimum_witnesses, minimum_fibers)
-        self._coherence_cohorts_cache[cache_key] = cohorts
-        return cohorts
-    def _build_coherence_cohorts_for(self, observation_kind: ObservationKind, execution_level: StructuralExecutionLevel, minimum_witnesses: int, minimum_fibers: int) -> tuple[ObservationCohort, ...]:
         fibers = self.fibers_for(observation_kind, execution_level)
         relevant_fibers = {fiber.fiber_key: fiber for fiber in fibers if len(fiber.nominal_witnesses) >= minimum_witnesses}
         witness_to_fiber_keys = {group.nominal_witness: frozenset((fiber_key for fiber_key in group.fiber_keys if fiber_key in relevant_fibers)) for group in self.witness_groups_for(observation_kind, execution_level)}
@@ -90,14 +81,14 @@ class ObservationGraph:
             for right_name in witness_names[left_index + 1:]:
                 if len((shared_keys := sorted_tuple(left_keys & witness_to_fiber_keys[right_name]))) < minimum_fibers: continue
                 shared_key_set = frozenset(shared_keys)
-                if len((supporting_witnesses := sorted_tuple((witness for witness, fiber_keys in witness_to_fiber_keys.items() if shared_key_set <= fiber_keys)))) < minimum_witnesses:
-                    continue
+                if len((supporting_witnesses := sorted_tuple((witness for witness, fiber_keys in witness_to_fiber_keys.items() if shared_key_set <= fiber_keys)))) < minimum_witnesses: continue
                 cohorts[supporting_witnesses, shared_keys] = ObservationCohort(observation_kind=observation_kind, execution_level=execution_level, nominal_witnesses=supporting_witnesses, fibers=tuple((relevant_fibers[fiber_key] for fiber_key in shared_keys)))
-        return sorted_tuple(cohorts.values(), key=lambda item: (item.observation_kind, item.execution_level, item.nominal_witnesses, item.fiber_keys))
+        cohorts = sorted_tuple(cohorts.values(), key=lambda item: (item.observation_kind, item.execution_level, item.nominal_witnesses, item.fiber_keys))
+        self._coherence_cohorts_cache[cache_key] = cohorts
+        return cohorts
 
 def collect_structural_observations(parsed_module: ParsedModule) -> tuple[StructuralObservation, ...]:
     """Collect and sort structural observations for one parsed module."""
     return parsed_module.structural_observations
-
 _PUBLIC_EXPORT_POLICY = PublicExportPolicy(module_name=__name__, types_only=False, allow_callables=True)
 __all__ = derive_public_exports(globals(), _PUBLIC_EXPORT_POLICY)

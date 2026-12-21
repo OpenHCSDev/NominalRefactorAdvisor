@@ -57,10 +57,8 @@ class SideCounts(Compared[P]):
                 added: list[Site] = []
                 for site in taken[HeadSide]:
                     if site.path == subject:
-                        if left[site.message]:
-                            left[site.message] -= 1
-                        else:
-                            added.append(site)
+                        if left[site.message]: left[site.message] -= 1
+                        else: added.append(site)
                 grown[key] = added
         return grown
 
@@ -194,8 +192,7 @@ class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
                     scope = (*scope, name)
                     start = statement_start_line(node)
                     values[cls.at(path).member('.'.join(scope))] = max(0, end - start + 1 - cls.threshold)
-                case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                    scope = (*scope, name)
+                case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name): scope = (*scope, name)
             for child in ast.iter_child_nodes(node): visit(child, path, scope)
         visit(ast.parse(source, path), path, ())
         return values
@@ -217,12 +214,10 @@ class GodClassExcess(Advisory, InventoryMeasure[dict[MemberCount, int]]):
                 matched[identity] = base[identity]
                 consumed.add(identity)
                 continue
-            name = cls.declaration(identity)
-            if len((previous := before.get(name, ()))) == 1 and len(after[name]) == 1:
+            if len((previous := before.get((name := cls.declaration(identity)), ()))) == 1 and len(after[name]) == 1:
                 matched[identity] = base[previous[0]]
                 consumed.add(previous[0])
-            else:
-                matched[identity] = 0
+            else: matched[identity] = 0
         current = dict(head)
         for identity in [identity for identity in base if identity not in consumed]:
             matched[identity] = base[identity]

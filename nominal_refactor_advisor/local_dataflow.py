@@ -15,12 +15,9 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 def target_binding_names(node: ast.AST) -> tuple[str, ...]:
     """Bare local names bound or deleted by an assignment, comprehension, `for`, `with`, or `del` target."""
     match node:
-        case ast.Name(id=name):
-            return (name,)
-        case ast.Tuple(elts=elts) | ast.List(elts=elts):
-            return tuple((_item for elt in elts for _item in target_binding_names(elt)))
-        case ast.Starred(value=inner):
-            return target_binding_names(inner)
+        case ast.Name(id=name): return (name,)
+        case ast.Tuple(elts=elts) | ast.List(elts=elts): return tuple((_item for elt in elts for _item in target_binding_names(elt)))
+        case ast.Starred(value=inner): return target_binding_names(inner)
     return ()
 
 def target_store_names(node: ast.AST) -> frozenset[str]:
@@ -58,21 +55,15 @@ def _parse_source_fragment(source: str) -> ast.AST | None:
     """Parse a standalone statement, expression, or indented/continuation clause fragment."""
     dedented = textwrap.dedent(source)
     for candidate in (dedented,):
-        try:
-            return ast.parse(candidate)
-        except SyntaxError:
-            pass
+        try: return ast.parse(candidate)
+        except SyntaxError: pass
     stripped = dedented.lstrip()
     for prefix, header in _CLAUSE_HEADER_PREFIXES:
         if stripped.startswith(prefix):
-            try:
-                return ast.parse(header + dedented)
-            except SyntaxError:
-                pass
-    try:
-        return ast.parse(dedented, mode='eval')
-    except SyntaxError:
-        return None
+            try: return ast.parse(header + dedented)
+            except SyntaxError: pass
+    try: return ast.parse(dedented, mode='eval')
+    except SyntaxError: return None
 
 def names_loaded_in_source(source: str) -> frozenset[str]:
     """All `ast.Name` identifiers loaded by Python statement or expression `source`."""
@@ -81,8 +72,7 @@ def names_loaded_in_source(source: str) -> frozenset[str]:
 def walk_comprehension_walrus_stores(node: ast.AST, stored: set[str]) -> None:
     """Collect PEP 572 `NamedExpr` targets inside a comprehension without entering nested defs/lambdas."""
     match node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
-            return
+        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda(): return
         case ast.NamedExpr(target=ast.Name(id=name), value=value):
             stored.add(name)
             walk_comprehension_walrus_stores(value, stored)
@@ -177,8 +167,7 @@ def walrus_bound_before_loads(expr: ast.expr) -> set[str]:
                     for inner in ast.walk(branch):
                         if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load) and (inner.id not in bound): read_before.add(inner.id)
                 return
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
-                return
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda(): return
         for child in ast.iter_child_nodes(node): walk(child)
     walk(expr)
     return bound
@@ -189,18 +178,12 @@ def body_bound_names(body: Sequence[ast.stmt]) -> frozenset[str]:
     for stmt in body:
         for node in ast.walk(stmt):
             match node:
-                case ast.Name(id=name, ctx=ast.Store()):
-                    bound.add(name)
-                case ast.arg(arg=name):
-                    bound.add(name)
-                case ast.ExceptHandler(name=str() as name):
-                    bound.add(name)
-                case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name):
-                    bound.add(name)
-                case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
-                    bound.add(name)
-                case ast.alias(name=raw_name, asname=asname):
-                    bound.add(asname or raw_name.split('.', 1)[0])
+                case ast.Name(id=name, ctx=ast.Store()): bound.add(name)
+                case ast.arg(arg=name): bound.add(name)
+                case ast.ExceptHandler(name=str() as name): bound.add(name)
+                case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name): bound.add(name)
+                case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name): bound.add(name)
+                case ast.alias(name=raw_name, asname=asname): bound.add(asname or raw_name.split('.', 1)[0])
     return frozenset(bound)
 
 def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
@@ -213,24 +196,20 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
     live_in: set[str] = set()
     def _eval_target_loads(target: ast.AST, da: set[str]) -> None:
         match target:
-            case ast.Name():
-                return
-            case ast.Attribute(value=val):
-                _eval_expr(val, da)
+            case ast.Name(): return
+            case ast.Attribute(value=val): _eval_expr(val, da)
             case ast.Subscript(value=val, slice=sl):
                 _eval_expr(val, da)
                 _eval_expr(sl, da)
             case ast.Tuple(elts=elts) | ast.List(elts=elts):
                 for elt in elts: _eval_target_loads(elt, da)
-            case ast.Starred(value=inner):
-                _eval_target_loads(inner, da)
+            case ast.Starred(value=inner): _eval_target_loads(inner, da)
     def _eval_expr(expr: ast.AST, da: set[str]) -> None:
         match expr:
             case ast.Name(id=name, ctx=ast.Load()):
                 if name not in da: live_in.add(name)
                 return
-            case ast.Name():
-                return
+            case ast.Name(): return
             case ast.NamedExpr(target=ast.Name(id=name), value=val):
                 _eval_expr(val, da)
                 da.add(name)
@@ -287,8 +266,7 @@ def live_in_names(body: Sequence[ast.stmt]) -> frozenset[str]:
                 case ast.AugAssign(target=target, value=val):
                     if isinstance(target, ast.Name):
                         if target.id not in da: live_in.add(target.id)
-                    else:
-                        _eval_target_loads(target, da)
+                    else: _eval_target_loads(target, da)
                     _eval_expr(val, da)
                     da.update(target_store_names(target))
                 case ast.Delete(targets=targets):
@@ -387,10 +365,8 @@ def is_enclosed_in_loop(function: FunctionNode, target_nodes: Sequence[ast.AST])
     def _walk(node: ast.AST, in_loop: bool) -> bool:
         if id(node) in target_ids: return in_loop
         match node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
-                return False
-            case ast.For() | ast.AsyncFor() | ast.While():
-                return bool(any((_walk(stmt, True) for stmt in node.body)) or any((_walk(stmt, in_loop) for stmt in node.orelse)))
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda(): return False
+            case ast.For() | ast.AsyncFor() | ast.While(): return bool(any((_walk(stmt, True) for stmt in node.body)) or any((_walk(stmt, in_loop) for stmt in node.orelse)))
         return any((_walk(child, in_loop) for child in ast.iter_child_nodes(node)))
     return any((_walk(stmt, False) for stmt in function.body))
 
@@ -406,8 +382,7 @@ def names_referenced_outside(
             case ast.Name(id=name, ctx=ast.Load()):
                 if name not in shadowed: referenced.add(name)
                 return
-            case ast.Name():
-                return
+            case ast.Name(): return
             case ast.ListComp(elt=elt, generators=generators) | ast.SetComp(
                 elt=elt, generators=generators
             ) | ast.GeneratorExp(elt=elt, generators=generators):

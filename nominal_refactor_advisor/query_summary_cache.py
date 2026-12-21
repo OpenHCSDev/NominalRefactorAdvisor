@@ -12,7 +12,6 @@ import zlib
 from abc import ABC, abstractmethod
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
@@ -59,10 +58,8 @@ def _db_filename() -> str: return f'summaries-{query_cache_revision(_summarize_m
 
 def _decode_blob(payload: bytes | memoryview) -> bytes | None:
     if (raw := bytes(payload)).startswith(_COMPRESSED_MAGIC):
-        try:
-            return zlib.decompress(raw[len(_COMPRESSED_MAGIC):])
-        except zlib.error:
-            return None
+        try: return zlib.decompress(raw[len(_COMPRESSED_MAGIC):])
+        except zlib.error: return None
     return raw
 
 def _prune_stale_dbs(directory: Path, current_name: str) -> None:
@@ -75,17 +72,14 @@ def _prune_stale_dbs(directory: Path, current_name: str) -> None:
             for suffix in ('', '-wal', '-shm'): Path(f'{legacy}{suffix}').unlink(missing_ok=True)
         for entry in directory.glob('summaries-*.sqlite3'):
             if entry.name == current_name: continue
-            try:
-                mtime = entry.stat().st_mtime
-            except OSError:
-                continue
+            try: mtime = entry.stat().st_mtime
+            except OSError: continue
             candidates.append((mtime, entry))
         candidates.sort(reverse=True)
         for mtime, stale in candidates[_KEEP_RECENT_DBS - 1:]:
             if now - mtime < _PRUNE_MIN_AGE_SECONDS: continue
             for suffix in ('', '-wal', '-shm'): Path(f'{stale}{suffix}').unlink(missing_ok=True)
-    except OSError:
-        pass
+    except OSError: pass
 
 def close_all() -> None:
     """Close cached connections in this process before `fork()` so children never inherit WAL FDs."""
@@ -94,10 +88,8 @@ def close_all() -> None:
         if key[0] != pid: continue
         conn = _conns.pop(key)
         _initialized_dbs.discard(key)
-        try:
-            conn.close()
-        except sqlite3.Error:
-            pass
+        try: conn.close()
+        except sqlite3.Error: pass
 
 def _discard_inherited_state() -> None:
     """Drop parent-PID handles after `os.fork()`."""
@@ -111,10 +103,8 @@ def _quarantine_corrupted_db(directory: Path) -> None:
         conn = _conns.pop(key, None)
         _initialized_dbs.discard(key)
         if conn is not None:
-            try:
-                conn.close()
-            except sqlite3.Error:
-                pass
+            try: conn.close()
+            except sqlite3.Error: pass
     unlink_sqlite_db_files(directory / _db_filename())
 
 def _evict_keys(directory: Path, bad_keys: Sequence[tuple[str, str]]) -> None:
@@ -124,15 +114,12 @@ def _evict_keys(directory: Path, bad_keys: Sequence[tuple[str, str]]) -> None:
         conn.executemany('DELETE FROM records WHERE bucket = ? AND cache_key = ?', bad_keys)
         conn.execute('COMMIT')
     except sqlite3.Error as exc:
-        try:
-            conn.execute('ROLLBACK')
-        except sqlite3.Error:
-            pass
+        try: conn.execute('ROLLBACK')
+        except sqlite3.Error: pass
         if is_sqlite_corruption_error(exc): _quarantine_corrupted_db(directory)
 
 def _connect(directory: Path, *, create: bool, _retry_on_corruption: bool=True) -> sqlite3.Connection | None:
-    key = (os.getpid(), threading.get_ident(), directory)
-    if (conn := _conns.get(key)) is not None:
+    if (conn := _conns.get((key := (os.getpid(), threading.get_ident(), directory)))) is not None:
         if create and key not in _initialized_dbs:
             try:
                 conn.execute('PRAGMA journal_mode=WAL')
@@ -162,8 +149,7 @@ def _connect(directory: Path, *, create: bool, _retry_on_corruption: bool=True) 
             _quarantine_corrupted_db(directory)
             if create and _retry_on_corruption: return _connect(directory, create=create, _retry_on_corruption=False)
         return None
-    except OSError:
-        return None
+    except OSError: return None
 
 def load_many(directory: Path, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], bytes]:
     if not keys: return {}
@@ -177,10 +163,8 @@ def load_many(directory: Path, keys: Sequence[tuple[str, str]]) -> dict[tuple[st
             for start in range(0, len(bucket_keys), _CHUNK_SIZE):
                 chunk = bucket_keys[start:start + _CHUNK_SIZE]
                 for cache_key, payload in conn.execute(f"SELECT cache_key, payload FROM records WHERE bucket = ? AND cache_key IN ({','.join('?' * len(chunk))})", (bucket, *chunk)):
-                    if (decoded := _decode_blob(payload)) is None:
-                        bad_keys.append((bucket, cache_key))
-                    else:
-                        found[bucket, cache_key] = decoded
+                    if (decoded := _decode_blob(payload)) is None: bad_keys.append((bucket, cache_key))
+                    else: found[bucket, cache_key] = decoded
     except sqlite3.Error as exc:
         if is_sqlite_corruption_error(exc):
             _quarantine_corrupted_db(directory)
@@ -191,8 +175,7 @@ def load_many(directory: Path, keys: Sequence[tuple[str, str]]) -> dict[tuple[st
 
 def load_one(directory: Path, bucket: str, cache_key: str) -> bytes | None:
     if (conn := _connect(directory, create=False)) is None: return None
-    try:
-        row = conn.execute('SELECT payload FROM records WHERE bucket = ? AND cache_key = ?', (bucket, cache_key)).fetchone()
+    try: row = conn.execute('SELECT payload FROM records WHERE bucket = ? AND cache_key = ?', (bucket, cache_key)).fetchone()
     except sqlite3.Error as exc:
         if is_sqlite_corruption_error(exc): _quarantine_corrupted_db(directory)
         return None
@@ -214,10 +197,8 @@ def store_many(directory: Path, rows: Sequence[tuple[str, str, bytes]]) -> bool:
             _prune_stale_dbs(directory, _db_filename())
             return True
         except sqlite3.Error as exc:
-            try:
-                conn.execute('ROLLBACK')
-            except sqlite3.Error:
-                pass
+            try: conn.execute('ROLLBACK')
+            except sqlite3.Error: pass
             if attempt == 0:
                 if is_sqlite_corruption_error(exc):
                     _quarantine_corrupted_db(directory)
@@ -226,10 +207,8 @@ def store_many(directory: Path, rows: Sequence[tuple[str, str, bytes]]) -> bool:
                 stale = _conns.pop(key, None)
                 _initialized_dbs.discard(key)
                 if stale is not None:
-                    try:
-                        stale.close()
-                    except sqlite3.Error:
-                        pass
+                    try: stale.close()
+                    except sqlite3.Error: pass
                 continue
             CliProgress.phase(f'Warning: summary SQLite write failed for {len(rows)} record(s): {exc}')
             return False
@@ -321,10 +300,8 @@ class _CachedModuleSummaries(_ModuleSummaries):
     def report_reads(self) -> None: self.report()
     def syntax_for(self, inputs: QuerySyntaxInput) -> bytes:
         if (blob := load_one(self.directory, 'syntax-v2', inputs.cache_key)) is not None:
-            try:
-                return self._decode_record(blob, bytes, f'sqlite:syntax-v2:{inputs.cache_key}')
-            except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
-                _evict_keys(self.directory, (('syntax-v2', inputs.cache_key),))
+            try: return self._decode_record(blob, bytes, f'sqlite:syntax-v2:{inputs.cache_key}')
+            except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError): _evict_keys(self.directory, (('syntax-v2', inputs.cache_key),))
         path = _sharded_cache_path(self.directory, 'syntax-v2', inputs.cache_key)
         raw_bytes = path.read_bytes()
         raw = self._decode_record(raw_bytes, bytes, path)
@@ -339,22 +316,16 @@ class _CachedModuleSummaries(_ModuleSummaries):
             prefetched, blob = (False, None) if self._prefetched_blobs is None or self._prefetched_keys is None else (False, None) if key not in self._prefetched_keys else (True, self._prefetched_blobs.get(key))
             if not prefetched: blob = load_one(self.directory, bucket, cache_key)
             if blob is not None:
-                try:
-                    return self._decode_record(blob, record_type, f'sqlite:{bucket}:{cache_key}')
-                except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
-                    _evict_keys(self.directory, (key,))
-            try:
-                raw_bytes = path.read_bytes()
-            except FileNotFoundError:
-                return None
+                try: return self._decode_record(blob, record_type, f'sqlite:{bucket}:{cache_key}')
+                except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError): _evict_keys(self.directory, (key,))
+            try: raw_bytes = path.read_bytes()
+            except FileNotFoundError: return None
             record = self._decode_record(raw_bytes, record_type, path)
             self._backfill_rows.append((bucket, cache_key, raw_bytes))
             return record
-        finally:
-            self.observe(path, started)
+        finally: self.observe(path, started)
     def get(self, inputs: SummaryInput) -> ModuleSummary | None:
-        if ResidentRepoStore.is_enabled() and (resident := ResidentRepoStore.get_query_record(inputs.cache_bucket_name, inputs.cache_key, inputs, inputs.source_digest)) is not None:
-            return resident
+        if ResidentRepoStore.is_enabled() and (resident := ResidentRepoStore.get_query_record(inputs.cache_bucket_name, inputs.cache_key, inputs, inputs.source_digest)) is not None: return resident
         if (raw := self._read_record(inputs.cache_bucket_name, inputs.cache_key, ModuleSummary)) is None: return None
         if raw.inputs != inputs: raise ValueError(f'Module summary input mismatch for {inputs.cache_key}')
         if raw.source_text.digest != inputs.source_digest: raise ValueError(f'Module summary source mismatch for {inputs.cache_key}')
@@ -374,8 +345,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         self._prefetched_blobs = load_many(self.directory, prefetch_keys) if prefetch_keys else {}
         self._prefetched_keys = frozenset(seen_keys)
         self._backfill_rows = []
-        try:
-            yield from super().iter_prepared(sources, roots)
+        try: yield from super().iter_prepared(sources, roots)
         finally:
             self._prefetched_blobs = None
             self._prefetched_keys = None
@@ -383,10 +353,8 @@ class _CachedModuleSummaries(_ModuleSummaries):
                 store_many(self.directory, self._backfill_rows)
                 self._backfill_rows = []
     def publish_compiled(self, summary: ModuleSummary, syntax: bytes) -> None:
-        if ResidentRepoStore.is_enabled():
-            ResidentRepoStore.put_query_record(summary.inputs.cache_bucket_name, summary.inputs.cache_key, summary.inputs, summary.source_text.digest, summary)
-        for bucket, cache_key, payload in summary.inputs.cache_records(summary, syntax):
-            self._pending_store_rows.append((bucket, cache_key, pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)))
+        if ResidentRepoStore.is_enabled(): ResidentRepoStore.put_query_record(summary.inputs.cache_bucket_name, summary.inputs.cache_key, summary.inputs, summary.source_text.digest, summary)
+        for bucket, cache_key, payload in summary.inputs.cache_records(summary, syntax): self._pending_store_rows.append((bucket, cache_key, pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL)))
     def flush_published(self) -> None:
         if self._pending_store_rows:
             store_many(self.directory, self._pending_store_rows)
@@ -405,16 +373,12 @@ class _CachedModuleSummaries(_ModuleSummaries):
             key = ('external-v2', token)
             raw: ExternalModuleClasses | None = None
             if (blob := blobs.get(key)) is not None:
-                try:
-                    raw = self._decode_record(blob, ExternalModuleClasses, f'sqlite:external-v2:{token}')
-                except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError):
-                    evict_keys.append(key)
+                try: raw = self._decode_record(blob, ExternalModuleClasses, f'sqlite:external-v2:{token}')
+                except (pickle.UnpicklingError, EOFError, ValueError, TypeError, AttributeError): evict_keys.append(key)
             if raw is None:
                 path = _sharded_cache_path(self.directory, 'external-v2', token)
-                try:
-                    raw_bytes = path.read_bytes()
-                except FileNotFoundError:
-                    raw_bytes = None
+                try: raw_bytes = path.read_bytes()
+                except FileNotFoundError: raw_bytes = None
                 if raw_bytes is not None:
                     raw = self._decode_record(raw_bytes, ExternalModuleClasses, path)
                     pending_store.append(('external-v2', token, raw_bytes))
@@ -434,8 +398,7 @@ class _CachedModuleSummaries(_ModuleSummaries):
         path = self._root_path(root, include_tests)
         try:
             raw: object = pickle.loads(path.read_bytes())
-        except FileNotFoundError:
-            return _RootSyntaxStamps({})
+        except FileNotFoundError: return _RootSyntaxStamps({})
         if not isinstance(raw, _RootSyntaxStamps): raise TypeError(f'Invalid root syntax stamps at {path}')
         return raw
     def save_root_stamps(self, root: Path, include_tests: bool, stamps: _RootSyntaxStamps) -> None:
@@ -495,14 +458,11 @@ class _DiskQuerySource(_QuerySource):
         return inputs
     def prepare_summary(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> ModuleSummaryPreparation:
         if (cached := self._prefetched_cache) is not None and cached[0] == roots:
-            inputs = cached[1]
-            if (summary := summaries.get(inputs)) is not None: return summary
-            if (source_text := self._disk_source_text).digest == inputs.source_digest:
-                return SourceModuleSummaryRequest(inputs=inputs, source_text=source_text, source_path=self.source_path)
+            if (summary := summaries.get((inputs := cached[1]))) is not None: return summary
+            if (source_text := self._disk_source_text).digest == inputs.source_digest: return SourceModuleSummaryRequest(inputs=inputs, source_text=source_text, source_path=self.source_path)
         stat = self.source_stat
-        if (stamp := self.stamps.sources.get(self.source_path)) is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
-            inputs = summaries.source_inputs_for(self.identity, roots, source_digest=stamp.source_digest)
-            if (summary := summaries.get(inputs)) is not None: return summary
+        if ((stamp := self.stamps.sources.get(self.source_path)) is not None and stamp.matches(stat.st_mtime_ns, stat.st_size)) and (summary := summaries.get(summaries.source_inputs_for(self.identity, roots, source_digest=stamp.source_digest))) is not None:
+            return summary
         return self._prepare_source_text(summaries, roots, self._disk_source_text)
     def bind(self, summary: ModuleSummary) -> _BoundQuerySummary:
         self.stamps.sources[self.source_path] = _SourceSyntaxStamp(self.mtime_ns, self.byte_size, summary.inputs.source_digest)

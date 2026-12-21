@@ -72,10 +72,8 @@ class AutoRegisterClassAuthority:
             native_entries = entries
             base = self.native_metaclass.declaration(self.node.name, (), attributes)
             classes = tuple((self.native_metaclass.declaration(name, (base,), {key_attribute: key}) for name, key in native_entries))
-        except DuplicateRegistryKeyError as error:
-            raise ValueError('Requested native registration does not preserve source entries') from error
-        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as error:
-            raise ValueError('Requested native registration policy is incompatible') from error
+        except DuplicateRegistryKeyError as error: raise ValueError('Requested native registration does not preserve source entries') from error
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError) as error: raise ValueError('Requested native registration policy is incompatible') from error
         if base.__registry__ is not storage or tuple(storage) != tuple((key for _name, key in native_entries)) or any((actual is not expected for actual, expected in zip(storage.values(), classes, strict=True))):
             raise ValueError('Requested native registration does not preserve source entries')
     @classmethod

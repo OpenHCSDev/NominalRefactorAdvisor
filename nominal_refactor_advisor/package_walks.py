@@ -8,7 +8,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleFact
 from nominal_refactor_advisor.class_index import module_import_aliases
 from nominal_refactor_advisor.registration_facets import FamilyWalkRoot, PackageWalkRoot, UnresolvedWalkRoot, registry_config_walk_root, static_module_name
 WALKS_RECURSIVELY = {'iter_modules': False, 'walk_packages': True}
-"""The standard library's module walks, by name, and whether each descends into subpackages."""
+"The standard library's module walks, by name, and whether each descends into subpackages."
 Walker = declare_record('Walker', [('position', 'int'), ('recursive', 'bool')])
 PackageWalkCall = declare_record('PackageWalkCall', [('receiver', 'str'), ('method', 'str'), ('package', 'str')])
 KeywordWalk = declare_record('KeywordWalk', [('keyword', 'str'), ('recursive', 'bool')])
@@ -23,9 +23,7 @@ class ModuleWalks(ParsedModuleFact):
     class_keywords: dict[str, dict[str, ClassKeyword]]
     @classmethod
     def derive(cls, parsed_module: ParsedModule) -> Self:
-        source = parsed_module.source
-        if not (has_walk := ('iter_modules' in source or 'walk_packages' in source)) and 'class ' not in source:
-            return cls(walkers={}, keyword_walks={}, metaclasses={}, class_keywords={})
+        if not (has_walk := ('iter_modules' in (source := parsed_module.source) or 'walk_packages' in source)) and 'class ' not in source: return cls(walkers={}, keyword_walks={}, metaclasses={}, class_keywords={})
         walkers: dict[str, Walker] = {}
         if has_walk:
             functions = _functions(parsed_module)
@@ -44,7 +42,6 @@ class ModuleWalks(ParsedModuleFact):
         aliases = module_import_aliases(parsed_module) if any((keyword.arg == 'metaclass' and isinstance(keyword.value, ast.Name) for node in classes.values() for keyword in node.keywords)) else {}
         keyword_walks = {symbol: walk for symbol, node in classes.items() if (walk := _keyword_walk(node)) is not None} if 'RegistryConfig' in source else {}
         return cls(walkers=walkers, keyword_walks=keyword_walks, metaclasses={symbol: metaclass for symbol, node in classes.items() for keyword in node.keywords if keyword.arg == 'metaclass' and isinstance(keyword.value, ast.Name) if (metaclass := _class_symbol(parsed_module.module_name, local_class_names, aliases, keyword.value.id)) is not None}, class_keywords={symbol: {keyword.arg: ClassKeyword(static_module_name(keyword.value, parsed_module), ast.unparse(keyword.value)) for keyword in node.keywords if keyword.arg not in {None, 'metaclass'}} for symbol, node in classes.items() if node.keywords})
-
 ModuleWalkCalls = declare_record('ModuleWalkCalls', [('calls', 'tuple[PackageWalkCall, ...]')], _bases=(ParsedModuleFact,), namespace={'derive': classmethod(lambda cls, parsed_module: cls(calls=_walk_calls(parsed_module)))})
 
 def _class_symbol(module_name: str, local_class_names: frozenset[str], aliases: dict[str, str], name: str) -> str | None:
@@ -59,8 +56,7 @@ def _keyword_walk(node: ast.ClassDef) -> KeywordWalk | None:
         for call in ast.walk(member):
             if not (isinstance(call, ast.Call) and _called_name(call.func) == 'RegistryConfig'): continue
             match (keywords := {keyword.arg: keyword.value for keyword in call.keywords}).get('discovery_package'):
-                case ast.Name(id=keyword) if keyword in parameters:
-                    return KeywordWalk(keyword, isinstance((recursive := keywords.get('discovery_recursive')), ast.Constant) and recursive.value is True)
+                case ast.Name(id=keyword) if keyword in parameters: return KeywordWalk(keyword, isinstance((recursive := keywords.get('discovery_recursive')), ast.Constant) and recursive.value is True)
     return None
 
 def _functions(parsed_module: ParsedModule) -> dict[str, ast.FunctionDef]:
@@ -68,8 +64,7 @@ def _functions(parsed_module: ParsedModule) -> dict[str, ast.FunctionDef]:
     found: dict[str, ast.FunctionDef] = {}
     for statement in parsed_module.module.body:
         match statement:
-            case ast.FunctionDef(name=name):
-                found[f'{parsed_module.module_name}.{name}'] = statement
+            case ast.FunctionDef(name=name): found[f'{parsed_module.module_name}.{name}'] = statement
             case ast.ClassDef(name=class_name, body=body):
                 for member in body:
                     if isinstance(member, ast.FunctionDef): found[f'{parsed_module.module_name}.{class_name}.{member.name}'] = member
@@ -87,16 +82,13 @@ def _walker(function: ast.FunctionDef, local: dict[str, Walker]) -> Walker | Non
         if not isinstance(node, ast.Call) or not node.args: continue
         called = _called_name(node.func)
         match node.args[0]:
-            case ast.Attribute(value=ast.Name(id=name), attr='__path__') if called in WALKS_RECURSIVELY and name in positions:
-                return Walker(positions[name], WALKS_RECURSIVELY[called])
-            case ast.Name(id=name) if called in local and name in positions:
-                return Walker(positions[name], local[called].recursive)
+            case ast.Attribute(value=ast.Name(id=name), attr='__path__') if called in WALKS_RECURSIVELY and name in positions: return Walker(positions[name], WALKS_RECURSIVELY[called])
+            case ast.Name(id=name) if called in local and name in positions: return Walker(positions[name], local[called].recursive)
     return None
 
 def _called_name(func: ast.expr) -> str | None:
     match func:
-        case ast.Name(id=name) | ast.Attribute(attr=name):
-            return name
+        case ast.Name(id=name) | ast.Attribute(attr=name): return name
     return None
 
 def _walk_calls(parsed_module: ParsedModule) -> tuple[PackageWalkCall, ...]:
@@ -115,8 +107,7 @@ def family_walk_roots(modules: tuple[ParsedModule, ...], families: frozenset[str
     if (matching_walker_methods := frozenset((name.rpartition('.')[2] for name, walker in walkers.items() if name.rpartition('.')[0] in families and walker.position == 0))):
         module_names = frozenset((module.module_name for module in modules))
         called: tuple[tuple[str, FamilyWalkRoot], ...] = tuple(((call.receiver, PackageWalkRoot(package=call.package, recursive=walker.recursive)) for module in modules if any((method in module.source for method in matching_walker_methods)) for call in module.fact(ModuleWalkCalls).calls if call.receiver in families and call.package in module_names for family in families if (walker := walkers.get(f'{family}.{call.method}')) is not None if walker.position == 0))
-    else:
-        called = ()
+    else: called = ()
     keyed = tuple(((family, _keyword_root(keyword, walk.recursive)) for metaclass in {metaclasses[family] for family in families if family in metaclasses} if (walk := keyword_walks.get(metaclass)) is not None for family in families if (keyword := class_keywords.get(family, {}).get(walk.keyword)) is not None))
     return tuple(dict.fromkeys((*called, *keyed)))
 
@@ -154,6 +145,5 @@ def any_walk_root_may_leave(modules: tuple[ParsedModule, ...], source: str, dest
             walk = module.fact(ModuleWalks)
             for family, metaclass in walk.metaclasses.items():
                 if (kw_walk := keyword_walks.get(metaclass)) is None: continue
-                if (keyword := walk.class_keywords.get(family, {}).get(kw_walk.keyword)) is not None and _keyword_root(keyword, kw_walk.recursive).leaving_reason(source, destination) is not None:
-                    return True
+                if (keyword := walk.class_keywords.get(family, {}).get(kw_walk.keyword)) is not None and _keyword_root(keyword, kw_walk.recursive).leaving_reason(source, destination) is not None: return True
     return False

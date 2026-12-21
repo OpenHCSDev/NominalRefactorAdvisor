@@ -21,8 +21,7 @@ from nominal_refactor_advisor.audit.gate import Counts, InventoryMeasure, PerFil
 from nominal_refactor_advisor.audit.repository import ChangedPaths
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 
-class IdentityReading:
-    """How one literal string stands for an identity instead of a typed reference."""
+class IdentityReading: """How one literal string stands for an identity instead of a typed reference."""
 
 NamedDeclaration = declare_member('NamedDeclaration', (IdentityReading,))
 ComparedKind = declare_member('ComparedKind', (IdentityReading,))
@@ -166,14 +165,10 @@ class DeclaredSpellings:
                 case ast.Module(body=[ast.Expr(value=ast.Constant() as prose), *_]) | ast.ClassDef(body=[ast.Expr(value=ast.Constant() as prose), *_]) | ast.FunctionDef(body=[ast.Expr(value=ast.Constant() as prose), *_]) | ast.AsyncFunctionDef(body=[ast.Expr(value=ast.Constant() as prose), *_]):
                     exempt.add(id(prose))
             match node:
-                case ast.JoinedStr():
-                    exempt.update(map(id, ast.walk(node)))
-                case ast.ClassDef(name=name) if name in self.enums:
-                    exempt.update(map(id, ast.walk(node)))
-                case ast.ClassDef(keywords=keywords):
-                    exempt.update((id(part) for keyword in keywords for part in ast.walk(keyword)))
-                case ast.Compare() if ast.dump(node) == self.entry_guard:
-                    exempt.update(map(id, ast.walk(node)))
+                case ast.JoinedStr(): exempt.update(map(id, ast.walk(node)))
+                case ast.ClassDef(name=name) if name in self.enums: exempt.update(map(id, ast.walk(node)))
+                case ast.ClassDef(keywords=keywords): exempt.update((id(part) for keyword in keywords for part in ast.walk(keyword)))
+                case ast.Compare() if ast.dump(node) == self.entry_guard: exempt.update(map(id, ast.walk(node)))
         return exempt
     def sites(self, repo: Project, source: bytes, filename: str) -> list[IdentitySite]:
         tree = ast.parse(source, filename)
@@ -181,8 +176,7 @@ class DeclaredSpellings:
         found: dict[int, IdentitySite] = {}
         selecting_calls = repo.selecting_calls()
         def record(literal: ast.AST, reading: type[IdentityReading], target: str) -> None:
-            if isinstance(literal, ast.Constant) and isinstance(literal.value, str) and (id(literal) not in exempt):
-                found.setdefault(id(literal), IdentitySite(literal.lineno, literal.value, reading, target))
+            if isinstance(literal, ast.Constant) and isinstance(literal.value, str) and (id(literal) not in exempt): found.setdefault(id(literal), IdentitySite(literal.lineno, literal.value, reading, target))
         for node in ast.walk(tree):
             match node:
                 case ast.Call(func=ast.Name(id=call) | ast.Attribute(attr=call), args=arguments):
@@ -200,8 +194,7 @@ class DeclaredSpellings:
                             case [ast.In() | ast.NotIn(), ast.Set(elts=items) | ast.Tuple(elts=items) | ast.List(elts=items)]:
                                 for item in filter(self.kind, items): record(item, ComparedKind, 'kind compared by spelling')
                         left = right
-                case ast.MatchValue(value=value) if self.kind(value):
-                    record(value, ComparedKind, 'kind matched by spelling')
+                case ast.MatchValue(value=value) if self.kind(value): record(value, ComparedKind, 'kind matched by spelling')
         for spellings, nodes in ((self.unmistakable, ast.walk(tree)), (self.names, TypePositions.literals(tree)), (self.modules, ModulePositions.literals(tree))):
             for node in nodes:
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.value in spellings): record(node, NamedDeclaration, spellings[node.value])
@@ -233,18 +226,15 @@ class OwnTypeTests(TypeTests):
     def tested(self, subject: ast.expr, kind: ast.expr, at: ast.expr | ast.pattern) -> None:
         for spelled in kind.elts if isinstance(kind, ast.Tuple) else (kind,):
             match spelled:
-                case ast.Name(id=name) | ast.Attribute(attr=name) if ast.unparse(spelled).partition('.')[0] not in self.foreign:
-                    self.found.append((at.lineno, name))
+                case ast.Name(id=name) | ast.Attribute(attr=name) if ast.unparse(spelled).partition('.')[0] not in self.foreign: self.found.append((at.lineno, name))
     @staticmethod
     def foreign_bindings(tree: ast.Module, ours: frozenset[str]) -> frozenset[str]:
         """Names this module binds from another program's modules: ``ast`` in ``ast.Import``."""
         bound: set[str] = set()
         for node in ast.walk(tree):
             match node:
-                case ast.Import(names=names):
-                    bound.update(((alias.asname or alias.name).partition('.')[0] for alias in names if alias.name.partition('.')[0] not in ours))
-                case ast.ImportFrom(module=module, level=0, names=names) if (module or '').partition('.')[0] not in ours:
-                    bound.update((alias.asname or alias.name for alias in names))
+                case ast.Import(names=names): bound.update(((alias.asname or alias.name).partition('.')[0] for alias in names if alias.name.partition('.')[0] not in ours))
+                case ast.ImportFrom(module=module, level=0, names=names) if (module or '').partition('.')[0] not in ours: bound.update((alias.asname or alias.name for alias in names))
         return frozenset(bound)
     @classmethod
     def of(cls, source: bytes, path: str, ours: frozenset[str]) -> list[tuple[int, str]]:

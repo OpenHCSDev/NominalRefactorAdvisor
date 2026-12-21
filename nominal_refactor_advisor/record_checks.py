@@ -1,5 +1,6 @@
 """Compact declared-attribute check evidence joined to the existing class index."""
 from __future__ import annotations
+from nominal_refactor_advisor.class_index import CompactNominalReference
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from dataclasses import dataclass
@@ -7,7 +8,7 @@ from nominal_refactor_advisor.annotation_semantics import NOMINAL_ANNOTATION_SOU
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_tools import ClassFunctionStackNodeVisitor, ParsedModule
 from nominal_refactor_advisor.builtin_calls import BuiltinCall, BuiltinCallName, TypeQuery
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, CompactNominalReference, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactIndexedClass, ModuleNominalBindingAuthority, ModuleNominalBindingSnapshot
 from nominal_refactor_advisor.class_syntax_facets import CompactClassMemberDeclaration
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.source_location import SourceLocation
@@ -41,8 +42,7 @@ class DeclaredAttributeCheckCollector(ClassFunctionStackNodeVisitor):
             subjects['self'] = (*self.class_stack,)
         self.subjects.append(subjects)
         self.locals.append(assigned | LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(node))
-        try:
-            super().visit_FunctionDef(node)
+        try: super().visit_FunctionDef(node)
         finally:
             self.subjects.pop()
             self.locals.pop()
@@ -80,8 +80,8 @@ class DeclaredAttributeContractResolver:
         candidates = [found for base in owner.resolved_base_symbols if (found := self.field(base, name, seen | {symbol})) is not None]
         return candidates[0] if len(candidates) == 1 else None
     def resolve(self, module_name: str, check: DeclaredAttributeCheck) -> tuple[SourceLocation, str] | None:
-        symbol = self.class_resolver.symbol_for(module_name=module_name, reference_parts=check.subject_type, allow_unique_unqualified=False)
-        if (field := (None if symbol is None else self.field(symbol, check.attribute))) is None: return None
+        if (field := (None if (symbol := self.class_resolver.symbol_for(module_name=module_name, reference_parts=check.subject_type, allow_unique_unqualified=False)) is None else self.field(symbol, check.attribute))) is None:
+            return None
         owner, member = field
         if (parts := member.annotation_reference_parts) is None: return None
         declared = self.modules[owner.module_name].bindings.reference_for(parts)

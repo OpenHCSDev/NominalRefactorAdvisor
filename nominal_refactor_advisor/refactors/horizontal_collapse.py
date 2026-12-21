@@ -66,16 +66,11 @@ def _normalize_type_expr(node: ast.expr) -> str:
     """Canonicalize equivalent type annotation ASTs (`Optional[T]` == `T | None`, `mod.T` == `T`)."""
     match node:
         case ast.Constant(value=str() as inner) if inner.strip():
-            try:
-                return _normalize_type_expr(ast.parse(inner, mode='eval').body)
-            except SyntaxError:
-                return inner.strip()
-        case ast.Constant(value=None):
-            return 'None'
-        case ast.Name(id=ident):
-            return _GENERIC_ALIAS_CANONICAL_NAMES.get(ident, ident)
-        case ast.Attribute(attr=tail):
-            return _GENERIC_ALIAS_CANONICAL_NAMES.get(tail, tail)
+            try: return _normalize_type_expr(ast.parse(inner, mode='eval').body)
+            except SyntaxError: return inner.strip()
+        case ast.Constant(value=None): return 'None'
+        case ast.Name(id=ident): return _GENERIC_ALIAS_CANONICAL_NAMES.get(ident, ident)
+        case ast.Attribute(attr=tail): return _GENERIC_ALIAS_CANONICAL_NAMES.get(tail, tail)
         case ast.BinOp(op=ast.BitOr(), left=left, right=right):
             arms = _flatten_union_arms(left) + _flatten_union_arms(right)
             return ' | '.join(sorted(set(arms)))
@@ -88,14 +83,12 @@ def _normalize_type_expr(node: ast.expr) -> str:
                 arms = [arm for elem in elements for arm in _flatten_union_arms(elem)]
                 return ' | '.join(sorted(set(arms)))
             return f"{base_name}[{(', '.join((_normalize_type_expr(e) for e in slice_node.elts)) if isinstance(slice_node, ast.Tuple) else _normalize_type_expr(slice_node))}]"
-        case ast.Tuple(elts=elts):
-            return ', '.join((_normalize_type_expr(e) for e in elts))
+        case ast.Tuple(elts=elts): return ', '.join((_normalize_type_expr(e) for e in elts))
     return ast.unparse(node).strip()
 
 def _flatten_union_arms(node: ast.expr) -> list[str]:
     match node:
-        case ast.BinOp(op=ast.BitOr(), left=left, right=right):
-            return _flatten_union_arms(left) + _flatten_union_arms(right)
+        case ast.BinOp(op=ast.BitOr(), left=left, right=right): return _flatten_union_arms(left) + _flatten_union_arms(right)
         case ast.Subscript(value=base, slice=slice_node):
             if (base_name := _normalize_type_expr(base)) == 'Optional': return _flatten_union_arms(slice_node) + ['None']
             if base_name == 'Union':
@@ -106,10 +99,8 @@ def _flatten_union_arms(node: ast.expr) -> list[str]:
 def normalize_type_annotation_text(raw: str) -> str:
     """Normalize a type annotation string for structural compatibility checks."""
     if not (text := raw.strip()): return ''
-    try:
-        return _normalize_type_expr(ast.parse(text, mode='eval').body)
-    except SyntaxError:
-        return text
+    try: return _normalize_type_expr(ast.parse(text, mode='eval').body)
+    except SyntaxError: return text
 
 _CollapsedClassTarget = declare_record('_CollapsedClassTarget', [('cls_obj', 'OverlapClass'), ('module_name', 'str')], slots=True, namespace={'simple_name': AliasProperty[str]('cls_obj.facts.simple_name')})
 
@@ -128,8 +119,7 @@ class _ModuleRefRewriteVisitor(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) == 1:
             match node.targets[0]:
-                case ast.Name(id='__all__'):
-                    return
+                case ast.Name(id='__all__'): return
         self.generic_visit(node)
 
 def _coalesce_line_span_edits(file_path: str, source: str, span_edits: Sequence[_TextSpanEdit], skip_lines: frozenset[int], rationale: str) -> list[SourceSpanEdit]:
@@ -149,8 +139,7 @@ def _coalesce_line_span_edits(file_path: str, source: str, span_edits: Sequence[
             if item.end_col_offset > prev_start: raise NeedsInput(f'overlapping rewrite spans on `{file_path}:{lineno}`; refactor nested call first.', NeededInput.PROOF)
             updated = f'{updated[:item.col_offset]}{item.replacement}{updated[item.end_col_offset:]}'
             prev_start = item.col_offset
-        if updated != line_text:
-            edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=lineno, end_line=lineno, replacement_lines=(updated,), rationale=rationale))
+        if updated != line_text: edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=lineno, end_line=lineno, replacement_lines=(updated,), rationale=rationale))
     return edits
 
 def _import_from_matches_module(bindings: _TopLevelBindingsCollector, imp: ast.ImportFrom, target_module: str) -> bool: return (resolved := bindings._resolve_import_from_module(imp)) == target_module or resolved.endswith(f'.{target_module}')
@@ -214,14 +203,12 @@ def _node_free_names(node: ast.AST) -> frozenset[str]:
 def _class_init_node(node: ast.ClassDef) -> ast.FunctionDef | None:
     for stmt in node.body:
         match stmt:
-            case ast.FunctionDef(name='__init__'):
-                return stmt
+            case ast.FunctionDef(name='__init__'): return stmt
     return None
 
 def _init_params_from_def(init_fn: ast.FunctionDef) -> tuple[tuple[_ParamSpec, ...], bool]:
     """Return `(params, has_var_kwargs)` for an `__init__` definition (excluding `self`)."""
-    args = init_fn.args
-    if (pos_all := (*args.posonlyargs, *args.args)): pos_all = pos_all[1:]
+    if (pos_all := (*(args := init_fn.args).posonlyargs, *args.args)): pos_all = pos_all[1:]
     first_default = len(pos_all) - len(args.defaults)
     params: list[_ParamSpec] = [_ParamSpec(name=arg.arg, has_default=idx >= first_default, kw_only=False, annotation=_normalize_type_expr(arg.annotation) if arg.annotation is not None else '') for idx, arg in enumerate(pos_all)]
     for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
@@ -232,8 +219,7 @@ def _init_params_from_def(init_fn: ast.FunctionDef) -> tuple[tuple[_ParamSpec, .
 def _kw_bool_flag(keywords: Sequence[ast.keyword], key: str, fallback: bool) -> bool:
     if (val := {kw.arg: kw.value for kw in keywords if kw.arg is not None}.get(key)) is None: return fallback
     match val:
-        case ast.Constant(value=flag) if flag is True or flag is False:
-            return flag
+        case ast.Constant(value=flag) if flag is True or flag is False: return flag
     return fallback
 
 def _dataclass_field_is_kw_only(node: ast.ClassDef) -> bool:
@@ -247,10 +233,8 @@ def _dataclass_params_for_class(snapshot: CodemodSourceSnapshot, cls_obj: Overla
     """Extract dataclass `__init__` parameters along MRO using class ASTs."""
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
-    try:
-        mro = list(reversed(verdicts.linearized(cls_obj.symbol)))
-    except (ValueError, NeedsInput):
-        mro = [cls_obj.symbol]
+    try: mro = list(reversed(verdicts.linearized(cls_obj.symbol)))
+    except (ValueError, NeedsInput): mro = [cls_obj.symbol]
     ordered: dict[str, _ParamSpec] = {}
     for sym in mro:
         if (facts := index.classes_by_symbol.get(sym)) is None or not facts.dataclass_declaration.generates_construction: continue
@@ -270,19 +254,15 @@ def _dataclass_params_for_class(snapshot: CodemodSourceSnapshot, cls_obj: Overla
                         if not is_init:
                             ordered.pop(field_name, None)
                             continue
-                    else:
-                        has_default, field_kw_only = (False, default_kw_only)
+                    else: has_default, field_kw_only = (False, default_kw_only)
                     ordered[field_name] = _ParamSpec(name=field_name, has_default=has_default, kw_only=field_kw_only, annotation=_normalize_type_expr(ann))
     return tuple(ordered.values())
 
 def _annotation_is_classvar_or_initvar(ann: ast.expr) -> bool:
     match ann:
-        case ast.Subscript(value=ast.Name(id='ClassVar' | 'InitVar')):
-            return True
-        case ast.Subscript(value=ast.Attribute(attr='ClassVar' | 'InitVar')):
-            return True
-        case ast.Name(id='ClassVar' | 'InitVar'):
-            return True
+        case ast.Subscript(value=ast.Name(id='ClassVar' | 'InitVar')): return True
+        case ast.Subscript(value=ast.Attribute(attr='ClassVar' | 'InitVar')): return True
+        case ast.Name(id='ClassVar' | 'InitVar'): return True
     return False
 
 def _dataclass_rhs_flags(val: ast.expr, default_kw_only: bool) -> tuple[bool, bool, bool]:
@@ -297,10 +277,8 @@ def _constructor_signature(snapshot: CodemodSourceSnapshot, cls_obj: OverlapClas
     if cls_obj.facts.dataclass_declaration.generates_construction: return (_dataclass_params_for_class(snapshot, cls_obj), False)
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
-    try:
-        mro = verdicts.linearized(cls_obj.symbol)[1:]
-    except (ValueError, NeedsInput):
-        mro = ()
+    try: mro = verdicts.linearized(cls_obj.symbol)[1:]
+    except (ValueError, NeedsInput): mro = ()
     for anc_sym in mro:
         if anc_sym not in index.classes_by_symbol: continue
         if (anc_init := _class_init_node(OverlapClass.for_symbol(snapshot, anc_sym).node)) is not None: return _init_params_from_def(anc_init)
@@ -309,10 +287,8 @@ def _constructor_signature(snapshot: CodemodSourceSnapshot, cls_obj: OverlapClas
 def _unwrap_classvar_annotation_text(ann: ast.expr) -> tuple[str, bool]:
     """Return `(unwrapped_type_text, was_classvar)`."""
     match ann:
-        case ast.Subscript(value=ast.Name(id='ClassVar'), slice=inner):
-            return (ast.unparse(inner), True)
-        case ast.Subscript(value=ast.Attribute(attr='ClassVar'), slice=inner):
-            return (ast.unparse(inner), True)
+        case ast.Subscript(value=ast.Name(id='ClassVar'), slice=inner): return (ast.unparse(inner), True)
+        case ast.Subscript(value=ast.Attribute(attr='ClassVar'), slice=inner): return (ast.unparse(inner), True)
     return (ast.unparse(ann), False)
 
 def _base_attr_annotation_and_default(base_node: ast.ClassDef, attr_name: str) -> tuple[str, str, ast.AnnAssign | None]:
@@ -322,8 +298,7 @@ def _base_attr_annotation_and_default(base_node: ast.ClassDef, attr_name: str) -
             case ast.AnnAssign(target=ast.Name(id=name), annotation=ann, value=val) if name == attr_name:
                 ann_text, was_classvar = _unwrap_classvar_annotation_text(ann)
                 return (ann_text, ast.unparse(val) if val is not None else '', stmt if was_classvar else None)
-            case ast.Assign(targets=[ast.Name(id=name)], value=val) if name == attr_name:
-                return ('', ast.unparse(val), None)
+            case ast.Assign(targets=[ast.Name(id=name)], value=val) if name == attr_name: return ('', ast.unparse(val), None)
     return ('', '', None)
 
 # ---------------------------------------------------------------------------
@@ -344,27 +319,22 @@ class _HollowSubclassSpec(_CollapsedClassTarget):
 
 def _extract_constant_getter(stmt: ast.FunctionDef, source: str) -> _ConstantGetterSpec | None:
     """Match a zero-arg `def m(self) -> T: return <const-free-of-self>` or `@property`."""
-    args = stmt.args
-    if any((args.posonlyargs, args.kwonlyargs, args.vararg, args.kwarg)) or len(args.args) != 1: return None
+    if any(((args := stmt.args).posonlyargs, args.kwonlyargs, args.vararg, args.kwarg)) or len(args.args) != 1: return None
     self_name = args.args[0].arg
     is_property = False
     for dec in stmt.decorator_list:
         match dec:
-            case ast.Name(id='property'):
-                is_property = True
-            case _:
-                return None
+            case ast.Name(id='property'): is_property = True
+            case _: return None
     if (effective_body := list(stmt.body)):
         match effective_body[0]:
-            case ast.Expr(value=ast.Constant(value=str())):
-                effective_body = effective_body[1:]
+            case ast.Expr(value=ast.Constant(value=str())): effective_body = effective_body[1:]
     if len(effective_body) != 1: return None
     match effective_body[0]:
         case ast.Return(value=ret_expr) if ret_expr is not None:
             for child in ast.walk(ret_expr):
                 match child:
-                    case ast.Name(id=ident) if ident == self_name:
-                        return None
+                    case ast.Name(id=ident) if ident == self_name: return None
             ret_src = _source_segment_single_line(source, ret_expr)
             return None if '\n' in ret_src else _ConstantGetterSpec(name=stmt.name, is_property=is_property, return_expr_source=ret_src, return_expr_node=ret_expr, return_annotation=ast.unparse(stmt.returns) if stmt.returns is not None else '')
     return None
@@ -377,47 +347,35 @@ def _extract_hollow_body_members(cls_node: ast.ClassDef, source: str, qualname: 
     getters: list[_ConstantGetterSpec] = []
     for idx, stmt in enumerate(cls_node.body):
         match stmt:
-            case ast.Pass():
-                continue
-            case ast.Expr(value=ast.Constant(value=str())) if idx == 0:
-                continue
-            case ast.Expr(value=ast.Constant(value=x)) if x is Ellipsis:
-                continue
-            case ast.Assign(targets=[ast.Name(id='__slots__')], value=ast.Tuple(elts=[])):
-                continue
+            case ast.Pass(): continue
+            case ast.Expr(value=ast.Constant(value=str())) if idx == 0: continue
+            case ast.Expr(value=ast.Constant(value=x)) if x is Ellipsis: continue
+            case ast.Assign(targets=[ast.Name(id='__slots__')], value=ast.Tuple(elts=[])): continue
             case ast.Assign(targets=[ast.Name(id=attr_name)], value=rhs):
-                if '\n' in (rhs_src := _source_segment_single_line(source, rhs)):
-                    raise NeedsInput(f'`{qualname}.{attr_name}` has a multiline expression; simplify before collapsing.', NeededInput.PROOF)
+                if '\n' in (rhs_src := _source_segment_single_line(source, rhs)): raise NeedsInput(f'`{qualname}.{attr_name}` has a multiline expression; simplify before collapsing.', NeededInput.PROOF)
                 attrs.append((attr_name, rhs_src, rhs))
             case ast.AnnAssign(target=ast.Name(id=attr_name), value=rhs) if rhs is not None:
-                if '\n' in (rhs_src := _source_segment_single_line(source, rhs)):
-                    raise NeedsInput(f'`{qualname}.{attr_name}` has a multiline expression; simplify before collapsing.', NeededInput.PROOF)
+                if '\n' in (rhs_src := _source_segment_single_line(source, rhs)): raise NeedsInput(f'`{qualname}.{attr_name}` has a multiline expression; simplify before collapsing.', NeededInput.PROOF)
                 attrs.append((attr_name, rhs_src, rhs))
             case ast.FunctionDef() as fn_stmt:
                 if (parsed_getter := _extract_constant_getter(fn_stmt, source)) is None or getters:
                     raise NeedsInput(f'`{qualname}.{fn_stmt.name}` is non-trivial behavior; only config attributes and at most one constant-returning getter can collapse.', NeededInput.PROOF)
                 getters.append(parsed_getter)
-            case _:
-                raise NeedsInput(f'`{qualname}` contains unsupported statement at line {stmt.lineno}.', NeededInput.PROOF)
-    if not attrs and (not getters):
-        raise NeedsInput(f'`{qualname}` declares no config attributes or getter; use `merge-parallel-classes` or delete it directly.', NeededInput.PROOF)
+            case _: raise NeedsInput(f'`{qualname}` contains unsupported statement at line {stmt.lineno}.', NeededInput.PROOF)
+    if not attrs and (not getters): raise NeedsInput(f'`{qualname}` declares no config attributes or getter; use `merge-parallel-classes` or delete it directly.', NeededInput.PROOF)
     return (attrs, getters)
 
 def is_hollow_subclass_ast_compatible(cls_node: ast.ClassDef, source: str) -> bool:
     """Fast preflight-exact check whether `cls_node` is a collapsible hollow leaf body."""
-    try:
-        _extract_hollow_body_members(cls_node, source, cls_node.name)
-    except NeedsInput:
-        return False
+    try: _extract_hollow_body_members(cls_node, source, cls_node.name)
+    except NeedsInput: return False
     return True
 
 def _inspect_hollow_subclass(snapshot: CodemodSourceSnapshot, base: OverlapClass, sub: OverlapClass, sub_parsed: ParsedModule) -> _HollowSubclassSpec:
     """Validate that `sub` is a collapsible hollow leaf subclass of `base`."""
     if sub.facts.is_abstract: raise NeedsInput(f'`{sub.qualname}` is abstract and cannot be collapsed.', NeededInput.PROOF)
-    if snapshot.overlap_class_index.descendant_symbols(sub.symbol):
-        raise NeedsInput(f'`{sub.qualname}` has subclasses of its own; collapse leaf subclasses only.', NeededInput.PROOF)
-    if len(sub.node.bases) != 1 or base.symbol not in sub.facts.resolved_base_symbols:
-        raise NeedsInput(f'`{sub.qualname}` must inherit solely from `{base.qualname}`.', NeededInput.PROOF)
+    if snapshot.overlap_class_index.descendant_symbols(sub.symbol): raise NeedsInput(f'`{sub.qualname}` has subclasses of its own; collapse leaf subclasses only.', NeededInput.PROOF)
+    if len(sub.node.bases) != 1 or base.symbol not in sub.facts.resolved_base_symbols: raise NeedsInput(f'`{sub.qualname}` must inherit solely from `{base.qualname}`.', NeededInput.PROOF)
     if sub.node.keywords: raise NeedsInput(f'`{sub.qualname}` passes class keywords and cannot be collapsed as a hollow subclass.', NeededInput.PROOF)
     if sub.node.decorator_list: raise NeedsInput(f'`{sub.qualname}` carries class decorators and cannot be collapsed as a hollow subclass.', NeededInput.PROOF)
     if (reg_reason := _registered_family_refusal_reason(snapshot, sub)): raise NeedsInput(reg_reason, NeededInput.PROOF)
@@ -517,15 +475,11 @@ def _synthesize_base_parameterization_edits(*, snapshot: CodemodSourceSnapshot, 
         else:
             ann, default_expr, classvar_stmt = _base_attr_annotation_and_default(base.node, pname)
             if not ann: ann = 'object'
-            if classvar_stmt is not None:
-                raw_spans.append((classvar_stmt.lineno, classvar_stmt.end_lineno or classvar_stmt.lineno, (f"{indent}{pname}: {ann}{(f' = {default_expr}' if default_expr else '')}\n",)))
+            if classvar_stmt is not None: raw_spans.append((classvar_stmt.lineno, classvar_stmt.end_lineno or classvar_stmt.lineno, (f"{indent}{pname}: {ann}{(f' = {default_expr}' if default_expr else '')}\n",)))
             field_target = pname
-        if default_expr:
-            param_chunks.append(f'{pname}: {ann} = {default_expr}')
-        elif supplied_by_all and (not surviving_inheritors):
-            param_chunks.append(f'{pname}: {ann}')
-        else:
-            param_chunks.append(f'{pname}: {ann} | None = None')
+        if default_expr: param_chunks.append(f'{pname}: {ann} = {default_expr}')
+        elif supplied_by_all and (not surviving_inheritors): param_chunks.append(f'{pname}: {ann}')
+        else: param_chunks.append(f'{pname}: {ann} | None = None')
         assign_lines.append(f'{body_indent}self.{field_target} = {pname}\n')
     init_lines = ('\n', f"{indent}def __init__(self, *, {', '.join(param_chunks)}) -> None:\n", *assign_lines)
     base_src_lines = base_source.splitlines(keepends=True)
@@ -549,8 +503,7 @@ def _rewrite_base_getter_method_span(base: OverlapClass, getter: _ConstantGetter
     new_lines.append(f'{body_indent}return self._{getter.name}\n')
     for stmt in base.node.body:
         match stmt:
-            case ast.FunctionDef(name=fn_name) if fn_name == getter.name:
-                return (statement_start_line(stmt), stmt.end_lineno or stmt.lineno, tuple(new_lines))
+            case ast.FunctionDef(name=fn_name) if fn_name == getter.name: return (statement_start_line(stmt), stmt.end_lineno or stmt.lineno, tuple(new_lines))
     raise NeedsInput(f'`{base.qualname}` does not declare `{getter.name}`; declare it on `{base.qualname}` before collapsing constant-getter subclasses.', NeededInput.SOURCE_CHANGE)
 
 def _discover_hollow_subclasses(snapshot: CodemodSourceSnapshot, base: OverlapClass, parsed_by_path: Mapping[str, ParsedModule]) -> tuple[_HollowSubclassSpec, ...]:
@@ -559,10 +512,8 @@ def _discover_hollow_subclasses(snapshot: CodemodSourceSnapshot, base: OverlapCl
     for child_sym in sorted(snapshot.overlap_class_index.children_by_symbol.get(base.symbol, ())):
         child_cls = OverlapClass.for_symbol(snapshot, child_sym)
         child_parsed = parsed_by_path[child_cls.file_path]
-        try:
-            specs.append(_inspect_hollow_subclass(snapshot, base, child_cls, child_parsed))
-        except NeedsInput:
-            continue
+        try: specs.append(_inspect_hollow_subclass(snapshot, base, child_cls, child_parsed))
+        except NeedsInput: continue
     return tuple(specs)
 
 def _extra_imports_for_injected_exprs(*, rewritten_specs: Sequence[_HollowSubclassSpec], caller_file_path: str, caller_bindings: _TopLevelBindingsCollector, sub_bindings_by_file: Mapping[str, _TopLevelBindingsCollector]) -> tuple[str, ...]:
@@ -576,8 +527,7 @@ def _extra_imports_for_injected_exprs(*, rewritten_specs: Sequence[_HollowSubcla
                 if name in caller_bindings.all_bound: continue
                 if name in sub_bindings.all_bound:
                     if (line := f'from {spec.module_name} import {name}') not in needed: needed.append(line)
-                else:
-                    raise NeedsInput(f'collapsed attribute expression in `{spec.simple_name}` references `{name}`, which is not bound in caller `{caller_file_path}`.', NeededInput.PROOF)
+                else: raise NeedsInput(f'collapsed attribute expression in `{spec.simple_name}` references `{name}`, which is not bound in caller `{caller_file_path}`.', NeededInput.PROOF)
     return tuple(needed)
 
 def _extra_imports_for_expr_sources(*, exprs: Sequence[ast.AST], src_bindings: _TopLevelBindingsCollector, src_module: str, dst_bindings: _TopLevelBindingsCollector) -> tuple[str, ...]:
@@ -595,18 +545,15 @@ def _node_accesses_subclasses_dunder(node: ast.AST) -> bool:
     """True when `node` contains any `.__subclasses__` attribute access."""
     for child in ast.walk(node):
         match child:
-            case ast.Attribute(attr='__subclasses__'):
-                return True
+            case ast.Attribute(attr='__subclasses__'): return True
     return False
 
 def _module_calls_subclasses_on_names(tree: ast.AST, target_names: frozenset[str]) -> int:
     """Return lineno of first `<Target>.__subclasses__` access in `tree`, or 0."""
     for child in ast.walk(tree):
         match child:
-            case ast.Attribute(value=ast.Name(id=ident), attr='__subclasses__') if ident in target_names:
-                return child.lineno
-            case ast.Attribute(value=ast.Attribute(attr=ident), attr='__subclasses__') if ident in target_names:
-                return child.lineno
+            case ast.Attribute(value=ast.Name(id=ident), attr='__subclasses__') if ident in target_names: return child.lineno
+            case ast.Attribute(value=ast.Attribute(attr=ident), attr='__subclasses__') if ident in target_names: return child.lineno
     return 0
 
 def _is_classmethod_only_namespace(cls_node: ast.ClassDef) -> bool:
@@ -625,8 +572,7 @@ _DECLARED_FAMILY_CODEC_OWNERS: frozenset[str] = frozenset({'FieldCodec', 'TypedT
 def _attr_owner_probe_fn(_target: ast.AST, probe: _CollapseAstProbe) -> str:
     owner_name: str = ''
     match _target:
-        case ast.Attribute() as node:
-            owner_name = probe.name_id(node.value) or ''
+        case ast.Attribute() as node: owner_name = probe.name_id(node.value) or ''
     return owner_name
 
 def _declared_family_usage_probe(_root: ast.AST, tracked_names: frozenset[str]):
@@ -642,8 +588,7 @@ def _declared_family_usage_probe(_root: ast.AST, tracked_names: frozenset[str]):
     for _node in iter_ast_preorder(_root):
         match _node:
             case ast.Attribute():
-                if _node.attr in _DECLARED_FAMILY_API_ATTRS and (owner_name := _probe.name_id(_node.value)) in _tracked:
-                    _flag(_node.lineno, f'calls/reads `DeclaredFamily` API `{owner_name}.{_node.attr}`')
+                if _node.attr in _DECLARED_FAMILY_API_ATTRS and (owner_name := _probe.name_id(_node.value)) in _tracked: _flag(_node.lineno, f'calls/reads `DeclaredFamily` API `{owner_name}.{_node.attr}`')
             case ast.Call():
                 if _probe.name_id(_node.func) == 'issubclass':
                     for arg in _node.args:
@@ -667,8 +612,7 @@ def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, bas
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
     lineage: list[str] = [base.symbol]
-    try:
-        lineage.extend((sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol))
+    try: lineage.extend((sym for sym in verdicts.linearized(base.symbol) if sym != base.symbol))
     except (ValueError, NeedsInput):
         seen: set[str] = {base.symbol}
         queue: list[str] = list(base.facts.resolved_base_symbols)
@@ -685,26 +629,20 @@ def _hollow_family_discovery_refusal_reason(snapshot: CodemodSourceSnapshot, bas
             uses_declared_family = True
     for sym in lineage:
         if sym in _STANDARD_INIT_SUBCLASS_PROVIDERS or (sym_leaf := sym.rsplit('.', 1)[-1]) == DeclaredFamily.__name__: continue
-        if sym_leaf in _REGISTERING_FAMILY_BASE_NAMES:
-            return f'`{base.qualname}` inherits registering family `{sym_leaf}`; collapsing subclasses would break automatic class registration.'
+        if sym_leaf in _REGISTERING_FAMILY_BASE_NAMES: return f'`{base.qualname}` inherits registering family `{sym_leaf}`; collapsing subclasses would break automatic class registration.'
         if (facts := (index.classes_by_symbol.get(sym) or verdicts.ancestor(sym))) is not None:
             lineage_simple_names.add(facts.simple_name)
-            if facts.declares_autoregister_meta:
-                return f'`{facts.qualname}` is a registering family authority; collapsing subclasses of `{base.qualname}` would break automatic registration.'
+            if facts.declares_autoregister_meta: return f'`{facts.qualname}` is a registering family authority; collapsing subclasses of `{base.qualname}` would break automatic registration.'
             if facts.is_registration_authority and (not uses_declared_family):
                 return f'`{facts.qualname}` is a registering family authority; collapsing subclasses of `{base.qualname}` would break automatic registration.'
             for raw_base in facts.declared_base_names:
                 if (base_leaf := raw_base.rsplit('.', 1)[-1]) == DeclaredFamily.__name__: continue
-                if base_leaf in _REGISTERING_FAMILY_BASE_NAMES:
-                    return f'`{facts.qualname}` inherits registering family `{base_leaf}`; collapsing subclasses of `{base.qualname}` would break registration.'
-            if '__init_subclass__' in facts.method_names:
-                return f'`{facts.qualname}` defines `__init_subclass__`; collapsing subclasses of `{base.qualname}` would break subclass registration.'
+                if base_leaf in _REGISTERING_FAMILY_BASE_NAMES: return f'`{facts.qualname}` inherits registering family `{base_leaf}`; collapsing subclasses of `{base.qualname}` would break registration.'
+            if '__init_subclass__' in facts.method_names: return f'`{facts.qualname}` defines `__init_subclass__`; collapsing subclasses of `{base.qualname}` would break subclass registration.'
         if sym in index.classes_by_symbol:
-            anc_obj = OverlapClass.for_symbol(snapshot, sym)
-            if '__init_subclass__' in (anc_members := _declared_member_names(anc_obj.node)):
+            if '__init_subclass__' in (anc_members := _declared_member_names((anc_obj := OverlapClass.for_symbol(snapshot, sym)).node)):
                 return f'`{anc_obj.qualname}` defines `__init_subclass__`; collapsing subclasses of `{base.qualname}` would break subclass registration.'
-            if (reg_members := sorted(anc_members & _REGISTRATION_MEMBER_NAMES)):
-                return f'`{anc_obj.qualname}` declares `{reg_members[0]}`; collapsing subclasses of `{base.qualname}` would break automatic registration.'
+            if (reg_members := sorted(anc_members & _REGISTRATION_MEMBER_NAMES)): return f'`{anc_obj.qualname}` declares `{reg_members[0]}`; collapsing subclasses of `{base.qualname}` would break automatic registration.'
             for kw in anc_obj.node.keywords:
                 if (kw_arg := kw.arg) in (_NON_DECLARED_FAMILY_REGISTRY_KEYWORDS if uses_declared_family else _REGISTRY_CLASS_KEYWORDS):
                     return f'`{anc_obj.qualname}` passes class registration keyword `{kw_arg}=...`; collapsing subclasses of `{base.qualname}` would break registration.'
@@ -727,14 +665,11 @@ class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
     """Collapse hollow config-only sibling subclasses into parameterized `Base(...)` calls."""
     subclasses: tuple[SourceRewriteTarget, ...] = ()
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        base = OverlapClass.require(snapshot, self.target)
-        if (family_discovery_reason := _hollow_family_discovery_refusal_reason(snapshot, base)): raise NeedsInput(family_discovery_reason, NeededInput.PROOF)
+        if (family_discovery_reason := _hollow_family_discovery_refusal_reason(snapshot, (base := OverlapClass.require(snapshot, self.target)))): raise NeedsInput(family_discovery_reason, NeededInput.PROOF)
         parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
         base_parsed = parsed_by_path[base.file_path]
-        if self.subclasses:
-            specs = tuple((_inspect_hollow_subclass(snapshot, base, (sub_cls := OverlapClass.require(snapshot, sub_target)), parsed_by_path[sub_cls.file_path]) for sub_target in self.subclasses))
-        elif not (specs := _discover_hollow_subclasses(snapshot, base, parsed_by_path)):
-            raise NeedsInput(f'`{base.qualname}` has no collapsible hollow leaf subclasses.', NeededInput.SOURCE_CHANGE)
+        if self.subclasses: specs = tuple((_inspect_hollow_subclass(snapshot, base, (sub_cls := OverlapClass.require(snapshot, sub_target)), parsed_by_path[sub_cls.file_path]) for sub_target in self.subclasses))
+        elif not (specs := _discover_hollow_subclasses(snapshot, base, parsed_by_path)): raise NeedsInput(f'`{base.qualname}` has no collapsible hollow leaf subclasses.', NeededInput.SOURCE_CHANGE)
         names_seen: set[str] = set()
         for spec in specs:
             if spec.simple_name in names_seen: raise NeedsInput(f'duplicate subclass simple name `{spec.simple_name}` in collapse batch.', NeededInput.OPERATION)
@@ -755,8 +690,7 @@ class CollapseHollowSubclassesOperation(RepositorySourceReprovedOperation):
                 sb = _TopLevelBindingsCollector(spec.module_name)
                 sb.collect_module(parsed_by_path[spec.cls_obj.file_path].module)
                 sub_bindings_by_file[spec.cls_obj.file_path] = sb
-        frozen_dropped_by_mod = {mod: frozenset(names) for mod, names in dropped_by_module.items()}
-        if (non_direct_reason := _non_direct_import_refusal_reason(snapshot, frozen_dropped_by_mod, {spec.simple_name: spec.cls_obj.file_path for spec in specs})):
+        if (non_direct_reason := _non_direct_import_refusal_reason(snapshot, (frozen_dropped_by_mod := {mod: frozenset(names) for mod, names in dropped_by_module.items()}), {spec.simple_name: spec.cls_obj.file_path for spec in specs})):
             raise NeedsInput(non_direct_reason, NeededInput.PROOF)
         all_dropped_names = frozenset(specs_by_name)
         all_rewritten_subclasses: set[str] = set()
@@ -866,8 +800,7 @@ def _top_level_symbol_presence_finder(_root, target_name: str):
             case ast.Import() as node:
                 for alias in node.names:
                     if (alias.asname or alias.name) == _target_name: found = True
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return found
 
@@ -890,8 +823,7 @@ def _boundary_ref_retarget_visitor(_root, old_name: str, new_name: str, retired_
                     return
                 span_edits.append(_TextSpanEdit(node.lineno, node.col_offset, node.col_offset + len(node.id), _new_name))
                 rewrote_any = True
-            case _:
-                visit_children(_node, _visit)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return (unsafe_reason, span_edits, rewrote_any)
 
@@ -945,8 +877,7 @@ def _insert_absorbed_fields_into_keep_edit(*, keep: OverlapClass, keep_source: s
     body_indent = ' ' * (keep.node.col_offset + 4)
     insert_visitor = _KeepFieldInsertLineVisitor(keep.node.lineno)
     for stmt in keep.node.body: insert_visitor.visit(stmt)
-    insert_after_line = insert_visitor.insert_after_line
-    if not (anchor_line := src_lines[insert_after_line - 1]).endswith('\n'): anchor_line = f'{anchor_line}\n'
+    if not (anchor_line := src_lines[(insert_after_line := insert_visitor.insert_after_line) - 1]).endswith('\n'): anchor_line = f'{anchor_line}\n'
     return SourceSpanEdit.from_replacement_lines(file_path=keep.file_path, start_line=insert_after_line, end_line=insert_after_line, replacement_lines=tuple([anchor_line, *(f'{body_indent}{f.field_line}\n' for f in absorbed_fields)]), rationale=rationale)
 
 def _non_init_member_names(node: ast.ClassDef) -> frozenset[str]:
@@ -961,10 +892,8 @@ def _all_mro_member_names(snapshot: CodemodSourceSnapshot, cls_obj: OverlapClass
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
     names: set[str] = set(_declared_member_names(cls_obj.node))
-    try:
-        mro = verdicts.linearized(cls_obj.symbol)
-    except (ValueError, NeedsInput):
-        mro = (cls_obj.symbol,)
+    try: mro = verdicts.linearized(cls_obj.symbol)
+    except (ValueError, NeedsInput): mro = (cls_obj.symbol,)
     for anc_sym in mro:
         if (facts := (index.classes_by_symbol.get(anc_sym) or verdicts.ancestor(anc_sym))) is None: continue
         names.update(facts.method_names)
@@ -976,10 +905,8 @@ def _all_mro_non_init_method_names(snapshot: CodemodSourceSnapshot, cls_obj: Ove
     index = snapshot.overlap_class_index
     verdicts = snapshot.class_overlap_verdicts
     names: set[str] = set(_non_init_member_names(cls_obj.node))
-    try:
-        mro = verdicts.linearized(cls_obj.symbol)
-    except (ValueError, NeedsInput):
-        mro = (cls_obj.symbol,)
+    try: mro = verdicts.linearized(cls_obj.symbol)
+    except (ValueError, NeedsInput): mro = (cls_obj.symbol,)
     for anc_sym in mro:
         if (facts := (index.classes_by_symbol.get(anc_sym) or verdicts.ancestor(anc_sym))) is None: continue
         names.update(facts.method_names)
@@ -988,8 +915,7 @@ def _all_mro_non_init_method_names(snapshot: CodemodSourceSnapshot, cls_obj: Ove
 def _validate_parallel_duplicate(*, snapshot: CodemodSourceSnapshot, keep: OverlapClass, keep_params: tuple[_ParamSpec, ...], keep_has_var_kwargs: bool, keep_members: frozenset[str], dup: OverlapClass, dup_parsed: ParsedModule, allow_missing_required_via_boundary: bool=False) -> _DuplicateClassSpec:
     """Prove `dup` is structurally subsumed by `keep` and safe to merge (Theorem 4.8)."""
     if dup.symbol == keep.symbol: raise NeedsInput(f'`{dup.qualname}` is already the canonical class.', NeededInput.OPERATION)
-    if snapshot.overlap_class_index.descendant_symbols(dup.symbol):
-        raise NeedsInput(f'`{dup.qualname}` has subclasses; merge or re-parent its subclasses first.', NeededInput.PROOF)
+    if snapshot.overlap_class_index.descendant_symbols(dup.symbol): raise NeedsInput(f'`{dup.qualname}` has subclasses; merge or re-parent its subclasses first.', NeededInput.PROOF)
     if (reg_reason := _registered_family_refusal_reason(snapshot, dup)): raise NeedsInput(reg_reason, NeededInput.PROOF)
     if (open_ext_reason := _open_extension_ancestor_refusal_reason(snapshot, dup)): raise NeedsInput(open_ext_reason, NeededInput.PROOF)
     if (str_reason := _string_import_refusal_reason(snapshot, dup_parsed.module_name, dup.facts.simple_name)): raise NeedsInput(str_reason, NeededInput.PROOF)
@@ -1041,17 +967,13 @@ class _IdentityDiscriminationProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
                                     self.conflict_line = lineno
                                     self.conflict_dup = d
                                     return
-    def _visit_scope(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._seen_stack.append(set())
-        try:
-            self.generic_visit(node)
-        finally:
-            self._seen_stack.pop()
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_scope(node)
+        try: self.generic_visit(node)
+        finally: self._seen_stack.pop()
     def visit_Call(self, node: ast.Call) -> None:
         match node.func:
-            case ast.Name(id='isinstance' | 'issubclass') if len(node.args) >= 2:
-                self._note_type_test(node.args[1], node.lineno)
+            case ast.Name(id='isinstance' | 'issubclass') if len(node.args) >= 2: self._note_type_test(node.args[1], node.lineno)
         self.generic_visit(node)
     def visit_MatchClass(self, node: ast.MatchClass) -> None:
         self._note_type_test(node.cls, node.lineno)
@@ -1072,10 +994,8 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
         self.rewrote_any = False
     def _visit_annotation(self, expr: ast.expr) -> None:
         self._annotation_depth += 1
-        try:
-            self.visit(expr)
-        finally:
-            self._annotation_depth -= 1
+        try: self.visit(expr)
+        finally: self._annotation_depth -= 1
     def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list: self.visit(dec)
         for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
@@ -1087,8 +1007,7 @@ class _ParallelClassRefCollector(_ModuleRefRewriteVisitor):
         self._def_depth += 1
         try:
             for stmt in node.body: self.visit(stmt)
-        finally:
-            self._def_depth -= 1
+        finally: self._def_depth -= 1
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_fn(node)
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None: self._visit_fn(node)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -1164,10 +1083,8 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
         retired_spans_by_file: dict[str, list[tuple[int, int]]] = {}
         for br in self.boundary_replacements:
             b_file_path, b_sym, r_file_path, r_sym = br.require_file_and_symbol_pair()
-            if (b_parsed := _resolve_snapshot_module(parsed_by_path, b_file_path)) is None:
-                raise NeedsInput(f'Boundary file `{b_file_path}` was not found in repository snapshot.', NeededInput.OPERATION)
-            if (r_parsed := _resolve_snapshot_module(parsed_by_path, r_file_path)) is None:
-                raise NeedsInput(f'Replacement file `{r_file_path}` was not found in repository snapshot.', NeededInput.OPERATION)
+            if (b_parsed := _resolve_snapshot_module(parsed_by_path, b_file_path)) is None: raise NeedsInput(f'Boundary file `{b_file_path}` was not found in repository snapshot.', NeededInput.OPERATION)
+            if (r_parsed := _resolve_snapshot_module(parsed_by_path, r_file_path)) is None: raise NeedsInput(f'Replacement file `{r_file_path}` was not found in repository snapshot.', NeededInput.OPERATION)
             b_tree = _CollapseAstProbe().as_module(b_parsed.module)
             r_tree = _CollapseAstProbe().as_module(r_parsed.module)
             if b_tree is None or r_tree is None: raise NeedsInput('Boundary or replacement module could not be parsed as an AST module.', NeededInput.PROOF)
@@ -1209,8 +1126,7 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
             del_start, del_end = _class_line_bounds(spec.cls_obj.node)
             deleted_lines_by_file[spec.cls_obj.file_path].update(range(del_start, del_end + 1))
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=spec.cls_obj.file_path, start_line=del_start, end_line=del_end, replacement_lines=(), rationale=rationale))
-        frozen_dropped_by_mod = {mod: frozenset(names) for mod, names in dropped_by_module.items()}
-        if (non_direct_reason := _non_direct_import_refusal_reason(snapshot, frozen_dropped_by_mod, {spec.simple_name: spec.cls_obj.file_path for spec in dup_specs})):
+        if (non_direct_reason := _non_direct_import_refusal_reason(snapshot, (frozen_dropped_by_mod := {mod: frozenset(names) for mod, names in dropped_by_module.items()}), {spec.simple_name: spec.cls_obj.file_path for spec in dup_specs})):
             raise NeedsInput(non_direct_reason, NeededInput.PROOF)
         all_watch_names = frozenset(dups_by_name) | frozenset((rbr.boundary_name for rbr in resolved_boundaries))
         keep_name = keep.facts.simple_name
@@ -1251,8 +1167,7 @@ class MergeParallelClassesOperation(RepositorySourceReprovedOperation):
             skip_lines = frozenset(deleted_lines_by_file.get(parsed.file_path, ()))
             edits.extend(_coalesce_line_span_edits(parsed.file_path, parsed.source, combined_span_edits, skip_lines, rationale))
             edits.extend(_prune_dropped_imports_and_add_canonical(file_path=parsed.file_path, source=parsed.source, tree_mod=tree_mod, bindings=bindings, dropped_by_module=combined_dropped_by_mod, canonical_file_path=keep.file_path, canonical_module=keep_parsed.module_name, canonical_name=keep_name, needs_canonical_import=rewrote_keep, extra_import_lines=tuple(extra_imports), rationale=rationale))
-            if parsed.file_path in deleted_lines_by_file and pruned_exports:
-                edits.extend(_prune_all_exports_edits(parsed.file_path, tree_mod, frozenset(pruned_exports), rationale))
+            if parsed.file_path in deleted_lines_by_file and pruned_exports: edits.extend(_prune_all_exports_edits(parsed.file_path, tree_mod, frozenset(pruned_exports), rationale))
         if keep_absorbed_imports and keep.file_path not in {p.file_path for p in snapshot.parsed_modules if any((name in p.source for name in all_watch_names))} and ((keep_tree_imp := _CollapseAstProbe().as_module(keep_parsed.module)) is not None):
             keep_b_imp = _bindings_for_parsed_module(keep_parsed, keep_parsed.module_name, keep.file_path)
             keep_b_imp.collect_module(keep_tree_imp)

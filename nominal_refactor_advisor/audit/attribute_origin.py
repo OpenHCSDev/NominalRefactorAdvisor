@@ -13,7 +13,6 @@ origin, never by module name. Run with the project's Python.
 from __future__ import annotations
 import argparse
 import re
-import sys
 from pathlib import Path
 from nominal_refactor_advisor.audit.census import CensusRun, Undeclared
 from nominal_refactor_advisor.audit.origin import Attribution, origin_of

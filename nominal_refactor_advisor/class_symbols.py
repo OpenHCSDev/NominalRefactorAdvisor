@@ -39,15 +39,13 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
                 for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs): bound.add(arg.arg)
                 for variadic_parameter in variadic_parameters(args): bound.add(variadic_parameter.arg)
                 stack.extend(root.body)
-            elif isinstance(root, ast.ClassDef):
-                stack.extend(root.body)
+            elif isinstance(root, ast.ClassDef): stack.extend(root.body)
             elif isinstance(root, ast.Lambda):
                 args = root.args
                 for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs): bound.add(arg.arg)
                 for variadic_parameter in variadic_parameters(args): bound.add(variadic_parameter.arg)
                 stack.append(root.body)
-            else:
-                stack.extend(ast.iter_child_nodes(root))
+            else: stack.extend(ast.iter_child_nodes(root))
         name_type = ast.Name
         load_type = ast.Load
         arg_type = ast.arg
@@ -92,21 +90,16 @@ class _InnerScopeBoundNameSuperset(ParsedModuleFact):
 
 def _expr_tuple(node: ast.expr) -> list[ast.expr]:
     match node:
-        case ast.Tuple(elts=elts) | ast.List(elts=elts):
-            return list(elts)
-        case _:
-            return [node]
+        case ast.Tuple(elts=elts) | ast.List(elts=elts): return list(elts)
+        case _: return [node]
 
 def _lambda_to_method_def(name: str, val: ast.expr, template: ast.stmt) -> ast.FunctionDef | None:
     dec_name: str | None = None
     lam: ast.Lambda | None = None
     match val:
-        case ast.Lambda() as fn:
-            lam = fn
-        case ast.Call(func=ast.Name(id='property' | 'classmethod' | 'staticmethod' as d), args=[ast.Lambda() as fn], keywords=[]):
-            dec_name, lam = (d, fn)
-        case _:
-            return None
+        case ast.Lambda() as fn: lam = fn
+        case ast.Call(func=ast.Name(id='property' | 'classmethod' | 'staticmethod' as d), args=[ast.Lambda() as fn], keywords=[]): dec_name, lam = (d, fn)
+        case _: return None
     decs = [ast.copy_location(ast.Name(id=dec_name, ctx=ast.Load()), template)] if dec_name else []
     return ast.copy_location(ast.FunctionDef(name=name, args=lam.args, body=[ast.copy_location(ast.Return(value=lam.body), template)], decorator_list=decs, returns=None), template)
 
@@ -117,10 +110,8 @@ def _dict_literal_assigns(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
             for key, val in zip(keys, values):
                 match key:
                     case ast.Constant(value=str() as name) if name.isidentifier():
-                        if (mdef := _lambda_to_method_def(name, val, template)) is not None:
-                            stmts.append(mdef)
-                        else:
-                            stmts.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=val), template))
+                        if (mdef := _lambda_to_method_def(name, val, template)) is not None: stmts.append(mdef)
+                        else: stmts.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=val), template))
     return stmts
 
 def _make_dataclass_field_stmts(node: ast.expr, template: ast.stmt) -> list[ast.stmt]:
@@ -132,21 +123,16 @@ def _make_dataclass_field_stmts(node: ast.expr, template: ast.stmt) -> list[ast.
                 fann: ast.expr = ast.Name(id='object', ctx=ast.Load())
                 fval: ast.expr | None = None
                 match elt:
-                    case ast.Constant(value=str() as s) if s.isidentifier():
-                        fname = s
-                    case ast.Tuple(elts=[ast.Constant(value=str() as s), ann]) if s.isidentifier():
-                        fname, fann = (s, ann)
-                    case ast.Tuple(elts=[ast.Constant(value=str() as s), ann, default]) if s.isidentifier():
-                        fname, fann, fval = (s, ann, default)
+                    case ast.Constant(value=str() as s) if s.isidentifier(): fname = s
+                    case ast.Tuple(elts=[ast.Constant(value=str() as s), ann]) if s.isidentifier(): fname, fann = (s, ann)
+                    case ast.Tuple(elts=[ast.Constant(value=str() as s), ann, default]) if s.isidentifier(): fname, fann, fval = (s, ann, default)
                 if fname is not None: stmts.append(ast.copy_location(ast.AnnAssign(target=ast.Name(id=fname, ctx=ast.Store()), annotation=fann, value=fval, simple=1), template))
     return stmts
 
 def _factory_callee_name(func: ast.expr) -> str | None:
     match func:
-        case ast.Name(id=name):
-            return name
-        case ast.Attribute(attr=name):
-            return name
+        case ast.Name(id=name): return name
+        case ast.Attribute(attr=name): return name
     return None
 
 def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
@@ -154,14 +140,10 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
     bound_name: str | None = None
     call: ast.Call | None = None
     match statement:
-        case ast.Assign(targets=[ast.Name(id=lhs)], value=ast.Call() as c):
-            bound_name, call = (lhs, c)
-        case ast.AnnAssign(target=ast.Name(id=lhs), value=ast.Call() as c):
-            bound_name, call = (lhs, c)
-        case ast.Expr(value=ast.Call() as c):
-            call = c
-        case _:
-            return None
+        case ast.Assign(targets=[ast.Name(id=lhs)], value=ast.Call() as c): bound_name, call = (lhs, c)
+        case ast.AnnAssign(target=ast.Name(id=lhs), value=ast.Call() as c): bound_name, call = (lhs, c)
+        case ast.Expr(value=ast.Call() as c): call = c
+        case _: return None
     if (callee := _factory_callee_name(call.func)) is None: return None
     kw_by_name = {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}
     cls_name: str | None = bound_name
@@ -171,30 +153,24 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
     if callee == 'make_dataclass':
         if cls_name is None and call.args:
             match call.args[0]:
-                case ast.Constant(value=str() as s) if s.isidentifier():
-                    cls_name = s
+                case ast.Constant(value=str() as s) if s.isidentifier(): cls_name = s
         if not cls_name: return None
         if 'bases' in kw_by_name: bases = _expr_tuple(kw_by_name['bases'])
-        if (fields_expr := (kw_by_name.get('fields') or (call.args[1] if len(call.args) >= 2 else None))) is not None:
-            body.extend(_make_dataclass_field_stmts(fields_expr, statement))
+        if (fields_expr := (kw_by_name.get('fields') or (call.args[1] if len(call.args) >= 2 else None))) is not None: body.extend(_make_dataclass_field_stmts(fields_expr, statement))
         if 'namespace' in kw_by_name: body.extend(_dict_literal_assigns(kw_by_name['namespace'], statement))
         decorators = [ast.copy_location(ast.Name(id='dataclass', ctx=ast.Load()), statement)]
     elif callee == 'new_class':
         if cls_name is None and call.args:
             match call.args[0]:
-                case ast.Constant(value=str() as s) if s.isidentifier():
-                    cls_name = s
+                case ast.Constant(value=str() as s) if s.isidentifier(): cls_name = s
         if not cls_name: return None
         if (bases_expr := (kw_by_name.get('bases') or (call.args[1] if len(call.args) >= 2 else None))) is not None: bases = _expr_tuple(bases_expr)
         match (exec_body := (kw_by_name.get('exec_body') or (call.args[3] if len(call.args) >= 4 else None))):
-            case ast.Lambda(body=ast.Call(func=ast.Attribute(attr='update'), args=[dict_expr])):
-                body.extend(_dict_literal_assigns(dict_expr, statement))
+            case ast.Lambda(body=ast.Call(func=ast.Attribute(attr='update'), args=[dict_expr])): body.extend(_dict_literal_assigns(dict_expr, statement))
     elif callee == 'type' and len(call.args) == 3 and (not call.keywords):
         match call.args[0]:
-            case ast.Constant(value=str() as s) if s.isidentifier():
-                cls_name = cls_name or s
-            case _:
-                return None
+            case ast.Constant(value=str() as s) if s.isidentifier(): cls_name = cls_name or s
+            case _: return None
         if not cls_name: return None
         bases = _expr_tuple(call.args[1])
         body.extend(_dict_literal_assigns(call.args[2], statement))
@@ -203,23 +179,16 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         first_base: ast.expr | None = None
         if len(call.args) >= 2:
             match (call.args[0], call.args[1]):
-                case [ast.Name() | ast.Attribute() | ast.Subscript() as b0, ast.Constant(value=str() as s)] if s.isidentifier():
-                    first_base, arg_name = (b0, s)
-                case [ast.Constant(value=str() as s), _] if s.isidentifier():
-                    arg_name = s
+                case [ast.Name() | ast.Attribute() | ast.Subscript() as b0, ast.Constant(value=str() as s)] if s.isidentifier(): first_base, arg_name = (b0, s)
+                case [ast.Constant(value=str() as s), _] if s.isidentifier(): arg_name = s
         elif len(call.args) == 1:
             match call.args[0]:
-                case ast.Constant(value=str() as s) if s.isidentifier():
-                    arg_name = s
+                case ast.Constant(value=str() as s) if s.isidentifier(): arg_name = s
         if not (cls_name := (cls_name or arg_name)): return None
-        if '_bases' in kw_by_name:
-            bases = _expr_tuple(kw_by_name['_bases'])
-        elif 'bases' in kw_by_name:
-            bases = _expr_tuple(kw_by_name['bases'])
-        elif first_base is not None:
-            bases = [first_base]
-        elif 'member' in callee and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
-            bases = _expr_tuple(call.args[1])
+        if '_bases' in kw_by_name: bases = _expr_tuple(kw_by_name['_bases'])
+        elif 'bases' in kw_by_name: bases = _expr_tuple(kw_by_name['bases'])
+        elif first_base is not None: bases = [first_base]
+        elif 'member' in callee and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str): bases = _expr_tuple(call.args[1])
         elif 'record' not in callee and 'dataclass' not in callee: return None
         if (fields_expr := (kw_by_name.get('fields') or kw_by_name.get('_fields'))) is None and ('record' in callee or 'dataclass' in callee) and (len(call.args) >= 2) and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
             fields_expr = call.args[1]
@@ -232,17 +201,14 @@ def _synthetic_dynamic_class_def(statement: ast.stmt) -> ast.ClassDef | None:
         skip_kw = frozenset({'_bases', 'bases', 'fields', '_fields', 'namespace', 'module', '_module', '_kwds', '_annotations', 'frozen', 'slots', 'kw_only', 'eq', 'order', 'repr'})
         for kw in call.keywords:
             if kw.arg is not None and kw.arg not in skip_kw and kw.arg.isidentifier():
-                if (mdef := _lambda_to_method_def(kw.arg, kw.value, statement)) is not None:
-                    body.append(mdef)
-                else:
-                    body.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=kw.arg, ctx=ast.Store())], value=kw.value), statement))
+                if (mdef := _lambda_to_method_def(kw.arg, kw.value, statement)) is not None: body.append(mdef)
+                else: body.append(ast.copy_location(ast.Assign(targets=[ast.Name(id=kw.arg, ctx=ast.Store())], value=kw.value), statement))
         if 'record' in callee or 'dataclass' in callee: decorators = [ast.copy_location(ast.Name(id='dataclass', ctx=ast.Load()), statement)]
     elif callee in ('StrEnum', 'IntEnum', 'Enum') and len(call.args) >= 2 and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str) and call.args[0].value.isidentifier():
         cls_name = cls_name or call.args[0].value
         bases = [ast.copy_location(ast.Name(id=callee, ctx=ast.Load()), statement)]
         if isinstance(call.args[1], ast.Dict): body.extend(_dict_literal_assigns(call.args[1], statement))
-    else:
-        return None
+    else: return None
     if not body: body = [ast.copy_location(ast.Pass(), statement)]
     return ast.copy_location(ast.ClassDef(name=cls_name, bases=bases, keywords=[], body=body, decorator_list=decorators), statement)
 
@@ -361,8 +327,7 @@ class ClassSymbolResolutionAuthority:
     def _scoped_imports(self) -> ScopedImportBindings: return self.parsed_module.fact(ScopedImportBindings)
     def _inner_binding_scope(self, reference: ast.AST, name: str) -> ast.AST | None:
         """The class, function, lambda or comprehension whose own variable `name` at `reference` reads; `None` for the module's."""
-        if ScopedImportBindings not in self.parsed_module._facts and name not in self.parsed_module.fact(_InnerScopeBoundNameSuperset).names or name not in (scoped := self._scoped_imports).inner_bound_names:
-            return None
+        if ScopedImportBindings not in self.parsed_module._facts and name not in self.parsed_module.fact(_InnerScopeBoundNameSuperset).names or name not in (scoped := self._scoped_imports).inner_bound_names: return None
         root = reference
         while isinstance(root, ast.Attribute):
             root = root.value

@@ -38,19 +38,15 @@ class GhostTelemetryStore:
         if not path_id: return
         now = time.time() if timestamp is None else float(timestamp)
         if (conn := self._connect(create=True)) is None: return
-        try:
-            conn.execute(_UPSERT_SQL, (path_id, repo, now, now))
-        finally:
-            conn.close()
+        try: conn.execute(_UPSERT_SQL, (path_id, repo, now, now))
+        finally: conn.close()
     def records(self, *, repo: str='') -> tuple[GhostHitRecord, ...]:
         """Return all persisted hit records, optionally filtered by `repo`."""
         if (conn := self._connect(create=False)) is None: return ()
         try:
             rows = conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits WHERE repo = ? ORDER BY last_hit_ts ASC, path_id ASC', (repo,)).fetchall() if repo else conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits ORDER BY last_hit_ts ASC, path_id ASC').fetchall()
-        except sqlite3.OperationalError:
-            return ()
-        finally:
-            conn.close()
+        except sqlite3.OperationalError: return ()
+        finally: conn.close()
         return tuple((GhostHitRecord(path_id=str(row[0]), repo=str(row[1]), first_hit_ts=float(row[2]), last_hit_ts=float(row[3]), hit_count=int(row[4])) for row in rows))
 
 def record_ghost_hit(
@@ -61,8 +57,7 @@ def record_ghost_hit(
 ) -> None:
     """One-line telemetry hook for CLI entry points and fallback branches."""
     store = GhostTelemetryStore(db_path) if db_path else GhostTelemetryStore.default()
-    try:
-        store.record(path_id, repo=repo)
+    try: store.record(path_id, repo=repo)
     except (OSError, sqlite3.Error):
         # Never block or fail a live CLI command if a sandbox/read-only home blocks writes.
         return

@@ -124,8 +124,7 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator):
         matching_by_declaration: dict[type, tuple[type[RefactorConcept], ...]] = {}
         for finding in findings:
             if (evaluator := FindingRecipeEvaluator.for_finding(finding)) is None: continue
-            declaration = evaluator.evaluation_declaration_for_finding(finding, selector_context)
-            if (matched := matching_by_declaration.get(declaration)) is None:
+            if (matched := matching_by_declaration.get((declaration := evaluator.evaluation_declaration_for_finding(finding, selector_context)))) is None:
                 matched = tuple((concept for concept in concepts if issubclass(declaration, concept)))
                 matching_by_declaration[declaration] = matched
             for concept in matched: buckets[concept].append(finding)
@@ -150,23 +149,18 @@ class FindingRecipeSynthesizer(FindingRecipeEvaluator):
     def prove_operation_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext, operation: RefactorRecipeOperation, reason: str, *, recipe_id: str | None=None) -> FindingRecipeEvaluation:
         """Prove one operation into a `RefactorRecipe`, mapping `ValueError` to `stopped_evaluation`."""
         resolved_id = recipe_id if recipe_id is not None else f'{finding.stable_id}-{operation.operation_key()}'
-        try:
-            recipe = RefactorRecipe(recipe_id=resolved_id, reason=reason).with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
+        try: recipe = RefactorRecipe(recipe_id=resolved_id, reason=reason).with_proved_operation(operation, context)
+        except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
     def prove_operations_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext, operations: Sequence[RefactorRecipeOperation], reason: str, *, recipe_id: str) -> FindingRecipeEvaluation:
         """Prove a sequence of operations into one `RefactorRecipe`, mapping `ValueError`."""
-        try:
-            recipe = RefactorRecipe(recipe_id=recipe_id, reason=reason).with_proved_operations(operations, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
+        try: recipe = RefactorRecipe(recipe_id=recipe_id, reason=reason).with_proved_operations(operations, context)
+        except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
     @staticmethod
     def primary_evidence_target(finding: RefactorFinding) -> SourceRewriteTarget:
         """Build a rewrite target from a finding's primary evidence location."""
         return SourceRewriteTarget(file_path=(primary := finding.evidence[0]).file_path, qualname=primary.symbol)
-
 PrimaryEvidenceActionKeysMixin = declare_member('PrimaryEvidenceActionKeysMixin', _annotations={'action_key_child_subject': 'ClassVar[str | None]'}, action_key_child_subject=None, action_keys_for_finding=lambda self, finding: () if (evidence := finding.primary_evidence) is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, self.primary_action_subject(evidence)),)), primary_action_subject=lambda self, evidence: evidence.subject_symbol if self.action_key_child_subject is None else FindingRecipeActionKey.child_subject(evidence.subject_symbol, self.action_key_child_subject))
 
 class PrimaryEvidenceLineActionKeysMixin(PrimaryEvidenceActionKeysMixin):
@@ -178,19 +172,15 @@ class FindingEvidenceActionKeysMixin:
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         child_subject = finding.metrics.action_key_child_subject()
         return FindingRecipeActionKey.from_finding_file_subjects(finding, sorted({(evidence.file_path, evidence.subject_symbol if child_subject is None else FindingRecipeActionKey.child_subject(evidence.subject_symbol, child_subject)) for evidence in finding.evidence}))
-
 SingleSourcePathFindingMixin = declare_member('SingleSourcePathFindingMixin', source_path=staticmethod(lambda finding: None if len((file_paths := frozenset((evidence.file_path for evidence in finding.evidence)))) != 1 else next(iter(file_paths))))
 
 class ParallelMirroredLeafFamilyFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer, ClassFamilyAuthorityConcept):
     """Factor a currently proved parallel leaf family through MI role axes."""
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None: return self.rejected_evaluation('parallel leaf-family factoring requires source context', (NeededInput.PROOF,))
-        if (authority_location := finding.authority_evidence) is None:
-            return self.rejected_evaluation('parallel leaf-family finding lacks authority evidence', (NeededInput.PROOF,))
-        try:
-            authority_target = context.execution_snapshot().required_class_target_for_authority_evidence(authority_location)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
+        if (authority_location := finding.authority_evidence) is None: return self.rejected_evaluation('parallel leaf-family finding lacks authority evidence', (NeededInput.PROOF,))
+        try: authority_target = context.execution_snapshot().required_class_target_for_authority_evidence(authority_location)
+        except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-factor-parallel-leaf-family', reason='Move exact role behavior to one authority per role and compose each domain leaf through MRO.').with_operation(FactorParallelMirroredLeafFamilyOperation(target=SourceRewriteTarget(target_id=authority_target.target_id), rationale='')))
 
 class DescentFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRecipeSynthesizer):
@@ -217,14 +207,12 @@ class DescentFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRec
         try:
             authority = context.required_class_target_for_authority_evidence(authority_location)
             target = context.required_class_target_for_authority_evidence(self.target_evidence(finding, authority_location))
-        except (CodemodOperationPreflightError, ValueError) as error:
-            return self.stopped_evaluation(error)
+        except (CodemodOperationPreflightError, ValueError) as error: return self.stopped_evaluation(error)
         refusals: list[str] = []
         needs: list[NeededInput] = []
         for descent_type in descent_types:
             operation = descent_type(target=SourceRewriteTarget(target_id=target.target_id), rationale='')
-            try:
-                operation.synthesis_proof(context.execution_snapshot())
+            try: operation.synthesis_proof(context.execution_snapshot())
             except (CodemodOperationPreflightError, ValueError) as error:
                 refusals.append(f'{descent_type.operation_key()}: {error}')
                 needs.extend(NeedsInput.needs_of(error))
@@ -232,7 +220,6 @@ class DescentFindingRecipeSynthesizer(FindingEvidenceActionKeysMixin, FindingRec
             return self.executable_evaluation(RefactorRecipe(recipe_id=f'{finding.stable_id}-{descent_type.operation_key()}', reason=self.recipe_reason).with_authority_claim(ast_target_authority_claim_from_target(authority)).with_operation(operation))
         typed_needs = tuple((need for need in needs if need is not NeededInput.UNTYPED))
         return self.rejected_evaluation('; '.join(refusals), typed_needs or tuple(needs))
-
 KeyedMirrorFindingRecipeSynthesizer = declare_member('KeyedMirrorFindingRecipeSynthesizer', (DescentFindingRecipeSynthesizer, ClassFamilyAuthorityConcept), descent_types=(KeyedMirror,), recipe_reason='Delete the enum and its map; the class family they restate answers every lookup and reverse query.')
 SourceDesignLeadRecipeSynthesizer = declare_member('SourceDesignLeadRecipeSynthesizer', (FindingRecipeSynthesizer, NominalBoundaryConcept), source_change_reason='this finding requires a domain-level source design change before mechanical refactoring', evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation(self.source_change_reason, (NeededInput.SOURCE_CHANGE,)))
 SemanticMirrorFindingRecipeEvaluator = declare_member('SemanticMirrorFindingRecipeEvaluator', (DelegatedRecipeDeclaration,), possible_declaration_types=classmethod(lambda cls, finding: (cls,) if (strategy := SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)) is None else strategy.possible_declaration_types()), action_keys_for_finding=lambda self, finding: () if (strategy := SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)) is None else strategy.action_keys_for_finding(finding), evaluate_recipe_for_finding=lambda self, finding, context=None: self.rejected_evaluation('semantic mirror metrics have no registered recipe strategy', (NeededInput.OPERATION,)) if (strategy := SemanticMirrorFindingRecipeStrategy.strategy_for(finding.metrics)) is None else strategy.evaluate_mirror_recipe(finding, context))
@@ -245,10 +232,8 @@ class SingleEvidenceSiteFindingRecipeSynthesizer(FindingRecipeSynthesizer):
         return FindingRecipeActionKey.from_finding_file_subjects(finding, (((site := finding.evidence[0]).file_path, site.symbol),))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence: return self.rejected_evaluation(self.missing_context_reason, (NeededInput.PROOF,))
-        try:
-            recipe = self._recipe_for_evidence_site(finding, finding.evidence[0], context.execution_snapshot())
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
+        try: recipe = self._recipe_for_evidence_site(finding, finding.evidence[0], context.execution_snapshot())
+        except (NeedsInput, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
     @abstractmethod
     def _recipe_for_evidence_site(self, finding: RefactorFinding, site: SourceLocation, snapshot: CodemodSourceSnapshot) -> RefactorRecipe: raise NotImplementedError

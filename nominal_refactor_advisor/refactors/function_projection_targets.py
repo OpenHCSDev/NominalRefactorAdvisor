@@ -1,4 +1,5 @@
 from __future__ import annotations
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
 from dataclasses import dataclass
@@ -7,7 +8,6 @@ from nominal_refactor_advisor.ast_tools import walk_function_body_nodes
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_target_selectors import SourceIndexTargetSelector
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.source_index import AstTargetDigest
 ProductFieldValue = declare_record('ProductFieldValue', [('field_name', 'str'), ('value_node', 'ast.expr')])
 ReturnFieldValue = declare_record('ReturnFieldValue', _bases=(ProductFieldValue,))
@@ -52,8 +52,7 @@ class FunctionReturnProjectionTarget(ResolvedFunctionProjectionTarget):
     def required_placeholder(self) -> ast.Constant:
         """An explicit terminal return slot, not an existing implementation."""
         value = self.return_node.value
-        if self.return_node is not self.node.body[-1] or not isinstance(value, ast.Constant) or value.value is not Ellipsis:
-            raise ValueError('Tuple destination must end in an explicit `return ...` placeholder')
+        if self.return_node is not self.node.body[-1] or not isinstance(value, ast.Constant) or value.value is not Ellipsis: raise ValueError('Tuple destination must end in an explicit `return ...` placeholder')
         return value
     def required_tuple_elements(self) -> tuple[ast.expr, ...]:
         """Select fixed literal elements, never positions after runtime unpacking."""

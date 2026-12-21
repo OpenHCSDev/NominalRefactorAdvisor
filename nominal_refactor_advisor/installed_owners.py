@@ -34,7 +34,6 @@ import sys
 import tomllib
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass
-from enum import StrEnum
 from functools import cache
 from importlib import metadata
 from pathlib import Path
@@ -55,12 +54,9 @@ _FRAMEWORK_CLASS_BASES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 
 
 def _base_leaf_name(expr: ast.expr) -> str | None:
     match expr:
-        case ast.Subscript(value=inner):
-            return _base_leaf_name(inner)
-        case ast.Name(id=name):
-            return name
-        case ast.Attribute(attr=attr):
-            return attr
+        case ast.Subscript(value=inner): return _base_leaf_name(inner)
+        case ast.Name(id=name): return name
+        case ast.Attribute(attr=attr): return attr
     return None
 
 def _has_only_framework_bases(node: ast.ClassDef, allowed: frozenset[str]) -> bool:
@@ -70,10 +66,8 @@ def _has_only_framework_bases(node: ast.ClassDef, allowed: frozenset[str]) -> bo
 
 def _is_empty_mapping_expr(expr: ast.expr | None) -> bool:
     match expr:
-        case ast.Dict(keys=[]):
-            return True
-        case ast.Call(func=ast.Name(id='dict'), args=[], keywords=[]):
-            return True
+        case ast.Dict(keys=[]): return True
+        case ast.Call(func=ast.Name(id='dict'), args=[], keywords=[]): return True
     return False
 
 def _allocates_per_class_mapping(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -82,12 +76,9 @@ def _allocates_per_class_mapping(func: ast.FunctionDef | ast.AsyncFunctionDef) -
     namespace = pos_args[3].arg if len(pos_args) >= 4 else ''
     for stmt in ast.walk(func):
         match stmt:
-            case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=owner))], value=value) if owner == receiver and _is_empty_mapping_expr(value):
-                return True
-            case ast.Assign(targets=[ast.Subscript(value=ast.Name(id=owner))], value=value) if namespace and owner == namespace and _is_empty_mapping_expr(value):
-                return True
-            case ast.Call(func=ast.Name(id='setattr'), args=[ast.Name(id=owner), _, value]) if owner == receiver and _is_empty_mapping_expr(value):
-                return True
+            case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=owner))], value=value) if owner == receiver and _is_empty_mapping_expr(value): return True
+            case ast.Assign(targets=[ast.Subscript(value=ast.Name(id=owner))], value=value) if namespace and owner == namespace and _is_empty_mapping_expr(value): return True
+            case ast.Call(func=ast.Name(id='setattr'), args=[ast.Name(id=owner), _, value]) if owner == receiver and _is_empty_mapping_expr(value): return True
     return False
 
 def _is_reusable_metaclass_owner(node: ast.ClassDef) -> bool:
@@ -95,8 +86,7 @@ def _is_reusable_metaclass_owner(node: ast.ClassDef) -> bool:
     if not _has_only_framework_bases(node, _FRAMEWORK_METACLASS_BASES): return False
     for stmt in node.body:
         match stmt:
-            case ast.FunctionDef(name='__new__' | '__init__', args=ast.arguments(kwarg=ast.arg())) | ast.AsyncFunctionDef(name='__new__' | '__init__', args=ast.arguments(kwarg=ast.arg())):
-                return True
+            case ast.FunctionDef(name='__new__' | '__init__', args=ast.arguments(kwarg=ast.arg())) | ast.AsyncFunctionDef(name='__new__' | '__init__', args=ast.arguments(kwarg=ast.arg())): return True
             case ast.FunctionDef(name='__new__' | '__init__', args=args) | ast.AsyncFunctionDef(name='__new__' | '__init__', args=args):
                 if len(args.posonlyargs) + len(args.args) > 4 or args.kwonlyargs or _allocates_per_class_mapping(stmt): return True
     return False
@@ -104,8 +94,7 @@ def _is_reusable_metaclass_owner(node: ast.ClassDef) -> bool:
 def _has_class_or_static_decorator(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     for dec in func.decorator_list:
         match dec:
-            case ast.Name(id='classmethod' | 'staticmethod') | ast.Attribute(attr='classmethod' | 'staticmethod'):
-                return True
+            case ast.Name(id='classmethod' | 'staticmethod') | ast.Attribute(attr='classmethod' | 'staticmethod'): return True
     return False
 
 def _is_reusable_subclass_hook_owner(node: ast.ClassDef) -> bool:
@@ -114,10 +103,8 @@ def _is_reusable_subclass_hook_owner(node: ast.ClassDef) -> bool:
     hook: ast.FunctionDef | ast.AsyncFunctionDef | None = None
     for stmt in node.body:
         match stmt:
-            case ast.FunctionDef(name='__init_subclass__') | ast.AsyncFunctionDef(name='__init_subclass__'):
-                hook = stmt
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if not (name.startswith('__') and name.endswith('__')) and (not _has_class_or_static_decorator(stmt)):
-                return False
+            case ast.FunctionDef(name='__init_subclass__') | ast.AsyncFunctionDef(name='__init_subclass__'): hook = stmt
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) if not (name.startswith('__') and name.endswith('__')) and (not _has_class_or_static_decorator(stmt)): return False
     if hook is None: return False
     return False if max(len((args := hook.args).posonlyargs) + len(args.args) - 1, 0) > len(args.defaults) or any((default is None for default in args.kw_defaults)) else _allocates_per_class_mapping(hook)
 
@@ -156,8 +143,7 @@ class OwnerPackagesDeclaration:
     def read(pyproject: Path, modified_ns: int, size: int) -> OwnerPackagesDeclaration:
         """The declaration in one version of the file; a rewrite is read again."""
         match tomllib.loads((content := pyproject.read_bytes()).decode()):
-            case {'tool': {'nominal-refactor-advisor': {'owner-packages': list(names)}}}:
-                return DeclaredOwnerPackages(tuple(sorted({str(name) for name in names})), str(pyproject), hashlib.sha256(content).hexdigest())
+            case {'tool': {'nominal-refactor-advisor': {'owner-packages': list(names)}}}: return DeclaredOwnerPackages(tuple(sorted({str(name) for name in names})), str(pyproject), hashlib.sha256(content).hexdigest())
         return OwnerPackagesDeclaration()
 
 DeclaredOwnerPackages = declare_record('DeclaredOwnerPackages', [('pyproject', 'str', ''), ('digest', 'str', '')], _bases=(OwnerPackagesDeclaration,), namespace={'premise': property(lambda self: f'owner-packages {list(self.packages)} declared in {self.pyproject} (sha256 {self.digest[:12]})')})
@@ -191,8 +177,7 @@ class InstalledDistributionOwners:
         name = distribution.metadata['Name']
         version = distribution.version
         record_digest = hashlib.sha256(record.encode()).hexdigest()
-        if (cache_path := (cls.cache_dir() / f'{name}-{version}-{record_digest[:16]}-{cls.judge_digest()[:16]}.json')).is_file():
-            return cls.decoded(json.loads(cache_path.read_text()))
+        if (cache_path := (cls.cache_dir() / f'{name}-{version}-{record_digest[:16]}-{cls.judge_digest()[:16]}.json')).is_file(): return cls.decoded(json.loads(cache_path.read_text()))
         found = cls(name, version, record_digest, tuple(cls._owners(distribution, name, version, record_digest)))
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(asdict(found), sort_keys=True))
@@ -211,10 +196,8 @@ class InstalledDistributionOwners:
     @classmethod
     def _owners(cls, distribution: metadata.Distribution, name: str, version: str, record_digest: str) -> Iterator[InstalledRegistrationOwner]:
         for module_name, path in sorted(cls._modules(distribution)):
-            try:
-                module = ast.parse(path.read_text(), filename=str(path))
-            except (OSError, SyntaxError, UnicodeDecodeError, ValueError):
-                continue
+            try: module = ast.parse(path.read_text(), filename=str(path))
+            except (OSError, SyntaxError, UnicodeDecodeError, ValueError): continue
             for node in module.body:
                 if not isinstance(node, ast.ClassDef): continue
                 store = CreatedClassStore.of(node, module)
@@ -232,8 +215,7 @@ def _registration_owners_for_key(imported_top_levels: frozenset[str], pyproject:
     imported: set[str] = set()
     gaps: list[str] = []
     for distribution in sorted(wanted | set(declared)):
-        try:
-            owners = InstalledDistributionOwners.of(distribution)
+        try: owners = InstalledDistributionOwners.of(distribution)
         except metadata.PackageNotFoundError:
             if distribution in declared: gaps.append(f'`{distribution}` is declared in owner-packages but is not installed for the interpreter running NRA ({declaration.premise})')
             continue

@@ -8,7 +8,7 @@ from nominal_refactor_advisor.refactors.semantic_mirror import SemanticMirrorRec
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_source_edits import SourceTextGeometry, SourceTextReplacement, SourceTextSpan
-from nominal_refactor_advisor.models import MappingMetrics, RefactorFinding
+from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DataclassPayloadProjectionConcept
 
 @dataclass(frozen=True)
@@ -20,10 +20,8 @@ class DataclassFieldNameCollectionProjectionDerivation(SourceDerivedDataclassPro
         return DataclassProjectionBoundary.from_context(context, authority_reference, projection_reference).require_existing_runtime_authority(context, cls)
     @staticmethod
     def projection_replacement(context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: DataclassFieldNameCollectionProjectionTarget, dataclasses_reference: DataclassesModuleReference) -> SourceTextReplacement | None:
-        source = context.sources_by_file_path[projection.source_path]
-        if (offsets := SourceTextGeometry(source).node_offsets(projection.collection_node)) is None: return None
+        if (offsets := SourceTextGeometry((source := context.sources_by_file_path[projection.source_path])).node_offsets(projection.collection_node)) is None: return None
         return None if (replacement_span := SourceTextSpan.from_offsets(offsets)).contains_comment(source) else replacement_span.replacement(source, projection.derived_source(dataclasses_reference, authority))
-
 DeriveDataclassFieldNameCollectionProjectionOperation = declare_record('DeriveDataclassFieldNameCollectionProjectionOperation', _bases=(SourceDerivedDataclassProjectionOperation[DataclassFieldNameCollectionProjectionTarget],), kw_only=True, namespace={'derivation_cls': DataclassFieldNameCollectionProjectionDerivation})
 
 @dataclass(frozen=True, kw_only=True)

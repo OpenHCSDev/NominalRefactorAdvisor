@@ -87,9 +87,8 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         return self._operation_derivations[key]  # type: ignore[return-value]
     def module_lexical_dependency_projection_for_source_path(self, source_path: str) -> ModuleLexicalDependencyProjection:
         """Retain actual reference nodes once for this source-state module."""
-        module = self.parsed_module_for_source_path(source_path)
-        cache = self._module_lexical_dependency_projections_by_file_path
-        if module.file_path not in cache: cache[module.file_path] = ModuleLexicalDependencyProjection.from_module(module.module)
+        if (module := self.parsed_module_for_source_path(source_path)).file_path not in (cache := self._module_lexical_dependency_projections_by_file_path):
+            cache[module.file_path] = ModuleLexicalDependencyProjection.from_module(module.module)
         return cache[module.file_path]
     @cached_property
     def source_file_paths(self) -> tuple[str, ...]: return self.source_index.target_file_paths
@@ -130,8 +129,7 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
     def parsed_module_for_source_path(self, source_path: str) -> ParsedModule:
         """Resolve one current module with its canonical source identity."""
         if (source_file := self.source_file_for_path(source_path)) is None: raise ValueError(f'Source module {source_path!r} is unavailable')
-        cache = self._parsed_modules_by_file_path
-        if source_file.file_path in cache: return cache[source_file.file_path]
+        if source_file.file_path in (cache := self._parsed_modules_by_file_path): return cache[source_file.file_path]
         if (source := self.sources_by_file_path.get(source_file.file_path)) is None: raise ValueError(f'Source module {source_path!r} is unavailable')
         source_module = SourceModule.from_path_identity(source_file.module_path_identity, source, family_cache_dir=self.collected_family_cache_dir)
         cached_node = None if self.module_node_cache is None else self.module_node_cache.get(source_file.file_path)
@@ -142,8 +140,8 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         return self.class_reference_resolver_for_module(self.parsed_module_for_source_path(source_path))
     def class_reference_resolver_for_module(self, parsed_module: ParsedModule) -> ModuleClassReferenceResolver:
         """Resolve class expressions in one parse: a module, or a script one of its string literals holds, which has a module name of its own."""
-        cache = self._class_reference_resolvers_by_parse
-        if (key := (parsed_module.file_path, parsed_module.module_name)) not in cache: cache[key] = ModuleClassReferenceResolver(parsed_module, self.required_class_family_index)
+        if (key := (parsed_module.file_path, parsed_module.module_name)) not in (cache := self._class_reference_resolvers_by_parse):
+            cache[key] = ModuleClassReferenceResolver(parsed_module, self.required_class_family_index)
         return cache[key]
     def module_assignment_statement(self, source_path: str, assignment_name: str) -> ast.Assign | ast.AnnAssign | None:
         if (module := self.module_node_for_source_path(source_path)) is None or len((matching_statements := tuple((statement for statement in module.body if assignment_name in AssignmentStatementNameProjection(statement).names)))) != 1:
@@ -151,8 +149,7 @@ class CodemodSelectorContext(IndexedSourceAuthority, ABC):
         return statement if isinstance((statement := matching_statements[0]), ast.Assign | ast.AnnAssign) else None
     def target_node_for_rewrite_target(self, target: SourceRewriteTarget) -> tuple[str, AstTargetDigest, AstTargetNode]:
         target_identifier = target.required_target_id(self.source_index)
-        if (node := self.ast_target_nodes_by_id.get(target_identifier)) is None:
-            raise NeedsInput(f'Exact source target {target_identifier!r} is absent from current source', NeededInput.PROOF)
+        if (node := self.ast_target_nodes_by_id.get(target_identifier)) is None: raise NeedsInput(f'Exact source target {target_identifier!r} is absent from current source', NeededInput.PROOF)
         return (target_identifier, self.source_index.target_by_id[target_identifier], node)
     def required_class_target_for_authority_evidence(self, evidence: SourceLocation) -> AstTargetDigest:
         """Resolve a class authority by declaration identity, not stale geometry."""
@@ -200,12 +197,9 @@ class ResolvedClassTarget(AstTargetDigest):
     @property
     def dataclass_argument_sources(self) -> tuple[str, ...] | None:
         for decorator in self.node.decorator_list:
-            if isinstance((target := (decorator.func if isinstance(decorator, ast.Call) else decorator)), ast.Name):
-                target_name = target.id
-            elif isinstance(target, ast.Attribute):
-                target_name = target.attr
-            else:
-                continue
+            if isinstance((target := (decorator.func if isinstance(decorator, ast.Call) else decorator)), ast.Name): target_name = target.id
+            elif isinstance(target, ast.Attribute): target_name = target.attr
+            else: continue
             if target_name != 'dataclass': continue
             return () if not isinstance(decorator, ast.Call) else (*(ast.unparse(argument) for argument in decorator.args), *(CallKeyword.decoded(keyword).source() for keyword in decorator.keywords))
         return None

@@ -14,6 +14,7 @@ mypy is NRA's `types` extra; without it the gate raises, rather than passing.
 """
 
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping
@@ -22,7 +23,6 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 import re
-from typing import ClassVar
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet, PythonModuleInputs
 from nominal_refactor_advisor.audit.checkers import CheckerSite
 from nominal_refactor_advisor.type_checker_session import _LINE_IN_MESSAGE
@@ -93,8 +93,7 @@ class PendingTypeErrorsWritten:
         """Keep ready diagnostics through progress updates and structural abort cleanup."""
         try:
             with HeavyRunProgress.observing(self.publish_ready): yield
-        finally:
-            self.terminate()
+        finally: self.terminate()
     def terminate(self) -> None: self.pending.terminate()
 
 def start_type_errors_written(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, repo_root: Path, renamed: Mapping[str, str], fork_point: ForkPointKey, *, baseline_inputs: PythonModuleInputs | None=None, relocated_symbols: Mapping[str, str] | None=None) -> PendingTypeErrorsWritten:

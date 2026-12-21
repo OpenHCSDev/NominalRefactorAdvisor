@@ -48,10 +48,8 @@ class RefactorRecipeOperation(SourceRewritePlanItem, DiscriminatedPayloadRecord,
     def source_edits(self, context: CodemodSelectorContext) -> tuple[NominalSourceEdit, ...]: raise NotImplementedError
     def originated_edits(self, context: CodemodSelectorContext, *, recipe_id: str, plan_item_index: int) -> tuple[NominalSourceEdit, ...]:
         origin = SourceEditOrigin(recipe_id=recipe_id, plan_item_declaration=type(self).__name__, plan_item_index=plan_item_index)
-        try:
-            edits = self.source_edits(context)
-        except ValueError as error:
-            raise ValueError(f"recipe {recipe_id!r} op[{plan_item_index}] ({type(self).__name__}{(f', rationale={self.rationale!r}' if self.rationale else '')}): {error}") from error
+        try: edits = self.source_edits(context)
+        except ValueError as error: raise ValueError(f"recipe {recipe_id!r} op[{plan_item_index}] ({type(self).__name__}{(f', rationale={self.rationale!r}' if self.rationale else '')}): {error}") from error
         return tuple((edit.with_origin(origin) for edit in edits))
     def preflight_reports(self, context: CodemodSelectorContext) -> tuple[CodemodOperationPreflightReport, ...]: return ()
     def source_file_creations(self, context: CodemodSelectorContext) -> tuple[SourceFileCreation, ...]: return ()

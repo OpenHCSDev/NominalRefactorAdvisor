@@ -91,13 +91,11 @@ class EnumSubsetDerivation:
         authority = EnumStringAuthority.from_target(resolved_authority)
         authority_reference_proof = ClassAuthorityReferenceProof.from_context(context, resolved_authority, resolved_authority.file_path)
         authority_reference_proof.required_import_source(context)
-        if ClassFamilyCollectionFactory.FROZENSET.is_shadowed(authority_reference_proof.unavailable_builtin_names):
-            raise ValueError('Enum authority shadows the frozenset constructor')
+        if ClassFamilyCollectionFactory.FROZENSET.is_shadowed(authority_reference_proof.unavailable_builtin_names): raise ValueError('Enum authority shadows the frozenset constructor')
         projection_reference_proof = ClassAuthorityReferenceProof.from_context(context, resolved_authority, projection_module.file_path)
         projections = tuple((projection for statement in projection_reference_proof.projection_module.module.body if (projection := EnumSubsetProjection.from_statement(statement, authority, projection_reference_proof)) is not None))
         if len(projections) != 1: raise ValueError(f'Enum authority and projection module must expose exactly one literal frozenset subset; found {len(projections)}')
-        if (projection := projections[0]).accessor_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(authority_node.body):
-            raise ValueError(f'Enum authority already binds {projection.accessor_name!r}')
+        if (projection := projections[0]).accessor_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(authority_node.body): raise ValueError(f'Enum authority already binds {projection.accessor_name!r}')
         return cls(authority=authority, projection_module=projection_module, projection=projection, import_source=projection_reference_proof.required_import_source(context))
     projection_path = AliasProperty[str]('projection_module.file_path')
     def method_source(self, indentation: str) -> str: return f"\n{indentation}@classmethod\n{indentation}def {self.projection.accessor_name}(cls) -> frozenset[str]:\n{indentation}    return frozenset((\n{''.join((f'{indentation}        cls.{member.name}.value,\n' for member in self.projection.members))}{indentation}    ))\n"
@@ -107,8 +105,7 @@ class EnumSubsetDerivation:
         return f'{projection.assignment_name}: {ast.unparse(projection.statement.annotation)} = {value_source}' if isinstance(projection.statement, ast.AnnAssign) else f'{projection.assignment_name} = {value_source}'
     def append_authority_import_edits(self, edits, owner):
         """Append the enum-subset authority import edits when an import is required."""
-        if self.import_source is not None:
-            edits.extend(owner.required_import_mutations(self.projection_path, import_source=self.import_source, default_rationale='Import the enum subset authority.'))
+        if self.import_source is not None: edits.extend(owner.required_import_mutations(self.projection_path, import_source=self.import_source, default_rationale='Import the enum subset authority.'))
 
 @dataclass(frozen=True, kw_only=True)
 class DeriveEnumSubsetOperation(SourceDerivedAuthorityProjectionOperation):
@@ -137,18 +134,14 @@ class EnumSubsetSemanticMirrorRecipeBuilder(MappingSemanticMirrorRecipeBuilder, 
     @cached_property
     def proven_operation(self) -> DeriveEnumSubsetOperation | None:
         if (operation := self.candidate_operation) is None: return None
-        try:
-            operation.required_derivation(self)
-        except ValueError:
-            return None
+        try: operation.required_derivation(self)
+        except ValueError: return None
         return operation
     def recipe(self) -> RefactorRecipe | None:
         operation = self.proven_operation
         return None if operation is None or self.targets is None else RefactorRecipe(recipe_id=f'{self.finding.stable_id}-derive-enum-subset-mapping', reason='Move enum subset projection behind the enum authority.').with_authority_claim(ast_target_authority_claim_from_target(self.targets.authority, authority_kind=SemanticAuthorityKind.ENUM)).with_operation(operation)
     def rejection_reason(self) -> str:
         if (operation := self.candidate_operation) is None: return 'semantic mirror finding does not resolve one enum authority and one projection module'
-        try:
-            operation.required_derivation(self)
-        except ValueError as error:
-            return str(error)
+        try: operation.required_derivation(self)
+        except ValueError as error: return str(error)
         return 'enum subset projection has an executable authority recipe'

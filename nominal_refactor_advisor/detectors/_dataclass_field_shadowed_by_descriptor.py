@@ -1,12 +1,11 @@
 """Detector for a dataclass field that an inherited property or abstract member hides."""
 from __future__ import annotations
+from dataclasses import dataclass
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Iterator, Sequence
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
@@ -27,8 +26,7 @@ def _decorator_called_name(decorator: ast.expr) -> str:
         return decorator.attr
     if node_type is ast.Call:
         assert isinstance(decorator, ast.Call)
-        func = decorator.func
-        if (func_type := type(func)) is ast.Name:
+        if (func_type := type((func := decorator.func))) is ast.Name:
             assert isinstance(func, ast.Name)
             return func.id
         if func_type is ast.Attribute:
@@ -82,10 +80,8 @@ class ClassBindingProjectionFamily(NestedClassSiteFamily[ClassBindingModule]):
                 if type((target := statement.target)) is ast.Name:
                     assert isinstance(target, ast.Name)
                     name = target.id
-                    if _annotation_leaf(statement.annotation) in _CLASS_LEVEL_ANNOTATIONS:
-                        yield site(name, statement.lineno, unbound_field=False, descriptor=False)
-                    else:
-                        yield site(name, statement.lineno, unbound_field=deletes_field_attributes and (not dataclass_field_properties(statement)[0]), descriptor=False)
+                    if _annotation_leaf(statement.annotation) in _CLASS_LEVEL_ANNOTATIONS: yield site(name, statement.lineno, unbound_field=False, descriptor=False)
+                    else: yield site(name, statement.lineno, unbound_field=deletes_field_attributes and (not dataclass_field_properties(statement)[0]), descriptor=False)
             elif stmt_type is ast.Assign:
                 assert isinstance(statement, ast.Assign)
                 for assign_target in statement.targets:
@@ -106,8 +102,7 @@ def _shadowed_fields(class_index: CompactClassFamilyIndex, binding_modules: Sequ
         for site in module.sites: bindings.setdefault((site.class_symbol, site.name), site)
     authority = class_index.declared_mro_authority
     for (class_symbol, name), field_site in sorted(bindings.items()):
-        if not field_site.unbound_field or (allowed_field_classes is not None and class_symbol not in allowed_field_classes) or class_symbol not in class_index.classes_by_symbol:
-            continue
+        if not field_site.unbound_field or (allowed_field_classes is not None and class_symbol not in allowed_field_classes) or class_symbol not in class_index.classes_by_symbol: continue
         for ancestor in authority.lookup_prefix(class_symbol)[1:]:
             if (binding := bindings.get((ancestor.symbol, name))) is None: continue
             if binding.descriptor: yield ShadowedFieldSite(field_site, binding)

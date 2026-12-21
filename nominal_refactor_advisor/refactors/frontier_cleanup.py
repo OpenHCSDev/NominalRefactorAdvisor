@@ -106,20 +106,13 @@ def _pure_argument_probe(_root):
     def _visit(_node):
         nonlocal pure
         match _node:
-            case ast.Call():
-                pure = False
-            case ast.Await():
-                pure = False
-            case ast.Yield():
-                pure = False
-            case ast.YieldFrom():
-                pure = False
-            case ast.NamedExpr():
-                pure = False
-            case ast.Lambda():
-                pure = False
-            case _:
-                visit_children(_node, _visit)
+            case ast.Call(): pure = False
+            case ast.Await(): pure = False
+            case ast.Yield(): pure = False
+            case ast.YieldFrom(): pure = False
+            case ast.NamedExpr(): pure = False
+            case ast.Lambda(): pure = False
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return pure
 
@@ -211,8 +204,7 @@ class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.removals.append((self._current_block, expr_stmt))
             self.removed_attr_ids.add(id(node.func))
     def visit_Call(self, node: ast.Call) -> None:
-        if ExpressionReference.decoded(node.func).identifier in _REFLECTION_CALL_NAMES and len(node.args) >= 2 and _ConstantStringProbe(self._method_name).matches(node.args[1]):
-            self.has_reflection_ref = True
+        if ExpressionReference.decoded(node.func).identifier in _REFLECTION_CALL_NAMES and len(node.args) >= 2 and _ConstantStringProbe(self._method_name).matches(node.args[1]): self.has_reflection_ref = True
         self._maybe_record_hook_call(node)
         self.generic_visit(node)
     def visit_Attribute(self, node: ast.Attribute) -> None:
@@ -242,8 +234,7 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
         if self.method_name.startswith('__'): raise NeedsInput(f'Refusing to delete dunder/mangled method `{self.method_name}`.', NeededInput.PROOF)
         target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         target_symbol = target_class.required_symbol(snapshot)
-        if (method_node := _find_method_on_class(target_class.node, self.method_name)) is None:
-            raise NeedsInput(f'`{target_class.qualname}` no longer declares `{self.method_name}`.', NeededInput.SOURCE_CHANGE)
+        if (method_node := _find_method_on_class(target_class.node, self.method_name)) is None: raise NeedsInput(f'`{target_class.qualname}` no longer declares `{self.method_name}`.', NeededInput.SOURCE_CHANGE)
         if _is_abstract_method(method_node): raise NeedsInput(f'`{target_class.qualname}.{self.method_name}` is abstract, not an inert no-op hook.', NeededInput.PROOF)
         is_noop, _, _ = _MethodBodyDefaultProbe().classify(method_node)
         if not is_noop: raise NeedsInput(f'`{target_class.qualname}.{self.method_name}` has non-noop behavior.', NeededInput.PROOF)
@@ -283,12 +274,9 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
 
 def _import_error_handler_probe(node: ast.AST):
     match node:
-        case ast.Name():
-            return node.id in _IMPORT_ERROR_NAMES
-        case ast.Tuple():
-            return bool(node.elts) and all((ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES for elt in node.elts))
-        case _:
-            return False
+        case ast.Name(): return node.id in _IMPORT_ERROR_NAMES
+        case ast.Tuple(): return bool(node.elts) and all((ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES for elt in node.elts))
+        case _: return False
 
 def _catches_only_import_error(handlers: Sequence[ast.ExceptHandler]) -> bool:
     if len(handlers) != 1: return False
@@ -373,8 +361,7 @@ def _guard_site_locator_fn(_target: ast.AST, target_line: int) -> tuple[list[ast
             case ast.Try() as node:
                 if node.lineno == target_line and (not node.orelse) and (not node.finalbody): try_nodes.append(node)
             case ast.Call() as node:
-                if node.lineno == target_line and (not node.keywords) and (len(node.args) == 2) and (ExpressionReference.decoded(node.func).identifier == 'isinstance'):
-                    isinstance_calls.append(node)
+                if node.lineno == target_line and (not node.keywords) and (len(node.args) == 2) and (ExpressionReference.decoded(node.func).identifier == 'isinstance'): isinstance_calls.append(node)
     return (try_nodes, isinstance_calls)
 
 @dataclass(frozen=True, kw_only=True)

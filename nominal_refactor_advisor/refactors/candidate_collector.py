@@ -66,7 +66,6 @@ class CandidateCollectorMigration:
             raise ValueError(f'{self.candidate.symbol!r} is no longer declared by the target class')
         return method
     def candidate_method_deletion(self) -> SourceSpanDeletion: return NamedDeclarationSourceAuthority(self.candidate_method, self.source).declaration_line_span.line_deletion(file_path=self.target.file_path, rationale=self.rationale or 'Delete candidate traversal now owned by the collector base.')
-
 SourceRecipeCandidateT = TypeVar('SourceRecipeCandidateT', bound=ModuleCollectedLineWitnessCandidate)
 SourceRecipeNodeT = TypeVar('SourceRecipeNodeT', bound=ast.AST)
 CurrentLineWitness = declare_record('CurrentLineWitness', [('target', 'AstTargetDigest'), ('node', 'SourceRecipeNodeT'), ('candidate', 'SourceRecipeCandidateT'), ('module', 'ParsedModule')], _bases=(Generic[SourceRecipeCandidateT, SourceRecipeNodeT],))
@@ -117,8 +116,7 @@ class SourceReprovedLineWitnessFindingRecipeSynthesizer(PrimaryEvidenceActionKey
                 raise ValueError(f'Line witness target count is {len(target_ids)}')
             operation = type(self).operation_type(target=SourceRewriteTarget(target_id=target_ids[0]))
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=finding.summary).with_operation(operation)
-        except (CodemodOperationPreflightError, KeyError, TypeError, ValueError) as error:
-            return self.stopped_evaluation(error)
+        except (CodemodOperationPreflightError, KeyError, TypeError, ValueError) as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 class NamedPythonDeclaration(Protocol):
@@ -181,7 +179,6 @@ def class_body_reference_capture_require_preserved(module: ParsedModule, owner: 
     projection = ModuleLexicalDependencyProjection.from_module(ast.Module(body=[method], type_ignores=[]))
     if len((surfaces := tuple((surface for surface in projection.name_surfaces if SourceByteSpan.require_node(surface.reference) == SourceByteSpan.require_node(reference))))) != 1:
         raise ValueError('Callable capture requires one external module reference')
-    source_surface = surfaces[0]
-    if not (destination_surface := replace(source_surface, owner_classes=(owner,), binding_phase=ModuleBindingResolutionPhase.SOURCE_POSITION)).resolves_module_name(reference.id, None):
+    if not (destination_surface := replace((source_surface := surfaces[0]), owner_classes=(owner,), binding_phase=ModuleBindingResolutionPhase.SOURCE_POSITION)).resolves_module_name(reference.id, None):
         raise ValueError('Class namespace does not prove the same captured binding')
     DeclarationModuleBindingTransfer(source=DeclarationModuleBindingEnvironment(module, method), destination=DeclarationModuleBindingEnvironment(module, owner)).require_reference_preserved(source_surface, destination_surface)

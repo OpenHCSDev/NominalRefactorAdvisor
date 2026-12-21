@@ -112,26 +112,20 @@ class CreatedClassStore:
         computed = False
         for node in ast.walk(function):
             match node:
-                case ast.Attribute(value=ast.Name(id=owner), attr=attr, ctx=ast.Store() | ast.Del()) if owner in classes:
-                    names.add(attr)
+                case ast.Attribute(value=ast.Name(id=owner), attr=attr, ctx=ast.Store() | ast.Del()) if owner in classes: names.add(attr)
                 case ast.Subscript(value=ast.Name(id=owner), slice=slice_key, ctx=ast.Store() | ast.Del()) if owner in namespaces:
-                    if (literal := _literal(slice_key)) is None:
-                        computed = True
-                    else:
-                        names.add(literal)
+                    if (literal := _literal(slice_key)) is None: computed = True
+                    else: names.add(literal)
                 case ast.Call(func=func, args=args, keywords=keywords):
                     for keyword in keywords:
                         if keyword.arg == 'key_attribute' and (literal := _literal(keyword.value)) is not None: keys.add(literal)
                     match func:
                         case ast.Name(id='setattr' | 'delattr') if args and isinstance(args[0], ast.Name) and (args[0].id in classes):
-                            if (literal := (_literal(args[1]) if len(args) > 1 else None)) is None:
-                                computed = True
-                            else:
-                                names.add(literal)
+                            if (literal := (_literal(args[1]) if len(args) > 1 else None)) is None: computed = True
+                            else: names.add(literal)
                             continue
                         case ast.Attribute(value=ast.Name(id=owner), attr=attr) if owner in namespaces:
-                            if attr in _NAMESPACE_KEY_SETTERS and args and ((literal := _literal(args[0])) is not None):
-                                names.add(literal)
+                            if attr in _NAMESPACE_KEY_SETTERS and args and ((literal := _literal(args[0])) is not None): names.add(literal)
                             elif attr not in _READ_ONLY_NAMESPACE_METHODS: computed = True
                             continue
                         case ast.Attribute(value=ast.Name(id=owner), attr=attr) if owner in classes:
@@ -143,14 +137,11 @@ class CreatedClassStore:
                                 names |= sub.names
                                 keys |= sub.key_attributes
                                 computed = computed or sub.computed
-                            else:
-                                computed = True
+                            else: computed = True
                             continue
-                    if _is_super_call(node, '__new__') or _is_super_call(node, '__init__') or _is_super_call(node, '__init_subclass__') or (isinstance(func, ast.Name) and func.id in READ_ONLY_CALLS):
-                        continue
+                    if _is_super_call(node, '__new__') or _is_super_call(node, '__init__') or _is_super_call(node, '__init_subclass__') or (isinstance(func, ast.Name) and func.id in READ_ONLY_CALLS): continue
                     if any((isinstance(value, ast.Name) and value.id in classes | namespaces for value in (*args, *(keyword.value for keyword in keywords)))):
-                        if (callee := (self._callee(func, receiver) if depth < self.MAX_CALL_DEPTH else None)) is None:
-                            computed = True
+                        if (callee := (self._callee(func, receiver) if depth < self.MAX_CALL_DEPTH else None)) is None: computed = True
                         else:
                             sub_cls = frozenset(self._passed_parameters(node, callee, classes))
                             sub_ns = frozenset(self._passed_parameters(node, callee, namespaces))
@@ -175,13 +166,10 @@ class CreatedClassStore:
     def _assigned_from_new_calls(function: FunctionNode, matches_call: Callable[[ast.Call], bool]) -> frozenset[str]:
         names: set[str] = set()
         for node in ast.walk(function):
-            if not (isinstance((value := unwrap_cast(getattr(node, 'value', None))), ast.Call) and isinstance(value.func, ast.Attribute) and (value.func.attr == '__new__') and matches_call(value)):
-                continue
+            if not (isinstance((value := unwrap_cast(getattr(node, 'value', None))), ast.Call) and isinstance(value.func, ast.Attribute) and (value.func.attr == '__new__') and matches_call(value)): continue
             match node:
-                case ast.Assign(targets=targets):
-                    names.update((target.id for target in targets if isinstance(target, ast.Name)))
-                case ast.AnnAssign(target=ast.Name(id=name)) | ast.NamedExpr(target=ast.Name(id=name)):
-                    names.add(name)
+                case ast.Assign(targets=targets): names.update((target.id for target in targets if isinstance(target, ast.Name)))
+                case ast.AnnAssign(target=ast.Name(id=name)) | ast.NamedExpr(target=ast.Name(id=name)): names.add(name)
         return frozenset(names)
     def _created_by_new(self, function: FunctionNode) -> frozenset[str]: return self._assigned_from_new_calls(function, lambda call: self._forwards_creation(function, call))
     def _allocated_by_new(self, function: FunctionNode) -> frozenset[str]:
@@ -196,12 +184,9 @@ class CreatedClassStore:
             changed = False
             for node in ast.walk(function):
                 match node:
-                    case ast.Assign(targets=targets, value=ast.Name(id=source)) if source in names:
-                        added = {target.id for target in targets if isinstance(target, ast.Name)} - names
-                    case ast.AnnAssign(target=ast.Name(id=target), value=ast.Name(id=source)) if source in names and target not in names:
-                        added = {target}
-                    case _:
-                        added = set()
+                    case ast.Assign(targets=targets, value=ast.Name(id=source)) if source in names: added = {target.id for target in targets if isinstance(target, ast.Name)} - names
+                    case ast.AnnAssign(target=ast.Name(id=target), value=ast.Name(id=source)) if source in names and target not in names: added = {target}
+                    case _: added = set()
                 if added:
                     names |= added
                     changed = True
@@ -223,10 +208,8 @@ class CreatedClassStore:
     def _is_tracked(expression: ast.expr | None, tracked: frozenset[str]) -> bool: return isinstance(expression, ast.Name) and expression.id in tracked
     def _callee(self, func: ast.expr, receiver: str | None) -> CreationCallee | None:
         match func:
-            case ast.Name(id=name) if name in self.callees:
-                return self.callees[name]
-            case ast.Attribute(value=ast.Name(id=owner), attr=name) if owner == receiver and name in self.methods:
-                return CreationCallee((method := self.methods[name]), not _is_static(method))
+            case ast.Name(id=name) if name in self.callees: return self.callees[name]
+            case ast.Attribute(value=ast.Name(id=owner), attr=name) if owner == receiver and name in self.methods: return CreationCallee((method := self.methods[name]), not _is_static(method))
         return None
     @staticmethod
     def _passed_parameters(call: ast.Call, callee: CreationCallee, tracked: frozenset[str]) -> Iterator[str]:
@@ -270,8 +253,7 @@ def unwrap_cast(node: ast.AST | None) -> ast.AST | None:
 
 def _is_super_call(node: ast.AST | None, method: str) -> bool:
     match node:
-        case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr)):
-            return attr == method
+        case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr=attr)): return attr == method
     return False
 
 def passes_bases_on(node: FunctionNode) -> bool:
@@ -283,24 +265,18 @@ def passes_bases_on(node: FunctionNode) -> bool:
     calls = 0
     for child in ast.walk(node):
         match child:
-            case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == bases:
-                return False
+            case ast.Name(id=name, ctx=ast.Store() | ast.Del()) if name == bases: return False
             case ast.Call() if _is_super_call(child, '__new__'):
                 calls += 1
-                if len(child.args) < 3 or not (isinstance(child.args[2], ast.Name) and child.args[2].id == bases) or any((isinstance(argument, ast.Starred) for argument in child.args[:3])):
-                    return False
+                if len(child.args) < 3 or not (isinstance(child.args[2], ast.Name) and child.args[2].id == bases) or any((isinstance(argument, ast.Starred) for argument in child.args[:3])): return False
             case ast.Assign(targets=[ast.Name(id=target)], value=value) | ast.AnnAssign(target=ast.Name(id=target), value=value):
-                if _is_super_call(unwrap_cast(value), '__new__'):
-                    built.add(target)
-                else:
-                    rebound.add(target)
-            case ast.AugAssign(target=ast.Name(id=target)):
-                rebound.add(target)
+                if _is_super_call(unwrap_cast(value), '__new__'): built.add(target)
+                else: rebound.add(target)
+            case ast.AugAssign(target=ast.Name(id=target)): rebound.add(target)
     built -= rebound
     if not calls: return False
     for child in ast.walk(node):
-        if isinstance(child, ast.Return) and (not (isinstance((value := unwrap_cast(child.value)), ast.Name) and value.id in built or _is_super_call(value, '__new__'))):
-            return False
+        if isinstance(child, ast.Return) and (not (isinstance((value := unwrap_cast(child.value)), ast.Name) and value.id in built or _is_super_call(value, '__new__'))): return False
     return True
 
 def _literal(node: ast.AST | None) -> str | None: return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None

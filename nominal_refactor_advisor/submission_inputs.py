@@ -188,11 +188,9 @@ def _git_changed_lines_by_file(repo_root: Path, base_commit: str, changed_files:
             continue
         if not current_file or not raw_line.startswith('@@ ') or (match := _DIFF_HUNK_RE.match(raw_line)) is None: continue
         start = int(match.group(1))
-        count_text = match.group(2)
-        if (count := (1 if count_text is None else int(count_text))) == 0:
+        if (count := (1 if (count_text := match.group(2)) is None else int(count_text))) == 0:
             if start > 0: lines_by_file[current_file].add(start)
-        else:
-            lines_by_file[current_file].update(range(start, start + count))
+        else: lines_by_file[current_file].update(range(start, start + count))
     return ({path: frozenset(nums) for path, nums in lines_by_file.items()}, whole_files)
 
 class DiffInputSelection(ABC):
@@ -238,16 +236,13 @@ class SubmittedDiffInputs(DiffInputSelection, SubmittedDiffSelectionFields):
             roots.extend(self.head_scope.report_roots)
         return tuple(dict.fromkeys(roots))
     def resolve(self, invocation: DiffInvocation, base_ref: str, policy: PythonSourcePathPolicy) -> SubmittedDiffInputs:
-        if (invocation, base_ref, policy) != (self.invocation, self.submitted_ref.requested_ref, self.source_policy):
-            raise ValueError('Execution diff selectors differ from the submitted inputs')
+        if (invocation, base_ref, policy) != (self.invocation, self.submitted_ref.requested_ref, self.source_policy): raise ValueError('Execution diff selectors differ from the submitted inputs')
         return self
     @contextmanager
     def activated(self) -> Iterator[None]:
         token = _DIFF_INPUT_SELECTION.set(self)
-        try:
-            yield
-        finally:
-            _DIFF_INPUT_SELECTION.reset(token)
+        try: yield
+        finally: _DIFF_INPUT_SELECTION.reset(token)
 
 _DIFF_INPUT_SELECTION: ContextVar[DiffInputSelection] = ContextVar('diff_input_selection', default=LiveDiffInputs())
 
@@ -294,33 +289,25 @@ class SubmittedSourceRoot(SourceRoot):
     @classmethod
     def capture_from_enclosing(cls, root: Path, *, source_bases: tuple[Path, ...], enclosing: SubmittedSourceRoot) -> SubmittedSourceRoot | None:
         """Project a non-hidden, non-symlinked subroot from an already-captured enclosing root."""
-        try:
-            relative = root.relative_to(enclosing.root)
-        except ValueError:
-            return None
-        if not relative.parts or any((part.startswith('.') for part in relative.parts)) or (admitted := SourceRoot.admit(root)).resolved_root != enclosing.resolved_root / relative:
-            return None
+        try: relative = root.relative_to(enclosing.root)
+        except ValueError: return None
+        if not relative.parts or any((part.startswith('.') for part in relative.parts)) or (admitted := SourceRoot.admit(root)).resolved_root != enclosing.resolved_root / relative: return None
         ancestor = root
         while ancestor != enclosing.root:
             if (ancestor / '.git').exists(): return None
             ancestor = ancestor.parent
         raw: tuple[PythonModulePathIdentity, ...]
-        if root in enclosing._identities_by_path:
-            raw = (enclosing._identities_by_path[root],)
-        elif root in enclosing._identities_by_directory:
-            raw = enclosing._identities_by_directory[root]
-        else:
-            return None
+        if root in enclosing._identities_by_path: raw = (enclosing._identities_by_path[root],)
+        elif root in enclosing._identities_by_directory: raw = enclosing._identities_by_directory[root]
+        else: return None
         analysis_root = root.parent if stat.S_ISREG(admitted.mode) else root
         identities_list: list[PythonModulePathIdentity] = []
         package_dirs: dict[Path, bool] = {}
         for ident in raw:
-            parent_dir = ident.path.parent
-            if (is_pkg := package_dirs.get(parent_dir)) is None:
+            if (is_pkg := package_dirs.get((parent_dir := ident.path.parent))) is None:
                 is_pkg = (parent_dir / PACKAGE_INIT_FILE_NAME).is_file()
                 package_dirs[parent_dir] = is_pkg
-            if is_pkg:
-                identities_list.append(ident)
+            if is_pkg: identities_list.append(ident)
             else:
                 recomputed = PythonModulePathIdentity.from_path(ident.path, analysis_root)
                 recomputed.resolved_path
@@ -379,8 +366,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
                     unique_identities.append(identity)
         if len(unique_identities) >= 16:
             with ThreadPoolExecutor(max_workers=min(16, max(4, os.cpu_count() or 4))) as pool: captured_files = tuple(pool.map(SubmittedModule.capture, unique_identities))
-        else:
-            captured_files = tuple((SubmittedModule.capture(identity) for identity in unique_identities))
+        else: captured_files = tuple((SubmittedModule.capture(identity) for identity in unique_identities))
         return cls(root_sources, captured_files)
     def compiler_sources(self) -> Iterator[tuple[Path, bytes, FileStat]]:
         for source in self.files: yield (source.identity.path, source.content, source.stat)
@@ -432,8 +418,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
         if identity not in (parsed := self._parsed_by_identity): parsed[identity] = self._files_by_resolved_path[identity.resolved_path].for_identity(identity).parse()
         return parsed[identity]
     def _source_root(self, root: Path) -> SubmittedSourceRoot:
-        if (source := next((self._roots_by_path[path] for path in (root, *root.parents) if path in self._roots_by_path), None)) is None:
-            raise ValueError(f'Source root was not captured before submission: {root}')
+        if (source := next((self._roots_by_path[path] for path in (root, *root.parents) if path in self._roots_by_path), None)) is None: raise ValueError(f'Source root was not captured before submission: {root}')
         return source
     @cached_property
     def _identities_by_logical_path(self) -> dict[Path, PythonModulePathIdentity]:

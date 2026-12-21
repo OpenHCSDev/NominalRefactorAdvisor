@@ -347,14 +347,12 @@ class RelationFactorizationCertificate(DataclassJsonReport):
         residual_pairs = len(self.laminar_repair.residual.pairs)
         choke_surfaces = tuple((surface for surface in self.invalidation_surfaces if surface.is_choke_point))
         lines: list[str] = []
-        if not residual_pairs:
-            lines.append(f'Relation factorization: single-parent hierarchy covers all {total_pairs} pair(s) ({len(choke_surfaces)} choke-point owner(s), 0 mixin providers needed)')
+        if not residual_pairs: lines.append(f'Relation factorization: single-parent hierarchy covers all {total_pairs} pair(s) ({len(choke_surfaces)} choke-point owner(s), 0 mixin providers needed)')
         else:
             lines.append(f'Relation factorization: single-parent hierarchy covers {retained_pairs}/{total_pairs} pair(s); {residual_pairs} residual pair(s) require {len(self.provider_cover.rectangles)} minimum provider cover(s)')
         for surface in choke_surfaces:
             if len(surface.derived_consumers) >= 2: lines.append(f"Declare `{surface.implementation_key}` once on a shared base/owner for: {', '.join(surface.derived_consumers)}")
-        for rectangle in self.provider_cover.rectangles:
-            lines.append(f"Factor `{', '.join(rectangle.implementation_keys)}` onto a shared provider/mixin for: {', '.join(rectangle.consumers)}")
+        for rectangle in self.provider_cover.rectangles: lines.append(f"Factor `{', '.join(rectangle.implementation_keys)}` onto a shared provider/mixin for: {', '.join(rectangle.consumers)}")
         return tuple(lines)
     def compounding_choke_count(self) -> int: return sum((1 for surface in self.invalidation_surfaces if surface.is_choke_point and len(surface.derived_consumers) >= 2)) + len(self.provider_cover.rectangles)
     def headline_action(self) -> str: return prescriptions[1] if len((prescriptions := self.prescription_lines())) >= 2 else prescriptions[0] if prescriptions else ''

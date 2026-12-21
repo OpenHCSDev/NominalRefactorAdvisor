@@ -5,11 +5,9 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModuleSet
 from nominal_refactor_advisor.class_index import CompactModuleClassHeader, CompactModuleClassProjection, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.models import RefactorFinding
-from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.refactors.package_move import DestinationTable
 from nominal_refactor_advisor.source_location import SourceLocation
-from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from nominal_refactor_advisor.detectors._base import CompactModuleProjectionDetectorMixin, ImpureFocusedCompactProjectionMixin, DetectorConfig, IssueDetector, high_confidence_certified_spec
+from nominal_refactor_advisor.detectors._base import CompactModuleProjectionDetectorMixin, ImpureFocusedCompactProjectionMixin, DetectorConfig
 from nominal_refactor_advisor.refactors.package_move import ClusterLayers
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
@@ -56,10 +54,8 @@ class FlatModulePackageDestinationDetector(ImpureFocusedCompactProjectionMixin, 
         if (batch := layers.batch_paths) and source_path in layers.batch_refusals:
             report = layers.batch_refusals[source_path]
             return self.rejected_evaluation(f"left {batch[0]}'s batch, refused: {report.message}", report.needs)
-        if batch and source_path in layers.batch_exclusions:
-            return self.rejected_evaluation(f"left {batch[0]}'s batch: {layers.batch_exclusions[source_path]}", (NeededInput.OPERATION,))
-        if batch:
-            return self.rejected_evaluation(f"moves in {batch[0]}'s batch", (NeededInput.OPERATION,)) if source_path != batch[0] else self.executable_evaluation(layers.batch_recipe())
+        if batch and source_path in layers.batch_exclusions: return self.rejected_evaluation(f"left {batch[0]}'s batch: {layers.batch_exclusions[source_path]}", (NeededInput.OPERATION,))
+        if batch: return self.rejected_evaluation(f"moves in {batch[0]}'s batch", (NeededInput.OPERATION,)) if source_path != batch[0] else self.executable_evaluation(layers.batch_recipe())
         if source_path in layers.top_refusals:
             report = layers.top_refusals[source_path]
             return self.rejected_evaluation(f'refused: {report.message}', report.needs)

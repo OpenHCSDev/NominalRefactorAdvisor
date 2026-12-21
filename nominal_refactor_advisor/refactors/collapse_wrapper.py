@@ -12,7 +12,6 @@ Handles two exact Paper 1 Theorem 4.6 wrapper shapes:
    the fields each method transitively reads, rewrites the construction site(s) and all uses,
    updates imports, and deletes `Wrapper`.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 from nominal_refactor_advisor.compound_classitis import find_wrapper_tower_candidates
@@ -61,8 +60,7 @@ _CAMEL_BOUNDARY_1 = re.compile('([A-Z]+)([A-Z][a-z])')
 _CAMEL_BOUNDARY_2 = re.compile('([a-z0-9])([A-Z])')
 
 def _to_snake_case(name: str) -> str:
-    leading = len(name) - len(name.lstrip('_'))
-    if not (core := name[leading:]): return name
+    if not (core := name[(leading := (len(name) - len(name.lstrip('_')))):]): return name
     step1 = _CAMEL_BOUNDARY_1.sub('\\1_\\2', core)
     return f"{'_' * leading}{_CAMEL_BOUNDARY_2.sub('\\1_\\2', step1).lower()}"
 
@@ -75,7 +73,6 @@ class WrapperCollapseMode(ABC):
     def external_attr_needle(self) -> str: """Attribute name requiring cross-repo absence check, or empty when none needed."""
     @abstractmethod
     def summary_label(self, caller_scope: str) -> str: """Human-readable summary label for `nra query leverage`."""
-
 OwnerDelegateCollapseMode = declare_record('OwnerDelegateCollapseMode', [('mode_name', 'ClassVar[str]', 'owner_delegate'), ('attr_name', 'str')], _bases=(WrapperCollapseMode,), namespace={'confidence_bonus': lambda self, *, same_file: (10 if same_file else 4) + 4, 'external_attr_needle': lambda self: self.attr_name, 'summary_label': lambda self, caller_scope: f'owner delegate `self.{self.attr_name}` in `{caller_scope}`'})
 EphemeralHelperCollapseMode = declare_record('EphemeralHelperCollapseMode', [('mode_name', 'ClassVar[str]', 'ephemeral_helper'), ('binding_label', 'str')], _bases=(WrapperCollapseMode,), namespace={'confidence_bonus': lambda self, *, same_file: 10 if same_file else 4, 'external_attr_needle': lambda self: '', 'summary_label': lambda self, caller_scope: f'ephemeral helper `{self.binding_label}` in `{caller_scope}`'})
 
@@ -123,8 +120,10 @@ class _WrapperAstProbe(_CollapseAstProbe):
         return False if is_ast(stmt, (ast.Import, ast.ImportFrom, ast.TypeAlias, ast.Pass, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else not is_ast(ex.value, ast.Constant) if (ex := as_ast(stmt, ast.Expr)) is not None else _WrapperAstProbe.decorator_simple_name(if_s.test) != 'TYPE_CHECKING' if (if_s := as_ast(stmt, ast.If)) is not None else _expr_contains_call(asgn.value) if (asgn := as_ast(stmt, ast.Assign)) is not None else bool(ann.value and _expr_contains_call(ann.value)) if (ann := as_ast(stmt, ast.AnnAssign)) is not None else True
 
 def _node_end_line(node: PositionedAstNode) -> int: return ends[0] if (ends := end_line_numbers(node)) else node.lineno
+
 def _node_end_col(node: PositionedAstNode) -> int: return ends[0] if (ends := end_column_offsets(node)) else node.col_offset
 _SpanReplacement = declare_record('_SpanReplacement', [('start_line', 'int'), ('start_col', 'int'), ('end_line', 'int'), ('end_col', 'int'), ('text', 'str')], namespace={'for_node': classmethod(lambda cls, node, text: cls(start_line=node.lineno, start_col=node.col_offset, end_line=_node_end_line(node), end_col=_node_end_col(node), text=text))})
+
 def _byte_col_to_char_col(line: str, byte_col: int) -> int: return len((raw := line.encode('utf-8'))[:max(0, min(byte_col, len(raw)))].decode('utf-8'))
 
 def _apply_span_replacements_to_block(lines: Sequence[str], base_lineno: int, replacements: Sequence[_SpanReplacement]) -> list[str]:
@@ -171,13 +170,14 @@ def _owner_passthrough_target(expr: ast.expr) -> str | None:
     return f'self.{pair[1]}' if (pair := probe.simple_attr(expr)) is not None and pair[0] == 'self' else None
 
 def _decorator_simple_name(dec: ast.expr) -> str: return _WrapperAstProbe().decorator_simple_name(dec)
+
 def _is_initvar_annotation(annotation: ast.expr) -> bool: return _WrapperAstProbe().annotation_tag(annotation) == 'InitVar'
+
 def _is_kw_only_sentinel(annotation: ast.expr) -> bool: return _WrapperAstProbe().annotation_tag(annotation) == 'KW_ONLY'
 
 def _single_var_assign(stmt: ast.stmt) -> tuple[str, ast.expr] | None:
     """Return `(var_name, rhs)` for `x = rhs` or `x: T = rhs`."""
-    probe = _WrapperAstProbe()
-    if (assign := probe.as_assign(stmt)) is not None and len(assign.targets) == 1 and (var_name := probe.name_id(assign.targets[0])): return (var_name, assign.value)
+    if (assign := (probe := _WrapperAstProbe()).as_assign(stmt)) is not None and len(assign.targets) == 1 and (var_name := probe.name_id(assign.targets[0])): return (var_name, assign.value)
     if (ann := probe.as_ann_assign(stmt)) is not None:
         vals = optional_values(ann)
         if (var_name := probe.name_id(ann.target)) and vals: return (var_name, vals[0])
@@ -185,8 +185,7 @@ def _single_var_assign(stmt: ast.stmt) -> tuple[str, ast.expr] | None:
 
 def _single_self_attr_assign(stmt: ast.stmt, recv_name: str) -> tuple[str, ast.expr, ast.expr | None] | None:
     """Return `(attr_name, rhs, annotation)` for `self.a = rhs` or `self.a: T = rhs`."""
-    probe = _WrapperAstProbe()
-    if (assign := probe.as_assign(stmt)) is not None and len(assign.targets) == 1 and ((pair := probe.simple_attr(assign.targets[0])) is not None) and (pair[0] == recv_name):
+    if (assign := (probe := _WrapperAstProbe()).as_assign(stmt)) is not None and len(assign.targets) == 1 and ((pair := probe.simple_attr(assign.targets[0])) is not None) and (pair[0] == recv_name):
         return (pair[1], assign.value, None)
     if (ann := probe.as_ann_assign(stmt)) is not None:
         if (pair := probe.simple_attr(ann.target)) is None or pair[0] != recv_name: return None
@@ -194,8 +193,11 @@ def _single_self_attr_assign(stmt: ast.stmt, recv_name: str) -> tuple[str, ast.e
     return None
 
 def _call_for_func(parent: ast.AST, target: ast.AST) -> ast.Call | None: return call if (call := _WrapperAstProbe().as_call(parent)) is not None and call.func is target else None
+
 def _attr_for_value(parent: ast.AST, target: ast.AST) -> ast.Attribute | None: return attr if (attr := _WrapperAstProbe().as_attribute(parent)) is not None and attr.value is target else None
+
 def _lookup_parent_call(parents: Mapping[ast.AST, ast.AST], target: ast.AST) -> ast.Call | None: return _call_for_func(parent, target) if (parent := parents.get(target)) is not None else None
+
 def _lookup_parent_attr(parents: Mapping[ast.AST, ast.AST], target: ast.AST) -> ast.Attribute | None: return _attr_for_value(parent, target) if (parent := parents.get(target)) is not None else None
 
 def _dataclass_kw_only_default(cls_node: ast.ClassDef) -> bool:
@@ -231,8 +233,7 @@ class _WrapperFieldSpec:
     kw_only: bool = False
     init_param: bool = True
     def bind_default(self, wrapper_source_lines: Sequence[str], wrapper_name: str) -> _BoundFieldValue:
-        if self.default_factory_expr is not None:
-            return _BoundFieldValue(spec=self, expr=None, expr_text=f'{_node_source_text(wrapper_source_lines, self.default_factory_expr)}()', from_factory=True)
+        if self.default_factory_expr is not None: return _BoundFieldValue(spec=self, expr=None, expr_text=f'{_node_source_text(wrapper_source_lines, self.default_factory_expr)}()', from_factory=True)
         if self.default_expr is not None: return _BoundFieldValue(spec=self, expr=self.default_expr, expr_text=_node_source_text(wrapper_source_lines, self.default_expr))
         raise NeedsInput(f'`{wrapper_name}(...)` is missing required field `{self.name}`.', NeededInput.PROOF)
 
@@ -248,21 +249,19 @@ class _BoundFieldValue:
         if self.from_factory or self.expr is None: return False
         if (probe := _WrapperAstProbe()).is_constant(self.expr): return True
         return False if not (name_id := probe.name_id(self.expr)) else local_info.written_names.get(name_id, 0) <= 1 and name_id not in local_info.nonlocal_or_global
-
 _FieldCallAccumulator = declare_record('_FieldCallAccumulator', [('name', 'str'), ('default_expr', 'ast.expr | None', None), ('default_factory_expr', 'ast.expr | None', None), ('kw_only', 'bool', False), ('init_param', 'bool', True)], frozen=False)
+
 def _apply_field_default(acc: _FieldCallAccumulator, value: ast.expr) -> None: acc.default_expr = value
+
 def _apply_field_default_factory(acc: _FieldCallAccumulator, value: ast.expr) -> None: acc.default_factory_expr = value
 
 def _apply_field_kw_only(acc: _FieldCallAccumulator, value: ast.expr) -> None:
-    if (flag := _WrapperAstProbe().constant_bool(value)) is None:
-        raise NeedsInput(f'dataclass field `{acc.name}` has non-constant `{_KwOnlyFieldKeyword.family_name}`.', NeededInput.PROOF)
+    if (flag := _WrapperAstProbe().constant_bool(value)) is None: raise NeedsInput(f'dataclass field `{acc.name}` has non-constant `{_KwOnlyFieldKeyword.family_name}`.', NeededInput.PROOF)
     acc.kw_only = flag
 
 def _apply_field_init(acc: _FieldCallAccumulator, value: ast.expr) -> None:
-    if (flag := _WrapperAstProbe().constant_bool(value)) is None:
-        raise NeedsInput(f'dataclass field `{acc.name}` has non-constant `{_InitFieldKeyword.family_name}`.', NeededInput.PROOF)
+    if (flag := _WrapperAstProbe().constant_bool(value)) is None: raise NeedsInput(f'dataclass field `{acc.name}` has non-constant `{_InitFieldKeyword.family_name}`.', NeededInput.PROOF)
     acc.init_param = flag
-
 _FIELD_CALL_KEYWORD_HANDLERS: Mapping[str, Callable[[_FieldCallAccumulator, ast.expr], None]] = {_DefaultFieldKeyword.family_name: _apply_field_default, _DefaultFactoryFieldKeyword.family_name: _apply_field_default_factory, _KwOnlyFieldKeyword.family_name: _apply_field_kw_only, _InitFieldKeyword.family_name: _apply_field_init}
 
 def _parse_field_call(call: ast.Call, *, name: str, annotation_text: str, default_kw_only: bool) -> _WrapperFieldSpec:
@@ -286,12 +285,9 @@ def _extract_dataclass_fields(cls_node: ast.ClassDef, source_lines: Sequence[str
         if _is_classvar_annotation(ann): continue
         if _is_initvar_annotation(ann): raise NeedsInput(f'`{cls_node.name}` declares `InitVar` field `{fname}`.', NeededInput.PROOF)
         ann_text = _node_source_text(source_lines, ann)
-        vals = optional_values(ann_stmt)
-        val = vals[0] if vals else None
-        if (fcall := (probe.as_call(val) if val is not None else None)) is not None and _decorator_simple_name(fcall.func) == dataclass_field.__name__:
+        if (fcall := (probe.as_call(val) if (val := (vals[0] if (vals := optional_values(ann_stmt)) else None)) is not None else None)) is not None and _decorator_simple_name(fcall.func) == dataclass_field.__name__:
             fields.append(_parse_field_call(fcall, name=fname, annotation_text=ann_text, default_kw_only=kw_only_mode))
-        else:
-            fields.append(_WrapperFieldSpec(name=fname, annotation_text=ann_text, default_expr=val, kw_only=kw_only_mode))
+        else: fields.append(_WrapperFieldSpec(name=fname, annotation_text=ann_text, default_expr=val, kw_only=kw_only_mode))
     return tuple(fields)
 
 def _bind_dataclass_call(fields: Sequence[_WrapperFieldSpec], call: ast.Call, caller_source_lines: Sequence[str], wrapper_source_lines: Sequence[str], wrapper_name: str) -> tuple[_BoundFieldValue, ...]:
@@ -312,8 +308,7 @@ def _bind_dataclass_call(fields: Sequence[_WrapperFieldSpec], call: ast.Call, ca
         if fspec.name in bound_exprs:
             expr, expr_text = bound_exprs[fspec.name]
             result.append(_BoundFieldValue(spec=fspec, expr=expr, expr_text=expr_text))
-        else:
-            result.append(fspec.bind_default(wrapper_source_lines, wrapper_name))
+        else: result.append(fspec.bind_default(wrapper_source_lines, wrapper_name))
     return tuple(result)
 
 def _bind_init_call(init_fn: ast.FunctionDef, call: ast.Call, caller_source_lines: Sequence[str], wrapper_source_lines: Sequence[str], wrapper_name: str) -> tuple[str, dict[str, tuple[ast.expr, str, str]]]:
@@ -343,11 +338,9 @@ def _bind_init_call(init_fn: ast.FunctionDef, call: ast.Call, caller_source_line
         bound[kw.name] = (kw.value, _node_source_text(caller_source_lines, kw.value), ann_by_param[kw.name])
     for param in all_params:
         if param.arg in bound: continue
-        if (default_node := (pos_defaults.get(param.arg) or kw_defaults.get(param.arg))) is None:
-            raise NeedsInput(f'`{wrapper_name}(...)` is missing required `__init__` argument `{param.arg}`.', NeededInput.PROOF)
+        if (default_node := (pos_defaults.get(param.arg) or kw_defaults.get(param.arg))) is None: raise NeedsInput(f'`{wrapper_name}(...)` is missing required `__init__` argument `{param.arg}`.', NeededInput.PROOF)
         bound[param.arg] = (default_node, _node_source_text(wrapper_source_lines, default_node), ann_by_param[param.arg])
     return (all_pos[0].arg, bound)
-
 _MUTATING_CONTAINER_METHODS: frozenset[str] = frozenset({'add', 'append', 'appendleft', 'clear', 'difference_update', 'discard', 'extend', 'extendleft', 'insert', 'intersection_update', 'pop', 'popitem', 'popleft', 'remove', 'reverse', 'rotate', 'setdefault', 'sort', 'symmetric_difference_update', 'update'})
 
 def _root_self_attr_name(expr: ast.expr, self_name: str) -> str | None:
@@ -412,7 +405,25 @@ class _WrapperBodyInspector(ast.NodeVisitor):
         for stmt in cls_node.body:
             if (fn := probe.as_function(stmt)) is not None:
                 if _is_name_mangled(fn.name): self.has_mangled = True
-                self._inspect_method(fn)
+                decs = {_decorator_simple_name(d) for d in fn.decorator_list}
+                prev_init = self._in_init
+                prev_self = self._self_name
+                prev_cls = self._cls_name
+                self._in_init = fn.name in _INIT_LIFECYCLE_METHODS
+                all_pos = [*fn.args.posonlyargs, *fn.args.args]
+                if _STATIC_DECORATOR_NAME in decs:
+                    self._self_name = ''
+                    self._cls_name = ''
+                elif _CLASSMETHOD_DECORATOR_NAME in decs:
+                    self._self_name = ''
+                    self._cls_name = all_pos[0].arg if all_pos else ''
+                else:
+                    self._self_name = all_pos[0].arg if all_pos else ''
+                    self._cls_name = ''
+                for _stmt in fn.body: self.visit(_stmt)
+                self._in_init = prev_init
+                self._self_name = prev_self
+                self._cls_name = prev_cls
                 continue
             if (ann := probe.as_ann_assign(stmt)) is not None:
                 if (tname := probe.name_id(ann.target)) and _is_name_mangled(tname): self.has_mangled = True
@@ -425,35 +436,12 @@ class _WrapperBodyInspector(ast.NodeVisitor):
                 self.visit(stmt)
                 continue
             self.visit(stmt)
-    def _inspect_method(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        decs = {_decorator_simple_name(d) for d in fn.decorator_list}
-        prev_init = self._in_init
-        prev_self = self._self_name
-        prev_cls = self._cls_name
-        self._in_init = fn.name in _INIT_LIFECYCLE_METHODS
-        all_pos = [*fn.args.posonlyargs, *fn.args.args]
-        if _STATIC_DECORATOR_NAME in decs:
-            self._self_name = ''
-            self._cls_name = ''
-        elif _CLASSMETHOD_DECORATOR_NAME in decs:
-            self._self_name = ''
-            self._cls_name = all_pos[0].arg if all_pos else ''
-        else:
-            self._self_name = all_pos[0].arg if all_pos else ''
-            self._cls_name = ''
-        for stmt in fn.body: self.visit(stmt)
-        self._in_init = prev_init
-        self._self_name = prev_self
-        self._cls_name = prev_cls
     def visit_Call(self, node: ast.Call) -> None:
-        probe = _WrapperAstProbe()
-        if (callee := probe.name_id(node.func)) == builtins.super.__name__:
-            self.has_super = True
+        if (callee := (probe := _WrapperAstProbe()).name_id(node.func)) == builtins.super.__name__: self.has_super = True
         elif callee == builtins.type.__name__:
             if self._self_name and len(node.args) == 1 and (probe.name_id(node.args[0]) == self._self_name): self.has_class_introspection = True
         elif callee == self.wrapper_name or (self._cls_name and callee == self._cls_name): self.self_constructs = True
-        if self._in_non_init_method() and (func_attr := probe.as_attribute(node.func)) is not None and (func_attr.attr in _MUTATING_CONTAINER_METHODS):
-            self._record_chained_self_write(func_attr.value)
+        if self._in_non_init_method() and (func_attr := probe.as_attribute(node.func)) is not None and (func_attr.attr in _MUTATING_CONTAINER_METHODS): self._record_chained_self_write(func_attr.value)
         self.generic_visit(node)
     def _in_non_init_method(self) -> bool: return bool(self._self_name) and (not self._in_init)
     def _record_chained_self_write(self, expr: ast.expr) -> None:
@@ -469,10 +457,8 @@ class _WrapperBodyInspector(ast.NodeVisitor):
             if node.attr in ('__class__', '__dict__'): self.has_class_introspection = True
             self.all_self_attrs.add(node.attr)
             if probe.is_write_ctx(node.ctx):
-                if self._in_init:
-                    self.init_self_writes.add(node.attr)
-                else:
-                    self.method_self_writes.add(node.attr)
+                if self._in_init: self.init_self_writes.add(node.attr)
+                else: self.method_self_writes.add(node.attr)
         elif self._in_non_init_method() and probe.is_write_ctx(node.ctx): self._record_chained_self_write(node.value)
         self.generic_visit(node)
 
@@ -605,10 +591,8 @@ class _ReceiverUsageCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.generic_visit(node)
     def visit_Name(self, node: ast.Name) -> None:
         if node.id != self.receiver_name: return
-        if (attr_node := _lookup_parent_attr(self.parents, node)) is not None:
-            self.attr_nodes.append(attr_node)
-        else:
-            self.bare_escape = True
+        if (attr_node := _lookup_parent_attr(self.parents, node)) is not None: self.attr_nodes.append(attr_node)
+        else: self.bare_escape = True
 
 def _init_body_validator(_roots: Iterable[ast.AST]):
     has_return = False
@@ -619,21 +603,15 @@ def _init_body_validator(_roots: Iterable[ast.AST]):
     def _visit(_node: ast.AST) -> None:
         nonlocal has_nonlocal_or_global, has_return
         match _node:
-            case ast.Return():
-                has_return = True
-            case ast.Nonlocal():
-                has_nonlocal_or_global = True
-            case ast.Global():
-                has_nonlocal_or_global = True
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                local_writes.add(_node.name)
+            case ast.Return(): has_return = True
+            case ast.Nonlocal(): has_nonlocal_or_global = True
+            case ast.Global(): has_nonlocal_or_global = True
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): local_writes.add(_node.name)
             case ast.Name():
                 if _WrapperAstProbe().is_write_ctx(_node.ctx): local_writes.add(_node.id)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     for _root in _roots: _visit(_root)
     return (has_nonlocal_or_global, has_return, local_writes)
-
 _OBJECT_MEMBER_NAMES: frozenset[str] = frozenset(dir(object))
 
 def _owner_family_attrs_and_members(snapshot: CodemodSourceSnapshot, owner: OverlapClass) -> tuple[frozenset[str], frozenset[str], tuple[str, ...]]:
@@ -656,10 +634,8 @@ def _owner_family_attrs_and_members(snapshot: CodemodSourceSnapshot, owner: Over
         if (cls_info := index.classes_by_symbol.get(sym)) is not None:
             taken_members.update(cls_info.direct_declared_member_names)
             taken_attrs.update(cls_info.direct_declared_member_names)
-            try:
-                rel_cls = OverlapClass.for_symbol(snapshot, sym)
-            except NeedsInput:
-                continue
+            try: rel_cls = OverlapClass.for_symbol(snapshot, sym)
+            except NeedsInput: continue
             taken_members.update(_declared_member_names(rel_cls.node))
             inspector = _WrapperBodyInspector(rel_cls.facts.simple_name)
             inspector.inspect_class(rel_cls.node)
@@ -673,8 +649,7 @@ def _owner_family_attrs_and_members(snapshot: CodemodSourceSnapshot, owner: Over
             ext_members = _class_declared_member_names_from_facts(ext_facts)
             taken_members.update(ext_members)
             taken_attrs.update(ext_members)
-        else:
-            _record_unresolved(sym)
+        else: _record_unresolved(sym)
     return (frozenset(taken_members), frozenset(taken_attrs), tuple(unresolved_bases))
 
 class _ExternalAttrScanner(ast.NodeVisitor):
@@ -712,14 +687,11 @@ def _owner_self_attr_use_collector(_root: ast.AST, *, file_path: str, attr_name:
                         _visit_children(_node)
                         return
                     if probe.is_write_ctx(_node.ctx): raise NeedsInput(f'`self.{attr_name}` is reassigned or deleted at {file_path}:{_node.lineno}.', NeededInput.PROOF)
-                    if (outer := _lookup_parent_attr(parents, _node)) is None:
-                        raise NeedsInput(f'`self.{attr_name}` escapes as a bare object reference at {file_path}:{_node.lineno}.', NeededInput.PROOF)
-                    if outer.attr not in valid_wrapper_attrs:
-                        raise NeedsInput(f'`self.{attr_name}.{outer.attr}` at {file_path}:{outer.lineno} accesses an unknown wrapper attribute.', NeededInput.PROOF)
+                    if (outer := _lookup_parent_attr(parents, _node)) is None: raise NeedsInput(f'`self.{attr_name}` escapes as a bare object reference at {file_path}:{_node.lineno}.', NeededInput.PROOF)
+                    if outer.attr not in valid_wrapper_attrs: raise NeedsInput(f'`self.{attr_name}.{outer.attr}` at {file_path}:{outer.lineno} accesses an unknown wrapper attribute.', NeededInput.PROOF)
                     rewrites.append((outer, outer.attr))
                 _visit_children(_node)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return rewrites
 
@@ -728,15 +700,12 @@ def _collect_owner_self_attr_uses(snapshot: CodemodSourceSnapshot, owner: Overla
     family_syms = (owner.symbol, *snapshot.overlap_class_index.descendant_symbols(owner.symbol))
     rewrites_by_file: dict[str, list[tuple[ast.Attribute, str]]] = {}
     for sym in family_syms:
-        try:
-            cls_obj = OverlapClass.for_symbol(snapshot, sym)
-        except NeedsInput:
-            continue
+        try: cls_obj = OverlapClass.for_symbol(snapshot, sym)
+        except NeedsInput: continue
         parents = _find_parent_map(cls_obj.node)
         if (collector := _owner_self_attr_use_collector(cls_obj.node, file_path=cls_obj.file_path, attr_name=attr_name, is_owner=sym == owner.symbol, ctor_stmt=ctor_stmt, valid_wrapper_attrs=valid_wrapper_attrs, parents=parents)):
             rewrites_by_file.setdefault(cls_obj.file_path, []).extend(collector)
     return rewrites_by_file
-
 _WrapperMemberCatalog = declare_record('_WrapperMemberCatalog', [('methods', 'Mapping[str, ast.FunctionDef | ast.AsyncFunctionDef]'), ('property_names', 'frozenset[str]'), ('static_names', 'frozenset[str]'), ('classmethod_names', 'frozenset[str]'), ('classvar_names', 'frozenset[str]')], namespace={'is_callable_method': lambda self, member_name: member_name in self.methods and member_name not in self.property_names})
 
 def _wrapper_member_catalog(cls_node: ast.ClassDef) -> _WrapperMemberCatalog:
@@ -750,8 +719,7 @@ def _wrapper_member_catalog(cls_node: ast.ClassDef) -> _WrapperMemberCatalog:
     for idx, stmt in enumerate(cls_node.body):
         if _is_docstring_or_pass(stmt, idx) or _is_empty_slots_stmt(stmt): continue
         if (fn := probe.as_function(stmt)) is not None:
-            if (fn_name := fn.name) in _FORBIDDEN_WRAPPER_DUNDERS:
-                raise NeedsInput(f'`{cls_node.name}` defines special method `{fn_name}`; refusing automatic wrapper collapse.', NeededInput.PROOF)
+            if (fn_name := fn.name) in _FORBIDDEN_WRAPPER_DUNDERS: raise NeedsInput(f'`{cls_node.name}` defines special method `{fn_name}`; refusing automatic wrapper collapse.', NeededInput.PROOF)
             if fn_name in _INIT_LIFECYCLE_METHODS: continue
             dec_set = {_decorator_simple_name(d) for d in fn.decorator_list}
             methods[fn_name] = fn
@@ -763,8 +731,7 @@ def _wrapper_member_catalog(cls_node: ast.ClassDef) -> _WrapperMemberCatalog:
             if not (target_name := probe.name_id(ann_stmt.target)) or _is_kw_only_sentinel(ann_stmt.annotation): continue
             if _is_classvar_annotation(ann_stmt.annotation) or (not is_dc and bool(optional_values(ann_stmt))): classvars.add(target_name)
             continue
-        if (assign_stmt := probe.as_assign(stmt)) is not None and len(assign_stmt.targets) == 1 and (target_name := probe.name_id(assign_stmt.targets[0])) and (target_name != _SLOTS_ATTR_NAME):
-            classvars.add(target_name)
+        if (assign_stmt := probe.as_assign(stmt)) is not None and len(assign_stmt.targets) == 1 and (target_name := probe.name_id(assign_stmt.targets[0])) and (target_name != _SLOTS_ATTR_NAME): classvars.add(target_name)
     return _WrapperMemberCatalog(methods=methods, property_names=frozenset(props), static_names=frozenset(statics), classmethod_names=frozenset(classmethods), classvar_names=frozenset(classvars))
 
 class _WrapperCollapsePlan(ABC):
@@ -811,26 +778,20 @@ class _OwnerDelegateCollapsePlan(_WrapperCollapsePlan):
             by_line: dict[int, list[_SpanReplacement]] = {}
             for outer_node, member_name in attr_nodes:
                 rep = _SpanReplacement.for_node(outer_node, self.owner_passthrough_map[member_name] if member_name in self.owner_passthrough_map else f'self.{self.member_rename_map.get(member_name, member_name)}')
-                if outer_node.lineno != _node_end_line(outer_node):
-                    raise NeedsInput(f'multiline attribute chain `self.{self.attr_name}.{member_name}` at {file_path}:{outer_node.lineno}.', NeededInput.OPERATION)
+                if outer_node.lineno != _node_end_line(outer_node): raise NeedsInput(f'multiline attribute chain `self.{self.attr_name}.{member_name}` at {file_path}:{outer_node.lineno}.', NeededInput.OPERATION)
                 by_line.setdefault(outer_node.lineno, []).append(rep)
             for lineno, line_reps in sorted(by_line.items()):
-                if file_path == self.owner.file_path and ctor_start <= lineno <= ctor_end:
-                    raise NeedsInput(f'`self.{self.attr_name}` is both initialized and accessed on line {lineno}.', NeededInput.PROOF)
+                if file_path == self.owner.file_path and ctor_start <= lineno <= ctor_end: raise NeedsInput(f'`self.{self.attr_name}` is both initialized and accessed on line {lineno}.', NeededInput.PROOF)
                 updated = _apply_span_replacements_to_block([file_lines[lineno - 1]], lineno, line_reps)[0]
-                if file_path == self.owner.file_path:
-                    owner_updated_lines[lineno] = updated
-                else:
-                    edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=lineno, end_line=lineno, replacement_lines=(updated,), rationale=rationale))
-        if not (replacement_for_ctor := self.init_replacement_lines) and _removing_stmt_empties_block(self.caller_fn, self.ctor_stmt):
-            replacement_for_ctor = (f"{' ' * self.ctor_stmt.col_offset}pass\n",)
+                if file_path == self.owner.file_path: owner_updated_lines[lineno] = updated
+                else: edits.append(SourceSpanEdit.from_replacement_lines(file_path=file_path, start_line=lineno, end_line=lineno, replacement_lines=(updated,), rationale=rationale))
+        if not (replacement_for_ctor := self.init_replacement_lines) and _removing_stmt_empties_block(self.caller_fn, self.ctor_stmt): replacement_for_ctor = (f"{' ' * self.ctor_stmt.col_offset}pass\n",)
         edits.append(SourceSpanEdit.from_replacement_lines(file_path=self.owner.file_path, start_line=ctor_start, end_line=ctor_end, replacement_lines=replacement_for_ctor, rationale=rationale))
         if ctor_end == _node_end_line(self.owner.node):
             edits.pop()
             merged_tail = (*replacement_for_ctor, '\n', *folded_rendered) if folded_rendered else replacement_for_ctor
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=self.owner.file_path, start_line=ctor_start, end_line=ctor_end, replacement_lines=merged_tail, rationale=rationale))
-        else:
-            _append_folded_member_edits(edits, self.owner, owner_source, [], folded_rendered, rationale, owner_updated_lines=owner_updated_lines)
+        else: _append_folded_member_edits(edits, self.owner, owner_source, [], folded_rendered, rationale, owner_updated_lines=owner_updated_lines)
         for lineno, updated in sorted(owner_updated_lines.items()):
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=self.owner.file_path, start_line=lineno, end_line=lineno, replacement_lines=(updated,), rationale=rationale))
         del_start, del_end = _class_line_bounds(self.wrapper.node)
@@ -874,8 +835,7 @@ def _owner_folded_stmt_rewriter(_root: ast.AST, *, wrapper_simple: str, owner_si
                     reps.append(_SpanReplacement.for_node(_node, f'{owner_simple}.{mapped}'))
                     return
                 _visit_children(_node)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return reps
 
@@ -885,8 +845,7 @@ def _renamed_member_name(name: str, member_rename_map: Mapping[str, str]) -> str
 
 def _collect_owner_folded_stmt_replacements(stmt: ast.stmt, *, wrapper_simple: str, owner_simple: str, owner_passthrough_map: Mapping[str, str], member_rename_map: Mapping[str, str]) -> list[_SpanReplacement]:
     reps: list[_SpanReplacement] = []
-    probe = _WrapperAstProbe()
-    if (fn := probe.as_function(stmt)) is not None:
+    if (fn := (probe := _WrapperAstProbe()).as_function(stmt)) is not None:
         if (new_name := _renamed_member_name(fn.name, member_rename_map)):
             prefix_len = len('async def ') if probe.is_async_function(fn) else len('def ')
             name_start = fn.col_offset + prefix_len
@@ -916,7 +875,6 @@ class _EphemeralUse(ABC):
         raise NeedsInput(f'unrecognized wrapper member `{self.member_name}` at line {self.attr_node.lineno}.', NeededInput.PROOF)
     @abstractmethod
     def _replace_callable_method(self, fn_name: str, lead: Sequence[str], caller_lines: Sequence[str]) -> _SpanReplacement: """Build the call-site span replacement for a non-property method use."""
-
 _EphemeralCallUse = declare_record('_EphemeralCallUse', [('attr_node', 'ast.Attribute'), ('call_node', 'ast.Call'), ('member_name', 'str')], _bases=(_EphemeralUse,), namespace={'_replace_callable_method': lambda self, fn_name, lead, caller_lines: _build_call_prefix_replacement(fn_name, lead, self.attr_node, self.call_node, caller_lines)})
 
 @dataclass(frozen=True)
@@ -928,7 +886,6 @@ class _EphemeralAttrUse(_EphemeralUse):
 
 def _make_ephemeral_use(attr_node: ast.Attribute, parents: Mapping[ast.AST, ast.AST], member_name: str) -> _EphemeralUse:
     return _EphemeralCallUse(attr_node=attr_node, call_node=call_node, member_name=member_name) if (call_node := _lookup_parent_call(parents, attr_node)) is not None else _EphemeralAttrUse(attr_node=attr_node, member_name=member_name)
-
 _LocalVarEphemeralSite = declare_record('_LocalVarEphemeralSite', [('local_var_name', 'str'), ('ctor_stmt', 'ast.stmt'), ('var_attr_uses', 'tuple[_EphemeralUse, ...]'), ('temp_local_bindings', 'tuple[tuple[str, str, str], ...]'), ('caller_field_expr', 'Mapping[str, str]')])
 _ChainedEphemeralSite = declare_record('_ChainedEphemeralSite', [('chained_use', '_EphemeralUse'), ('caller_field_expr', 'Mapping[str, str]')])
 
@@ -985,8 +942,7 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
         del_start, del_end = _class_line_bounds(self.wrapper.node)
         if self.dest_file_path == self.wrapper.file_path:
             edits.append(SourceSpanEdit.from_replacement_lines(file_path=self.wrapper.file_path, start_line=del_start, end_line=del_end, replacement_lines=tuple(combined_lifted), rationale=rationale))
-        else:
-            edits.append(SourceSpanEdit.from_replacement_lines(file_path=self.wrapper.file_path, start_line=del_start, end_line=del_end, replacement_lines=(), rationale=rationale))
+        else: edits.append(SourceSpanEdit.from_replacement_lines(file_path=self.wrapper.file_path, start_line=del_start, end_line=del_end, replacement_lines=(), rationale=rationale))
         caller_span_reps: list[_SpanReplacement] = []
         called_top_names: set[str] = set()
         for lsite in self.local_sites:
@@ -1018,8 +974,7 @@ class _EphemeralHelperCollapsePlan(_WrapperCollapsePlan):
             if merged_ranges and s_ln <= merged_ranges[-1][1]:
                 prev_s, prev_e, prev_reps = merged_ranges[-1]
                 merged_ranges[-1] = (prev_s, max(prev_e, e_ln), [*prev_reps, *reps])
-            else:
-                merged_ranges.append((s_ln, e_ln, reps))
+            else: merged_ranges.append((s_ln, e_ln, reps))
         insert_lifted_into_caller = self.dest_file_path != self.wrapper.file_path and self.dest_file_path == self.caller_file_path
         insert_before_line: int | None = None
         if insert_lifted_into_caller:
@@ -1113,8 +1068,7 @@ def _lifted_method_body_rewriter(_root: ast.AST, *, body_start_line: int, recv_n
                         reps.append(_SpanReplacement.for_node(_node, f"{fn_name_map[attr_name]}({', '.join(lead)})"))
                         return
                     if attr_name in fn_name_map:
-                        if (call_node := _lookup_parent_call(parents, _node)) is None:
-                            raise NeedsInput(f'bound method reference `{recv_name}.{attr_name}` in `{wrapper_simple}.{method_name}`.', NeededInput.PROOF)
+                        if (call_node := _lookup_parent_call(parents, _node)) is None: raise NeedsInput(f'bound method reference `{recv_name}.{attr_name}` in `{wrapper_simple}.{method_name}`.', NeededInput.PROOF)
                         lead = [field_param_name[f] for f in needed_fields_by_method[attr_name]]
                         reps.append(_build_call_prefix_replacement(fn_name_map[attr_name], lead, _node, call_node, wrapper_lines))
                         return
@@ -1126,8 +1080,7 @@ def _lifted_method_body_rewriter(_root: ast.AST, *, body_start_line: int, recv_n
                         reps.append(_SpanReplacement.for_node(_node, fn_name_map[attr_name]))
                         return
                 _visit_children(_node)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return reps
 
@@ -1160,8 +1113,7 @@ def _render_remaining_method_params(args: ast.arguments, source_lines: Sequence[
     posonly = list(args.posonlyargs)
     regular = list(args.args)
     if drop_first:
-        if posonly:
-            posonly = posonly[1:]
+        if posonly: posonly = posonly[1:]
         elif regular: regular = regular[1:]
     all_pos = [*posonly, *regular]
     defaults_map: dict[int, ast.expr] = {}
@@ -1220,11 +1172,9 @@ def _init_stmt_inline_rewriter(_root: ast.AST, *, init_self_name: str, owner_pas
                     return
                 _visit_children(_node)
             case ast.Name():
-                if _node.id in param_subst and _WrapperAstProbe().is_load_ctx(_node.ctx):
-                    reps.append(_SpanReplacement.for_node(_node, param_subst[_node.id]))
+                if _node.id in param_subst and _WrapperAstProbe().is_load_ctx(_node.ctx): reps.append(_SpanReplacement.for_node(_node, param_subst[_node.id]))
                 elif _node.id == init_self_name and init_self_name != 'self': reps.append(_SpanReplacement.for_node(_node, 'self'))
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return reps
 
@@ -1240,10 +1190,8 @@ def _find_init_lifecycle_methods(cls_node: ast.ClassDef, wrapper_qualname: str) 
     for stmt in cls_node.body:
         if (fn := probe.as_function(stmt)) is None or fn.name not in _INIT_LIFECYCLE_METHODS: continue
         if (sync_fn := probe.as_sync_function(fn)) is None: raise NeedsInput(f'`{wrapper_qualname}` defines async `{fn.name}`.', NeededInput.PROOF)
-        if sync_fn.name == _INIT_METHOD_NAME:
-            init_fn = sync_fn
-        else:
-            post_init_fn = sync_fn
+        if sync_fn.name == _INIT_METHOD_NAME: init_fn = sync_fn
+        else: post_init_fn = sync_fn
     return (init_fn, post_init_fn)
 
 def _build_owner_delegate_plan(snapshot: CodemodSourceSnapshot, wrapper: OverlapClass, owner: OverlapClass, attr_name: str, ctor_stmt: ast.stmt, ctor_call: ast.Call, caller_fn: ast.FunctionDef | ast.AsyncFunctionDef, inspector: _WrapperBodyInspector) -> _OwnerDelegateCollapsePlan:
@@ -1252,23 +1200,19 @@ def _build_owner_delegate_plan(snapshot: CodemodSourceSnapshot, wrapper: Overlap
     wrapper_simple = wrapper.facts.simple_name
     family_ranges: dict[str, list[tuple[int, int]]] = {}
     for sym in (owner.symbol, *snapshot.overlap_class_index.descendant_symbols(owner.symbol)):
-        try:
-            cls_obj = OverlapClass.for_symbol(snapshot, sym)
-        except NeedsInput:
-            continue
+        try: cls_obj = OverlapClass.for_symbol(snapshot, sym)
+        except NeedsInput: continue
         family_ranges.setdefault(cls_obj.file_path, []).append((cls_obj.node.lineno, _node_end_line(cls_obj.node)))
     if (ext_hit := _external_attribute_access_exists(snapshot, attr_name, {k: tuple(v) for k, v in family_ranges.items()})):
         raise NeedsInput(f'attribute `.{attr_name}` of `{owner.qualname}` is accessed outside its class family at {ext_hit}.', NeededInput.PROOF)
-    if not (catalog := _wrapper_member_catalog(wrapper.node)).methods:
-        raise NeedsInput(f'`{wrapper.qualname}` declares no non-init methods to fold onto `{owner.qualname}`.', NeededInput.SOURCE_CHANGE)
+    if not (catalog := _wrapper_member_catalog(wrapper.node)).methods: raise NeedsInput(f'`{wrapper.qualname}` declares no non-init methods to fold onto `{owner.qualname}`.', NeededInput.SOURCE_CHANGE)
     taken_members, taken_attrs, unresolved_external_bases = _owner_family_attrs_and_members(snapshot, owner)
     member_rename_map: dict[str, str] = {}
     all_wrapper_member_names = set(catalog.methods) | set(catalog.classvar_names)
     reserved_member_names = set(taken_members) | all_wrapper_member_names
     attr_prefix = f"_{attr_name.lstrip('_')}_"
     for mname in sorted(all_wrapper_member_names):
-        if not (mname in taken_members or (bool(unresolved_external_bases) and (not mname.startswith(attr_prefix)))):
-            member_rename_map[mname] = mname
+        if not (mname in taken_members or (bool(unresolved_external_bases) and (not mname.startswith(attr_prefix)))): member_rename_map[mname] = mname
         elif attr_name.startswith('_') and (not mname.startswith('__')):
             if (prefixed := f"{attr_prefix}{mname.lstrip('_')}") in reserved_member_names:
                 raise NeedsInput(f'folded member `{mname}` from `{wrapper.qualname}` collides on `{owner.qualname}` (even after prefixing to `{prefixed}`).', NeededInput.PROOF)
@@ -1294,8 +1238,7 @@ def _build_owner_delegate_plan(snapshot: CodemodSourceSnapshot, wrapper: Overlap
             ann_text = bf.spec.annotation_text if owner.file_path == wrapper.file_path else ''
             init_replacement_lines.append(f"{stmt_indent}self.{bf.spec.name}{(f': {ann_text}' if ann_text else '')} = {bf.expr_text}\n")
         if post_init_fn is not None:
-            if len([*post_init_fn.args.posonlyargs, *post_init_fn.args.args]) != 1:
-                raise NeedsInput(f'`{wrapper.qualname}.__post_init__` takes extra arguments.', NeededInput.PROOF)
+            if len([*post_init_fn.args.posonlyargs, *post_init_fn.args.args]) != 1: raise NeedsInput(f'`{wrapper.qualname}.__post_init__` takes extra arguments.', NeededInput.PROOF)
             _p_val_has_nonlocal_or_global, _p_val_has_return, _p_val_local_writes = _init_body_validator(post_init_fn.body)
             if _p_val_has_return or _p_val_has_nonlocal_or_global: raise NeedsInput(f'`{wrapper.qualname}.__post_init__` uses return/nonlocal/global.', NeededInput.PROOF)
             if _p_val_local_writes & caller_locals: raise NeedsInput(f'`{wrapper.qualname}.__post_init__` local variables collide with `{caller_fn.name}`.', NeededInput.PROOF)
@@ -1326,11 +1269,9 @@ def _build_owner_delegate_plan(snapshot: CodemodSourceSnapshot, wrapper: Overlap
             if idx_s not in skipped_init_stmts: counter.visit(i_stmt)
         param_subst: dict[str, str] = {}
         for pname, (pexpr, ptext, _pann) in bound_params.items():
-            if _is_safe_inline_init_param(pexpr, counter.counts.get(pname, 0)):
-                param_subst[pname] = ptext
+            if _is_safe_inline_init_param(pexpr, counter.counts.get(pname, 0)): param_subst[pname] = ptext
             else:
-                if (tmp_var := f"_{attr_name.lstrip('_')}_{pname}") in caller_locals:
-                    raise NeedsInput(f'temp binding `{tmp_var}` collides with local in `{caller_fn.name}`.', NeededInput.PROOF)
+                if (tmp_var := f"_{attr_name.lstrip('_')}_{pname}") in caller_locals: raise NeedsInput(f'temp binding `{tmp_var}` collides with local in `{caller_fn.name}`.', NeededInput.PROOF)
                 init_replacement_lines.append(f'{stmt_indent}{tmp_var} = {ptext}\n')
                 param_subst[pname] = tmp_var
         for idx_s, i_stmt in enumerate(init_fn.body):
@@ -1375,39 +1316,6 @@ def _readonly_init_rhs_scanner(root: ast.AST, init_self_name: str, bound_params:
             _r_reps.append(_SpanReplacement.for_node(node, ptext))
     return (_r_uses_self, _r_reps)
 
-def _extract_readonly_init_fields(init_fn: ast.FunctionDef, ctor_call: ast.Call, caller_lines: Sequence[str], wrapper_lines: Sequence[str], wrapper_name: str, class_body_anns: Mapping[str, str] | None=None) -> tuple[_BoundFieldValue, ...]:
-    """Extract read-only `self.<f> = <expr>` fields from a simple custom `__init__`."""
-    class_anns = class_body_anns or {}
-    init_self_name, bound_params = _bind_init_call(init_fn, ctor_call, caller_lines, wrapper_lines, wrapper_name)
-    fields: list[_BoundFieldValue] = []
-    seen_fields: set[str] = set()
-    probe = _WrapperAstProbe()
-    for idx_s, stmt in enumerate(init_fn.body):
-        if _is_docstring_or_pass(stmt, idx_s): continue
-        if (assigned := _single_self_attr_assign(stmt, init_self_name)) is None:
-            raise NeedsInput(f'`{wrapper_name}.__init__` contains non-assignment statement at line {stmt.lineno}.', NeededInput.PROOF)
-        fname, rhs, st_ann = assigned
-        if fname in seen_fields: raise NeedsInput(f'`{wrapper_name}.__init__` assigns `self.{fname}` more than once.', NeededInput.PROOF)
-        seen_fields.add(fname)
-        _scanner_uses_self, _scanner_reps = _readonly_init_rhs_scanner(rhs, init_self_name, bound_params)
-        if _scanner_uses_self: raise NeedsInput(f'`{wrapper_name}.__init__` reads `self` while computing `self.{fname}`.', NeededInput.PROOF)
-        ann_text = _node_source_text(wrapper_lines, st_ann) if st_ann is not None else class_anns.get(fname, '')
-        if (rhs_name := probe.name_id(rhs)) and rhs_name in bound_params:
-            pexpr, ptext, pann = bound_params[rhs_name]
-            spec = _WrapperFieldSpec(name=fname, annotation_text=ann_text or pann)
-            fields.append(_BoundFieldValue(spec=spec, expr=pexpr, expr_text=ptext))
-        else:
-            rhs_s_ln = statement_start_line(stmt)
-            rhs_e_ln = _node_end_line(stmt)
-            rewritten_stmt_lines = _apply_span_replacements_to_block(wrapper_lines[rhs_s_ln - 1:rhs_e_ln], rhs_s_ln, _scanner_reps)
-            rewritten_text = ''.join(rewritten_stmt_lines).strip()
-            if (eq_idx := rewritten_text.find('=')) == -1:
-                raise NeedsInput(f'cannot extract RHS expression for `self.{fname}` in `{wrapper_name}.__init__`.', NeededInput.OPERATION)
-            expr_text = rewritten_text[eq_idx + 1:].strip()
-            spec = _WrapperFieldSpec(name=fname, annotation_text=ann_text)
-            fields.append(_BoundFieldValue(spec=spec, expr=None, expr_text=expr_text))
-    return tuple(fields)
-
 def _compute_needed_fields_by_method(wrapper_simple: str, catalog: _WrapperMemberCatalog, field_order: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
     """Compute exact transitive field dependencies for every wrapper method via fixed point."""
     field_set = frozenset(field_order)
@@ -1425,10 +1333,8 @@ def _compute_needed_fields_by_method(wrapper_simple: str, catalog: _WrapperMembe
         if collector.bare_escape: raise NeedsInput(f'`{wrapper_simple}.{mname}` passes or returns bare `{recv_name}`.', NeededInput.PROOF)
         allowed = valid_class_attrs if is_cls else valid_instance_attrs
         for attr_node in collector.attr_nodes:
-            if (aname := attr_node.attr) not in allowed:
-                raise NeedsInput(f'`{wrapper_simple}.{mname}` accesses unsupported `{recv_name}.{aname}` at line {attr_node.lineno}.', NeededInput.PROOF)
-            if not is_cls and aname in field_set:
-                direct_fields[mname].add(aname)
+            if (aname := attr_node.attr) not in allowed: raise NeedsInput(f'`{wrapper_simple}.{mname}` accesses unsupported `{recv_name}.{aname}` at line {attr_node.lineno}.', NeededInput.PROOF)
+            if not is_cls and aname in field_set: direct_fields[mname].add(aname)
             elif aname in catalog.methods:
                 direct_calls[mname].add(aname)
                 if aname not in catalog.property_names and _lookup_parent_call(collector.parents, attr_node) is None:
@@ -1458,17 +1364,13 @@ def _local_var_use_collector_fn(_target: ast.AST, *, var_name: str, ctor_stmt: a
             probe = _WrapperAstProbe()
             if _node_is_inside(node, ctor_stmt) and _NamespaceAstProbe().is_store_ctx(node.ctx): return (uses, used_fields)
             if probe.is_write_ctx(node.ctx): raise NeedsInput(f'wrapper local `{var_name}` is mutated at line {node.lineno}.', NeededInput.PROOF)
-            if (attr_node := _lookup_parent_attr(fn_parents, node)) is None:
-                raise NeedsInput(f'wrapper local `{var_name}` escapes as a bare value at line {node.lineno}.', NeededInput.PROOF)
+            if (attr_node := _lookup_parent_attr(fn_parents, node)) is None: raise NeedsInput(f'wrapper local `{var_name}` escapes as a bare value at line {node.lineno}.', NeededInput.PROOF)
             if probe.is_write_ctx(attr_node.ctx): raise NeedsInput(f'`{var_name}.{attr_node.attr}` is mutated at line {attr_node.lineno}.', NeededInput.PROOF)
-            if (member_name := attr_node.attr) not in valid_wrapper_attrs:
-                raise NeedsInput(f'`{var_name}.{member_name}` at line {attr_node.lineno} is not a declared wrapper member.', NeededInput.PROOF)
+            if (member_name := attr_node.attr) not in valid_wrapper_attrs: raise NeedsInput(f'`{var_name}.{member_name}` at line {attr_node.lineno} is not a declared wrapper member.', NeededInput.PROOF)
             call_ref = _lookup_parent_call(fn_parents, attr_node)
-            if catalog.is_callable_method(member_name) and call_ref is None:
-                raise NeedsInput(f'bound method `{var_name}.{member_name}` escapes without call at line {attr_node.lineno}.', NeededInput.PROOF)
+            if catalog.is_callable_method(member_name) and call_ref is None: raise NeedsInput(f'bound method `{var_name}.{member_name}` escapes without call at line {attr_node.lineno}.', NeededInput.PROOF)
             uses.append(_make_ephemeral_use(attr_node, fn_parents, member_name))
-            if member_name in needed_fields_by_method:
-                used_fields.update(needed_fields_by_method[member_name])
+            if member_name in needed_fields_by_method: used_fields.update(needed_fields_by_method[member_name])
             elif member_name in field_names: used_fields.add(member_name)
     return (uses, used_fields)
 
@@ -1493,7 +1395,36 @@ def _build_ephemeral_helper_plan(snapshot: CodemodSourceSnapshot, wrapper: Overl
     class_body_anns = {} if uses_dc_init else _extract_class_body_attr_annotations(wrapper.node, wrapper_lines)
     def _bind_site_call(ctor_call: ast.Call) -> tuple[_BoundFieldValue, ...]:
         if uses_dc_init: return _bind_dataclass_call(dc_fields, ctor_call, caller_lines, wrapper_lines, wrapper_simple)
-        if init_fn is not None: return _extract_readonly_init_fields(init_fn, ctor_call, caller_lines, wrapper_lines, wrapper_simple, class_body_anns=class_body_anns)
+        if init_fn is not None:
+            wrapper_name = wrapper_simple
+            class_anns = class_body_anns or {}
+            init_self_name, bound_params = _bind_init_call(init_fn, ctor_call, caller_lines, wrapper_lines, wrapper_name)
+            fields: list[_BoundFieldValue] = []
+            seen_fields: set[str] = set()
+            probe = _WrapperAstProbe()
+            for idx_s, stmt in enumerate(init_fn.body):
+                if _is_docstring_or_pass(stmt, idx_s): continue
+                if (assigned := _single_self_attr_assign(stmt, init_self_name)) is None: raise NeedsInput(f'`{wrapper_name}.__init__` contains non-assignment statement at line {stmt.lineno}.', NeededInput.PROOF)
+                fname, rhs, st_ann = assigned
+                if fname in seen_fields: raise NeedsInput(f'`{wrapper_name}.__init__` assigns `self.{fname}` more than once.', NeededInput.PROOF)
+                seen_fields.add(fname)
+                _scanner_uses_self, _scanner_reps = _readonly_init_rhs_scanner(rhs, init_self_name, bound_params)
+                if _scanner_uses_self: raise NeedsInput(f'`{wrapper_name}.__init__` reads `self` while computing `self.{fname}`.', NeededInput.PROOF)
+                ann_text = _node_source_text(wrapper_lines, st_ann) if st_ann is not None else class_anns.get(fname, '')
+                if (rhs_name := probe.name_id(rhs)) and rhs_name in bound_params:
+                    pexpr, ptext, pann = bound_params[rhs_name]
+                    spec = _WrapperFieldSpec(name=fname, annotation_text=ann_text or pann)
+                    fields.append(_BoundFieldValue(spec=spec, expr=pexpr, expr_text=ptext))
+                else:
+                    rhs_s_ln = statement_start_line(stmt)
+                    rhs_e_ln = _node_end_line(stmt)
+                    rewritten_stmt_lines = _apply_span_replacements_to_block(wrapper_lines[rhs_s_ln - 1:rhs_e_ln], rhs_s_ln, _scanner_reps)
+                    if (eq_idx := (rewritten_text := ''.join(rewritten_stmt_lines).strip()).find('=')) == -1:
+                        raise NeedsInput(f'cannot extract RHS expression for `self.{fname}` in `{wrapper_name}.__init__`.', NeededInput.OPERATION)
+                    expr_text = rewritten_text[eq_idx + 1:].strip()
+                    spec = _WrapperFieldSpec(name=fname, annotation_text=ann_text)
+                    fields.append(_BoundFieldValue(spec=spec, expr=None, expr_text=expr_text))
+            return tuple(fields)
         if ctor_call.args or ctor_call.keywords: raise NeedsInput(f'`{wrapper.qualname}` has no `__init__` yet receives constructor arguments.', NeededInput.PROOF)
         return ()
     first_bound = _bind_site_call(raw_sites[0][1])
@@ -1521,23 +1452,18 @@ def _build_ephemeral_helper_plan(snapshot: CodemodSourceSnapshot, wrapper: Overl
             caller_field_expr: dict[str, str] = {}
             for bf in bound_fields:
                 if bf.spec.name not in _var_collector_used_fields: continue
-                if bf.can_inline_direct(caller_local_info):
-                    caller_field_expr[bf.spec.name] = bf.expr_text
+                if bf.can_inline_direct(caller_local_info): caller_field_expr[bf.spec.name] = bf.expr_text
                 else:
-                    if (tmp_name := f"_{var_name.lstrip('_')}_{bf.spec.name}") in used_local_names:
-                        raise NeedsInput(f'temp binding `{tmp_name}` collides with local in `{caller_fn.name}`.', NeededInput.PROOF)
+                    if (tmp_name := f"_{var_name.lstrip('_')}_{bf.spec.name}") in used_local_names: raise NeedsInput(f'temp binding `{tmp_name}` collides with local in `{caller_fn.name}`.', NeededInput.PROOF)
                     used_local_names.add(tmp_name)
                     temp_local_bindings.append((bf.spec.name, tmp_name, bf.expr_text))
                     caller_field_expr[bf.spec.name] = tmp_name
             local_sites.append(_LocalVarEphemeralSite(local_var_name=var_name, ctor_stmt=ctor_stmt, var_attr_uses=tuple(_var_collector_uses), temp_local_bindings=tuple(temp_local_bindings), caller_field_expr=caller_field_expr))
             continue
-        if (outer_attr := _lookup_parent_attr(fn_parents, ctor_call)) is None:
-            raise NeedsInput(f'`{wrapper.qualname}(...)` at {caller_file_path}:{ctor_call.lineno} escapes as a bare object.', NeededInput.PROOF)
-        if (member_name := outer_attr.attr) not in valid_wrapper_attrs:
-            raise NeedsInput(f'chained wrapper access `.{member_name}` is not a declared member of `{wrapper.qualname}`.', NeededInput.PROOF)
+        if (outer_attr := _lookup_parent_attr(fn_parents, ctor_call)) is None: raise NeedsInput(f'`{wrapper.qualname}(...)` at {caller_file_path}:{ctor_call.lineno} escapes as a bare object.', NeededInput.PROOF)
+        if (member_name := outer_attr.attr) not in valid_wrapper_attrs: raise NeedsInput(f'chained wrapper access `.{member_name}` is not a declared member of `{wrapper.qualname}`.', NeededInput.PROOF)
         outer_call = _lookup_parent_call(fn_parents, outer_attr)
-        if catalog.is_callable_method(member_name) and outer_call is None:
-            raise NeedsInput(f'chained bound method `{wrapper_simple}(...).{member_name}` escapes without call.', NeededInput.PROOF)
+        if catalog.is_callable_method(member_name) and outer_call is None: raise NeedsInput(f'chained bound method `{wrapper_simple}(...).{member_name}` escapes without call.', NeededInput.PROOF)
         chained_sites.append(_ChainedEphemeralSite(chained_use=_make_ephemeral_use(outer_attr, fn_parents, member_name), caller_field_expr={bf.spec.name: bf.expr_text for bf in bound_fields}))
     parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
     wrapper_parsed = parsed_by_path[wrapper.file_path]
@@ -1586,16 +1512,12 @@ def _discover_single_caller_plan(snapshot: CodemodSourceSnapshot, wrapper: Overl
     """Prove `wrapper` is a single-caller wrapper and classify it into Mode 1 or Mode 2."""
     if (registration_reason := _registered_family_refusal_reason(snapshot, wrapper)): raise NeedsInput(registration_reason, NeededInput.PROOF)
     if (open_ext_reason := _open_extension_ancestor_refusal_reason(snapshot, wrapper)): raise NeedsInput(open_ext_reason, NeededInput.PROOF)
-    parsed_by_path = {m.file_path: m for m in snapshot.parsed_modules}
-    wrapper_parsed = parsed_by_path[wrapper.file_path]
-    wrapper_simple = wrapper.facts.simple_name
-    if (string_ref_reason := _string_import_refusal_reason(snapshot, wrapper_parsed.module_name, wrapper_simple)): raise NeedsInput(string_ref_reason, NeededInput.PROOF)
+    if (string_ref_reason := _string_import_refusal_reason(snapshot, (wrapper_parsed := (parsed_by_path := {m.file_path: m for m in snapshot.parsed_modules})[wrapper.file_path]).module_name, (wrapper_simple := wrapper.facts.simple_name))):
+        raise NeedsInput(string_ref_reason, NeededInput.PROOF)
     if (non_direct_reason := _non_direct_import_refusal_reason(snapshot, {wrapper_parsed.module_name: frozenset({wrapper_simple})}, {wrapper_simple: wrapper.file_path})):
         raise NeedsInput(non_direct_reason, NeededInput.PROOF)
-    if _module_declares_all_export(wrapper_parsed.module, wrapper_simple):
-        raise NeedsInput(f'`{wrapper.qualname}` is publicly exported via `__all__` in `{wrapper_parsed.module_name}`.', NeededInput.PROOF)
-    if snapshot.overlap_class_index.descendant_symbols(wrapper.symbol):
-        raise NeedsInput(f'`{wrapper.qualname}` has subclass(es); use `collapse-mixin` instead.', NeededInput.SOURCE_CHANGE)
+    if _module_declares_all_export(wrapper_parsed.module, wrapper_simple): raise NeedsInput(f'`{wrapper.qualname}` is publicly exported via `__all__` in `{wrapper_parsed.module_name}`.', NeededInput.PROOF)
+    if snapshot.overlap_class_index.descendant_symbols(wrapper.symbol): raise NeedsInput(f'`{wrapper.qualname}` has subclass(es); use `collapse-mixin` instead.', NeededInput.SOURCE_CHANGE)
     if wrapper.node.keywords: raise NeedsInput(f'`{wrapper.qualname}` declares class header keywords (`metaclass=...` / family kwargs).', NeededInput.PROOF)
     for base in wrapper.node.bases:
         if _base_simple_name(base) not in _TRIVIAL_WRAPPER_BASES:
@@ -1604,8 +1526,7 @@ def _discover_single_caller_plan(snapshot: CodemodSourceSnapshot, wrapper: Overl
         if not _is_dataclass_decorator(dec): raise NeedsInput(f'`{wrapper.qualname}` carries non-dataclass decorator `@{ast.unparse(dec)}`.', NeededInput.PROOF)
     inspector = _WrapperBodyInspector(wrapper_simple)
     inspector.inspect_class(wrapper.node)
-    if inspector.has_blocking_body_constructs():
-        raise NeedsInput(f'`{wrapper.qualname}` uses `super()`, name-mangled attributes, class introspection, or self-construction.', NeededInput.PROOF)
+    if inspector.has_blocking_body_constructs(): raise NeedsInput(f'`{wrapper.qualname}` uses `super()`, name-mangled attributes, class introspection, or self-construction.', NeededInput.PROOF)
     ctor_sites: list[tuple[str, str, ast.ClassDef | None, ast.FunctionDef | ast.AsyncFunctionDef, ast.stmt, ast.Call]] = []
     other_refs: list[tuple[str, PositionedAstNode, ast.AST | None]] = []
     importing_files: list[str] = []
@@ -1628,8 +1549,7 @@ def _discover_single_caller_plan(snapshot: CodemodSourceSnapshot, wrapper: Overl
                 if (stmt_node := _statement_enclosing_node(enc_fn, call_node)) is None:
                     raise NeedsInput(f'cannot resolve enclosing statement for `{wrapper.qualname}(...)` at {parsed.file_path}:{call_node.lineno}.', NeededInput.PROOF)
                 ctor_sites.append((parsed.file_path, parsed.module_name, enc_cls, enc_fn, stmt_node, call_node))
-            else:
-                other_refs.append((parsed.file_path, ref_node, parent))
+            else: other_refs.append((parsed.file_path, ref_node, parent))
     if not ctor_sites: raise NeedsInput(f'`{wrapper.qualname}` has 0 construction sites.', NeededInput.SOURCE_CHANGE)
     if len((caller_identities := {(cf, fn) for cf, _cm, _ec, fn, _st, _call in ctor_sites})) != 1:
         raise NeedsInput(f'`{wrapper.qualname}` is constructed from {len(caller_identities)} distinct functions/methods; collapse-single-caller-wrapper requires exactly 1 calling function/method.', NeededInput.SOURCE_CHANGE)
@@ -1677,8 +1597,7 @@ class _EnclosingScopeLocator(FunctionDefVisitorMixin, ast.NodeVisitor):
 def _wrapper_call_finder(root: ast.AST, wrapper_simple: str) -> list[ast.Call]:
     _result: list[ast.Call] = []
     for node in iter_ast_nodes(root, ast.Call):
-        if (probe := _WrapperAstProbe()).name_id(node.func) == wrapper_simple:
-            _result.append(node)
+        if (probe := _WrapperAstProbe()).name_id(node.func) == wrapper_simple: _result.append(node)
         elif (attr := probe.as_attribute(node.func)) is not None and attr.attr == wrapper_simple: _result.append(node)
     return _result
 
@@ -1700,8 +1619,7 @@ def _owner_attr_prescreen_checker(_root: ast.AST, attr_name: str, ctor_stmt: ast
                         ok = False
                         return
                 _visit_children(_node)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     _visit(_root)
     return ok
 
@@ -1752,10 +1670,8 @@ def screen_single_caller_wrapper_candidate(wrapper_node: ast.ClassDef, wrapper_m
     inspector = _WrapperBodyInspector(wrapper_simple)
     inspector.inspect_class(wrapper_node)
     if inspector.has_blocking_body_constructs(): return None
-    try:
-        catalog = _wrapper_member_catalog(wrapper_node)
-    except NeedsInput:
-        return None
+    try: catalog = _wrapper_member_catalog(wrapper_node)
+    except NeedsInput: return None
     if not catalog.methods: return None
     locator = _EnclosingScopeLocator(caller_lines_of_calls[0])
     locator.visit(caller_tree)
@@ -1775,10 +1691,8 @@ def screen_single_caller_wrapper_candidate(wrapper_node: ast.ClassDef, wrapper_m
     for fn_node in catalog.methods.values():
         if any((_decorator_simple_name(d) not in _EPHEMERAL_METHOD_DECORATORS for d in fn_node.decorator_list)): return None
     if (field_order := _prescreen_mode2_field_order(wrapper_node, inspector)) is None: return None
-    try:
-        _compute_needed_fields_by_method(wrapper_simple=wrapper_simple, catalog=catalog, field_order=field_order)
-    except NeedsInput:
-        return None
+    try: _compute_needed_fields_by_method(wrapper_simple=wrapper_simple, catalog=catalog, field_order=field_order)
+    except NeedsInput: return None
     fn_parents = _find_parent_map(enclosing_fn)
     local_info = _LocalBindingCollector(enclosing_fn)
     allowed_chained = set(catalog.methods) | set(field_order) | set(catalog.classvar_names)
@@ -1791,8 +1705,7 @@ def screen_single_caller_wrapper_candidate(wrapper_node: ast.ClassDef, wrapper_m
             if not _v_check_ok or _v_check_uses == 0: return None
             label = label or var_name
             continue
-        if (oattr := _lookup_parent_attr(fn_parents, c_call)) is None or oattr.attr not in allowed_chained or (catalog.is_callable_method(oattr.attr) and _lookup_parent_call(fn_parents, oattr) is None):
-            return None
+        if (oattr := _lookup_parent_attr(fn_parents, c_call)) is None or oattr.attr not in allowed_chained or (catalog.is_callable_method(oattr.attr) and _lookup_parent_call(fn_parents, oattr) is None): return None
         label = label or oattr.attr
     return EphemeralHelperCollapseMode(binding_label=label or wrapper_simple)
 
@@ -1856,8 +1769,7 @@ def _self_attr_name(expr: ast.expr) -> str | None: return None if (pair := _Wrap
 def _forwarded_attr_if_pure_forwarder(node: ast.FunctionDef | ast.AsyncFunctionDef, provider_methods: frozenset[str]) -> str | None:
     """Return `self.<attr>` name if `node` is a single-statement forwarder to a provider method."""
     if node.name not in provider_methods or node.decorator_list or len((body := _strip_leading_docstring(node))) != 1: return None
-    stmt_probe = _TowerStmtProbe()
-    if (value := stmt_probe.forwarder_value(body[0])) is None or (call := _WrapperAstProbe().as_call(value)) is None: return None
+    if (value := (stmt_probe := _TowerStmtProbe()).forwarder_value(body[0])) is None or (call := _WrapperAstProbe().as_call(value)) is None: return None
     return None if (func_attr := stmt_probe.as_attribute(call.func)) is None or func_attr.attr != node.name else _self_attr_name(func_attr.value)
 
 def _is_super_init_stmt(stmt: ast.stmt) -> bool:
@@ -1868,8 +1780,7 @@ def _is_super_init_stmt(stmt: ast.stmt) -> bool:
     return False if (recv := ast_probe.as_call(func_attr.value)) is None or ast_probe.name_id(recv.func) != 'super' else not recv.args and (not recv.keywords)
 
 def _is_provider_assign_stmt(stmt: ast.stmt, provider_names: frozenset[str], forwarded_attrs: frozenset[str]) -> bool:
-    ast_probe = _WrapperAstProbe()
-    if (assign := ast_probe.as_assign(stmt)) is None or len(assign.targets) != 1 or _self_attr_name(assign.targets[0]) not in forwarded_attrs: return False
+    if (assign := (ast_probe := _WrapperAstProbe()).as_assign(stmt)) is None or len(assign.targets) != 1 or _self_attr_name(assign.targets[0]) not in forwarded_attrs: return False
     return False if (call := ast_probe.as_call(assign.value)) is None or ast_probe.name_id(call.func) not in provider_names else not call.args and (not call.keywords)
 
 def _is_zero_arg_provider_init(node: ast.FunctionDef | ast.AsyncFunctionDef, provider_names: frozenset[str], forwarded_attrs: frozenset[str]) -> bool:
@@ -1903,20 +1814,11 @@ def _prune_deleted_class_imports(tree: ast.Module, deleted_names: frozenset[str]
     for stmt in tree.body:
         if (imp := probe.as_import_from(stmt)) is None or not (end_line := (imp.end_lineno or 0)) or len((kept := [alias for alias in imp.names if (alias.asname or alias.name) not in deleted_names])) == len(imp.names):
             continue
-        if not kept:
-            edits.append((imp.lineno - 1, end_line, ''))
+        if not kept: edits.append((imp.lineno - 1, end_line, ''))
         else:
             names_str = ', '.join((f'{a.name} as {a.asname}' if a.asname else a.name for a in kept))
             edits.append((imp.lineno - 1, end_line, f"from {'.' * imp.level}{imp.module or ''} import {names_str}\n"))
     return edits
-
-def _collect_imported_names(tree: ast.Module) -> set[str]:
-    names: set[str] = set()
-    probe = _TowerStmtProbe()
-    for stmt in tree.body:
-        if (imp := probe.as_import(stmt)) is not None:
-            for alias in imp.names: names.add(alias.asname or alias.name)
-    return names
 
 def _find_class_def_at_line(tree: ast.Module, line: int, name: str) -> ast.ClassDef | None:
     probe = _TowerStmtProbe()
@@ -1941,8 +1843,7 @@ class CollapseWrapperTowerOperation(RepositorySourceReprovedOperation):
         leaf_cls = OverlapClass.require(snapshot, self.target)
         verdicts = snapshot.class_overlap_verdicts
         candidates = find_wrapper_tower_candidates(verdicts.class_index, class_uses=verdicts.uses, declared_c3=verdicts)
-        if (matched := next((c for c in candidates if c.leaf.symbol == leaf_cls.symbol), None)) is None:
-            raise NeedsInput(f'Class `{leaf_cls.qualname}` is not the leaf of a proven compound wrapper tower.')
+        if (matched := next((c for c in candidates if c.leaf.symbol == leaf_cls.symbol), None)) is None: raise NeedsInput(f'Class `{leaf_cls.qualname}` is not the leaf of a proven compound wrapper tower.')
         flat_records = (matched.base, *matched.matched_providers)
         flat_base_names = tuple((rec.simple_name for rec in flat_records))
         provider_names = frozenset((rec.simple_name for rec in matched.matched_providers))
@@ -1981,7 +1882,13 @@ class CollapseWrapperTowerOperation(RepositorySourceReprovedOperation):
                 continue
             final_kept_nodes.append(stmt)
         missing_imports: list[str] = []
-        existing_imported_names = _collect_imported_names(leaf_tree)
+        tree = leaf_tree
+        names: set[str] = set()
+        _probe = _TowerStmtProbe()
+        for _stmt in tree.body:
+            if (imp := _probe.as_import(_stmt)) is not None:
+                for alias in imp.names: names.add(alias.asname or alias.name)
+        existing_imported_names = names
         for rec in flat_records:
             if rec.file_path != matched.leaf.file_path and rec.simple_name not in existing_imported_names:
                 missing_imports.append(f'from {rec.module_name} import {rec.simple_name}\n')

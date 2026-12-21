@@ -26,10 +26,8 @@ class PythonEnumBaseKind(AttributedStrEnum):
     def qualified_name(self) -> str: return f'{self.native_type.__module__}.{self.native_type.__qualname__}'
     @classmethod
     def for_qualified_name(cls, qualified_name: str) -> Self:
-        try:
-            return next((member for member in cls if member.qualified_name == qualified_name))
-        except StopIteration as error:
-            raise ValueError(f'{qualified_name!r} is not an exact standard-library enum base') from error
+        try: return next((member for member in cls if member.qualified_name == qualified_name))
+        except StopIteration as error: raise ValueError(f'{qualified_name!r} is not an exact standard-library enum base') from error
     def plain_enum_declaration(self, indexed): return not indexed.method_names if self is PythonEnumBaseKind.ENUM else False
 
 class PythonEnumMemberValueABC(ABC):
@@ -54,10 +52,8 @@ class PythonEnumAliasMemberValue(PythonEnumMemberValueABC):
     """A direct reference to one preceding member in the same class body."""
     member_name: str
     def native_value(self, base: PythonEnumBaseKind, name: str, count: int, previous_values: tuple[object, ...], values_by_name: Mapping[str, object]) -> object:
-        try:
-            return values_by_name[self.member_name]
-        except KeyError as error:
-            raise ValueError(f'Enum alias {self.member_name!r} has no preceding member') from error
+        try: return values_by_name[self.member_name]
+        except KeyError as error: raise ValueError(f'Enum alias {self.member_name!r} has no preceding member') from error
 
 PythonEnumMemberDeclaration = declare_record('PythonEnumMemberDeclaration', [('name', 'str'), ('value', 'PythonEnumMemberValueABC')], slots=True)
 
@@ -103,10 +99,8 @@ class PythonEnumDeclarationAuthority(PythonEnumDeclarationFacet):
     @property
     def identity_reasons(self) -> tuple[str, ...]: return ('its members are enum identities',)
     def require_mapping_key(self, member_name: str) -> Hashable:
-        try:
-            return self.native_members_by_name[member_name]
-        except KeyError as error:
-            raise ValueError(f'Enum declaration has no member {member_name!r}') from error
+        try: return self.native_members_by_name[member_name]
+        except KeyError as error: raise ValueError(f'Enum declaration has no member {member_name!r}') from error
     def plain_enum_declaration(self, indexed): return self.base.plain_enum_declaration(indexed)
 
 @dataclass(frozen=True)
@@ -138,22 +132,16 @@ class PythonEnumBaseAuthority:
             member_statements.append(statement)
         for statement, assigned in StatementValues.keyed(((statement, statement) for statement in member_statements)).supplied:
             match statement:
-                case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name)):
-                    pass
-                case _:
-                    raise ValueError('Enum member binding remains ambiguous')
+                case ast.Assign(targets=[ast.Name(id=name)]) | ast.AnnAssign(target=ast.Name(id=name)): pass
+                case _: raise ValueError('Enum member binding remains ambiguous')
             value = assigned.value
             if name.startswith('_') or not self.permits_new_member(name): raise ValueError('Enum key proof rejects configuration and hook bindings')
             member_value: PythonEnumMemberValueABC
-            try:
-                member_value = PythonEnumLiteralMemberValue(LiteralExpressionEffects(value).hashable_value)
+            try: member_value = PythonEnumLiteralMemberValue(LiteralExpressionEffects(value).hashable_value)
             except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-                if isinstance(value, ast.Name) and value.id in declared_names:
-                    member_value = PythonEnumAliasMemberValue(value.id)
-                elif isinstance(value, ast.Call) and (not value.args) and (not value.keywords) and (qualified_reference(value.func, frozenset(declared_names)) == 'enum.auto'):
-                    member_value = PythonEnumAutoMemberValue()
-                else:
-                    raise ValueError('Enum member value semantics remain open')
+                if isinstance(value, ast.Name) and value.id in declared_names: member_value = PythonEnumAliasMemberValue(value.id)
+                elif isinstance(value, ast.Call) and (not value.args) and (not value.keywords) and (qualified_reference(value.func, frozenset(declared_names)) == 'enum.auto'): member_value = PythonEnumAutoMemberValue()
+                else: raise ValueError('Enum member value semantics remain open')
             declarations.append(PythonEnumMemberDeclaration(name, member_value))
             declared_names.add(name)
         if len(declarations) < 2: raise ValueError('Enum key proof requires at least two declared members')

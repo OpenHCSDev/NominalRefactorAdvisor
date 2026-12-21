@@ -3,7 +3,6 @@
 Executable by file path; importing NRA is deliberately unnecessary in the
 selected application runtime. This is observation, not a provider sandbox.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
@@ -48,7 +47,6 @@ class ImportedModuleSource:
             if not callable(target): raise TypeError(f'Recorded initializer {qualname!r} is not callable')
             inspect.signature(target).bind()
             target()
-
 GenerationIdentity = declare_record('GenerationIdentity', [('module_name', 'str'), ('generator_qualname', 'str'), ('generator_sha256', 'str')], kw_only=True)
 BindingProbeInputs = declare_record('BindingProbeInputs', [('module_source', 'str'), ('module_sha256', 'str'), ('generator_module', 'str'), ('generator_source', 'str'), ('output_path', 'str'), ('import_roots', 'tuple[str, ...]', field(metadata={'nargs': '+'})), ('support_sources', 'tuple[str, ...]', field(metadata={'nargs': '*'}))], _bases=(GenerationIdentity,), kw_only=True)
 
@@ -60,10 +58,8 @@ class BindingProbeRequest(BindingProbeInputs, ABC):
         for declaration in fields(self):
             value = getattr(self, declaration.name)
             arguments.append('--' + declaration.name.replace('_', '-'))
-            if declaration.metadata.get('nargs'):
-                arguments.extend(value)
-            else:
-                arguments.append(value)
+            if declaration.metadata.get('nargs'): arguments.extend(value)
+            else: arguments.append(value)
         return tuple(arguments)
     @classmethod
     def from_arguments(cls) -> BindingProbeRequest:
@@ -76,7 +72,6 @@ class BindingProbeRequest(BindingProbeInputs, ABC):
         return member(**values)
     @abstractmethod
     def execute(self) -> tuple[GeneratedBindingObservation, ...]: ...
-
 FrameProjection = declare_record('FrameProjection', kw_only=True)
 ClassFrameProjection = declare_record('ClassFrameProjection', [('producer_local', 'str'), ('export_local', 'str'), ('registration_local', 'str')], _bases=(FrameProjection,), kw_only=True)
 GeneratedBindingProbeRequest = declare_record('GeneratedBindingProbeRequest', [('registration_module', 'str'), ('registration_name', 'str'), ('registration_source', 'str'), ('registration_sha256', 'str'), ('producer_module', 'str'), ('producer_source', 'str'), ('producer_sha256', 'str')], _bases=(BindingProbeRequest, ClassFrameProjection), kw_only=True, namespace={'execute': lambda self: GeneratedBindingProbe(self).run()})
@@ -115,8 +110,8 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
             pending.extend((value for value in code.co_consts if inspect.iscode(value)))
         return tuple(result)
     def compiled_generator(self) -> CodeType:
-        path = Path(self.request.generator_source).resolve()
-        if hashlib.sha256((source := path.read_bytes())).hexdigest() != self.request.generator_sha256: raise ValueError('Generator source differs from its immutable Git record')
+        if hashlib.sha256((source := (path := Path(self.request.generator_source).resolve()).read_bytes())).hexdigest() != self.request.generator_sha256:
+            raise ValueError('Generator source differs from its immutable Git record')
         if len((matches := tuple((code for code in self.code_scopes(compile(source, str(path), 'exec', dont_inherit=True)) if code.co_qualname.replace('.<locals>', '') == self.request.generator_qualname)))) != 1:
             raise ValueError('Generator scope has no unique code object')
         return matches[0]
@@ -133,10 +128,8 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
     @contextmanager
     def observed(self) -> Iterator[None]:
         sys.setprofile(self.observe)
-        try:
-            yield
-        finally:
-            sys.setprofile(None)
+        try: yield
+        finally: sys.setprofile(None)
     def run(self) -> tuple[GeneratedBindingObservation, ...]:
         sys.path[:0] = self.request.import_roots
         importlib.invalidate_caches()
@@ -196,8 +189,7 @@ class FactoryReturnProbe(CapturedFunctionProbe[FactoryReturnProbeRequest]):
     def nested_codes(self) -> frozenset[CodeType]: return frozenset(self.code_scopes(self.generator_code)[1:])
     def capture(self, frame: FrameType, value: object) -> None:
         if not inspect.isfunction(value): raise ValueError('Recorded factory must return a Python function')
-        if (function := cast(FunctionType, value)).__code__ not in self.nested_codes or function.__globals__ is not frame.f_globals:
-            raise ValueError('Factory return is not backed by its immutable nested source')
+        if (function := cast(FunctionType, value)).__code__ not in self.nested_codes or function.__globals__ is not frame.f_globals: raise ValueError('Factory return is not backed by its immutable nested source')
         self.captured[id(function)] = function
 
 @dataclass(kw_only=True)
@@ -231,8 +223,7 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
             monitoring.free_tool_id(tool)
     @cached_property
     def source_bytes(self) -> bytes:
-        if hashlib.sha256((source := Path(self.request.source_file).read_bytes())).hexdigest() != self.request.source_sha256:
-            raise ValueError('Loaded source differs from its captured content')
+        if hashlib.sha256((source := Path(self.request.source_file).read_bytes())).hexdigest() != self.request.source_sha256: raise ValueError('Loaded source differs from its captured content')
         return source
     @cached_property
     def future_flags(self) -> int:
@@ -257,8 +248,7 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
             return
         if event != 'return' or frame.f_code.co_name != '<module>' or (loader := self._loader_frame(frame)) is None or (not self._matches_source_input(loader)) or (self.request.namespace_local not in loader.f_locals) or (frame.f_globals is not loader.f_locals[self.request.namespace_local]) or (frame.f_code != self._compiled_source(frame.f_code.co_filename)):
             return
-        namespace = frame.f_globals
-        if not inspect.isfunction((function := namespace[self.request.source_name])): raise ValueError('Captured source did not produce a Python function')
+        if not inspect.isfunction((function := (namespace := frame.f_globals)[self.request.source_name])): raise ValueError('Captured source did not produce a Python function')
         self.executions[id(namespace)] = (namespace, function)
     def capture(self, frame: FrameType, value: object) -> None:
         namespace = frame.f_locals[self.request.namespace_local]
@@ -278,8 +268,7 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         target = directory / Path(self.request.source_file).name
         directory.mkdir(parents=True, exist_ok=True)
         with target.open('xb') as stream: stream.write(self.source_bytes)
-        if id(getattr((module := super().load_namespace()), self.request.source_name)) not in self.captured:
-            raise ValueError('Lazy namespace did not return the captured loader projection')
+        if id(getattr((module := super().load_namespace()), self.request.source_name)) not in self.captured: raise ValueError('Lazy namespace did not return the captured loader projection')
         return module
     def run(self) -> tuple[GeneratedBindingObservation, ...]:
         home = Path(self.request.output_path).resolve().parent / 'input-home'
@@ -292,5 +281,4 @@ def main() -> None:
     print(f'Observer: {sys.executable}; {sys.version}; source={source}; sha256={hashlib.sha256(source.read_bytes()).hexdigest()}', flush=True)
     request = BindingProbeRequest.from_arguments()
     GeneratedBindingObservation.write(Path(request.output_path), request.execute())
-
 if __name__ == '__main__': main()

@@ -12,7 +12,6 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import argparse
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 class ResultLimit(ABC):
     """How many rows of one listing to show."""

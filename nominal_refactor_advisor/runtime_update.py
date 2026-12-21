@@ -24,8 +24,7 @@ class UpdateRuntime(RuntimeUpdateOperation):
         previous = self.layout.current_ref()
         line, = self.settings.run(['git', 'ls-remote', '--exit-code', '--', previous.manifest.repository, 'refs/heads/main'], cwd=self.layout.home).splitlines()
         revision, reference = line.split('\t')
-        if reference != 'refs/heads/main' or not revision or any((character not in '0123456789abcdef' for character in revision)):
-            raise ValueError(f'Invalid main revision from git: {line!r}')
+        if reference != 'refs/heads/main' or not revision or any((character not in '0123456789abcdef' for character in revision)): raise ValueError(f'Invalid main revision from git: {line!r}')
         if revision == previous.manifest.revision:
             print(f'Runtime unchanged: {revision} at {previous.root}')
             return 0

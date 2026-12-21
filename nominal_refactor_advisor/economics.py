@@ -5,7 +5,6 @@ in nicer names.  This module keeps observed payoff, semantic compression,
 and working-tree change budgets as separate dimensions so reports do not mix
 detector/test growth with backend savings.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import subprocess
@@ -22,11 +21,7 @@ from nominal_refactor_advisor.models import CompressionCertificate, ImpactDelta,
 from nominal_refactor_advisor.planner import build_refactor_plans
 from nominal_refactor_advisor.json_reports import DataclassJsonReport, json_report_property
 _DEFAULT_SCAN_BUDGET_SECONDS = 600.0
-
-"""The proof's scans must fit the budget that binds an agent: its 10-minute tool
-cap. 20 s failed every cold scan (NRA on itself takes 94 s cold, 147 s with
-tests, on 4 cores, 11-08)."""
-
+"The proof's scans must fit the budget that binds an agent: its 10-minute tool\ncap. 20 s failed every cold scan (NRA on itself takes 94 s cold, 147 s with\ntests, on 4 cores, 11-08)."
 ImpactDeltaClassifier = declare_record('ImpactDeltaClassifier', namespace={'has_positive_impact': lambda self, delta: any((delta.lower_bound_removable_loc > 0, delta.upper_bound_removable_loc > 0, delta.repeated_mappings_centralized > 0, delta.dispatch_sites_eliminated > 0, delta.registration_sites_removed > 0, delta.shared_algorithm_sites_centralized > 0, delta.description_length_savings > 0))})
 IMPACT_DELTA_CLASSIFIER = ImpactDeltaClassifier()
 
@@ -40,7 +35,9 @@ def _finding_has_payoff_proof(finding: RefactorFinding) -> bool: return True if 
 def _is_test_file_path(file_path: str) -> bool: return (normalized := file_path.replace('\\', '/')).startswith('tests/') or '/tests/' in normalized or normalized.endswith('_test.py') or normalized.endswith('_tests.py') or normalized.startswith('test_') or ('/test_' in normalized)
 
 def _is_test_only_finding(finding: RefactorFinding) -> bool: return bool(finding.evidence) and all((_is_test_file_path(item.file_path) for item in finding.evidence))
+
 def _run_git_command(start_path: Path, *arguments: str) -> subprocess.CompletedProcess: return subprocess.run(['git', '-C', str(start_path), *arguments], check=False, capture_output=True, text=True)
+
 def _git_root(start_path: Path) -> Path: return start_path.resolve() if (result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0 else Path(result.stdout.strip()).resolve()
 
 @dataclass(frozen=True)
@@ -86,7 +83,6 @@ class RefactorEvidenceEconomics(DataclassJsonReport):
         semantic_payoff_finding_count = sum((1 for certificate in certificates if certificate.pays_rent))
         evidence_sites = frozenset(((item.file_path, item.line, item.symbol) for finding in finding_tuple for item in finding.evidence))
         return cls(finding_count=len(finding_tuple), plan_count=len(plan_tuple), evidence_site_count=len(evidence_sites), certificate_count=len(certificates), proven_finding_count=proven_finding_count, loc_payoff_finding_count=loc_payoff_finding_count, semantic_payoff_finding_count=semantic_payoff_finding_count, unproved_finding_count=len(unproved), unproved_detector_ids=sorted_tuple({finding.detector_id for finding in unproved}), backend_lower_bound_removable_loc=outcome.lower_bound_removable_loc, backend_upper_bound_removable_loc=outcome.upper_bound_removable_loc, description_length_before=description_length_before, description_length_after=description_length_after, certified_description_length_savings=certified_description_length_savings, evidence_guard_passes=not unproved, has_long_term_signal=outcome.lower_bound_removable_loc > 0 or certified_description_length_savings > 0)
-
 TimedScan = declare_record('TimedScan', [('label', 'str'), ('elapsed_seconds', 'float'), ('finding_count', 'int')], kw_only=True)
 
 @dataclass(frozen=True, kw_only=True)
@@ -136,7 +132,6 @@ class EconomicsProofReport(DataclassJsonReport):
         reasons = [*self.package_scan.regression_reasons, *self.repository_scan.regression_reasons]
         self.change_budget.record_regression_reasons(reasons)
         return tuple(reasons)
-
 LineChangeBudget = declare_record('LineChangeBudget', [('added', 'int', 0), ('deleted', 'int', 0)], _bases=(DataclassJsonReport,), namespace={'net_added': json_report_property()(lambda self: self.added - self.deleted), 'formatted': lambda self, name: f'{name} +{self.added}/-{self.deleted} (net {self.net_added:+d})'})
 
 @dataclass(frozen=True)
@@ -169,8 +164,7 @@ class RepositoryChangeBudget(DataclassJsonReport):
         return cls(compare_ref=compare_ref, **budgets)
     @classmethod
     def from_git_diff(cls, start_path: Path, *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
-        if (repo_result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0:
-            return cls.unavailable(repo_result.stderr.strip() or 'not a git repository', compare_ref=compare_ref)
+        if (repo_result := _run_git_command(start_path, 'rev-parse', '--show-toplevel')).returncode != 0: return cls.unavailable(repo_result.stderr.strip() or 'not a git repository', compare_ref=compare_ref)
         diff_result = _run_git_command(Path(repo_result.stdout.strip()), 'diff', '--numstat', compare_ref)
         return cls.unavailable(diff_result.stderr.strip() or 'git diff failed', compare_ref=compare_ref) if diff_result.returncode != 0 else cls.from_numstat_rows(diff_result.stdout.splitlines(), compare_ref=compare_ref)
     @staticmethod
@@ -191,11 +185,9 @@ def build_economics_proof_report(root: Path, *, config: DetectorConfig | None=No
     when the caller gives none."""
     if scan_budget_seconds is None: scan_budget_seconds = _DEFAULT_SCAN_BUDGET_SECONDS
     config = config or DetectorConfig()
-    repo_root = _git_root(root)
-    if not (package_path := (repo_root / 'nominal_refactor_advisor')).exists():
+    if not (package_path := ((repo_root := _git_root(root)) / 'nominal_refactor_advisor')).exists():
         package_path = root
         parsed_modules = parse_python_modules(root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
-    else:
-        parsed_modules = parse_python_modules(repo_root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
+    else: parsed_modules = parse_python_modules(repo_root, cache_dir=cache_dir, use_parse_cache=use_parse_cache)
     package_root = package_path.resolve()
     return EconomicsProofReport(package_scan=_scan_modules_for_proof('package', package_path, ParsedModuleSet.of((module for module in parsed_modules if module.path.resolve().is_relative_to(package_root))), config, scan_budget_seconds), repository_scan=_scan_modules_for_proof('repository', repo_root, parsed_modules, config, scan_budget_seconds), change_budget=RepositoryChangeBudget.from_git_diff(repo_root, compare_ref=compare_ref))

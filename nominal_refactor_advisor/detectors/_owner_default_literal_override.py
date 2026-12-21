@@ -2,12 +2,9 @@
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
-from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-import re
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModule, ParsedModuleSet, collect_family_items
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
+from collections.abc import Iterator, Sequence
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
@@ -29,7 +26,6 @@ from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
-from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from collections.abc import Iterable
 CompactLiteralKwargCall = declare_record('CompactLiteralKwargCall', [('enclosing_classes', 'tuple[str, ...]'), ('col_offset', 'int'), ('func_parts', 'tuple[str, ...]'), ('literal_kwargs', 'tuple[tuple[str, int | float | bool, str], ...]')], _bases=(RestatingSite,))
 OwnerDefaultProjectionSite = declare_record('OwnerDefaultProjectionSite', [('module_name', 'str'), ('owner_defaults', 'tuple[OwnerDefaultConstant, ...]'), ('literal_calls', 'tuple[CompactLiteralKwargCall, ...]')], _bases=(RestatingSite,))
@@ -62,8 +58,7 @@ def _owner_default_collector(_roots: Iterable[ast.AST], module: ParsedModule):
                 _enclosing_classes.pop()
                 _scope_parts.pop()
                 _class_prefix.pop()
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                _visit_function(_node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): _visit_function(_node)
             case ast.Call():
                 if (parts := _reference_parts(_node.func)) and _node.keywords:
                     decoded_kwargs: list[tuple[str, int | float | bool, str]] = [(kw.arg, decoded[0], decoded[1]) for kw in _node.keywords if kw.arg if (decoded := _decode_scalar_literal(kw.value))]
@@ -71,8 +66,7 @@ def _owner_default_collector(_roots: Iterable[ast.AST], module: ParsedModule):
                         caller_label = '.'.join(_scope_parts) or '<module>'
                         literal_calls.append(CompactLiteralKwargCall(file_path=_module.file_path, lineno=_node.lineno, symbol=caller_label, group=caller_label, detail=parts, enclosing_classes=tuple(_enclosing_classes), col_offset=_node.col_offset, func_parts=parts, literal_kwargs=tuple(decoded_kwargs)))
                 _visit_children(_node)
-            case _:
-                _visit_children(_node)
+            case _: _visit_children(_node)
     for _root in _roots: _visit(_root)
     return (literal_calls, owner_defaults)
 
@@ -168,28 +162,24 @@ class OwnerDefaultLiteralOverrideDetector(
         if not finding.evidence: return ()
         return FindingRecipeActionKey.from_finding_file_subjects(finding, (((call_loc := finding.evidence[0]).file_path, f'{call_loc.symbol}@{call_loc.line}'),))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or len(finding.evidence) < 2:
-            return self.rejected_evaluation('owner default override synthesis requires call-site and owner-constant evidence', (NeededInput.PROOF,))
+        if context is None or len(finding.evidence) < 2: return self.rejected_evaluation('owner default override synthesis requires call-site and owner-constant evidence', (NeededInput.PROOF,))
         call_loc = finding.evidence[0]
         owner_loc = finding.evidence[1]
-        if ':' not in call_loc.symbol or '.' not in owner_loc.symbol:
-            return self.rejected_evaluation('owner default override evidence must name `caller:param` and `Owner.CONSTANT`', (NeededInput.PROOF,))
+        if ':' not in call_loc.symbol or '.' not in owner_loc.symbol: return self.rejected_evaluation('owner default override evidence must name `caller:param` and `Owner.CONSTANT`', (NeededInput.PROOF,))
         _, param_name = call_loc.symbol.rsplit(':', 1)
         owner_qualname, constant_name = owner_loc.symbol.rsplit('.', 1)
         snapshot = context.execution_snapshot()
         try:
             call_paths = context.resolve_source_paths((call_loc.file_path,))
             owner_paths = context.resolve_source_paths((owner_loc.file_path,))
-        except ValueError:
-            return self.rejected_evaluation('call-site or owner source path could not be resolved', (NeededInput.PROOF,))
+        except ValueError: return self.rejected_evaluation('call-site or owner source path could not be resolved', (NeededInput.PROOF,))
         if len(call_paths) != 1 or len(owner_paths) != 1: return self.rejected_evaluation('call-site or owner source path did not resolve uniquely', (NeededInput.PROOF,))
         owner_target = SourceRewriteTarget.for_symbol(next(iter(owner_paths)), owner_qualname)
         operation = DropRedundantOwnerDefaultArgOperation(target=owner_target, site=OwnerDefaultCallSiteSpec(file_path=next(iter(call_paths)), line=call_loc.line, param_name=param_name, constant_name=constant_name))
         try:
             resolved_owner = ResolvedClassTarget.from_rewrite_target(snapshot, owner_target)
             recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Drop redundant `{param_name}` literal duplicating `{owner_qualname}.{constant_name}`.').with_authority_claim(ast_target_authority_claim_from_target(resolved_owner, authority_kind=SemanticAuthorityKind.CLASS_FAMILY)).with_proved_operation(operation, snapshot)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
+        except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 __all__ = ('CompactLiteralKwargCall', 'OwnerDefaultLiteralOverrideDetector', 'OwnerDefaultLiteralOverrideProjectionFamily', 'OwnerDefaultProjectionModule', 'OwnerDefaultProjectionSite')

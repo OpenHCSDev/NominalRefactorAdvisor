@@ -14,7 +14,6 @@ import ast
 from typing import cast
 import re
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
 from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation, RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
@@ -40,12 +39,9 @@ _TRIVIAL_BASE_NAMES: frozenset[str] = frozenset({'object', 'ABC', 'Generic', 'Na
 
 def _base_class_simple_name(expr: ast.AST) -> str:
     match expr:
-        case ast.Name():
-            return expr.id
-        case ast.Attribute():
-            return expr.attr
-        case ast.Subscript():
-            return _base_class_simple_name(expr.value)
+        case ast.Name(): return expr.id
+        case ast.Attribute(): return expr.attr
+        case ast.Subscript(): return _base_class_simple_name(expr.value)
     return ''
 
 def _non_trivial_base_names(bases: Sequence[ast.expr]) -> tuple[str, ...]:
@@ -68,8 +64,7 @@ def _private_name_reference_probe(_root):
             case ast.Name() as node:
                 if node.id.startswith('_'):
                     match node.ctx:
-                        case ast.Load():
-                            names.add(node.id)
+                        case ast.Load(): names.add(node.id)
             case ast.Attribute() as node:
                 if node.attr.startswith('_'): names.add(node.attr)
                 visit_children(node, _visit)
@@ -78,10 +73,8 @@ def _private_name_reference_probe(_root):
                     if alias.name.startswith('_'): names.add(alias.name)
             case ast.Constant() as node:
                 match node.value:
-                    case str() as text if text.startswith('_'):
-                        names.add(text)
-            case _:
-                visit_children(_node, _visit)
+                    case str() as text if text.startswith('_'): names.add(text)
+            case _: visit_children(_node, _visit)
     _visit(_root)
     return (names, defined_classes, class_bases)
 
@@ -173,15 +166,13 @@ class DeadPrivateFunctionDetector(ScanJoinedEscapeDetector[RestatingSite, Privat
         candidates: list[tuple[str, str]] = []
         seen_keys: set[tuple[str, str]] = set()
         for evidence in finding.evidence:
-            if not (name := evidence.symbol).startswith('_') or (name.startswith('__') and name.endswith('__')):
-                return self.rejected_evaluation(f'target `{name}` is not a private top-level helper', (NeededInput.PROOF,))
+            if not (name := evidence.symbol).startswith('_') or (name.startswith('__') and name.endswith('__')): return self.rejected_evaluation(f'target `{name}` is not a private top-level helper', (NeededInput.PROOF,))
             if (key := (evidence.file_path, name)) in seen_keys: continue
             seen_keys.add(key)
             candidates.append((evidence.file_path, name))
         probe = _PrivateHelperReferenceProbe(frozenset((name for _, name in candidates)))
         for module in snapshot.module_nodes_by_file_path.values(): probe.visit(module)
-        if probe.referenced:
-            return self.rejected_evaluation(f"private helper(s) still referenced across full snapshot context: {', '.join(sorted(probe.referenced))}", (NeededInput.PROOF,))
+        if probe.referenced: return self.rejected_evaluation(f"private helper(s) still referenced across full snapshot context: {', '.join(sorted(probe.referenced))}", (NeededInput.PROOF,))
         names_by_file: dict[str, list[str]] = {}
         for file_path, name in candidates: names_by_file.setdefault(file_path, []).append(name)
         selector = TargetSetExpressionSelector(include=tuple((SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.FUNCTION,), file_paths=(file_path,), qualnames=tuple(names)) for file_path, names in names_by_file.items())))
@@ -223,24 +214,20 @@ class DeadPrivateMethodDetector(ScanJoinedEscapeDetector[RestatingSite, PrivateN
         for evidence in finding.evidence:
             if '.' not in evidence.symbol: return self.rejected_evaluation(f'target `{evidence.symbol}` is not a qualified class method', (NeededInput.PROOF,))
             class_qualname, method_name = evidence.symbol.rsplit('.', 1)
-            if not method_name.startswith('_') or method_name.startswith('__'):
-                return self.rejected_evaluation(f'target `{evidence.symbol}` is not a non-dunder private method', (NeededInput.PROOF,))
+            if not method_name.startswith('_') or method_name.startswith('__'): return self.rejected_evaluation(f'target `{evidence.symbol}` is not a non-dunder private method', (NeededInput.PROOF,))
             if (key := (evidence.file_path, class_qualname, method_name)) in seen_keys: continue
             seen_keys.add(key)
             candidates.append(key)
         probe = _PrivateHelperReferenceProbe(frozenset((method_name for _, _, method_name in candidates)))
         for module in snapshot.module_nodes_by_file_path.values(): probe.visit(module)
-        if probe.referenced:
-            return self.rejected_evaluation(f"private method(s) still referenced across full snapshot context: {', '.join(sorted(probe.referenced))}", (NeededInput.PROOF,))
+        if probe.referenced: return self.rejected_evaluation(f"private method(s) still referenced across full snapshot context: {', '.join(sorted(probe.referenced))}", (NeededInput.PROOF,))
         recipe = RefactorRecipe(recipe_id=f'delete-dead-private-method-{finding.stable_id}', reason=f'Delete unreferenced private method(s) in {finding.evidence[0].file_path}')
         for file_path, class_qualname, method_name in candidates:
             if len((target_ids := SourceIndexTargetSelector(node_kinds=(AstTargetNodeKind.CLASS,), file_paths=(file_path,), qualnames=(class_qualname,)).target_ids(context))) != 1:
                 return self.rejected_evaluation(f'`{class_qualname}` is not one class in {file_path}', (NeededInput.PROOF,))
             operation = DeleteClassMemberOperation(target=SourceRewriteTarget(target_id=target_ids[0], file_path=file_path, qualname=class_qualname), member_name=method_name, rationale=f'Delete unreferenced private method `{class_qualname}.{method_name}`.')
-            try:
-                recipe = recipe.with_proved_operation(operation, context)
-            except ValueError as error:
-                return self.stopped_evaluation(error)
+            try: recipe = recipe.with_proved_operation(operation, context)
+            except ValueError as error: return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
 
 __all__ = ('DeadPrivateFunctionDetector', 'DeadPrivateFunctionSiteFamily', 'DeadPrivateMethodDetector', 'DeadPrivateMethodSiteFamily', 'PrivateNameReads')

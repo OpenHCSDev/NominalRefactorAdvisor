@@ -18,7 +18,6 @@ returns) where the declarations type it, the type checker's answer where they do
 whose receiver is the method's class family becomes a call on the destination; a call whose
 receiver is another class is that class's own method and stays; a call this proof cannot type
 refuses the move."""
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
@@ -61,8 +60,7 @@ class MovedMethod(AnsweredMethod):
         if (method := next((statement for statement in source_class.node.body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == method_name), None)) is None:
             raise ValueError(f'{qualname!r} is not a method declared in {source_path!r}')
         if method.body[0].lineno == method.lineno: raise ValueError(f'{qualname!r} keeps its body on the def line')
-        target = ResolvedClassTarget.from_rewrite_target(snapshot, destination)
-        if (moved := cls(snapshot, source_class, method, target, receiver_parameter, destination_name)).new_name in target.bound_names:
+        if (moved := cls(snapshot, source_class, method, (target := ResolvedClassTarget.from_rewrite_target(snapshot, destination)), receiver_parameter, destination_name)).new_name in target.bound_names:
             raise ValueError(f'{target.qualname!r} already binds {moved.new_name!r}')
         moved.require_sole_dispatch('moving it')
         (moved.source, moved.member)
@@ -164,20 +162,17 @@ class SourceShape(metaclass=AutoRegisterMeta):
     describes: ClassVar[str] = 'a plain method'
     def __post_init__(self) -> None:
         positional = self.moved.method.args.posonlyargs + self.moved.method.args.args
-        if self.leading_name is not None and (not positional or positional[0].arg != self.leading_name):
-            raise ValueError(f'{self.moved.name!r} takes no {self.leading_name} parameter')
+        if self.leading_name is not None and (not positional or positional[0].arg != self.leading_name): raise ValueError(f'{self.moved.name!r} takes no {self.leading_name} parameter')
         self._require_receiver_parameter()
     def _require_receiver_parameter(self) -> None:
         if self.moved.receiver_parameter is not None: raise ValueError(f'{self.moved.name!r} is {self.describes}; receiver_parameter is not taken')
     def require_dropped_receiver(self, call: MethodCall) -> None:
         if _calls(call.attribute.value): raise ValueError(f'{call.where}: the receiver calls, and the moved call no longer evaluates it')
     def require_moved_argument_order(self, call: MethodCall, parameter_name: str, value: ast.expr, preceding: Sequence[ast.AST]) -> None:
-        if _calls(value) and any((_calls(each) for each in preceding)):
-            raise ValueError(f'{call.where}: {parameter_name!r} and an earlier argument both call, and moving it ahead would reorder their effects')
+        if _calls(value) and any((_calls(each) for each in preceding)): raise ValueError(f'{call.where}: {parameter_name!r} and an earlier argument both call, and moving it ahead would reorder their effects')
     def destination_argument_replacement(self, geometry: SourceTextGeometry, call: MethodCall, argument: PassedArgument, passed: Sequence[ast.AST], index: int) -> SourceTextSpanReplacement:
         argument_start, argument_end = geometry.required_node_offsets(argument.node)
-        if index + 1 < len(passed):
-            return SourceTextSpanReplacement.from_offsets(start_offset=argument_start, end_offset=geometry.required_node_offsets(passed[index + 1])[0], replacement_source='')
+        if index + 1 < len(passed): return SourceTextSpanReplacement.from_offsets(start_offset=argument_start, end_offset=geometry.required_node_offsets(passed[index + 1])[0], replacement_source='')
         if index: return SourceTextSpanReplacement.from_offsets(start_offset=geometry.required_node_offsets(passed[index - 1])[1], end_offset=argument_end, replacement_source='')
         call_end = geometry.required_node_offsets(call.call)[1]
         return SourceTextSpanReplacement.from_offsets(start_offset=(attribute_end := geometry.required_node_offsets(call.attribute)[1]) + geometry.source[attribute_end:call_end].index('(') + 1, end_offset=call_end - 1, replacement_source='')
@@ -216,15 +211,10 @@ class InstanceSource(SourceShape):
         return SourceTextSpanReplacement.from_offsets(start_offset=argument_start, end_offset=argument_end, replacement_source=argument.spelled(str(self.moved.receiver_parameter), geometry.source[receiver_start:receiver_end]))
     def append_classmethod_receiver_replacement(self, replacements: list[SourceTextSpanReplacement], geometry: SourceTextGeometry, call: MethodCall, receiver: str) -> None:
         end = geometry.required_node_offsets(call.call)[1]
-        attribute_end = geometry.required_node_offsets(call.attribute)[1]
-        opening = attribute_end + geometry.source[attribute_end:end].index('(') + 1
-        inner = geometry.source[opening:end - 1]
-        if '\n' in (lead := inner[:len(inner) - len(inner.lstrip())]):
+        if '\n' in (lead := (inner := geometry.source[(opening := ((attribute_end := geometry.required_node_offsets(call.attribute)[1]) + geometry.source[attribute_end:end].index('(') + 1)):end - 1])[:len(inner) - len(inner.lstrip())]):
             inserted, span_end = (f'{lead}{receiver},', opening)
-        elif inner.strip():
-            inserted, span_end = (f'{receiver}, ', opening + len(lead))
-        else:
-            inserted, span_end = (receiver, opening + len(lead))
+        elif inner.strip(): inserted, span_end = (f'{receiver}, ', opening + len(lead))
+        else: inserted, span_end = (receiver, opening + len(lead))
         replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=opening, end_offset=span_end, replacement_source=inserted))
     def leading_body_rename_target(self) -> str: return str(self.moved.receiver_parameter)
 
@@ -233,7 +223,6 @@ class ClassBoundSource(SourceShape):
     """A staticmethod or classmethod: calls are spelled on the class itself, by its binding, or inside it on cls or self; the destination member takes no receiver from them."""
     def bound_class(self, receiver: ast.expr, file_path: str, enclosing: str | None, scopes: tuple[ast.AST, ...]) -> ClassBinding | None:
         return (None if enclosing not in self.moved.family else ImplicitClass(enclosing)) if isinstance(receiver, ast.Name) and receiver.id in {'cls', 'self'} else super().bound_class(receiver, file_path, enclosing, scopes)
-
 StaticSource = declare_record('StaticSource', [('decorators', 'ClassVar[tuple[str, ...] | None]', ('staticmethod',)), ('describes', 'ClassVar[str]', 'a staticmethod')], _bases=(ClassBoundSource,))
 
 @dataclass(frozen=True)
@@ -248,7 +237,6 @@ class ClassSource(ClassBoundSource):
             raise ValueError(f'{where} calls {self.moved.name!r} {binding.describes}, which may bind cls to a descendant of {self.moved.source_class.name}; move that caller first or call the class')
     def leading_body_rename_target(self) -> str: return self.moved.source_class.name
     def free_names(self) -> frozenset[str]: return frozenset({self.moved.source_class.name}) if self.moved.body_reads('cls') else frozenset()
-
 ImplicitClass = declare_record('ImplicitClass', [('describes', 'ClassVar[str]', 'through cls or self')], _bases=(ClassBinding,))
 PassedArgument = declare_record('PassedArgument', [('node', 'ast.AST'), ('value', 'ast.expr')], namespace={'spelled': lambda self, parameter, receiver: receiver})
 KeywordArgument = declare_record('KeywordArgument', _bases=(PassedArgument,), namespace={'spelled': lambda self, parameter, receiver: f'{parameter}={receiver}'})
@@ -279,9 +267,7 @@ class DestinationInstanceMethod(DestinationMember):
     `destination.m(...)`."""
     parameter: ast.arg
     def __post_init__(self) -> None:
-        method = self.moved.method
-        if self.parameter in method.args.kwonlyargs:
-            has_default = dict(zip(method.args.kwonlyargs, method.args.kw_defaults))[self.parameter] is not None
+        if self.parameter in (method := self.moved.method).args.kwonlyargs: has_default = dict(zip(method.args.kwonlyargs, method.args.kw_defaults))[self.parameter] is not None
         else:
             positional = method.args.posonlyargs + method.args.args
             has_default = positional.index(self.parameter) >= len(positional) - len(method.args.defaults)
@@ -292,11 +278,9 @@ class DestinationInstanceMethod(DestinationMember):
         return (signature.removed(self.parameter), signature.replaced(leading, 'self') if leading is not None else signature.prepended('self', without=self.parameter))
     def body_renames(self) -> tuple[tuple[ast.AST, str], ...]: return super().body_renames() + tuple(((node, 'self') for node in self.moved.body_reads(self.parameter.arg)))
     def argument(self, call: MethodCall) -> PassedArgument:
-        if any((isinstance(each, ast.Starred) for each in call.call.args)) or CallKeywords.of(call.call.keywords).splats:
-            raise ValueError(f'{call.where} unpacks arguments into {self.moved.name!r}')
+        if any((isinstance(each, ast.Starred) for each in call.call.args)) or CallKeywords.of(call.call.keywords).splats: raise ValueError(f'{call.where} unpacks arguments into {self.moved.name!r}')
         if (keyword := next((each for each in call.call.keywords if each.arg == self.parameter.arg), None)) is not None: return KeywordArgument(keyword, keyword.value)
-        positional = self.moved.source.positional_parameters
-        if self.parameter in positional and positional.index(self.parameter) < len(call.call.args):
+        if self.parameter in (positional := self.moved.source.positional_parameters) and positional.index(self.parameter) < len(call.call.args):
             return PassedArgument((passed := call.call.args[positional.index(self.parameter)]), passed)
         raise ValueError(f'{call.where} passes no {self.parameter.arg!r} to {self.moved.name!r}')
     @cached_property
@@ -306,16 +290,13 @@ class DestinationInstanceMethod(DestinationMember):
         dest_symbol = self.moved.destination.required_symbol(snapshot)
         dest_family = frozenset((dest_symbol, *index.descendant_symbols(dest_symbol)))
         return (DeclaredReceiverTyping.from_projections(snapshot.compact_class_projections, index), dest_family)
-    def _require_argument_within_destination(self, call: MethodCall, value: ast.expr) -> None:
-        """Refuse moving a method onto a destination class when a caller passes a supertype or unrelated instance whose declared type lies outside the destination's hierarchy."""
-        typing, dest_family = self._destination_typing
-        if (outside := ProbeOwnerResolver.of(self.moved.snapshot.parsed_module_for_source_path(call.file_path)).owner(value).outside_family_symbols(typing, dest_family)):
-            raise ValueError(f"{call.where} passes `{ast.unparse(value)}` of type `{outside[0]}`, outside destination `{self.moved.destination.qualname}`'s hierarchy")
     def _call_replacements(self, geometry: SourceTextGeometry, call: MethodCall, *, renamed_attribute: SourceTextSpanReplacement) -> tuple[SourceTextSpanReplacement, ...]:
         receiver = call.attribute.value
         argument = self.argument(call)
         value = argument.value
-        self._require_argument_within_destination(call, value)
+        typing, dest_family = self._destination_typing
+        if (outside := ProbeOwnerResolver.of(self.moved.snapshot.parsed_module_for_source_path(call.file_path)).owner(value).outside_family_symbols(typing, dest_family)):
+            raise ValueError(f"{call.where} passes `{ast.unparse(value)}` of type `{outside[0]}`, outside destination `{self.moved.destination.qualname}`'s hierarchy")
         passed: list[ast.AST] = sorted((*call.call.args, *call.call.keywords), key=lambda each: geometry.required_node_offsets(each)[0])
         index = passed.index(argument.node)
         self.moved.source.require_moved_argument_order(call, self.parameter.arg, value, passed[:index])
@@ -347,7 +328,6 @@ class DestinationClassMethod(DestinationMember):
         module_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(snapshot.module_nodes_by_file_path[call.file_path].body)
         if call.file_path != moved.destination.file_path and moved.destination.name not in module_names:
             imports.append(ModuleImportMutation.from_source(file_path=call.file_path, import_source=graph.required_import_source(importing_file_path=call.file_path, imported_file_path=moved.destination.file_path, imported_name=moved.destination.name), rationale=f'{call.where} calls {moved.name!r} on its new class.'))
-
 type _Edit = tuple[int, int, str]
 
 def _edited(source: str, start: int, end: int, edits: tuple[_Edit, ...]) -> str:
@@ -401,8 +381,7 @@ class SignatureText:
             line_start = self.source.rfind('\n', self.opening, stars) + 1
             indent = self.source[line_start:stars]
             return (stars, stars, ''.join((f'{entry},\n{indent}' for entry in entries))) if line_start and (not indent.strip()) else (stars, stars, f'{inline}, ')
-        if not (ends := [self.geometry.required_node_offsets(node)[1] for node in (*self.parameters, *arguments.defaults, *arguments.kw_defaults) if node is not None]):
-            return (self.opening, self.opening, inline)
+        if not (ends := [self.geometry.required_node_offsets(node)[1] for node in (*self.parameters, *arguments.defaults, *arguments.kw_defaults) if node is not None]): return (self.opening, self.opening, inline)
         end = max(ends)
         last_start = max((self.geometry.required_node_offsets(node)[0] for node in self.parameters))
         line_start = self.source.rfind('\n', 0, last_start) + 1
@@ -426,13 +405,10 @@ def carried_imports(snapshot: CodemodSourceSnapshot, source_path: str, destinati
         needed = ModuleImportScope.TYPE_CHECKING if postponed and name not in runtime_reads else ModuleImportScope.RUNTIME
         source = _binding(snapshot, source_path, name)
         if name in destination_names:
-            if (destination := _binding(snapshot, destination_path, name)).declaration != source.declaration:
-                raise ValueError(f'{reader!r} reads {name!r}, which {destination_path} binds to something else')
-            if destination.scope.canonical_rank > needed.canonical_rank:
-                raise ValueError(f'{reader!r} reads {name!r} when it runs, which {destination_path} binds only under TYPE_CHECKING')
+            if (destination := _binding(snapshot, destination_path, name)).declaration != source.declaration: raise ValueError(f'{reader!r} reads {name!r}, which {destination_path} binds to something else')
+            if destination.scope.canonical_rank > needed.canonical_rank: raise ValueError(f'{reader!r} reads {name!r} when it runs, which {destination_path} binds only under TYPE_CHECKING')
             continue
-        if source.scope.canonical_rank > needed.canonical_rank:
-            raise ValueError(f'{reader!r} reads {name!r} when it runs, which {source_path} binds only under TYPE_CHECKING; moving it would promote that import')
+        if source.scope.canonical_rank > needed.canonical_rank: raise ValueError(f'{reader!r} reads {name!r} when it runs, which {source_path} binds only under TYPE_CHECKING; moving it would promote that import')
         statement = next((statement for statement in source.scope.import_statements(source_module) if isinstance(statement, ast.ImportFrom) and name in ImportBoundNameProjection(statement).names()), None)
         if source.declaration is not None and source.declaration[1] == '':
             module_name = source.declaration[0]
@@ -450,8 +426,7 @@ def _imported_file(snapshot: CodemodSourceSnapshot, file_path: str, statement: a
     graph = snapshot.module_import_graph
     source_file = graph.source_file_for_path(file_path)
     module = None if source_file is None else source_file.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)
-    if (provider := (None if module is None else graph.unique_source_file_for_module_name(module))) is None:
-        raise ValueError(f'{file_path}:{statement.lineno} imports from a module outside the scan')
+    if (provider := (None if module is None else graph.unique_source_file_for_module_name(module))) is None: raise ValueError(f'{file_path}:{statement.lineno} imports from a module outside the scan')
     return provider.file_path
 
 class ModuleBinding(NamedTuple):

@@ -29,14 +29,12 @@ import ast
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from nominal_refactor_advisor.ast_projection import ExpressionReference, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _constant_str_values
 from nominal_refactor_advisor.string_identity import TextSite, TextSiteFinding
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 ENVIRONMENT_MAPPINGS = frozenset({'os.environ', 'environ'})
@@ -97,8 +95,7 @@ class SpelledLocationSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         if callee in ENVIRONMENT_WRITES: self._use(node, keys, writes=True)
         self.generic_visit(node)
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        if (ExpressionReference.decoded(node.value).qualified_name or '') in ENVIRONMENT_MAPPINGS:
-            self._use(node, _constant_str_values(node.slice), is_ast(node.ctx, (ast.Store, ast.Del)))
+        if (ExpressionReference.decoded(node.value).qualified_name or '') in ENVIRONMENT_MAPPINGS: self._use(node, _constant_str_values(node.slice), is_ast(node.ctx, (ast.Store, ast.Del)))
         self.generic_visit(node)
     def _named_scope(self, name: str, node: ast.AST) -> None:
         named = bool(ENVIRONMENT_SCOPE.search(name))
@@ -156,10 +153,8 @@ def spelled_locations_written(modules: Iterable[tuple[str, ParsedModule]], chang
             for use in base_record.environment:
                 if use.key in written_env_keys:
                     base_env_use_counts[use.key] += 1
-                    if use.writes:
-                        base_env_write_counts[use.key] += 1
-                    else:
-                        base_env_read_counts[use.key] += 1
+                    if use.writes: base_env_write_counts[use.key] += 1
+                    else: base_env_read_counts[use.key] += 1
     head_loc_counts: Counter[Location] = Counter()
     head_env_use_counts: Counter[str] = Counter()
     head_env_read_counts: Counter[str] = Counter()
@@ -170,10 +165,8 @@ def spelled_locations_written(modules: Iterable[tuple[str, ParsedModule]], chang
         for use in changed_record.environment:
             if use.key in written_env_keys:
                 head_env_use_counts[use.key] += 1
-                if use.writes:
-                    head_env_write_counts[use.key] += 1
-                else:
-                    head_env_read_counts[use.key] += 1
+                if use.writes: head_env_write_counts[use.key] += 1
+                else: head_env_read_counts[use.key] += 1
     sites = list(changed_sites)
     for path, module in all_modules:
         if path in changed: continue

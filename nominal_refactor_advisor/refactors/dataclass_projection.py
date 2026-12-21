@@ -50,16 +50,14 @@ class DataclassPayloadAuthorityTarget(ResolvedClassTarget):
     @classmethod
     def mro_schema(cls, context: CodemodSelectorContext, resolved: ResolvedClassTarget) -> tuple[tuple[str, str], ...]:
         """Each dataclass field and the annotation its latest declaration gives it, in `dataclasses` order."""
-        class_index = context.required_class_family_index
-        if (fields := class_index.standard_dataclass_fields(resolved.required_symbol(context))) is None:
+        if (fields := (class_index := context.required_class_family_index).standard_dataclass_fields(resolved.required_symbol(context))) is None:
             raise NeedsInput(f"`{resolved.qualname}` has a base outside the scanned roots that may be a dataclass, so its fields are unread; add that base's source with --root", NeededInput.SOURCE_CHANGE)
         return tuple(((name, ast.unparse(cls.field_annotation(class_index.classes_by_symbol[symbol].node, field.line))) for name, symbol, field in fields))
     @staticmethod
     def field_annotation(node: ast.ClassDef, line: int) -> ast.expr: return next((statement.annotation for statement in node.body if isinstance(statement, ast.AnnAssign) and statement.lineno == line))
     @classmethod
     def from_rewrite_target(cls, context: CodemodSelectorContext, target_reference: SourceRewriteTarget) -> Self:
-        if '.' in (resolved := ResolvedClassTarget.from_rewrite_target(context, target_reference)).qualname:
-            raise NeedsInput('Dataclass projection authority must be top level', NeededInput.SOURCE_CHANGE)
+        if '.' in (resolved := ResolvedClassTarget.from_rewrite_target(context, target_reference)).qualname: raise NeedsInput('Dataclass projection authority must be top level', NeededInput.SOURCE_CHANGE)
         if not cls.node_is_dataclass(resolved.node): raise NeedsInput('Dataclass projection authority must be a dataclass', NeededInput.SOURCE_CHANGE)
         if not (authority := cls.from_digest_in(context, resolved)).field_names: raise NeedsInput('Dataclass projection authority has no fields', NeededInput.SOURCE_CHANGE)
         return authority
@@ -104,10 +102,8 @@ class DataclassAuthorityReferenceProof:
     resolver = AliasProperty[ModuleClassReferenceResolver]('reference.resolver')
     @classmethod
     def from_target(cls, context: CodemodSelectorContext, source_path: str, target: DataclassPayloadAuthorityTarget, generated_import_source: str | None) -> DataclassAuthorityReferenceProof | None:
-        try:
-            reference = ClassAuthorityReferenceProof.from_context(context, target, source_path)
-        except ValueError:
-            return None
+        try: reference = ClassAuthorityReferenceProof.from_context(context, target, source_path)
+        except ValueError: return None
         return cls(reference=reference, generated_import_source=generated_import_source, top_level_target_binding_is_nominal=cls.binds_target_nominally(reference.symbol_table, reference.projection_module.file_path, target))
     def resolves(self, reference: ast.expr) -> bool:
         return False if isinstance(reference, ast.Name) and reference.id in self.reference.symbol_table.top_level_names and (not self.top_level_target_binding_is_nominal) else True if self.resolver.symbol_for_reference(reference) == self.reference.authority_symbol else bool(self.generated_import_source is not None and isinstance(reference, ast.Name) and (reference.id == self.target_name) and (reference.id not in self.reference.symbol_table.available_names))
@@ -119,10 +115,8 @@ class DataclassAuthorityReferenceProof:
     @staticmethod
     def annotation_reference(annotation: ast.expr) -> ast.expr | None:
         if not (isinstance(annotation, ast.Constant) and isinstance(annotation.value, str)): return annotation
-        try:
-            return ast.parse(annotation.value, mode='eval').body
-        except SyntaxError:
-            return None
+        try: return ast.parse(annotation.value, mode='eval').body
+        except SyntaxError: return None
     @classmethod
     def annotation_is_self(cls, annotation: ast.expr) -> bool: return bool(isinstance((reference := cls.annotation_reference(annotation)), ast.Name) and reference.id == 'Self' or (isinstance(reference, ast.Attribute) and reference.attr == 'Self'))
 
@@ -132,21 +126,17 @@ class DataclassInstanceFieldProjection:
     owner_node: ast.expr
     @classmethod
     def from_field_values(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ReturnFieldValue, ...]) -> DataclassInstanceFieldProjection | None:
-        if tuple((field.field_name for field in field_values)) != authority.field_names or (resolved := cls.from_field_values_with_overrides(authority, field_values)) is None:
-            return None
+        if tuple((field.field_name for field in field_values)) != authority.field_names or (resolved := cls.from_field_values_with_overrides(authority, field_values)) is None: return None
         projection, override_values = resolved
         return None if override_values else projection
     @classmethod
     def from_field_values_with_overrides(cls, authority: DataclassPayloadAuthorityTarget, field_values: tuple[ReturnFieldValue, ...]) -> tuple[DataclassInstanceFieldProjection, tuple[ReturnFieldValue, ...]] | None:
-        if not field_values or len(field_values) != len(authority.field_names) or frozenset((field.field_name for field in field_values)) != frozenset(authority.field_names):
-            return None
+        if not field_values or len(field_values) != len(authority.field_names) or frozenset((field.field_name for field in field_values)) != frozenset(authority.field_names): return None
         owner_nodes: list[ast.expr] = []
         override_values: list[ReturnFieldValue] = []
         for field_value in field_values:
-            if isinstance((value_node := field_value.value_node), ast.Attribute) and value_node.attr == field_value.field_name and cls.is_stable_owner_path(value_node.value):
-                owner_nodes.append(value_node.value)
-            else:
-                override_values.append(field_value)
+            if isinstance((value_node := field_value.value_node), ast.Attribute) and value_node.attr == field_value.field_name and cls.is_stable_owner_path(value_node.value): owner_nodes.append(value_node.value)
+            else: override_values.append(field_value)
         if not owner_nodes: return None
         owner_identity = ast.dump(owner_nodes[0], include_attributes=False)
         return None if any((ast.dump(owner_node, include_attributes=False) != owner_identity for owner_node in owner_nodes[1:])) else (cls(owner_node=owner_nodes[0]), tuple(override_values))
@@ -161,8 +151,7 @@ class DataclassInstanceFieldProjection:
     def name_has_nominal_authority_type(self, name: str, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, projection: ResolvedFunctionProjectionTarget, proof: DataclassAuthorityReferenceProof) -> bool:
         if name == 'self': return self.enclosing_class_is_authority(context, authority, projection)
         arguments = projection.node.args
-        if any((argument.arg == name and proof.annotation_resolves(argument.annotation) for argument in ParameterAnnotations.of((*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)).annotated)):
-            return True
+        if any((argument.arg == name and proof.annotation_resolves(argument.annotation) for argument in ParameterAnnotations.of((*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs)).annotated)): return True
         if len((assignments := tuple((statement for statement in ast.walk(projection.node) if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name) and (statement.target.id == name) or (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name) and (statement.targets[0].id == name)))))) != 1:
             return False
         return proof.annotation_resolves(assignment.annotation) if isinstance((assignment := assignments[0]), ast.AnnAssign) else self.call_constructs_authority(assignment.value, context, authority, projection, proof)
@@ -241,19 +230,16 @@ class DataclassInstanceFieldRunProjection:
             for idx, (key_node, value_node) in enumerate(self.leading_entries):
                 if (value_source := geometry.segment_for_node(value_node)) is None: return None
                 prefix = '' if idx == 0 else indentation
-                if key_node is None:
-                    parts.append(f'{prefix}**{value_source}')
+                if key_node is None: parts.append(f'{prefix}**{value_source}')
                 else:
                     if (key_source := geometry.segment_for_node(key_node)) is None: return None
                     parts.append(f'{prefix}{key_source}: {value_source}')
             parts.append(f'{indentation}{replacement_source}')
-        else:
-            parts.append(replacement_source)
+        else: parts.append(replacement_source)
         if self.override_entries:
             for key_node, value_node in self.override_entries:
                 if (value_source := geometry.segment_for_node(value_node)) is None: return None
-                if key_node is None:
-                    parts.append(f'{indentation}**{value_source}')
+                if key_node is None: parts.append(f'{indentation}**{value_source}')
                 else:
                     if (key_source := geometry.segment_for_node(key_node)) is None: return None
                     parts.append(f'{indentation}{key_source}: {value_source}')
@@ -345,8 +331,7 @@ class DataclassFieldNameValuePairsProjectionTarget(DataclassFieldNameCollectionP
             match element:
                 case ast.Tuple(elts=[ast.Constant(value=field_name), ast.Attribute(value=owner_node, attr=attr_name)]) if isinstance(field_name, str) and attr_name == field_name and DataclassInstanceFieldProjection.is_stable_owner_path(owner_node):
                     pairs.append((field_name, owner_node))
-                case _:
-                    return None
+                case _: return None
         first_owner = ast.dump(pairs[0][1], include_attributes=False)
         return None if any((ast.dump(owner_node, include_attributes=False) != first_owner for _, owner_node in pairs[1:])) else tuple(pairs)
     @classmethod
@@ -396,10 +381,8 @@ class DataclassAuthorityMappingRecipeBuilder(
         return None if import_boundary is None or import_boundary.import_would_create_cycle(self) else Maybe.of((self.authority_target(seed), self.projection_target(seed, import_boundary.projection_path))).filter(lambda row: row[0] is not None and row[1] is not None).project(lambda row: self.recipe_parts(row[0], row[1])).unwrap_or_none()
     def authority_target(self, seed: SemanticMirrorRecipeSeedLocations) -> DataclassPayloadAuthorityTarget | None:
         if (resolved := self.resolved_authority_target(seed)) is None or not DataclassPayloadAuthorityTarget.node_is_dataclass(resolved.node): return None
-        try:
-            authority = DataclassPayloadAuthorityTarget.from_digest_in(self, resolved)
-        except NeedsInput:
-            return None
+        try: authority = DataclassPayloadAuthorityTarget.from_digest_in(self, resolved)
+        except NeedsInput: return None
         return authority if authority.field_names and frozenset(authority.field_names) == frozenset(self.finding.metrics.plan_field_names) else None
     def resolved_authority_target(self, seed: SemanticMirrorRecipeSeedLocations) -> ResolvedClassTarget | None: return None if (authority_name := self.finding.metrics.plan_source_name) is None else MappingSemanticMirrorRecipeStrategy.authority_class_target(self, seed.authority, authority_name)
     @abstractmethod
@@ -449,11 +432,9 @@ class DataclassProjectionBoundary:
         if self.authority_import_source is not None: raise ValueError('Dataclass field-name projection requires an existing runtime authority reference')
         if len((candidates := DataclassFieldNameCollectionProjectionTarget.candidates_from_function(self.function, self.authority, context=context, authority_import_source=self.authority_import_source))) != 1:
             raise ValueError(f'Dataclass authority and projection function must expose exactly one exhaustive field-name collection; found {len(candidates)}')
-        projection = candidates[0]
-        if (dataclasses_reference := DataclassesModuleReference.from_projection(context, projection)) is None:
+        if (dataclasses_reference := DataclassesModuleReference.from_projection(context, (projection := candidates[0]))) is None:
             raise ValueError('Dataclass field-name projection has no collision-free dataclasses reference')
-        if (source_replacement := cls.projection_replacement(context, self.authority, projection, dataclasses_reference)) is None:
-            raise ValueError('Dataclass field-name projection cannot preserve its source span')
+        if (source_replacement := cls.projection_replacement(context, self.authority, projection, dataclasses_reference)) is None: raise ValueError('Dataclass field-name projection cannot preserve its source span')
         return cls(authority=self.authority, projection=projection, source_replacement=source_replacement, import_sources=(dataclasses_reference.import_source,) if dataclasses_reference.import_source is not None else (), dataclasses_reference=dataclasses_reference)
 
 @dataclass(frozen=True)
@@ -483,10 +464,8 @@ class SourceDerivedDataclassProjectionRecipeParts(FindingRecipeParts, Generic[Pr
     operation: SourceDerivedDataclassProjectionOperation[ProjectionTargetT]
     @classmethod
     def from_proven_operation(cls, context: CodemodSelectorContext, authority: DataclassPayloadAuthorityTarget, operation: SourceDerivedDataclassProjectionOperation[ProjectionTargetT]) -> SourceDerivedDataclassProjectionRecipeParts[ProjectionTargetT] | None:
-        try:
-            operation.required_derivation(context)
-        except ValueError:
-            return None
+        try: operation.required_derivation(context)
+        except ValueError: return None
         return cls(authority=authority, operation=operation)
     def recipe_for(self, finding: RefactorFinding) -> RefactorRecipe:
         return RefactorRecipe(recipe_id=f'{finding.stable_id}-derive-dataclass-projection', reason='Derive a mirrored projection from its dataclass authority.').with_authority_claim(ast_target_authority_claim_from_target(self.authority, authority_kind=SemanticAuthorityKind.DATACLASS_SCHEMA)).with_operation(self.operation)

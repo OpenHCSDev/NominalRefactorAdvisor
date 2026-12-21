@@ -127,8 +127,7 @@ def analysis_cache_lookup(status: type[AnalysisCacheStatus], findings: tuple[Ref
 def findings_from_sequence(value: Sequence[object]) -> tuple[RefactorFinding, ...] | None:
     findings: list[RefactorFinding] = []
     for item in value:
-        if not isinstance(item, RefactorFinding) or not isinstance(item.evidence, tuple) or (not all((isinstance(evidence, SourceLocation) for evidence in item.evidence))):
-            return None
+        if not isinstance(item, RefactorFinding) or not isinstance(item.evidence, tuple) or (not all((isinstance(evidence, SourceLocation) for evidence in item.evidence))): return None
         findings.append(item)
     return tuple(findings)
 
@@ -148,10 +147,8 @@ class AnalysisFindingSummaryLookup:
         """Project counts without discarding the validated cache identity."""
         return None if self.payload is None else self.payload.summary
     def __post_init__(self) -> None:
-        if self.payload is None:
-            self.status.require_summary_payload_absent()
-        else:
-            self.status.require_summary_payload_present()
+        if self.payload is None: self.status.require_summary_payload_absent()
+        else: self.status.require_summary_payload_present()
 
 AnalysisExecutionPlanCacheIdentity = declare_record('AnalysisExecutionPlanCacheIdentity', [('analysis_cache_token', 'str'), ('root', 'str'), ('report_filter_roots', 'tuple[str, ...]'), ('projection_schema_version', 'int', 6), ('schema', 'AnalysisCacheSchema', analysis_cache_schema)], _bases=(ReprCacheTokenMixin,), namespace={'from_analysis_identity': classmethod(lambda cls, identity, root, report_roots=(): cls(analysis_cache_token=identity.cache_token, root=str(root.resolve()), report_filter_roots=tuple((str(report_root.resolve()) for report_root in report_roots))))})
 
@@ -181,14 +178,10 @@ class AnalysisCacheRebuildLease:
     def __enter__(self) -> AnalysisCacheRebuildLease: return self
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None) -> None:
         if self.lock_fd is not None:
-            try:
-                fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            try:
-                os.close(self.lock_fd)
-            except OSError:
-                pass
+            try: fcntl.flock(self.lock_fd, fcntl.LOCK_UN)
+            except OSError: pass
+            try: os.close(self.lock_fd)
+            except OSError: pass
 
 SourceFileSignature = declare_record('SourceFileSignature', [('path', 'str'), ('source_hash', 'str'), ('declared_python', 'tuple[int, int] | None', None)], namespace={'from_path': classmethod(lambda cls, path: cls(path=str(lexical_absolute_path(path)), source_hash=hashlib.blake2s(PythonModuleInputs.current().read_bytes(path), digest_size=16).hexdigest())), 'from_path_in_roots': classmethod(lambda cls, path, roots: cls(path=checkout_relative_path(path, roots), source_hash=hashlib.blake2s(PythonModuleInputs.current().read_bytes(path), digest_size=16).hexdigest()))})
 
@@ -223,8 +216,7 @@ class CachedSourceFileSignature(FileStat):
         if self.semantic_hash is None: raise ValueError('Semantic preparation returned no lexical identity')
         path = Path(self.path)
         current = owner.entries_by_path[self.path]
-        if not self.matches(path, PythonModuleInputs.current().file_stat(path)) or replace(current, semantic_hash=self.semantic_hash) != self:
-            raise ValueError(f'Source changed before semantic publication: {path}')
+        if not self.matches(path, PythonModuleInputs.current().file_stat(path)) or replace(current, semantic_hash=self.semantic_hash) != self: raise ValueError(f'Source changed before semantic publication: {path}')
         owner.entries_by_path[self.path] = self
         return self.semantic_hash
     def resolved_semantic_hash(self, owner, source):
@@ -249,17 +241,13 @@ def _module_source_path(module: object) -> str | None:
 
 @lru_cache(maxsize=None)
 def _resolved_module_path(source_path: str) -> str | None:
-    try:
-        return str(Path(source_path).resolve())
-    except OSError:
-        return None
+    try: return str(Path(source_path).resolve())
+    except OSError: return None
 
 @ScanCache.cached
 def _scan_path_stat(path_text: str) -> tuple[int, int] | None:
-    try:
-        stat_result = os.stat(path_text)
-    except OSError:
-        return None
+    try: stat_result = os.stat(path_text)
+    except OSError: return None
     return (stat_result.st_mtime_ns, stat_result.st_size)
 
 def _tracked_module_stats(module_names: tuple[str, ...]) -> tuple[tuple[str, int, int], ...] | None:
@@ -299,18 +287,15 @@ class CachedDetectorRegistrySignatures:
         valid_paths: set[str] = set()
         all_paths_valid = True
         for path_text, mtime_ns, size in payload.tracked_module_stats:
-            if (stat_pair := _scan_path_stat(path_text)) is None or stat_pair != (mtime_ns, size):
-                all_paths_valid = False
-            else:
-                valid_paths.add(path_text)
+            if (stat_pair := _scan_path_stat(path_text)) is None or stat_pair != (mtime_ns, size): all_paths_valid = False
+            else: valid_paths.add(path_text)
         if all_paths_valid:
             all_present = True
             for detector_type in detector_types:
                 if (key := (detector_type.__module__, detector_type.__qualname__)) not in payload.hashes_by_detector:
                     all_present = False
                     break
-                module = sys.modules.get(detector_type.__module__)
-                if not isinstance((source_path := (None if module is None else module.__dict__.get('__file__'))), str):
+                if not isinstance((source_path := (None if (module := sys.modules.get(detector_type.__module__)) is None else module.__dict__.get('__file__'))), str):
                     all_present = False
                     break
                 if (resolved := _resolved_module_path(source_path)) is None or resolved not in valid_paths:
@@ -321,8 +306,7 @@ class CachedDetectorRegistrySignatures:
             verified_store = _verified_detector_hash_store()
             valid_entries = payload._valid_reached_entries(valid_paths)
             for detector_type in detector_types:
-                key = (detector_type.__module__, detector_type.__qualname__)
-                if (entry := valid_entries.get(key)) is not None: verified_store[key] = entry[0]
+                if (entry := valid_entries.get((key := (detector_type.__module__, detector_type.__qualname__)))) is not None: verified_store[key] = entry[0]
         return None
     @classmethod
     def store_for_detectors(cls, storage: AnalysisCacheStorage, detector_types: tuple[type[IssueDetector], ...], hashes_by_detector: Mapping[tuple[str, str], str]) -> None:
@@ -336,8 +320,7 @@ class CachedDetectorRegistrySignatures:
                 merged_reached_paths[key] = reached_paths
                 for path_text in reached_paths: stats[path_text] = valid_existing_stats[path_text]
         for detector_type in detector_types:
-            key = (detector_type.__module__, detector_type.__qualname__)
-            if (new_digest := hashes_by_detector.get(key)) is None: continue
+            if (new_digest := hashes_by_detector.get((key := (detector_type.__module__, detector_type.__qualname__)))) is None: continue
             cached = _PROCESS_DETECTOR_HASH_CACHE.get(key)
             reached_modules = cached[1] if cached is not None else tuple(sorted(detector_implementation_module_names(detector_type)))
             detector_paths: list[str] = []
@@ -362,14 +345,12 @@ class CachedDetectorRegistrySignatures:
         tracked = tuple(((path_text, mtime_ns, size) for path_text, (mtime_ns, size) in sorted(stats.items())))
         try:
             storage.store_typed_payload_atomic(storage.detector_registry_signature_path(), cls(python_version=PythonVersion.running(), tracked_module_stats=tracked, hashes_by_detector=merged_hashes, reached_paths_by_detector=merged_reached_paths))
-        except OSError:
-            pass
+        except OSError: pass
 
 @ScanCache.cached
 def detector_implementation_hash(detector_type: type[IssueDetector]) -> str:
     """Hash every module that decides one detector's findings. A finding is keyed on this, so an edit re-keys only the detectors whose code it reaches, not every family in the engine."""
-    key = (detector_type.__module__, detector_type.__qualname__)
-    if (verified := _verified_detector_hash_store().get(key)) is not None: return verified
+    if (verified := _verified_detector_hash_store().get((key := (detector_type.__module__, detector_type.__qualname__)))) is not None: return verified
     if (cached := _PROCESS_DETECTOR_HASH_CACHE.get(key)) is not None and _tracked_module_stats_valid(cached[2]):
         _verified_detector_hash_store()[key] = cached[0]
         return cached[0]
@@ -461,13 +442,11 @@ class AnalysisCacheIdentity(AnalysisOrchestrationContext):
         source_file_list: list[SourceFileSignature] = []
         for source_file in absolute_source_files:
             if (file_path := Path(source_file.path)).is_absolute():
-                if (parent := file_path.parent) in declared_python_by_dir:
-                    declared_python = declared_python_by_dir[parent]
+                if (parent := file_path.parent) in declared_python_by_dir: declared_python = declared_python_by_dir[parent]
                 else:
                     declared_python = DeclaredInterpreter.of(file_path).lowest
                     declared_python_by_dir[parent] = declared_python
-            else:
-                declared_python = DeclaredInterpreter.of(file_path).lowest
+            else: declared_python = DeclaredInterpreter.of(file_path).lowest
             source_file_list.append(SourceFileSignature(path=checkout_relative_path(source_file.path, roots), source_hash=source_file.source_hash, declared_python=declared_python))
         source_files = tuple(source_file_list)
         return cls(config=config, detector_registry=DetectorRegistrySignature.current(detector_types=detector_types, storage=None if source_signature_cache is None else source_signature_cache.entries_by_path.storage), python_version=PythonVersion.running(), roots=semantic_root_labels(roots), source_files=source_files, report_filter_roots=tuple((checkout_relative_path(report_root, roots) for report_root in report_roots)), presentation_roots=presentation_root_texts(roots))
@@ -630,20 +609,15 @@ class AnalysisCacheStorage:
         """Load one cache record only through its requested nominal type."""
         try:
             with cache_path.open('rb') as handle: payload = pickle.load(handle)
-        except (FileNotFoundError, OSError, pickle.PickleError, EOFError, TypeError, ValueError, AttributeError, ImportError):
-            return None
+        except (FileNotFoundError, OSError, pickle.PickleError, EOFError, TypeError, ValueError, AttributeError, ImportError): return None
         return payload if isinstance(payload, payload_type) else None
     def load_finding_payload(self, cache_path: Path, identity: AnalysisCacheEntryIdentity) -> AnalysisFindingCacheEntryPayload | None:
         try:
             with cache_path.open('rb') as handle:
-                if isinstance((raw_payload := pickle.load(handle)), AnalysisFindingCacheChunkStreamHeader):
-                    payload = self._load_chunked_finding_payload(handle, raw_payload, identity)
-                elif isinstance(raw_payload, AnalysisFindingCacheEntryPayload):
-                    payload = raw_payload
-                else:
-                    return None
-        except (FileNotFoundError, OSError, pickle.PickleError, EOFError, TypeError, ValueError, AttributeError, ImportError):
-            return None
+                if isinstance((raw_payload := pickle.load(handle)), AnalysisFindingCacheChunkStreamHeader): payload = self._load_chunked_finding_payload(handle, raw_payload, identity)
+                elif isinstance(raw_payload, AnalysisFindingCacheEntryPayload): payload = raw_payload
+                else: return None
+        except (FileNotFoundError, OSError, pickle.PickleError, EOFError, TypeError, ValueError, AttributeError, ImportError): return None
         return None if payload is None or payload.identity != identity or (not payload.has_valid_findings) else payload
     @staticmethod
     def _load_chunked_finding_payload(handle: BinaryIO, header: AnalysisFindingCacheChunkStreamHeader, identity: AnalysisCacheEntryIdentity) -> AnalysisFindingCacheEntryPayload | None:
@@ -651,14 +625,11 @@ class AnalysisCacheStorage:
         findings: list[RefactorFinding] = []
         remaining = header.finding_count
         while remaining:
-            if (validated_chunk := findings_from_sequence(pickle.load(handle))) is None or not validated_chunk or len(validated_chunk) > header.chunk_size or (len(validated_chunk) > remaining):
-                return None
+            if (validated_chunk := findings_from_sequence(pickle.load(handle))) is None or not validated_chunk or len(validated_chunk) > header.chunk_size or (len(validated_chunk) > remaining): return None
             findings.extend(validated_chunk)
             remaining -= len(validated_chunk)
-        try:
-            pickle.load(handle)
-        except EOFError:
-            pass
+        try: pickle.load(handle)
+        except EOFError: pass
         else:
             return None
         return AnalysisFindingCacheEntryPayload(identity=header.identity, findings=tuple(findings))
@@ -668,10 +639,8 @@ class AnalysisCacheStorage:
         return None if (payload := self.load_typed_payload(cache_path, AnalysisLatestFindingCachePayload)) is None or payload.family_identity != family_identity else None if not payload.has_valid_findings else payload
     def load_latest_finding_lookup(self, cache_path: Path, family_identity: AnalysisCacheFamilyIdentity) -> AnalysisLatestFindingLookup | None:
         if (payload := self.load_latest_finding_payload(cache_path, family_identity)) is None: return None
-        try:
-            return payload.lookup(family_identity)
-        except CacheCheckoutPathError:
-            return None
+        try: return payload.lookup(family_identity)
+        except CacheCheckoutPathError: return None
     def store_typed_payload_atomic(self, cache_path: Path, payload: AnalysisCacheStoragePayloadT) -> None:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         started = monotonic()
@@ -688,8 +657,7 @@ class AnalysisCacheStorage:
         header = AnalysisFindingCacheChunkStreamHeader(identity=payload.identity, finding_count=len(payload.findings), chunk_size=self.finding_chunk_size)
         with temp_path.open('wb') as handle:
             pickle.dump(header, handle, protocol=pickle.HIGHEST_PROTOCOL)
-            for offset in range(0, len(payload.findings), self.finding_chunk_size):
-                pickle.dump(payload.findings[offset:offset + self.finding_chunk_size], handle, protocol=pickle.HIGHEST_PROTOCOL)
+            for offset in range(0, len(payload.findings), self.finding_chunk_size): pickle.dump(payload.findings[offset:offset + self.finding_chunk_size], handle, protocol=pickle.HIGHEST_PROTOCOL)
             handle.flush()
         os.replace(temp_path, cache_path)
     def store_finding_chunks_atomic(self, cache_path: Path, identity: AnalysisCacheEntryIdentity, finding_count: int, chunks: Iterable[tuple[RefactorFinding, ...]]) -> None:
@@ -747,20 +715,16 @@ class CheckoutShardedSourceSignatures(MutableMapping[str, CachedSourceFileSignat
         if self._storage is None: return
         for shard_key in tuple(self._dirty):
             payload = SourceFileSignatureCachePayload(schema=source_file_signature_cache_schema, entries=tuple(sorted(self._shards[shard_key].values(), key=lambda entry: entry.path)))
-            try:
-                self._storage.store_typed_payload_atomic(self._storage.source_signature_cache_path(shard_key), payload)
-            except OSError:
-                continue
+            try: self._storage.store_typed_payload_atomic(self._storage.source_signature_cache_path(shard_key), payload)
+            except OSError: continue
             self._dirty.discard(shard_key)
 
 class SourceFileSignatureCache:
     """Persist source-content hashes behind cheap stat invalidation."""
     def __init__(self, storage: AnalysisCacheStorage | None) -> None: self.entries_by_path = CheckoutShardedSourceSignatures(storage)
     def source_file_signatures(self, paths: tuple[Path, ...]) -> tuple[SourceFileSignature, ...]:
-        try:
-            return tuple((self.source_file_signature(path) for path in paths))
-        finally:
-            self.store_if_dirty()
+        try: return tuple((self.source_file_signature(path) for path in paths))
+        finally: self.store_if_dirty()
     def source_file_signature(self, path: Path) -> SourceFileSignature:
         path_stat = PythonModuleInputs.current().file_stat(path)
         cache_key = str(lexical_absolute_path(path))
@@ -793,8 +757,7 @@ def analysis_cache_rebuild_lock_authority_lease(storage: AnalysisCacheStorage, i
             if (cached_lookup := load_cache(identity)).status.is_hit:
                 os.close(descriptor)
                 return AnalysisCacheRebuildLease(lock_path=None, owns_rebuild=False, cached_lookup=cached_lookup)
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try: fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 sleep(poll_interval_seconds)
                 continue
@@ -804,10 +767,8 @@ def analysis_cache_rebuild_lock_authority_lease(storage: AnalysisCacheStorage, i
                 return AnalysisCacheRebuildLease(lock_path=None, owns_rebuild=False, cached_lookup=cached_lookup)
             return AnalysisCacheRebuildLease(lock_path=lock_path, owns_rebuild=True, lock_fd=descriptor)
     except BaseException:
-        try:
-            os.close(descriptor)
-        except OSError:
-            pass
+        try: os.close(descriptor)
+        except OSError: pass
         raise
 
 @dataclass(frozen=True)
@@ -817,27 +778,22 @@ class AnalysisFindingCache:
     def load(self, identity: AnalysisCacheEntryIdentity) -> AnalysisCacheLookup:
         if (storage := self.storage()) is None: return analysis_cache_lookup(Disabled)
         if (payload := storage.load_finding_payload(storage.entry_path(identity), identity)) is None: return analysis_cache_lookup(Miss)
-        try:
-            return payload.lookup(identity)
-        except CacheCheckoutPathError:
-            return analysis_cache_lookup(Miss)
+        try: return payload.lookup(identity)
+        except CacheCheckoutPathError: return analysis_cache_lookup(Miss)
     def load_per_module_detector_bundles(self, identity: PerModuleAnalysisCacheFamilyIdentity, detector_registries: tuple[DetectorRegistrySignature, ...]) -> PerModuleDetectorBundleLookup:
         """Load independently valid detector bundles from one module container."""
         if (storage := self.storage()) is None: return PerModuleDetectorBundleLookup(Disabled, tuple((None for _registry in detector_registries)))
         if (payload := storage.load_typed_payload(storage.per_module_detector_bundle_path(identity), PerModuleDetectorFindingCachePayload)) is None:
             return PerModuleDetectorBundleLookup(Miss, tuple((None for _registry in detector_registries)))
-        try:
-            return payload.lookup(identity, detector_registries)
-        except CacheCheckoutPathError:
-            return PerModuleDetectorBundleLookup(Miss, tuple((None for _registry in detector_registries)))
+        try: return payload.lookup(identity, detector_registries)
+        except CacheCheckoutPathError: return PerModuleDetectorBundleLookup(Miss, tuple((None for _registry in detector_registries)))
     def store_per_module_detector_bundles(self, identity: PerModuleAnalysisCacheFamilyIdentity, bundles: tuple[PerModuleDetectorFindingBundle, ...]) -> None:
         """Atomically publish one source module's current detector bundles."""
         if (storage := self.storage()) is None: return
         try:
             rebased_bundles = tuple((PerModuleDetectorFindingBundle(detector_registry=bundle.detector_registry, findings=_rebase_findings(require_findings(list(bundle.findings), cache_surface=PerModuleDetectorFindingCachePayload.__name__), identity.presentation_roots, identity.presentation_roots)) for bundle in bundles))
             storage.store_typed_payload_atomic(storage.per_module_detector_bundle_path(identity), PerModuleDetectorFindingCachePayload(identity, rebased_bundles))
-        except (OSError, CacheCheckoutPathError):
-            return
+        except (OSError, CacheCheckoutPathError): return
     def store_chunks(self, identity: AnalysisCacheEntryIdentity, finding_count: int, chunks: Iterable[tuple[RefactorFinding, ...]]) -> None:
         """Consume and persist counted finding chunks with bounded retention."""
         storage = self.storage()
@@ -847,10 +803,8 @@ class AnalysisFindingCache:
             return
         def validated_chunks() -> Iterator[tuple[RefactorFinding, ...]]:
             for chunk in chunk_iterator:
-                for offset in range(0, len(chunk), storage.finding_chunk_size):
-                    yield self._validated_rebased_chunk(identity, list(chunk[offset:offset + storage.finding_chunk_size]))
-        try:
-            storage.store_finding_chunks_atomic(storage.entry_path(identity), identity, finding_count, validated_chunks())
+                for offset in range(0, len(chunk), storage.finding_chunk_size): yield self._validated_rebased_chunk(identity, list(chunk[offset:offset + storage.finding_chunk_size]))
+        try: storage.store_finding_chunks_atomic(storage.entry_path(identity), identity, finding_count, validated_chunks())
         except (OSError, CacheCheckoutPathError):
             for _chunk in chunk_iterator: pass
     @staticmethod
@@ -861,8 +815,7 @@ class AnalysisFindingCache:
             payload = AnalysisFindingCacheEntryPayload(identity=identity, findings=_rebase_findings(require_findings(findings, cache_surface=AnalysisFindingCacheEntryPayload.__name__), identity.presentation_roots, identity.presentation_roots))
             storage.store_finding_payload_atomic(storage.entry_path(identity), payload)
             identity.store_summary_and_latest_pointer(storage, self, findings, latest_pointer_policy)
-        except (OSError, CacheCheckoutPathError):
-            return
+        except (OSError, CacheCheckoutPathError): return
     def load_summary(self, identity: AnalysisCacheIdentity) -> AnalysisFindingSummaryLookup:
         if (storage := self.storage()) is None: return AnalysisFindingSummaryLookup(Disabled)
         return AnalysisFindingSummaryLookup(Miss) if (payload := storage.load_typed_payload(storage.summary_path(identity), AnalysisFindingSummaryCachePayload)) is None else payload.lookup(identity)
@@ -872,24 +825,19 @@ class AnalysisFindingCache:
     def store_execution_plan(self, identity: AnalysisExecutionPlanCacheIdentity, execution_plan: RefactorExecutionPlanReport) -> None:
         if (storage := self.storage()) is None: return
         payload = AnalysisExecutionPlanCachePayload(identity, execution_plan)
-        try:
-            storage.store_typed_payload_atomic(storage.execution_plan_path(identity), payload)
-        except OSError:
-            return
+        try: storage.store_typed_payload_atomic(storage.execution_plan_path(identity), payload)
+        except OSError: return
     def load_partial(self, identity: AnalysisCacheIdentity, previous_identity: AnalysisCacheIdentity) -> AnalysisCacheLookup:
         if (storage := self.storage()) is None: return analysis_cache_lookup(Disabled)
         if (payload := storage.load_partial_finding_payload(storage.partial_path(identity), identity, previous_identity)) is None: return analysis_cache_lookup(Miss)
-        try:
-            return payload.lookup(identity)
-        except CacheCheckoutPathError:
-            return analysis_cache_lookup(Miss)
+        try: return payload.lookup(identity)
+        except CacheCheckoutPathError: return analysis_cache_lookup(Miss)
     def store_partial(self, identity: AnalysisCacheIdentity, previous_identity: AnalysisCacheIdentity, findings: list[RefactorFinding]) -> None:
         if (storage := self.storage()) is None: return
         try:
             payload = AnalysisPartialFindingCachePayload.from_findings(identity, previous_identity, list(_rebase_findings(tuple(findings), identity.presentation_roots, identity.presentation_roots)))
             storage.store_partial_finding_payload_atomic(storage.partial_path(identity), payload)
-        except (OSError, CacheCheckoutPathError):
-            return
+        except (OSError, CacheCheckoutPathError): return
     def load_latest(self, family_identity: AnalysisCacheFamilyIdentity) -> AnalysisLatestFindingLookup | None: return None if (storage := self.storage()) is None else storage.load_latest_finding_lookup(storage.latest_path(family_identity), family_identity)
     def _store_latest(self, identity: AnalysisCacheIdentity, findings: list[RefactorFinding], storage: AnalysisCacheStorage) -> None:
         payload = AnalysisLatestFindingCachePayload.from_findings(identity, findings)

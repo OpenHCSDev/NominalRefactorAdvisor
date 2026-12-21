@@ -5,12 +5,10 @@ same, the fact that distinction restates, and the factoring that removes it.
 """
 
 from __future__ import annotations
-from collections.abc import Callable, Sequence
-from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactModuleClassProjectionFamily, ModuleClassTypingProjection
-from nominal_refactor_advisor.detectors._base import DetectorConfig, FocusedCompactScopeContext
-from nominal_refactor_advisor.models import RefactorFinding
+from collections.abc import Sequence
+from nominal_refactor_advisor.ast_tools import CollectedFamily
+from nominal_refactor_advisor.class_index import CompactModuleClassProjectionFamily, ModuleClassTypingProjection
+from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
 from nominal_refactor_advisor.refactors.false_distinctions import CollapseIdenticalArmsOperation, FoldEnumMembersOperation, RedirectEmptySubclassOperation, MergeTypeTestArmsOperation
 from nominal_refactor_advisor.false_distinction_observations import EmptySubclassIndex, EnumMemberIndex, EnumUseSiteFamily, EmptySubclassSiteFamily, IdenticalArmsSiteFamily, UndistinguishedTypeArmsSiteFamily
 from nominal_refactor_advisor.patterns import PatternId

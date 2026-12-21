@@ -5,20 +5,16 @@ Importing a project or third-party module at runtime solely to evaluate
 executes the imported module and pulls its entire transitive dependency graph
 into startup just to spell a dotted module path string (Paper 1 §2; BOUND-8).
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Iterator, Mapping, Sequence
 from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
-from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, ParsedModuleSet, collect_family_items
-from nominal_refactor_advisor.detectors._base import DetectorConfig, FocusedCompactScopeContext
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule
+from nominal_refactor_advisor.detectors._base import FocusedCompactScopeContext
 from nominal_refactor_advisor.detectors._relocation_escapes import FileScopedEscapeDetector
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import ScanModule, ScanSiteFamily
@@ -42,10 +38,8 @@ class _TopLevelImportAndExportScanner(ShallowAstNodeProbe):
     @property
     def exported_names(self) -> frozenset[str]: return frozenset(self._all_collector.names)
     def _record_binding(self, bound: str, stmt: ast.stmt, target: str, is_direct: bool) -> None:
-        if bound in self.bindings:
-            self.duplicate_bounds.add(bound)
-        else:
-            self.bindings[bound] = (stmt, target, is_direct)
+        if bound in self.bindings: self.duplicate_bounds.add(bound)
+        else: self.bindings[bound] = (stmt, target, is_direct)
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             if (top := alias.name.split('.', 1)[0]) in sys.stdlib_module_names: continue
@@ -61,7 +55,6 @@ class _TopLevelImportAndExportScanner(ShallowAstNodeProbe):
             if ExpressionReference.decoded(target).identifier == '__all__': self._all_collector.visit(node.value)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if ExpressionReference.decoded(node.target).identifier == '__all__' and node.value: self._all_collector.visit(node.value)
-
 _USAGE_LEAF_SKIP_TYPES: frozenset[type[ast.AST]] = frozenset((ast.Constant, ast.Load, ast.Store, ast.Del, ast.Import, ast.ImportFrom, ast.alias, ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal))
 
 def _scan_module_name_usage(module: ast.Module, candidates: frozenset[str]) -> tuple[dict[str, list[tuple[str, ...]]], set[str]]:
@@ -72,8 +65,7 @@ def _scan_module_name_usage(module: ast.Module, candidates: frozenset[str]) -> t
     iter_children = ast.iter_child_nodes
     stack: list[ast.AST] = list(module.body)
     while stack:
-        node = stack.pop()
-        if (node_type := type(node)) in skip_types: continue
+        if (node_type := type((node := stack.pop()))) in skip_types: continue
         if node_type is ast.Attribute:
             assert isinstance(node, ast.Attribute)
             attrs: list[str] = [node.attr]
@@ -82,20 +74,16 @@ def _scan_module_name_usage(module: ast.Module, candidates: frozenset[str]) -> t
                 attrs.append(current.attr)
                 current = current.value
             if type(current) is ast.Name and current.id in candidates:
-                if LoadContextProbe.is_load_context(current.ctx):
-                    uses[current.id].append(tuple(reversed(attrs)))
-                else:
-                    rebound.add(current.id)
+                if LoadContextProbe.is_load_context(current.ctx): uses[current.id].append(tuple(reversed(attrs)))
+                else: rebound.add(current.id)
                 continue
             if type(current) not in skip_types: stack.append(current)
             continue
         if node_type is ast.Name:
             assert isinstance(node, ast.Name)
             if node.id in candidates:
-                if LoadContextProbe.is_load_context(node.ctx):
-                    uses[node.id].append(())
-                else:
-                    rebound.add(node.id)
+                if LoadContextProbe.is_load_context(node.ctx): uses[node.id].append(())
+                else: rebound.add(node.id)
             continue
         stack.extend(iter_children(node))
     return (uses, rebound)
@@ -120,8 +108,7 @@ class ImportOnlyForModuleNameSiteFamily(ScanSiteFamily[ModuleNameCandidateSite, 
             if not is_direct: continue
             if not _is_name_only_binding(bound, candidates, (read_chains := uses.get(bound, ()))): eagerly_loaded_modules.add(target_module)
         for bound, (stmt, target_module, is_direct_import) in candidates.items():
-            if bound in rebound or not (read_chains := uses[bound]) or any((loaded == target_module or loaded.startswith(f'{target_module}.') for loaded in eagerly_loaded_modules)):
-                continue
+            if bound in rebound or not (read_chains := uses[bound]) or any((loaded == target_module or loaded.startswith(f'{target_module}.') for loaded in eagerly_loaded_modules)): continue
             if all((chain and chain[-1] == '__name__' for chain in read_chains)):
                 yield ModuleNameCandidateSite(file_path=parsed_module.file_path, lineno=stmt.lineno, symbol=bound, group=target_module, detail=(bound, target_module), target_module=target_module, is_direct_import=is_direct_import)
 
@@ -145,5 +132,4 @@ class ImportOnlyForModuleNameDetector(FileScopedEscapeDetector[ModuleNameCandida
     def describe(self, sites: Sequence[ModuleNameCandidateSite], context: frozenset[str]) -> str:
         listed = _listed((f'`{site.symbol}` -> `{site.target_module}`' for site in sites))
         return f'{len(sites)} non-stdlib module import(s) are read solely for `.__name__`: {listed}.'
-
 __all__ = ('ImportOnlyForModuleNameDetector', 'ImportOnlyForModuleNameSiteFamily', 'ModuleNameCandidateSite')

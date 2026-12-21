@@ -35,7 +35,7 @@ from nominal_refactor_advisor.ast_field_decoders import statement_start_line, en
 from nominal_refactor_advisor.ast_projection import CallKeywords
 from nominal_refactor_advisor.class_families.parsed_index import IndexedClass
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
-from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot, RefactorRecipe
+from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
@@ -75,8 +75,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         if len((paths := {member.file_path for member in members})) != 1:
             raise NeedsInput("the roster's members are declared in more than one module, so no one place declares their base before all of them", NeededInput.SOURCE_CHANGE)
         module_path, = paths
-        if module_path != site.projection_module.file_path:
-            raise NeedsInput("the roster sits in another module than its members: declaring their base there also needs the roster's import of it", NeededInput.OPERATION)
+        if module_path != site.projection_module.file_path: raise NeedsInput("the roster sits in another module than its members: declaring their base there also needs the roster's import of it", NeededInput.OPERATION)
         declared_order = tuple((member.symbol for member in members))
         if not collection.factory.preserves_member_sequence(collection.projected_symbols, declared_order):
             raise NeedsInput(f"`{SingleAssignmentAndValueNameProjection(statement).required_name}` lists its members out of declaration order, and the base's members come in declaration order: the order is its own fact, so reorder the roster or the declarations first", NeededInput.SOURCE_CHANGE)
@@ -84,8 +83,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         cls.require_no_direct_subclass_reads(context, site.authority.name)
         if statement.lineno <= max((member.node.end_lineno or member.line for member in members)):
             raise ValueError("the roster runs before its last member is declared, so the base's members at that point are not all of them")
-        if base_name in cls.module_bindings((module := context.module_nodes_by_file_path[module_path])):
-            raise NeedsInput(f'`{base_name}` is already bound in {module_path}', NeededInput.OWNER_PICK)
+        if base_name in cls.module_bindings((module := context.module_nodes_by_file_path[module_path])): raise NeedsInput(f'`{base_name}` is already bound in {module_path}', NeededInput.OWNER_PICK)
         authority_node = site.authority.node
         creation_keywords = tuple((keyword.name for keyword in CallKeywords.of(authority_node.keywords).named if isinstance(keyword.value, ast.Constant) and keyword.value.value is None))
         if proof.authority_declaration.declares_autoregister_meta and (not creation_keywords):
@@ -128,14 +126,10 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
         for statement in module.body:
             names: tuple[str, ...] = ()
             match statement:
-                case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                    names = (name,)
-                case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
-                    names = tuple(((alias.asname or alias.name).split('.')[0] for alias in aliases))
-                case ast.Assign(targets=targets):
-                    names = tuple((node.id for target in targets for node in ast.walk(target) if isinstance(node, ast.Name)))
-                case ast.AnnAssign(target=ast.Name(id=name)):
-                    names = (name,)
+                case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name): names = (name,)
+                case ast.Import(names=aliases) | ast.ImportFrom(names=aliases): names = tuple(((alias.asname or alias.name).split('.')[0] for alias in aliases))
+                case ast.Assign(targets=targets): names = tuple((node.id for target in targets for node in ast.walk(target) if isinstance(node, ast.Name)))
+                case ast.AnnAssign(target=ast.Name(id=name)): names = (name,)
             for name in names: bound.setdefault(name, statement.lineno)
         return bound
     @classmethod
@@ -244,8 +238,7 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
                 span = SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno)
                 if number == 0 and (not body_left) and (not has_docstring):
                     edits.append(SourceSpanReplacement(file_path=self.module_path, span=span, replacement_lines=self.physical((' ' * statement.col_offset + 'pass',)), rationale=rationale))
-                else:
-                    edits.append(SourceSpanDeletion(file_path=self.module_path, span=span, rationale=rationale))
+                else: edits.append(SourceSpanDeletion(file_path=self.module_path, span=span, rationale=rationale))
         statement = self.statement
         value = self.collection.value_source(self.base_name, ClassFamilyCollectionMembershipProjection.DIRECT_SUBCLASSES)
         name = SingleAssignmentAndValueNameProjection(statement).required_name
@@ -267,10 +260,8 @@ class SubsetFamilyBaseRecipeBuilder(ClassFamilyCollectionSemanticMirrorRecipeBui
     @cached_property
     def refusal(self) -> ValueError | None:
         if (operation := self.base_operation) is None: return ValueError('semantic mirror finding does not resolve one class authority and one projection module')
-        try:
-            operation.required_move(self)
-        except ValueError as error:
-            return error
+        try: operation.required_move(self)
+        except ValueError as error: return error
         return None
     def recipe(self) -> RefactorRecipe | None:
         operation = self.base_operation

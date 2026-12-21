@@ -13,29 +13,25 @@ from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.semantic_match import is_ast, name_id
+
 def _is_store_ctx(_ctx: ast.expr_context) -> bool: return is_ast(_ctx, (ast.Store, ast.Del))
+
 def _is_load_ctx(_ctx: ast.expr_context) -> bool: return is_ast(_ctx, ast.Load)
+
 def _is_nested_scope(_node: ast.AST) -> bool: return is_ast(_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
+
 def _name_id(_node: ast.AST) -> str | None: return name_id(_node)
 
 def _call_target_name(node: ast.AST) -> str | None:
     match node:
-        case ast.Name():
-            return node.id
-        case ast.Attribute():
-            return node.attr
+        case ast.Name(): return node.id
+        case ast.Attribute(): return node.attr
     return None
 
 def _tuple_elements(node: ast.AST) -> tuple[ast.expr, ...] | None:
     match node:
-        case ast.Tuple():
-            return tuple(node.elts)
+        case ast.Tuple(): return tuple(node.elts)
     return None
-
-def _extract_return_node(node: ast.AST, out: list[ast.Return]) -> None:
-    match node:
-        case ast.Return():
-            out.append(node)
 
 def _walk_same_scope(node: ast.AST) -> Iterable[ast.AST]:
     stack: list[ast.AST] = list(ast.iter_child_nodes(node))
@@ -46,7 +42,10 @@ def _walk_same_scope(node: ast.AST) -> Iterable[ast.AST]:
 
 def _collect_function_returns(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[ast.Return, ...]:
     found: list[ast.Return] = []
-    for child in _walk_same_scope(fn_node): _extract_return_node(child, found)
+    for child in _walk_same_scope(fn_node):
+        node, out = (child, found)
+        match node:
+            case ast.Return(): out.append(node)
     return tuple(sorted(found, key=lambda ret: ret.lineno))
 
 def _tuple_return_annotations(node: ast.AST) -> tuple[str, ...] | None:
@@ -63,14 +62,12 @@ def _collect_func_defs(node: ast.AST, prefix: str, out: list[tuple[str, ast.Func
         case ast.ClassDef():
             next_prefix = f'{prefix}.{node.name}' if prefix else node.name
             for stmt in node.body: _collect_func_defs(stmt, next_prefix, out, node)
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            out.append((f'{prefix}.{node.name}' if prefix else node.name, node, enclosing_cls))
+        case ast.FunctionDef() | ast.AsyncFunctionDef(): out.append((f'{prefix}.{node.name}' if prefix else node.name, node, enclosing_cls))
 
 def _import_insert_offset(module: ast.Module, geometry: SourceTextGeometry) -> int:
     last_import: ast.stmt | None = None
     for stmt in module.body:
-        if is_ast(stmt, (ast.Import, ast.ImportFrom)):
-            last_import = stmt
+        if is_ast(stmt, (ast.Import, ast.ImportFrom)): last_import = stmt
         elif last_import is not None: break
     if last_import is None: return 0
     _start, end = geometry.required_node_offsets(last_import)
@@ -80,8 +77,7 @@ def _collect_name_events(node: ast.AST, stores: dict[str, list[int]], loads: lis
     match node:
         case ast.Name():
             all_names.add(node.id)
-            if _is_store_ctx(node.ctx):
-                stores[node.id].append(node.lineno)
+            if _is_store_ctx(node.ctx): stores[node.id].append(node.lineno)
             elif _is_load_ctx(node.ctx): loads.append(node)
         case ast.ExceptHandler():
             for exc_name in capture_names(node):
@@ -92,8 +88,7 @@ def _param_names(args: ast.arguments) -> set[str]: return {arg.arg for arg in (*
 
 def _as_matching_call(node: ast.AST, target_fn_name: str) -> ast.Call | None:
     match node:
-        case ast.Call():
-            return node if _call_target_name(node.func) == target_fn_name else None
+        case ast.Call(): return node if _call_target_name(node.func) == target_fn_name else None
     return None
 
 def _unpack_call_assign(stmt: ast.AST, target_fn_name: str) -> tuple[ast.Assign, tuple[str, ...], ast.Call] | None:
@@ -139,10 +134,8 @@ def _rewrite_caller_scope(*, scope_node: ast.FunctionDef | ast.AsyncFunctionDef,
         retained_lines: list[str] = [f'{record_var} = {call_src}']
         for local_name, field_name in zip(unpacked_names, field_names, strict=True):
             if local_name == '_': continue
-            if len(stores.get(local_name, ())) > 1:
-                retained_lines.append(f'{indent}{local_name} = {record_var}.{field_name}')
-            else:
-                projected_fields[local_name] = field_name
+            if len(stores.get(local_name, ())) > 1: retained_lines.append(f'{indent}{local_name} = {record_var}.{field_name}')
+            else: projected_fields[local_name] = field_name
         replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=assign_start, end_offset=assign_end, replacement_source='\n'.join(retained_lines)))
         for load_node in loads:
             if (field_name := projected_fields.get(load_node.id)) is None: continue
@@ -168,14 +161,12 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
     binding_name: str = ''
     def _validate_inputs(self) -> tuple[str, tuple[str, ...]]:
         if not self.record_name.isidentifier(): raise NeedsInput(f'record_name {self.record_name!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
-        if len(self.field_names) < 2 or len(set(self.field_names)) != len(self.field_names):
-            raise NeedsInput('field_names must contain at least 2 distinct valid Python identifiers', NeededInput.SOURCE_CHANGE)
+        if len(self.field_names) < 2 or len(set(self.field_names)) != len(self.field_names): raise NeedsInput('field_names must contain at least 2 distinct valid Python identifiers', NeededInput.SOURCE_CHANGE)
         for field in self.field_names:
             if not field.isidentifier(): raise NeedsInput(f'field name {field!r} must be a valid Python identifier', NeededInput.SOURCE_CHANGE)
         return (self.binding_name.strip() or '_'.join(CLASS_NAME_ALGEBRA.ordered_tokens(self.record_name)) or 'result', self.field_names)
     def _target_function(self, snapshot: CodemodSourceSnapshot) -> tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]:
-        if (module := snapshot.module_nodes_by_file_path.get(self.target.file_path)) is None:
-            raise NeedsInput(f'Target file {self.target.file_path!r} is not indexed', NeededInput.SOURCE_CHANGE)
+        if (module := snapshot.module_nodes_by_file_path.get(self.target.file_path)) is None: raise NeedsInput(f'Target file {self.target.file_path!r} is not indexed', NeededInput.SOURCE_CHANGE)
         defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]] = []
         _collect_func_defs(module, '', defs, None)
         if len((matches := [(fn, cls_node) for qual, fn, cls_node in defs if qual == self.target.qualname or fn.name == self.target.qualname])) != 1:
@@ -184,14 +175,12 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         desired_stem, field_names = self._validate_inputs()
         fn_node, enclosing_cls = self._target_function(snapshot)
-        if not (returns := _collect_function_returns(fn_node)):
-            raise NeedsInput(f'{self.target.file_path}:{fn_node.lineno} `{fn_node.name}` has no return statements', NeededInput.SOURCE_CHANGE)
+        if not (returns := _collect_function_returns(fn_node)): raise NeedsInput(f'{self.target.file_path}:{fn_node.lineno} `{fn_node.name}` has no return statements', NeededInput.SOURCE_CHANGE)
         target_geom = SourceTextGeometry(snapshot.sources_by_file_path[self.target.file_path])
         target_module = snapshot.module_nodes_by_file_path[self.target.file_path]
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
         for ret in returns:
-            ret_values = optional_values(ret)
-            if (elts := (_tuple_elements(ret_values[0]) if ret_values else None)) is None or len(elts) != len(field_names):
+            if (elts := (_tuple_elements(ret_values[0]) if (ret_values := optional_values(ret)) else None)) is None or len(elts) != len(field_names):
                 raise NeedsInput(f'{self.target.file_path}:{ret.lineno} return statement does not return a {len(field_names)}-tuple', NeededInput.SOURCE_CHANGE)
             r_start, r_end = target_geom.required_node_offsets(ret_values[0])
             args_rendered = ', '.join((f'{fname}={ast.unparse(elt)}' for fname, elt in zip(field_names, elts, strict=True)))
@@ -206,8 +195,7 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
         needs_dc_import = 'dataclass' not in ModuleImportScope.RUNTIME.bindings(target_module)
         imp_offset = _import_insert_offset(target_module, target_geom) if needs_dc_import else -1
         record_decl = f'@dataclass(frozen=True)\nclass {self.record_name}:\n{field_lines}\n\n\n'
-        if needs_dc_import and imp_offset == anchor_start:
-            record_decl = f'from dataclasses import dataclass\n\n\n{record_decl}'
+        if needs_dc_import and imp_offset == anchor_start: record_decl = f'from dataclasses import dataclass\n\n\n{record_decl}'
         elif needs_dc_import:
             replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=imp_offset, end_offset=imp_offset, replacement_source=f"{('\n' if imp_offset > 0 else '')}from dataclasses import dataclass{('' if imp_offset > 0 else '\n')}"))
         replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=anchor_start, end_offset=anchor_start, replacement_source=record_decl))

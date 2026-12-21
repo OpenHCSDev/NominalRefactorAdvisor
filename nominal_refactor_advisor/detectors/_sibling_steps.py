@@ -17,7 +17,6 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.refactors.sibling_override_steps import HoistSiblingOverrideStepOperation
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.refactors.sibling_override_steps import _snapshot_sibling_override_step_by_evidence
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
@@ -79,12 +78,10 @@ class SiblingOverrideStepDetector(CompactClassRepositoryCandidateDetector[Siblin
         step_count = len(candidate.restated) + len(candidate.omitted)
         return self.build_finding(f"{classes} each override `{declaring}.{candidate.name}` differently: {owner}{restated}{omitted}.{(' (Low-leverage 2-sibling 1-step case: only extract if net LOC/AST decreases; do not add template+hook boilerplate for a 1-line expression.)' if len(candidate.overriding) <= 2 and step_count <= 1 else '')}", candidate.evidence, metrics=SiblingOverrideStepMetrics(declaring_symbol=candidate.declaring.symbol, method_name=candidate.name, overrider_count=len(candidate.overriding), step_count=len(candidate.restated) + len(candidate.omitted)))
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
-        if context is None or not finding.evidence:
-            return self.rejected_evaluation('hoisting a sibling override step needs source context and sibling evidence', (NeededInput.PROOF,))
+        if context is None or not finding.evidence: return self.rejected_evaluation('hoisting a sibling override step needs source context and sibling evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         evidence_keys = frozenset(((location.file_path, location.symbol) for location in finding.evidence))
-        if (candidate := _snapshot_sibling_override_step_by_evidence(snapshot).get(evidence_keys)) is None:
-            return self.rejected_evaluation('the sibling override step left the source', (NeededInput.PROOF,))
+        if (candidate := _snapshot_sibling_override_step_by_evidence(snapshot).get(evidence_keys)) is None: return self.rejected_evaluation('the sibling override step left the source', (NeededInput.PROOF,))
         hook_name = f'_{candidate.name}_step'
         operation = HoistSiblingOverrideStepOperation(target=source_rewrite_target(candidate.declaring), member_name=candidate.name, hook_name=hook_name)
         return self.prove_operation_for_finding(finding, context, operation, f'Every override of `{candidate.declaring.qualname}.{candidate.name}` shares hoistable step(s); move them once into `{candidate.declaring.qualname}.{candidate.name}` calling `{hook_name}`.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')

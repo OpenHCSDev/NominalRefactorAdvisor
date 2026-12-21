@@ -33,10 +33,8 @@ class CheckoutRoot:
     def capture(cls, root: Path | str) -> CheckoutRoot: return cls((path := lexical_absolute_path(root)), path.is_file())
     def relative_path(self, candidate: Path) -> Path | None:
         if self.is_file: return Path('.') if candidate == self.path else None
-        try:
-            return candidate.relative_to(self.path)
-        except ValueError:
-            return None
+        try: return candidate.relative_to(self.path)
+        except ValueError: return None
     def relative_text(self, candidate_posix: str) -> str | None:
         """Fast POSIX prefix match avoiding `Path.relative_to` allocations."""
         if self.is_file: return '.' if candidate_posix == self.posix_text else None
@@ -50,11 +48,8 @@ def _resolved_candidate_forms(candidate_posix: str, roots: tuple[CheckoutRoot, .
     """Candidate spellings for symlink-mismatch fallback without dereferencing outside file symlinks."""
     forms: list[str] = [candidate_posix]
     parent_dir, sep, leaf = candidate_posix.rpartition('/')
-    if sep and leaf:
-        resolved_parent = Path(parent_dir or '/').resolve().as_posix()
-        if (dir_resolved := (f'/{leaf}' if resolved_parent == '/' else f"{resolved_parent.rstrip('/')}/{leaf}")) not in forms: forms.append(dir_resolved)
-    if ((candidate_path := Path(candidate_posix)).is_dir() or any((root.is_file for root in roots))) and (full_resolved := candidate_path.resolve().as_posix()) not in forms:
-        forms.append(full_resolved)
+    if (sep and leaf) and (dir_resolved := (f'/{leaf}' if (resolved_parent := Path(parent_dir or '/').resolve().as_posix()) == '/' else f"{resolved_parent.rstrip('/')}/{leaf}")) not in forms: forms.append(dir_resolved)
+    if ((candidate_path := Path(candidate_posix)).is_dir() or any((root.is_file for root in roots))) and (full_resolved := candidate_path.resolve().as_posix()) not in forms: forms.append(full_resolved)
     return tuple(forms)
 
 def _admitted_checkout_text(candidate_posix: str, roots: tuple[CheckoutRoot, ...]) -> str:
@@ -76,8 +71,7 @@ def _absolute_path_value(absolute_text: str) -> Path:
     """Reuse immutable spelling only after the caller resolves its current cwd."""
     return Path(absolute_text)
 
-class CacheCheckoutPathError(ValueError):
-    """A cached path has no unambiguous address in the declared root slots."""
+class CacheCheckoutPathError(ValueError): """A cached path has no unambiguous address in the declared root slots."""
 
 @lru_cache(maxsize=64)
 def _resolved_root_info(root_text: str) -> tuple[Path, str]: return ((resolved := Path(root_text).resolve()), resolved.as_posix().rstrip('/') + '/')
@@ -92,10 +86,8 @@ def relative_posix_path(path_text: str | Path, root: Path) -> str:
         if raw_posix.startswith(root_prefix): return raw_posix[len(root_prefix):]
         if raw_posix == root_prefix[:-1]: return '.'
     path = Path(raw)
-    try:
-        return path.resolve().relative_to(resolved_root).as_posix()
-    except ValueError:
-        return path.as_posix()
+    try: return path.resolve().relative_to(resolved_root).as_posix()
+    except ValueError: return path.as_posix()
 
 def presentation_root_texts(roots: tuple[Path | str, ...]) -> tuple[str, ...]:
     """Return canonical lexical absolute presentation roots without dereferencing symlinks."""
@@ -128,8 +120,7 @@ def inferred_checkout_roots(paths: tuple[Path, ...]) -> tuple[Path, ...]:
 def _checkout_relative_with_roots(path: Path | str, observed_roots: tuple[CheckoutRoot, ...]) -> str:
     raw = os.fspath(path)
     if os.path.isabs(raw):
-        if False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..')):
-            return _admitted_checkout_text(raw.rstrip('/') if raw != '/' else '/', observed_roots)
+        if False if '\\' in raw or '//' in raw or '/./' in raw or ('/../' in raw) else not raw.endswith(('/.', '/..')): return _admitted_checkout_text(raw.rstrip('/') if raw != '/' else '/', observed_roots)
         return _admitted_checkout_text(lexical_absolute_path(raw).as_posix(), observed_roots)
     candidate_path = Path(raw)
     _validate_relative_text(candidate_path.as_posix())
@@ -157,10 +148,8 @@ def absolute_checkout_path(logical_path: str, roots: tuple[Path | str, ...]) -> 
         if relative_text != '.': raise CacheCheckoutPathError(f'file root {lexical_root} cannot admit {relative_text!r}')
         return str(lexical_root)
     lexical_path = lexical_absolute_path(lexical_root / relative_text)
-    try:
-        lexical_path.relative_to(lexical_root)
-    except ValueError as error:
-        raise CacheCheckoutPathError(f'logical path {logical_path!r} escapes {lexical_root}') from error
+    try: lexical_path.relative_to(lexical_root)
+    except ValueError as error: raise CacheCheckoutPathError(f'logical path {logical_path!r} escapes {lexical_root}') from error
     return str(lexical_path)
 
 def rebase_checkout_path(path: Path | str, source_roots: tuple[Path | str, ...], target_roots: tuple[Path | str, ...]) -> str:
@@ -178,8 +167,7 @@ def _parse_logical_path(logical_path: str) -> tuple[int, str]:
 def _validate_relative_text(relative_text: str) -> None:
     if not relative_text: raise CacheCheckoutPathError('empty checkout-relative path')
     if False if relative_text[0] == '/' or relative_text[-1] == '/' else _NON_SIMPLE_REL_RE.search(relative_text) is None: return
-    if (relative_path := PurePosixPath(relative_text)).is_absolute() or '..' in relative_path.parts:
-        raise CacheCheckoutPathError(f'unsafe checkout-relative path {relative_text!r}')
+    if (relative_path := PurePosixPath(relative_text)).is_absolute() or '..' in relative_path.parts: raise CacheCheckoutPathError(f'unsafe checkout-relative path {relative_text!r}')
     if relative_text != relative_path.as_posix(): raise CacheCheckoutPathError(f'non-canonical checkout-relative path {relative_text!r}')
 
 def lexical_absolute_path(path: Path | str) -> Path:
@@ -210,12 +198,9 @@ class CheckoutRelocation:
     def relocate_text(self, text: str) -> str | None: return next((f'checkout:{text[len(root):]}' for root in self.root_texts if text.startswith(root) and (len(text) == len(root) or text[len(root)] == '/')), None)
     def restore_text(self, text: str) -> str: return f'{self.root_texts[0]}{text[9:]}' if text.startswith('checkout:') else text
     def relative_id(self, value: object) -> tuple[object, ...] | None:
-        if type(value) is str:
-            text, kind = (value, None)
-        elif isinstance(value, PurePath):
-            text, kind = (str(value), type(value))
-        else:
-            return None
+        if type(value) is str: text, kind = (value, None)
+        elif isinstance(value, PurePath): text, kind = (str(value), type(value))
+        else: return None
         return next((('checkout', kind, text[len(root):]) for root in self.root_texts if text.startswith(root) and (len(text) == len(root) or text[len(root)] == '/')), None)
     def restored(self, relative_id: tuple[object, ...]) -> object:
         marker, kind, suffix = relative_id
@@ -278,22 +263,16 @@ class CheckoutRelocation:
         return data
     def load_with_relocation_context(self, handle: BinaryIO) -> object:
         token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
-        try:
-            return pickle.load(handle)
-        finally:
-            _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
+        try: return pickle.load(handle)
+        finally: _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
     def load(self, handle: BinaryIO) -> object:
         token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
-        try:
-            return _RelocatingUnpickler(handle, self).load()
-        finally:
-            _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
+        try: return _RelocatingUnpickler(handle, self).load()
+        finally: _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
     def load_bytes(self, data: bytes) -> object:
         token = _ACTIVE_RELOCATED_PATH_LOAD.set(self)
-        try:
-            return pickle.loads(data) if not self.stream_needs_relocation(data) else _RelocatingUnpickler(io.BytesIO(data), self).load()
-        finally:
-            _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
+        try: return pickle.loads(data) if not self.stream_needs_relocation(data) else _RelocatingUnpickler(io.BytesIO(data), self).load()
+        finally: _ACTIVE_RELOCATED_PATH_LOAD.reset(token)
 
 _ACTIVE_RELOCATED_PATH_LOAD: ContextVar[CheckoutRelocation | None] = ContextVar('_ACTIVE_RELOCATED_PATH_LOAD', default=None)
 
@@ -308,11 +287,9 @@ def _restore_file_path_dataclass(cls: type, file_path_index: int, file_path: str
     if file_path.startswith('checkout:'):
         if (relocation := _ACTIVE_RELOCATED_PATH_LOAD.get()) is None: raise pickle.UnpicklingError('CheckoutRelocation is required to restore a relocated file_path')
         restored_fp: object = relocation.restore_text(file_path)
-    else:
-        restored_fp = file_path
+    else: restored_fp = file_path
     instance: object = object.__new__(cls)
-    for idx, (name, value) in enumerate(zip(_cached_dataclass_field_names(cls), values, strict=True)):
-        object.__setattr__(instance, name, restored_fp if idx == file_path_index else value)
+    for idx, (name, value) in enumerate(zip(_cached_dataclass_field_names(cls), values, strict=True)): object.__setattr__(instance, name, restored_fp if idx == file_path_index else value)
     return instance
 
 class _RelocatingPickler(pickle.Pickler):
@@ -326,15 +303,12 @@ class _RelocatingPickler(pickle.Pickler):
     def persistent_id(self, obj: object) -> tuple[object, ...] | None:
         match obj:
             case str() if type(obj) is str:
-                if obj.startswith(self._root0):
-                    root0_len = self._root0_len
-                    if len(obj) == root0_len or obj[root0_len] == '/': return ('checkout', None, obj[root0_len:])
+                if obj.startswith(self._root0) and (len(obj) == (root0_len := self._root0_len) or obj[root0_len] == '/'): return ('checkout', None, obj[root0_len:])
                 if self._extra_roots:
                     for root in self._extra_roots:
                         if obj.startswith(root) and (len(obj) == len(root) or obj[len(root)] == '/'): return ('checkout', None, obj[len(root):])
                 return None
-            case PurePath():
-                return self._relocation.relative_id(obj)
+            case PurePath(): return self._relocation.relative_id(obj)
         return None
 
 class _RelocatingUnpickler(pickle.Unpickler):

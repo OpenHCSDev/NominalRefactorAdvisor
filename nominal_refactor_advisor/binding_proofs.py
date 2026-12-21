@@ -26,8 +26,7 @@ class FunctionNominalParameterBindingAuthority:
         names: set[str] = set()
         current: ast.AST = self.function
         while (parent := parents.get(current)) is not None:
-            if isinstance(parent, ast.ClassDef):
-                names.update(ClassNamespaceExecutionEvidence.from_class(parent).binding_names)
+            if isinstance(parent, ast.ClassDef): names.update(ClassNamespaceExecutionEvidence.from_class(parent).binding_names)
             elif isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 names.update(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(parent.body))
                 names.update(LEXICAL_SCOPE_BINDING_AUTHORITY.argument_names(parent))
@@ -72,8 +71,7 @@ class FunctionNominalParameterBindingAuthority:
         syntax = self.module_bindings.parsed_module.syntax_index
         writes: dict[str, list[ast.AST | None]] = defaultdict(list)
         for index, target in syntax.indexed_nodes_of_type(ast.Attribute):
-            if self.function not in syntax.ancestor_nodes(index) or not isinstance(target.ctx, (ast.Store, ast.Del)) or (not isinstance(target.value, ast.Name)) or (target.value.id != receiver):
-                continue
+            if self.function not in syntax.ancestor_nodes(index) or not isinstance(target.ctx, (ast.Store, ast.Del)) or (not isinstance(target.value, ast.Name)) or (target.value.id != receiver): continue
             statement = syntax.parent_node(index)
             value = statement.value if statement in self.function.body and isinstance(statement, ast.Assign) and (statement.targets == [target]) else None
             writes[target.attr].append(value)
@@ -111,8 +109,7 @@ class RepositoryModuleBindingProof(RepositoryPublicExposureAuthority, ModuleNomi
         if (cached := self._star_import_origins.get(module_name)) is not None: return cached
         if (module := self._modules_by_unique_name.get(module_name)) is None or not module.has_star_import:
             origins: tuple[CompactModuleStarImportOrigin, ...] = ()
-        else:
-            origins = module_star_import_origins(module)
+        else: origins = module_star_import_origins(module)
         self._star_import_origins[module_name] = origins
         return origins
     def parse_excludes_star_imports(self, module: ParsedModule, name: str) -> bool:

@@ -129,12 +129,10 @@ class ClassBodyOverlap:
         divergent: list[DivergentClassBodyDeclaration] = []
         for name, first_declaration in first_declarations.items():
             if (second_declaration := second_declarations.get(name)) is None: continue
-            if first_declaration.same_declaration_as(second_declaration):
-                shared.append(SharedClassBodyDeclaration(first_declaration.kind, name, first_declaration.line, second_declaration.line, first, second))
+            if first_declaration.same_declaration_as(second_declaration): shared.append(SharedClassBodyDeclaration(first_declaration.kind, name, first_declaration.line, second_declaration.line, first, second))
             elif first_declaration.same_field_as(second_declaration):
                 shared.append(SharedClassBodyDeclaration(ClassBodyDeclarationKind.FIELD, name, first_declaration.line, second_declaration.line, first, second, declaration_differs=True))
-            else:
-                divergent.append(DivergentClassBodyDeclaration(name, first_declaration, second_declaration))
+            else: divergent.append(DivergentClassBodyDeclaration(name, first_declaration, second_declaration))
         return cls(first=first, second=second, shared=tuple(shared), divergent=tuple(divergent), first_only=tuple((declaration for name, declaration in first_declarations.items() if name not in second_declarations)), second_only=tuple((declaration for name, declaration in second_declarations.items() if name not in first_declarations)))
     def with_inherited(self, first_resolved: Mapping[str, ResolvedClassBodyDeclaration], second_resolved: Mapping[str, ResolvedClassBodyDeclaration], *, first_ancestors: Collection[str]=(), second_ancestors: Collection[str]=()) -> ClassBodyOverlap:
         """This overlap with the declarations one class makes and the other

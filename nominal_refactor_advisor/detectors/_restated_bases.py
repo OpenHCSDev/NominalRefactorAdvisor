@@ -4,11 +4,11 @@ from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from abc import abstractmethod
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
-from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection, CompactModuleClassProjectionFamily
+from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactIndexedClass, CompactModuleClassProjection
 from nominal_refactor_advisor.class_overlap import ClassOverlapVerdicts
 from nominal_refactor_advisor.detectors._class_overlap import _focused_header_overlap_state
 from nominal_refactor_advisor.detectors._base import CompactClassRepositoryCandidateDetector, CompactClassRepositoryContext, CompactModuleProjectionDetectorMixin, CompactProjectionGroups, CrossModuleCandidateDetector, DetectorConfig, finding_spec_template
@@ -24,7 +24,6 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.refactors.finding_recipes import FindingRecipeSynthesizer
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
-from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
 
@@ -85,43 +84,39 @@ class RestatedBaseDetector(ClassRestatementDetector[CompactModuleClassProjection
         try:
             if not (restated := verdicts.restated_bases(indexed.symbol, tuple((not arguments for arguments in indexed.base_argument_sources)))): return None
             listed = verdicts.bases(indexed.symbol)
-        except NeedsInput:
-            return None
+        except NeedsInput: return None
         return RestatedBaseCandidate(indexed, tuple(((listed[index], supplier) for index, supplier in restated)))
     def _candidates_from_compact_context(self, context: CompactClassRepositoryContext, config: DetectorConfig) -> tuple[RestatedBaseCandidate, ...]:
         verdicts = self._verdicts(context)
         _candidate_for = partial(self._candidate_for_class, verdicts)
-        if ScanCache.active() is not None:
-            slot = _base_restated_base_slot()
-            if (base_entry := slot[0]) is not None:
-                base_projs, base_index, base_by_symbol = base_entry
-                base_by_path = {p.file_path: p for p in base_projs}
-                cur_projs = tuple(context.projections)
-                cur_by_path = {p.file_path: p for p in cur_projs}
-                changed = tuple((p for p in cur_projs if base_by_path.get(p.file_path) is not p))
-                removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
-                if len(changed) + len(removed) <= 64:
-                    old_by_sym = {c.symbol: c for p in (*(base_by_path[p.file_path] for p in changed if p.file_path in base_by_path), *removed) for c in p.classes}
-                    new_by_sym = {c.symbol: c for p in changed for c in p.classes}
-                    def _rb_sig(c: CompactIndexedClass) -> tuple[object, ...]: return (c.base_references, c.base_argument_sources, c.base_references_are_complete, c.resolved_base_symbols, c.declared_base_names, c.mro_bases_are_static, c.star_resolution)
-                    semantically_changed: set[str] = set()
-                    line_shifted: dict[str, CompactIndexedClass] = {}
-                    for sym in old_by_sym.keys() | new_by_sym.keys():
-                        old_c = old_by_sym.get(sym)
-                        new_c = new_by_sym.get(sym)
-                        if old_c is None or new_c is None or _rb_sig(old_c) != _rb_sig(new_c):
-                            semantically_changed.add(sym)
-                        elif old_c.line != new_c.line: line_shifted[sym] = new_c
-                    affected: set[str] = set(semantically_changed)
-                    for sym in semantically_changed:
-                        affected.update(base_index.descendant_symbols(sym))
-                        affected.update(context.class_index.descendant_symbols(sym))
-                    classes = context.class_index.classes_by_symbol
-                    by_symbol = {sym: replace(cand, indexed=line_shifted[sym]) if sym in line_shifted else cand for sym, cand in base_by_symbol.items() if sym in classes and sym not in affected}
-                    for sym in affected:
-                        if (indexed := classes.get(sym)) is None: continue
-                        if (cand := _candidate_for(indexed)) is not None: by_symbol[sym] = cand
-                    return tuple(sorted(by_symbol.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
+        if ScanCache.active() is not None and (base_entry := _base_restated_base_slot()[0]) is not None:
+            base_projs, base_index, base_by_symbol = base_entry
+            base_by_path = {p.file_path: p for p in base_projs}
+            cur_projs = tuple(context.projections)
+            cur_by_path = {p.file_path: p for p in cur_projs}
+            changed = tuple((p for p in cur_projs if base_by_path.get(p.file_path) is not p))
+            removed = tuple((p for path, p in base_by_path.items() if path not in cur_by_path))
+            if len(changed) + len(removed) <= 64:
+                old_by_sym = {c.symbol: c for p in (*(base_by_path[p.file_path] for p in changed if p.file_path in base_by_path), *removed) for c in p.classes}
+                new_by_sym = {c.symbol: c for p in changed for c in p.classes}
+                def _rb_sig(c: CompactIndexedClass) -> tuple[object, ...]: return (c.base_references, c.base_argument_sources, c.base_references_are_complete, c.resolved_base_symbols, c.declared_base_names, c.mro_bases_are_static, c.star_resolution)
+                semantically_changed: set[str] = set()
+                line_shifted: dict[str, CompactIndexedClass] = {}
+                for sym in old_by_sym.keys() | new_by_sym.keys():
+                    old_c = old_by_sym.get(sym)
+                    new_c = new_by_sym.get(sym)
+                    if old_c is None or new_c is None or _rb_sig(old_c) != _rb_sig(new_c): semantically_changed.add(sym)
+                    elif old_c.line != new_c.line: line_shifted[sym] = new_c
+                affected: set[str] = set(semantically_changed)
+                for sym in semantically_changed:
+                    affected.update(base_index.descendant_symbols(sym))
+                    affected.update(context.class_index.descendant_symbols(sym))
+                classes = context.class_index.classes_by_symbol
+                by_symbol = {sym: replace(cand, indexed=line_shifted[sym]) if sym in line_shifted else cand for sym, cand in base_by_symbol.items() if sym in classes and sym not in affected}
+                for sym in affected:
+                    if (indexed := classes.get(sym)) is None: continue
+                    if (cand := _candidate_for(indexed)) is not None: by_symbol[sym] = cand
+                return tuple(sorted(by_symbol.values(), key=lambda candidate: (candidate.indexed.file_path, candidate.indexed.line)))
         by_symbol_full: dict[str, RestatedBaseCandidate] = {}
         for indexed in context.class_index.classes_by_symbol.values():
             if (cand := _candidate_for(indexed)) is not None: by_symbol_full[indexed.symbol] = cand
@@ -132,9 +127,7 @@ class RestatedBaseDetector(ClassRestatementDetector[CompactModuleClassProjection
     def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         evidence = finding.primary_evidence
         if context is None or evidence is None: return self.rejected_evaluation('dropping a restated base needs source context and its class', (NeededInput.PROOF,))
-        index = context.execution_snapshot().overlap_class_index
-        symbol = index.symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)
-        if (indexed := (None if symbol is None else index.classes_by_symbol.get(symbol))) is None:
+        if (indexed := (None if (symbol := (index := context.execution_snapshot().overlap_class_index).symbol_for(file_path=evidence.file_path, qualname=evidence.symbol)) is None else index.classes_by_symbol.get(symbol))) is None:
             return self.rejected_evaluation(f'`{evidence.symbol}` left the source', (NeededInput.PROOF,))
         operation = DropRestatedBasesOperation(target=source_rewrite_target(indexed))
         return self.prove_operation_for_finding(finding, context, operation, 'Another base already supplies it: the class order and every lookup stay the same.', recipe_id=f'{finding.stable_id}-{operation.operation_key()}')

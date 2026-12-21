@@ -6,9 +6,7 @@ import re
 import subprocess
 from collections import defaultdict, deque
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_limit import ResultLimit
 from nominal_refactor_advisor.query_records import QueryClassRecord, matches_subtrees, normalize_subtree_prefixes
@@ -32,6 +30,7 @@ _DEFAULT_GIT_COMMITS = 15
 EntryPointCandidate = declare_record('EntryPointCandidate', [('entry_id', 'str'), ('group_id', 'str'), ('label', 'str'), ('scopes', 'tuple[str, ...]'), ('location', 'str'), ('rel_path', 'str'), ('kind', 'str')], slots=True)
 _FileGitTouchProfile = declare_record('_FileGitTouchProfile', [('rel_path', 'str'), ('total_commits', 'int'), ('feature_commits', 'int'), ('mechanical_commits', 'int'), ('last_feature_ts', 'int'), ('last_commit_ts', 'int'), ('first_commit_ts', 'int'), ('last_feature_subject', 'str')], slots=True, namespace={'only_mechanical_recently': property(lambda self: self.total_commits > 0 and self.feature_commits == 0), 'activity_ts': property(lambda self: self.last_feature_ts or self.first_commit_ts or self.last_commit_ts)})
 _SupersededPair = declare_record('_SupersededPair', [('group_id', 'str'), ('older', 'EntryPointCandidate'), ('newer', 'EntryPointCandidate'), ('older_git', '_FileGitTouchProfile'), ('newer_git', '_FileGitTouchProfile'), ('overlap_containment', 'float'), ('jaccard', 'float'), ('shared_callees', 'tuple[str, ...]'), ('older_size', 'int'), ('newer_size', 'int'), ('superseded_signal', 'bool'), ('cross_repo', 'bool', False)], slots=True)
+
 def _mro_records(index: RepositoryQueryIndex, class_fqn: str) -> tuple[QueryClassRecord, ...]: return tuple((rec for fqn in index.c3_mro(class_fqn) if (rec := index.classes_by_fqn.get(fqn)) is not None))
 
 def _extract_attr_literal(cls_rec: QueryClassRecord, attr_names: Sequence[str]) -> str:
@@ -59,10 +58,8 @@ def _concrete_hook_scopes(cls_rec: QueryClassRecord) -> tuple[str, ...]:
         name, _kind, _line, _sig, is_abstract, has_body = member[:6]
         if is_abstract or not has_body or (name.startswith('__') and name.endswith('__')) or (name in _SETUP_METHOD_NAMES): continue
         fqn = f'{cls_rec.fqn}.{name}'
-        if name in _COMMAND_HOOK_METHODS:
-            preferred.append(fqn)
-        else:
-            fallback.append(fqn)
+        if name in _COMMAND_HOOK_METHODS: preferred.append(fqn)
+        else: fallback.append(fqn)
     return tuple(preferred or fallback)
 
 def _concrete_hook_scopes_for_member(index: RepositoryQueryIndex, sub_rec: QueryClassRecord, root_fqn: str) -> tuple[str, ...]:
@@ -148,8 +145,7 @@ def _downstream_callees(resolver: _InterproceduralCallResolver, start_scopes: Se
     return frozenset(visited)
 
 def _git_touch_profile(repo_map: IndexRepoMap, location: str, *, max_commits: int, cache: dict[str, _FileGitTouchProfile]) -> _FileGitTouchProfile:
-    rel_path = location.partition(':')[0]
-    if (cached := cache.get(rel_path)) is not None: return cached
+    if (cached := cache.get((rel_path := location.partition(':')[0]))) is not None: return cached
     empty = _FileGitTouchProfile(rel_path=rel_path, total_commits=0, feature_commits=0, mechanical_commits=0, last_feature_ts=0, last_commit_ts=0, first_commit_ts=0, last_feature_subject='')
     if (resolved_git := (repo_map.git_root_and_relpath(location) if rel_path else None)) is None:
         cache[rel_path] = empty
@@ -183,8 +179,7 @@ def _git_touch_profile(repo_map: IndexRepoMap, location: str, *, max_commits: in
     last_feature_ts = 0
     last_feature_subj = ''
     for ts, subj, files_changed in commits:
-        if files_changed >= _MECHANICAL_FILE_COUNT_THRESHOLD or bool(_MECHANICAL_SWEEP_RE.search(subj)):
-            mech_count += 1
+        if files_changed >= _MECHANICAL_FILE_COUNT_THRESHOLD or bool(_MECHANICAL_SWEEP_RE.search(subj)): mech_count += 1
         else:
             feature_count += 1
             if ts > last_feature_ts:
@@ -242,9 +237,7 @@ class SupersededEntrypointsQueryVerb(MergedSiblingsQueryVerbMixin, SubtreeScoped
                     is_cross_repo = repo_map.spans_multiple_repos((left.location, right.location))
                     if cross_repo_only and (not is_cross_repo) or len((right_set := filtered[right.entry_id])) < min_shared or len((shared := (left_set & right_set))) < min_shared or (max((containment := (len(shared) / min(len(left_set), len(right_set)))), (jaccard := (len(shared) / len(left_set | right_set)))) < min_overlap):
                         continue
-                    left_git = _git_touch_profile(repo_map, left.location, max_commits=git_commits, cache=git_cache)
-                    right_git = _git_touch_profile(repo_map, right.location, max_commits=git_commits, cache=git_cache)
-                    if left_git.activity_ts <= right_git.activity_ts:
+                    if (left_git := _git_touch_profile(repo_map, left.location, max_commits=git_commits, cache=git_cache)).activity_ts <= (right_git := _git_touch_profile(repo_map, right.location, max_commits=git_commits, cache=git_cache)).activity_ts:
                         older, newer = (left, right)
                         older_git, newer_git = (left_git, right_git)
                         older_size, newer_size = (len(left_set), len(right_set))

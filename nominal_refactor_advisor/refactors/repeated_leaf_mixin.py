@@ -4,7 +4,6 @@ Paper 1 Proposition 4.2 & Theorem 4.14: when subclasses of a shared base manuall
 a mixin parent, hoisting the mixin once onto the owning base removes every manual leaf
 copy and keeps future subclasses covered automatically without introducing import cycles.
 """
-
 from __future__ import annotations
 import ast
 from collections import defaultdict
@@ -112,8 +111,7 @@ def _first_changed_lookup(class_index: CompactClassFamilyIndex, affected: tuple[
 def _detector_hoist_mro_is_sound(class_index: CompactClassFamilyIndex, base_symbol: str, mixin_symbol: str, covered_symbols: frozenset[str], *, prepend: bool) -> bool:
     """Check whether hoisting `mixin_symbol` onto `base_symbol` keeps a valid C3 MRO and unchanged member lookup winners across `base_symbol` and all its descendants."""
     classes = class_index.classes_by_symbol
-    authority = class_index.declared_mro_authority
-    if (mixin_mro := authority.resolve(mixin_symbol).mro_type) is None: return False
+    if (mixin_mro := (authority := class_index.declared_mro_authority).resolve(mixin_symbol).mro_type) is None: return False
     affected = tuple((sym for sym in (base_symbol, *class_index.descendant_symbols(base_symbol)) if sym in classes))
     affected_set = frozenset(affected)
     orig_types: dict[str, DeclarationMroType[CompactIndexedClass]] = {}
@@ -131,8 +129,7 @@ def _detector_hoist_mro_is_sound(class_index: CompactClassFamilyIndex, base_symb
         return built_cls
     try:
         for sym in affected: _resolve_after(sym)
-    except TypeError:
-        return False
+    except TypeError: return False
     return _first_changed_lookup(class_index, affected, {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in orig_types[sym].__mro__)) for sym in affected}, {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)) for sym in affected}, mixin_symbol=mixin_symbol, covered_symbols=covered_symbols) is None
 
 def _identity_discriminated_names(projections: Iterable[CompactModuleClassProjection]) -> frozenset[str]:
@@ -190,8 +187,7 @@ def identity_discriminated_predicate(modules: Iterable[ParsedModule]) -> Callabl
                 if any((_projection_discriminates_name(proj, name) for proj in collect_family_items(module, CompactModuleClassProjectionFamily))):
                     cached_results[name] = True
                     return True
-            else:
-                unloaded.append(module)
+            else: unloaded.append(module)
         if unloaded:
             CollectedFamilyCacheContext.preload_family_batches(unloaded, CompactModuleClassProjectionFamily)
             for module in unloaded:
@@ -287,22 +283,18 @@ def repeated_leaf_mixin_candidates(class_index: CompactClassFamilyIndex, project
         b1_entries: list[tuple[str, tuple[str, ...], bool]] = []
         single_leaf_entries: list[tuple[str, tuple[str, ...], bool]] = []
         for base_sym, covered_list in sorted(by_base.items()):
-            if '.' in (base_cls := classes[base_sym]).qualname or base_cls.simple_name.startswith('_') or PythonSourcePathPolicy.crosses_test_to_production_boundary(mixin_cls.file_path, base_cls.file_path):
-                continue
+            if '.' in (base_cls := classes[base_sym]).qualname or base_cls.simple_name.startswith('_') or PythonSourcePathPolicy.crosses_test_to_production_boundary(mixin_cls.file_path, base_cls.file_path): continue
             covered = tuple(sorted(dict.fromkeys(covered_list)))
             if all((PythonSourcePathPolicy.crosses_test_to_production_boundary(classes[sub].file_path, base_cls.file_path) for sub in covered)) or len((base_children := tuple((child for child in class_index.children_by_symbol.get(base_sym, ()) if child in classes)))) < 2 or (not (all_covered := (len(covered) >= 2 and set(base_children).issubset(set(covered)))) and (not is_pure_const)) or _shares_domain_ancestor(class_index, mixin_sym, base_sym) or _has_lineage_member_conflict(class_index, mixin_members, base_sym, frozenset(covered)) or (not (_detector_hoist_mro_is_sound(class_index, base_sym, mixin_sym, (covered_set := frozenset(covered)), prepend=True) or _detector_hoist_mro_is_sound(class_index, base_sym, mixin_sym, covered_set, prepend=False))):
                 continue
-            if all_covered:
-                b1_entries.append((base_sym, covered, True))
-            elif is_pure_const and len(covered) >= 2:
-                b1_entries.append((base_sym, covered, False))
+            if all_covered: b1_entries.append((base_sym, covered, True))
+            elif is_pure_const and len(covered) >= 2: b1_entries.append((base_sym, covered, False))
             elif is_pure_const and len(covered) == 1: single_leaf_entries.append((base_sym, covered, False))
         kept_b1 = _deduplicate_co_inherited_bases(class_index, b1_entries)
         kept_all = list(kept_b1)
         if is_pure_const and kept_b1 and single_leaf_entries:
             covered_leaves = {leaf for _, cov, _ in kept_b1 for leaf in cov}
-            if (uncovered_singles := [entry for entry in single_leaf_entries if not set(entry[1]).issubset(covered_leaves)]):
-                kept_all.extend(_deduplicate_co_inherited_bases(class_index, uncovered_singles))
+            if (uncovered_singles := [entry for entry in single_leaf_entries if not set(entry[1]).issubset(covered_leaves)]): kept_all.extend(_deduplicate_co_inherited_bases(class_index, uncovered_singles))
         cross_family_count = len(kept_all)
         for base_sym, covered, all_cov in kept_all:
             base_cls = classes[base_sym]
@@ -313,41 +305,29 @@ def repeated_leaf_mixin_candidates(class_index: CompactClassFamilyIndex, project
 
 def _assigned_names(target: ast.expr) -> tuple[str, ...]:
     match target:
-        case ast.Name(id=name):
-            return (name,)
-        case ast.Tuple(elts=elts) | ast.List(elts=elts):
-            return tuple((name for elt in elts for name in _assigned_names(elt)))
-        case ast.Starred(value=value):
-            return _assigned_names(value)
-        case _:
-            return ()
+        case ast.Name(id=name): return (name,)
+        case ast.Tuple(elts=elts) | ast.List(elts=elts): return tuple((name for elt in elts for name in _assigned_names(elt)))
+        case ast.Starred(value=value): return _assigned_names(value)
+        case _: return ()
 
 def _top_level_bound_names(stmt: ast.stmt) -> tuple[str, ...]:
     match stmt:
-        case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-            return (name,)
-        case ast.Assign(targets=targets):
-            return tuple((name for target in targets for name in _assigned_names(target)))
-        case ast.AnnAssign(target=ast.Name(id=name)):
-            return (name,)
-        case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
-            return tuple((alias.asname or alias.name.split('.', 1)[0] for alias in aliases))
-        case _:
-            return ()
+        case ast.ClassDef(name=name) | ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name): return (name,)
+        case ast.Assign(targets=targets): return tuple((name for target in targets for name in _assigned_names(target)))
+        case ast.AnnAssign(target=ast.Name(id=name)): return (name,)
+        case ast.Import(names=aliases) | ast.ImportFrom(names=aliases): return tuple((alias.asname or alias.name.split('.', 1)[0] for alias in aliases))
+        case _: return ()
 
 def _statement_block_span(body: list[ast.stmt], index: int, lines: list[str]) -> tuple[int, int]:
     """1-based inclusive `(start_line, end_line)` including decorators and attached comments."""
     match (stmt := body[index]):
-        case ast.stmt(end_lineno=int() as end_line):
-            pass
-        case _:
-            raise NeedsInput(f'statement at line {stmt.lineno} lacks an end line number', NeededInput.OPERATION)
+        case ast.stmt(end_lineno=int() as end_line): pass
+        case _: raise NeedsInput(f'statement at line {stmt.lineno} lacks an end line number', NeededInput.OPERATION)
     start = statement_start_line(stmt)
     floor = 1
     if index > 0:
         match body[index - 1]:
-            case ast.stmt(end_lineno=int() as prev_end):
-                floor = prev_end + 1
+            case ast.stmt(end_lineno=int() as prev_end): floor = prev_end + 1
     while start > floor and lines[start - 2].lstrip().startswith('#'):
         start -= 1
     return (start, end_line)
@@ -364,23 +344,19 @@ def _reordered_source_moving_mixin_above_base(snapshot: CodemodSourceSnapshot, b
     body = snapshot.parsed_module_for_source_path(base.file_path).module.body
     base_idx = next((idx for idx, stmt in enumerate(body) if isinstance(stmt, ast.ClassDef) and stmt.name == base.node.name and (stmt.lineno == base.node.lineno)), None)
     mixin_idx = next((idx for idx, stmt in enumerate(body) if isinstance(stmt, ast.ClassDef) and stmt.name == mixin.node.name and (stmt.lineno == mixin.node.lineno)), None)
-    if base_idx is None or mixin_idx is None or mixin_idx <= base_idx:
-        raise NeedsInput(f'`{mixin.qualname}` is declared below `{base.qualname}` in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
+    if base_idx is None or mixin_idx is None or mixin_idx <= base_idx: raise NeedsInput(f'`{mixin.qualname}` is declared below `{base.qualname}` in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
     name_to_idx: dict[str, int] = {}
     for idx in range(base_idx, mixin_idx + 1):
         for bound_name in _top_level_bound_names(body[idx]):
-            if bound_name in name_to_idx:
-                raise NeedsInput(f'`{bound_name}` is rebound between `{base.qualname}` and `{mixin.qualname}` in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
+            if bound_name in name_to_idx: raise NeedsInput(f'`{bound_name}` is rebound between `{base.qualname}` and `{mixin.qualname}` in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
             name_to_idx[bound_name] = idx
     move_indices: set[int] = {mixin_idx}
     pending = [mixin_idx]
     while pending:
-        current_idx = pending.pop()
-        if not isinstance((stmt := body[current_idx]), ast.ClassDef) or current_idx == base_idx:
+        if not isinstance((stmt := body[(current_idx := pending.pop())]), ast.ClassDef) or current_idx == base_idx:
             raise NeedsInput(f'`{mixin.qualname}` depends on `{base.qualname}` or a non-class declaration in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
         for node in ast.walk(stmt):
-            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)) or (dep_idx := name_to_idx.get(node.id)) is None or dep_idx >= mixin_idx or (dep_idx in move_indices):
-                continue
+            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)) or (dep_idx := name_to_idx.get(node.id)) is None or dep_idx >= mixin_idx or (dep_idx in move_indices): continue
             if dep_idx == base_idx or not isinstance(body[dep_idx], ast.ClassDef):
                 raise NeedsInput(f'`{mixin.qualname}` depends on `{node.id}` declared at or after `{base.qualname}` in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
             move_indices.add(dep_idx)
@@ -396,8 +372,7 @@ def _reordered_source_moving_mixin_above_base(snapshot: CodemodSourceSnapshot, b
     ordered_moves = sorted(move_indices)
     for idx in ordered_moves:
         if not isinstance((moved_stmt := body[idx]), ast.ClassDef): raise NeedsInput(f'cannot reorder non-class statement at line {moved_stmt.lineno}', NeededInput.SOURCE_CHANGE)
-        if (moved_cls := index.classes_by_symbol.get(f'{module_name}.{moved_stmt.name}')) is None:
-            raise NeedsInput(f'moved class `{moved_stmt.name}` is not indexed in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
+        if (moved_cls := index.classes_by_symbol.get(f'{module_name}.{moved_stmt.name}')) is None: raise NeedsInput(f'moved class `{moved_stmt.name}` is not indexed in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
         if _has_registration_order_sensitivity(index, moved_cls):
             moved_ancestors = {moved_cls.symbol, *index.ancestor_symbols(moved_cls.symbol)}
             if any((sym in index.classes_by_symbol for sym in moved_ancestors & skipped_ancestors)):
@@ -425,10 +400,8 @@ def _reordered_source_moving_mixin_above_base(snapshot: CodemodSourceSnapshot, b
         if line_idx in removed_line_indices: continue
         rebuilt.append(line)
     reordered_source = ''.join(rebuilt)
-    try:
-        ast.parse(reordered_source)
-    except SyntaxError as error:
-        raise NeedsInput(f'reordering `{mixin.qualname}` above `{base.qualname}` produced invalid syntax: {error}', NeededInput.OPERATION) from error
+    try: ast.parse(reordered_source)
+    except SyntaxError as error: raise NeedsInput(f'reordering `{mixin.qualname}` above `{base.qualname}` produced invalid syntax: {error}', NeededInput.OPERATION) from error
     return reordered_source
 
 def _hoist_mro_breakage(snapshot: CodemodSourceSnapshot, base: OverlapClass, mixin: OverlapClass, covered: tuple[OverlapClass, ...], *, prepend: bool) -> str | None:
@@ -449,8 +422,7 @@ def _hoist_mro_breakage(snapshot: CodemodSourceSnapshot, base: OverlapClass, mix
         if sym not in affected_set: return c3.inert(sym)
         current_bases = c3.bases(sym)
         new_bases = ((mixin.symbol, *current_bases) if prepend else (*current_bases, mixin.symbol)) if sym == base.symbol else tuple((b for b in current_bases if b != mixin.symbol)) or (NativeMroBase.OBJECT.value,) if sym in covered_symbols else current_bases
-        try:
-            inert_cls = DeclarationMroType.from_declaration(c3.declared(sym), tuple((_resolve_inert(b) for b in new_bases)))
+        try: inert_cls = DeclarationMroType.from_declaration(c3.declared(sym), tuple((_resolve_inert(b) for b in new_bases)))
         except (TypeError, NeedsInput):
             broken.append(sym)
             raise NeedsInput(f'hoisting `{mixin.qualname}` onto `{base.qualname}` breaks C3 MRO for `{sym}`', NeededInput.SOURCE_CHANGE)
@@ -459,8 +431,7 @@ def _hoist_mro_breakage(snapshot: CodemodSourceSnapshot, base: OverlapClass, mix
     try:
         before_mros = {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in c3.inert(sym).__mro__)) for sym in affected}
         for sym in affected: _resolve_inert(sym)
-    except NeedsInput:
-        return broken[0] if broken else base.symbol
+    except NeedsInput: return broken[0] if broken else base.symbol
     return _first_changed_lookup(index, affected, before_mros, {sym: tuple((DeclaredC3.entry_symbol(entry) for entry in built[sym].__mro__)) for sym in affected}, mixin_symbol=mixin.symbol, covered_symbols=covered_symbols, snapshot=snapshot)
 
 @dataclass(frozen=True)
@@ -493,36 +464,28 @@ class RepeatedLeafMixinHoistProof:
             raise NeedsInput(f'hoisting `{mixin.qualname}` onto `{base.qualname}` overrides a member inherited by an uncovered descendant (Paper 1 Theorem 4.11)', NeededInput.SOURCE_CHANGE)
     @classmethod
     def proved(cls, snapshot: CodemodSourceSnapshot, base_target: SourceRewriteTarget, mixin_target: SourceRewriteTarget, covered_targets: tuple[SourceRewriteTarget, ...]) -> RepeatedLeafMixinHoistProof:
-        base = OverlapClass.require(snapshot, base_target)
-        mixin = OverlapClass.require(snapshot, mixin_target)
-        if base.symbol == mixin.symbol: raise NeedsInput(f'`{mixin.qualname}` cannot be hoisted onto itself', NeededInput.SOURCE_CHANGE)
+        if (base := OverlapClass.require(snapshot, base_target)).symbol == (mixin := OverlapClass.require(snapshot, mixin_target)).symbol:
+            raise NeedsInput(f'`{mixin.qualname}` cannot be hoisted onto itself', NeededInput.SOURCE_CHANGE)
         if PythonSourcePathPolicy.crosses_test_to_production_boundary(mixin.file_path, base.file_path):
             raise NeedsInput(f'test-module mixin `{mixin.qualname}` cannot be hoisted onto production base `{base.qualname}`', NeededInput.SOURCE_CHANGE)
-        index = snapshot.overlap_class_index
-        if mixin.symbol in index.ancestor_symbols(base.symbol): raise NeedsInput(f'`{base.qualname}` already inherits `{mixin.qualname}`', NeededInput.SOURCE_CHANGE)
+        if mixin.symbol in (index := snapshot.overlap_class_index).ancestor_symbols(base.symbol): raise NeedsInput(f'`{base.qualname}` already inherits `{mixin.qualname}`', NeededInput.SOURCE_CHANGE)
         if base.symbol in index.ancestor_symbols(mixin.symbol): raise NeedsInput(f'`{mixin.qualname}` already inherits `{base.qualname}`', NeededInput.SOURCE_CHANGE)
-        if _shares_domain_ancestor(index, mixin.symbol, base.symbol):
-            raise NeedsInput(f'`{mixin.qualname}` and `{base.qualname}` share a scanned domain ancestor (Paper 1 Proposition 4.2)', NeededInput.SOURCE_CHANGE)
+        if _shares_domain_ancestor(index, mixin.symbol, base.symbol): raise NeedsInput(f'`{mixin.qualname}` and `{base.qualname}` share a scanned domain ancestor (Paper 1 Proposition 4.2)', NeededInput.SOURCE_CHANGE)
         if not covered_targets: raise NeedsInput(f'hoisting `{mixin.qualname}` onto `{base.qualname}` requires covered subclasses', NeededInput.SOURCE_CHANGE)
-        if not ClassHeaderSpanSourceAuthority(base.node, snapshot.sources_by_file_path[base.file_path]).can_rewrite:
-            raise NeedsInput(f'`{base.qualname}` has an unrewritable class header', NeededInput.OPERATION)
-        if mixin.file_path == base.file_path and mixin.node.lineno >= base.node.lineno:
-            raise NeedsInput(f'`{mixin.qualname}` is declared below `{base.qualname}` in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
+        if not ClassHeaderSpanSourceAuthority(base.node, snapshot.sources_by_file_path[base.file_path]).can_rewrite: raise NeedsInput(f'`{base.qualname}` has an unrewritable class header', NeededInput.OPERATION)
+        if mixin.file_path == base.file_path and mixin.node.lineno >= base.node.lineno: raise NeedsInput(f'`{mixin.qualname}` is declared below `{base.qualname}` in `{base.file_path}`', NeededInput.SOURCE_CHANGE)
         if mixin.file_path != base.file_path and snapshot.module_import_graph.import_would_create_cycle(importing_file_path=base.file_path, imported_file_path=mixin.file_path):
             raise NeedsInput(f'hoisting `{mixin.qualname}` onto `{base.qualname}` closes an import cycle between `{base.facts.module_name}` and `{mixin.facts.module_name}`', NeededInput.SOURCE_CHANGE)
         covered_entries: list[tuple[OverlapClass, ast.expr]] = []
         covered_overlaps: list[OverlapClass] = []
         verdicts = snapshot.class_overlap_verdicts
         for target in covered_targets:
-            leaf = OverlapClass.require(snapshot, target)
-            if base.symbol not in index.ancestor_symbols(leaf.symbol): raise NeedsInput(f'`{leaf.qualname}` does not inherit `{base.qualname}`', NeededInput.SOURCE_CHANGE)
-            if len((referenced := tuple(referenced_bases(leaf.node)))) != len(leaf.node.bases):
-                raise NeedsInput(f'`{leaf.qualname}` has a computed base', NeededInput.SOURCE_CHANGE)
+            if base.symbol not in index.ancestor_symbols((leaf := OverlapClass.require(snapshot, target)).symbol): raise NeedsInput(f'`{leaf.qualname}` does not inherit `{base.qualname}`', NeededInput.SOURCE_CHANGE)
+            if len((referenced := tuple(referenced_bases(leaf.node)))) != len(leaf.node.bases): raise NeedsInput(f'`{leaf.qualname}` has a computed base', NeededInput.SOURCE_CHANGE)
             listed = verdicts.bases(leaf.symbol)
             if len((matching_indices := tuple((idx for idx, sym in enumerate(listed[:len(referenced)]) if sym == mixin.symbol and _plain_base_expr_check_fn(referenced[idx][0]))))) != 1:
                 raise NeedsInput(f'`{leaf.qualname}` does not list `{mixin.qualname}` as one direct plain base', NeededInput.SOURCE_CHANGE)
-            if not ClassHeaderSpanSourceAuthority(leaf.node, snapshot.sources_by_file_path[leaf.file_path]).can_rewrite:
-                raise NeedsInput(f'`{leaf.qualname}` has an unrewritable class header', NeededInput.OPERATION)
+            if not ClassHeaderSpanSourceAuthority(leaf.node, snapshot.sources_by_file_path[leaf.file_path]).can_rewrite: raise NeedsInput(f'`{leaf.qualname}` has an unrewritable class header', NeededInput.OPERATION)
             ancestry = require_static_c3(snapshot, leaf.facts)
             creation = ClassCreationProof.dropping(snapshot, leaf.facts, ancestry, (mixin.symbol,))
             creation.require_unchanged()
@@ -539,13 +502,10 @@ class RepeatedLeafMixinHoistProof:
         if prepended_breakage is not None and appended_breakage is not None:
             broken = ' and '.join((f'`{broken_class.qualname}` ({broken_class.file_path}:{broken_class.line}) with `{mixin.facts.simple_name}` {position}' for position, broken_class in (('first', index.classes_by_symbol[prepended_breakage]), ('last', index.classes_by_symbol[appended_breakage]))))
             raise NeedsInput(f'hoisting `{mixin.qualname}` onto `{base.qualname}` breaks C3 MRO or changes an inherited member lookup of {broken}; a class whose lookup changes must not get `{mixin.facts.simple_name}` (Paper 1 Theorem 4.17)', NeededInput.SOURCE_CHANGE)
-        if len((mixin_digest := snapshot.source_index.targets_matching_repository_symbol(mixin.symbol))) != 1:
-            raise NeedsInput(f'`{mixin.symbol}` does not resolve to one class target', NeededInput.PROOF)
+        if len((mixin_digest := snapshot.source_index.targets_matching_repository_symbol(mixin.symbol))) != 1: raise NeedsInput(f'`{mixin.symbol}` does not resolve to one class target', NeededInput.PROOF)
         ref_proof = ClassAuthorityReferenceProof.from_context(snapshot, ResolvedClassTarget.from_digest(mixin_digest[0], mixin.node), base.file_path)
-        try:
-            import_source = ref_proof.required_import_source(snapshot)
-        except ValueError as error:
-            raise NeedsInput(str(error), NeededInput.SOURCE_CHANGE) from error
+        try: import_source = ref_proof.required_import_source(snapshot)
+        except ValueError as error: raise NeedsInput(str(error), NeededInput.SOURCE_CHANGE) from error
         return cls(base=base, mixin=mixin, covered=tuple(covered_entries), prepend_base=prepend_base, import_source=import_source)
 
 @dataclass(frozen=True, kw_only=True)
@@ -576,5 +536,4 @@ class HoistRepeatedLeafMixinOperation(RepositorySourceReprovedOperation):
             return tuple(edits)
         proof = self.proof_type.proved(snapshot, self.target, self.mixin_target, self.covered_targets)
         return proof.all_edits(snapshot, self.rationale_text(f'Hoist `{proof.mixin.qualname}` onto `{proof.base.qualname}` and drop redundant leaf inheritance from {len(proof.covered)} subclass(es).'))
-
 __all__ = ('HoistRepeatedLeafMixinOperation', 'RepeatedLeafMixinCandidate', 'RepeatedLeafMixinFindingRecipeSynthesizer', 'RepeatedLeafMixinHoistProof', 'identity_discriminated_predicate', 'repeated_leaf_mixin_candidates')

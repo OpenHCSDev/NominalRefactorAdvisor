@@ -1,11 +1,10 @@
 """Restated identity: a string that spells a class, module, family member or enum value the scan declares."""
 from __future__ import annotations
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
-from nominal_refactor_advisor.ast_tools import CollectedFamily, CollectedFamilyCacheContext, ParsedModuleSet, collect_family_items, suspend_cyclic_gc
+from nominal_refactor_advisor.ast_tools import CollectedFamily
 from nominal_refactor_advisor.class_identity_observations import DeclaredIdentities, DeclaredIdentityFamily, IdentityBaselineAccumulator, IdentitySpelling, IdentitySpellingFamily, ModuleDeclarations
-from nominal_refactor_advisor.detectors._base import cached_quoted_literal_to_modules, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext
+from nominal_refactor_advisor.detectors._base import CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext
 from nominal_refactor_advisor.restated_fact_observations import RestatingSiteModule
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.refactors.declaration_reference import DeclarationReferenceFindingRecipeSynthesizer, ReferenceClassNameOperation, ReferenceEnumMemberOperation, ReferenceImportedModuleOperation, ReferenceLookedUpMemberOperation, ReferenceMemberSpellingOperation, UnquoteResolvedTypeNamesOperation
@@ -88,8 +87,7 @@ class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, Re
         site_modules = projections_by_family[IdentitySpellingFamily]
         decl_modules = DeclaredIdentityFamily.modules_in(projections_by_family)
         if ScanCache.active() is not None:
-            slot = _base_restated_identity_slot()
-            if (base := slot[0]) is not None:
+            if (base := (slot := _base_restated_identity_slot())[0]) is not None:
                 base_decl_by_path = base.decl_by_path
                 base_site_mod_by_name = base.site_mod_by_name
                 base_resolved_by_name = base.resolved_by_name
@@ -117,8 +115,7 @@ class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, Re
                 dirty_site_mods: set[str] = {sm.module_name for sm in site_modules if base_site_mod_by_name.get(sm.module_name) is not sm}
                 changed_classes = {k for k in base_id.classes.keys() | context.classes.keys() if base_id.classes.get(k) != context.classes.get(k)}
                 for cname in changed_classes: dirty_site_mods.update(base.mods_by_class_lit.get(cname, ()))
-                for mname in {k for k in base_id.modules.keys() | context.modules.keys() if base_id.modules.get(k) != context.modules.get(k)}:
-                    dirty_site_mods.update(base.mods_by_module_lit.get(mname, ()))
+                for mname in {k for k in base_id.modules.keys() | context.modules.keys() if base_id.modules.get(k) != context.modules.get(k)}: dirty_site_mods.update(base.mods_by_module_lit.get(mname, ()))
                 changed_members = {k for k in base_id.members.keys() | context.members.keys() if base_id.members.get(k) != context.members.get(k)}
                 bases_changed = base_id.bases != context.bases
                 inst_changed = base_id.instance_attributes != context.instance_attributes
@@ -130,8 +127,7 @@ class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, Re
                 lookups_changed = base_id.lookups != context.lookups
                 if changed_classes or changed_members or bases_changed or lookups_changed:
                     for method in base_id.all_lookup_methods | context.all_lookup_methods: dirty_site_mods.update(base.mods_by_lookup_method.get(method, ()))
-                for lit in {k for k in base_id.enum_values.keys() | context.enum_values.keys() if base_id.enum_values.get(k) != context.enum_values.get(k)}:
-                    dirty_site_mods.update(base.mods_by_enum_lit.get(lit, ()))
+                for lit in {k for k in base_id.enum_values.keys() | context.enum_values.keys() if base_id.enum_values.get(k) != context.enum_values.get(k)}: dirty_site_mods.update(base.mods_by_enum_lit.get(lit, ()))
                 if changed_decl_mods or len(decl_modules) != len(base_decl_by_path):
                     for dm in changed_decl_mods:
                         if dm.module_name in base.mods_with_enum_value: dirty_site_mods.add(dm.module_name)
@@ -140,8 +136,7 @@ class RestatedIdentityDetector(JoinedRestatedFactDetector[DeclaredIdentities, Re
                     if imports_changed:
                         for mods in base.mods_by_module_lit.values(): dirty_site_mods.update(mods)
                         for sm in site_modules:
-                            if not base_id.class_names.transitive_external(sm.module_name) or not context.class_names.transitive_external(sm.module_name):
-                                dirty_site_mods.add(sm.module_name)
+                            if not base_id.class_names.transitive_external(sm.module_name) or not context.class_names.transitive_external(sm.module_name): dirty_site_mods.add(sm.module_name)
                 resolved = []
                 for sm in site_modules:
                     if sm.module_name not in dirty_site_mods:

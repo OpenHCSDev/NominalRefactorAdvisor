@@ -59,10 +59,8 @@ def _claim_work_chunk(work_r: int) -> int | None:
 def _pid_private_kib(pid: int | str) -> int:
     """Read `Private_Clean + Private_Dirty` in KiB from `/proc/{pid}/smaps_rollup`."""
     private_kib = 0
-    try:
-        rollup = Path(f'/proc/{pid}/smaps_rollup').read_text(encoding='ascii')
-    except OSError:
-        return 0
+    try: rollup = Path(f'/proc/{pid}/smaps_rollup').read_text(encoding='ascii')
+    except OSError: return 0
     for line in rollup.splitlines():
         if line.startswith(('Private_Clean:', 'Private_Dirty:')): private_kib += int(line.split()[1])
     return private_kib
@@ -77,36 +75,26 @@ def _terminate_forked_children(children_fds_pids: Sequence[tuple[int, int]], *, 
     for fd, pid in children_fds_pids:
         if (live_child_kib := _pid_private_kib(pid)) > max_child_kib: max_child_kib = live_child_kib
         child_pids.append(pid)
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        try: os.close(fd)
+        except OSError: pass
+        try: os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError: pass
     if max_child_kib > 0: (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember_peak(max_child_kib)
     remaining = list(child_pids)
     reap_deadline = time.monotonic() + 1.0
     while remaining and time.monotonic() < reap_deadline:
         still_alive: list[int] = []
         for pid in remaining:
-            try:
-                waited_pid, _ = os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
-                continue
+            try: waited_pid, _ = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError: continue
             if waited_pid == 0: still_alive.append(pid)
         if (remaining := still_alive): time.sleep(0.02)
     for pid in remaining:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        try: os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError: pass
     for pid in remaining:
-        try:
-            os.waitpid(pid, 0)
-        except ChildProcessError:
-            pass
+        try: os.waitpid(pid, 0)
+        except ChildProcessError: pass
 
 def fork_run_tasks(
     tasks: Sequence[Callable[[], WorkResultT]],
@@ -147,10 +135,8 @@ def fork_run_tasks(
             if pid == 0:
                 os.close(reader)
                 for open_fd in close_fds:
-                    try:
-                        os.close(open_fd)
-                    except OSError:
-                        pass
+                    try: os.close(open_fd)
+                    except OSError: pass
                 for open_fd in children: os.close(open_fd)
                 gc.disable()
                 if initialize_scan_cache and ScanCache.active() is None: ScanCache.initialize_worker()
@@ -171,8 +157,7 @@ def fork_run_tasks(
                     with os.fdopen(writer, "wb") as out: out.write(payload)
                     sys.stdout.flush()
                     sys.stderr.flush()
-                finally:
-                    os._exit(0)
+                finally: os._exit(0)
             os.close(writer)
             children[reader] = (offset, pid, bytearray())
         if parent_task is not None: parent_task()
@@ -251,10 +236,8 @@ def _fork_map_batches(
             for start in range(0, len(items), chunk_size)
         )
     work_r, work_w = os.pipe()
-    try:
-        os.write(work_w, b"".join(struct.pack("<I", idx) for idx in range(len(chunks))))
-    finally:
-        os.close(work_w)
+    try: os.write(work_w, b"".join(struct.pack("<I", idx) for idx in range(len(chunks))))
+    finally: os.close(work_w)
     work_r_open = True
     slot_size = 128
     progress_map: mmap.mmap | None = (
@@ -314,10 +297,8 @@ def _fork_map_batches(
             if pid == 0:
                 os.close(reader)
                 for open_fd in close_fds:
-                    try:
-                        os.close(open_fd)
-                    except OSError:
-                        pass
+                    try: os.close(open_fd)
+                    except OSError: pass
                 for open_fd in children: os.close(open_fd)
                 gc.disable()
                 if ScanCache.active() is None: ScanCache.initialize_worker()
@@ -335,12 +316,10 @@ def _fork_map_batches(
                     with os.fdopen(writer, "wb") as out: out.write(payload)
                     sys.stdout.flush()
                     sys.stderr.flush()
-                finally:
-                    os._exit(0)
+                finally: os._exit(0)
             os.close(writer)
             children[reader] = (offset, pid, bytearray())
-        if parent_task is not None:
-            parent_task()
+        if parent_task is not None: parent_task()
         elif effective_parent_batch_count > 0: chunk_results.extend(_run_dynamic(0))
         os.close(work_r)
         work_r_open = False
@@ -385,10 +364,8 @@ def _fork_map_batches(
         raise
     finally:
         if work_r_open:
-            try:
-                os.close(work_r)
-            except OSError:
-                pass
+            try: os.close(work_r)
+            except OSError: pass
         if froze_here: gc.unfreeze()
     if max_child_kib > 0:
         (memory_cost if memory_cost is not None else WorkerMemoryCost.here()).remember_peak(
@@ -409,14 +386,11 @@ class ProcessTreeMemory:
         try:
             owner = ProcessIdentity.for_pid(pid)
             pids = (pid, *(process.pid for process in owner.descendants()))
-        except NoSuchProcess:
-            return cls(0)
+        except NoSuchProcess: return cls(0)
         total = 0
         for current in pids:
-            try:
-                rollup = Path(f'/proc/{current}/smaps_rollup').read_text(encoding='ascii')
-            except (FileNotFoundError, ProcessLookupError):
-                continue
+            try: rollup = Path(f'/proc/{current}/smaps_rollup').read_text(encoding='ascii')
+            except (FileNotFoundError, ProcessLookupError): continue
             total += next((int(line.split()[1]) for line in rollup.splitlines() if line.startswith('Pss:')))
         return cls(total)
 
@@ -438,8 +412,7 @@ class NraHostProcesses:
             try:
                 argv = (entry / 'cmdline').read_bytes().split(b'\x00')
                 stat = (entry / 'stat').read_text(encoding='ascii')
-            except OSError:
-                continue
+            except OSError: continue
             if cls._is_server_coordinator(argv):
                 server_pids.add(pid)
                 continue
@@ -487,10 +460,8 @@ class NraHostProcesses:
         return False
     @staticmethod
     def _resident_kib(pid: int) -> int | None:
-        try:
-            statm = Path(f'/proc/{pid}/statm').read_text(encoding='ascii')
-        except OSError:
-            return None
+        try: statm = Path(f'/proc/{pid}/statm').read_text(encoding='ascii')
+        except OSError: return None
         return int(statm.split()[1]) * os.sysconf('SC_PAGE_SIZE') // 1024
     @classmethod
     def current_rss_kib(cls) -> int:
@@ -539,10 +510,8 @@ class WorkerMemoryCost:
         key = hashlib.sha1(directory.encode()).hexdigest()[:16]
         return cls(advisor_cache_layout.persistent_cache_home() / cls._RECORD_DIRECTORY / key)
     def _remembered_kib(self) -> int:
-        try:
-            return int(self.record.read_text(encoding='ascii'))
-        except FileNotFoundError:
-            return 0
+        try: return int(self.record.read_text(encoding='ascii'))
+        except FileNotFoundError: return 0
     def kib(self, parent_resident_kib: int) -> int:
         measured = max(self._session_peaks.get(self.record, 0), self._remembered_kib())
         cow_floor = parent_resident_kib * self._COW_FLOOR_NUMERATOR // self._COW_FLOOR_DENOMINATOR if parent_resident_kib >= self._COW_LARGE_PARENT_KIB else 0
@@ -611,10 +580,8 @@ class DetectorAnalysisWorkerPlan(ParentBatchAllocation):
                 divided by what one of its workers costs (`WorkerMemoryCost`). Read once,
                 so every answer this plan gives agrees. Without `/proc` there is no
                 ceiling."""
-        try:
-            memory = HostMemory.read()
-        except OSError:
-            return self.max_auto_worker_count
+        try: memory = HostMemory.read()
+        except OSError: return self.max_auto_worker_count
         spare_kib = HeavyAuditLane().budget_kib(memory)
         if (own_kib := NraHostProcesses._resident_kib(os.getpid())) is None: raise ProcessLookupError('The analysis process has no resident-memory record')
         return WorkerMemoryBudget.current.available_kib(spare_kib) // max(1, self.memory_cost.kib(own_kib))

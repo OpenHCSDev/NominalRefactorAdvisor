@@ -61,7 +61,6 @@ class AstPredicateRule(ABC, Generic[ContextT, AstT, U]):
     def matches_anywhere(cls, root: ast.AST, context: ContextT) -> tuple[U, ...]: return tuple((match for node in ast.walk(root) for rule in cls.rules() if (match := rule.apply(node, context)) is not None))
     @classmethod
     def first_match_anywhere(cls, root: ast.AST, context: ContextT) -> U | None: return single_item(cls.matches_anywhere(root, context))
-
 SingleCompareMatch = declare_record('SingleCompareMatch', [('left', 'ast.AST'), ('operator', 'ast.cmpop'), ('right', 'ast.AST')])
 _AttributeCallParts = declare_record('_AttributeCallParts', [('call', 'ast.Call'), ('attribute', 'ast.Attribute')])
 _AttributeCallOwnedParts = declare_record('_AttributeCallOwnedParts', [('owner', 'OwnerT')], _bases=(_AttributeCallParts, Generic[OwnerT]))
@@ -85,7 +84,6 @@ class NamedValueBinding:
     def as_assigned(self) -> AssignedNamedValueBinding | None:
         """Promote this binding when an expression value is present."""
         return None if self.value is None else AssignedNamedValueBinding(self.name, self.value, self.line)
-
 AssignedNamedValueBinding = declare_record('AssignedNamedValueBinding', [('value', 'ast.expr')], _bases=(NamedValueBinding,), namespace={'as_assigned': lambda self: self})
 AstTemplateNameBinding = declare_record('AstTemplateNameBinding', [('name', 'str'), ('value', 'ast.expr')])
 
@@ -117,7 +115,6 @@ class AstNameTemplateMatch:
             candidate_fields = tuple(ast.iter_fields(candidate))
             return False if tuple((name for name, _value in template_fields)) != tuple((name for name, _value in candidate_fields)) else bool(all((cls._matches_value(template_value, candidate_value, bindable_names, bindings_by_name) for (_template_field, template_value), (_candidate_field, candidate_value) in zip(template_fields, candidate_fields, strict=True))))
         return bool(isinstance(candidate, list) and len(template) == len(candidate) and all((cls._matches_value(template_item, candidate_item, bindable_names, bindings_by_name) for template_item, candidate_item in zip(template, candidate, strict=True)))) if isinstance(template, list) else template == candidate
-
 CollectionLiteral = declare_record('CollectionLiteral', [('node', 'ast.Tuple | ast.List | ast.Set'), ('elements', 'tuple[ast.AST, ...]')])
 _AttributeCallMethodStep = declare_record('_AttributeCallMethodStep', [('method_names', 'frozenset[str]')], _bases=(GuardedEffectStep[ast.Call, _AttributeCallParts],), namespace={'project': lambda self, value: None if (attribute := as_ast(value.func, ast.Attribute)) is None or (self.method_names and attribute.attr not in self.method_names) else _AttributeCallParts(value, attribute)})
 _AttributeCallOwnerStep = declare_record('_AttributeCallOwnerStep', [('owner_type', 'type[OwnerT]'), ('owner_name', 'str | None')], _bases=(GuardedEffectStep[_AttributeCallParts, _AttributeCallOwnedParts[OwnerT]], Generic[OwnerT]), namespace={'project': lambda self, value: None if (owner := as_ast(value.attribute.value, self.owner_type)) is None or (self.owner_name is not None and (not node_has_owner_name(owner, self.owner_name))) else _AttributeCallOwnedParts(value.call, value.attribute, owner)})
@@ -155,11 +152,12 @@ class Maybe(ABC, Generic[T]):
         for step in steps: result = result.bind_step(step)
         return result
     def bind(self, step: EffectStep[T, U]) -> Maybe[U]: return self.bind_step(step)
-
 Just = declare_record('Just', [('value', 'T')], _bases=(Maybe[T],), namespace={'bind_step': lambda self, step: Maybe.of(step.apply(self.value)), 'project': lambda self, projector: Maybe.of(projector(self.value)), 'map': lambda self, projector: Maybe.of(projector(self.value)), 'filter': lambda self, predicate: self if predicate(self.value) else cast(Maybe[T], _NOTHING), 'with_projection': lambda self, projector: cast(Maybe[tuple[T, U]], _NOTHING) if (projected := projector(self.value)) is None else Just((self.value, projected)), 'combine': lambda self, projector, combiner: cast(Maybe[V], _NOTHING) if (projected := projector(self.value)) is None else Maybe.of(combiner(self.value, projected)), 'unwrap_or_none': lambda self: self.value})
 _Nothing = declare_record('_Nothing', _bases=(Maybe[Never],), namespace={'bind_step': lambda self, step: cast(Maybe[U], self), 'project': lambda self, projector: cast(Maybe[U], self), 'map': lambda self, projector: cast(Maybe[U], self), 'filter': lambda self, predicate: self, 'with_projection': lambda self, projector: cast(Maybe[tuple[Never, U]], self), 'combine': lambda self, projector, combiner: cast(Maybe[V], self), 'unwrap_or_none': lambda self: None})
 _NOTHING = _Nothing()
+
 def single_item(items: Sequence[T]) -> T | None: return items[0] if len(items) == 1 else None
+
 def as_ast(node: ast.AST | None, node_type: type[AstT]) -> AstT | None: return cast(AstT, node) if isinstance(node, node_type) else None
 
 @overload
@@ -188,6 +186,7 @@ def named_assign_value_binding(node: ast.AST) -> AssignedNamedValueBinding | Non
 def named_ann_assign_value_binding(node: ast.AST) -> NamedValueBinding | None: return Maybe.of(as_ast(node, ast.AnnAssign)).project(lambda assignment: name_id(assignment.target)).map(lambda name: NamedValueBinding(name, cast(ast.AnnAssign, node).value, cast(ast.AnnAssign, node).lineno)).unwrap_or_none()
 
 def assigned_named_value_binding(node: ast.AST) -> AssignedNamedValueBinding | None: return None if (binding := named_value_binding(node)) is None else binding.as_assigned()
+
 def named_value_binding(node: ast.AST) -> NamedValueBinding | None: return named_assign_value_binding(node) or named_ann_assign_value_binding(node)
 
 def single_compare_match(node: ast.Compare, operator_type: type[ast.cmpop] | tuple[type[ast.cmpop], ...]) -> SingleCompareMatch | None:
@@ -196,9 +195,13 @@ def single_compare_match(node: ast.Compare, operator_type: type[ast.cmpop] | tup
     return None if not isinstance(operator, operator_type) or comparator is None else SingleCompareMatch(node.left, operator, comparator)
 
 def single_return_value(body: Sequence[ast.stmt]) -> ast.AST | None: return None if (statement := single_ast(body, ast.Return)) is None else statement.value
+
 def return_value(statement: ast.stmt) -> ast.AST | None: return None if (returned := as_ast(statement, ast.Return)) is None else returned.value
+
 def return_call(statement: ast.stmt) -> ast.Call | None: return as_ast(return_value(statement), ast.Call)
+
 def single_return_call(body: Sequence[ast.stmt]) -> ast.Call | None: return as_ast(single_return_value(body), ast.Call)
+
 def single_call_arg(node: ast.AST) -> ast.AST | None: return None if (call := as_ast(node, ast.Call)) is None else single_item(call.args)
 
 def single_named_call_argument(node: ast.AST, *, call_name: str, argument_type: type[AstT]) -> AstT | None:
@@ -212,11 +215,13 @@ def call_argument_match(call: ast.Call, *, argument_name: str | None=None, requi
 def collection_literal(node: ast.AST, *, collection_types: tuple[type[ast.Tuple], type[ast.List], type[ast.Set]]=(ast.Tuple, ast.List, ast.Set)) -> CollectionLiteral | None: return None if not isinstance(node, collection_types) else CollectionLiteral(node, tuple(node.elts))
 
 def name_id(node: ast.AST | None) -> str | None: return None if (name := as_ast(node, ast.Name)) is None else name.id
+
 def constant_value(node: ast.AST | None) -> object | None: return None if (constant := as_ast(node, ast.Constant)) is None else constant.value
 
 def attribute_name(node: ast.AST | None, *, owner_name: str | None=None) -> str | None: return None if (attribute := as_ast(node, ast.Attribute)) is None or (owner_name is not None and name_id(attribute.value) != owner_name) else attribute.attr
 
 def node_has_owner_name(node: ast.AST | None, owner_name: str) -> bool: return name_id(node) == owner_name or attribute_name(node, owner_name=owner_name) is not None
+
 def call_attribute_name(node: ast.AST | None, *, owner_name: str | None=None) -> str | None: return None if (call := as_ast(node, ast.Call)) is None else attribute_name(call.func, owner_name=owner_name)
 
 def attribute_call_match(call: ast.Call, *, method_name: str='', method_names: frozenset[str]=frozenset(), owner_type: type[OwnerT], owner_name: str | None=None, single_argument_name: str | None=None, single_argument_required: bool=False, argument_count: int | None=None, allow_keywords: bool=True) -> AttributeCallMatch[OwnerT] | None:
@@ -224,6 +229,7 @@ def attribute_call_match(call: ast.Call, *, method_name: str='', method_names: f
     return Maybe.of(call).bind(_AttributeCallMethodStep(resolved_method_names)).bind(_AttributeCallOwnerStep(owner_type, owner_name)).bind(_AttributeCallArgumentStep(single_argument_name, single_argument_required, argument_count, allow_keywords)).unwrap_or_none()
 
 def single_call_arg_name(node: ast.AST | None) -> str | None: return None if (call := as_ast(node, ast.Call)) is None else name_id(single_item(call.args))
+
 def single_assign_target(node: ast.stmt) -> ast.AST | None: return None if (assignment := as_ast(node, ast.Assign)) is None else single_item(assignment.targets)
 
 def is_ast(node: ast.AST | None, node_type: type[ast.AST]) -> bool:
@@ -316,28 +322,25 @@ def iter_ast_nodes(root: ast.AST, node_type: type[AstT]) -> Iterator[AstT]:
     """Yield every descendant of `root` matching `node_type` in exact DFS preorder."""
     stack: list[ast.AST] = [root]
     while stack:
-        current = stack.pop()
-        if (matched := as_ast(current, node_type)) is not None: yield matched
+        if (matched := as_ast((current := stack.pop()), node_type)) is not None: yield matched
         if (children := list(ast.iter_child_nodes(current))): stack.extend(reversed(children))
 
 def tuple_or_list_elts(node: object) -> tuple[ast.expr, ...] | None:
     """Return `.elts` of an `ast.Tuple` or `ast.List`, else `None`."""
     match node:
-        case ast.Tuple() | ast.List():
-            return tuple(node.elts)
-        case _:
-            return None
+        case ast.Tuple() | ast.List(): return tuple(node.elts)
+        case _: return None
 
 def sequence_elts(node: object) -> tuple[ast.expr, ...] | None:
     """Return `.elts` of an `ast.Tuple`, `ast.List`, or `ast.Set`, else `None`."""
     match node:
-        case ast.Tuple() | ast.List() | ast.Set():
-            return tuple(node.elts)
-        case _:
-            return None
+        case ast.Tuple() | ast.List() | ast.Set(): return tuple(node.elts)
+        case _: return None
 
 def is_load_context(ctx: ast.expr_context) -> bool: return is_ast(ctx, ast.Load)
+
 def is_store_context(ctx: ast.expr_context) -> bool: return is_ast(ctx, ast.Store)
+
 def is_write_context(ctx: ast.expr_context) -> bool: return is_ast(ctx, ast.Store) or is_ast(ctx, ast.Del)
 
 def method_call_parts(node: ast.AST | None) -> tuple[ast.Call, ast.expr, str] | None:

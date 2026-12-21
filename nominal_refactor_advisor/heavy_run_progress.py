@@ -38,10 +38,8 @@ class HeavyRunProgress:
     def scoped_publisher(cls, publisher: Callable[[HeavyRunProgress], None]) -> Iterator[None]:
         """Bind a per-thread/per-request progress publisher inside a shared resident worker."""
         token = _CONTEXT_PUBLISHER.set(publisher)
-        try:
-            yield
-        finally:
-            _CONTEXT_PUBLISHER.reset(token)
+        try: yield
+        finally: _CONTEXT_PUBLISHER.reset(token)
     @classmethod
     @contextmanager
     def observing(cls, observe: Callable[[], None]) -> Iterator[None]:
@@ -53,8 +51,7 @@ class HeavyRunProgress:
                 if previous is not None: previous()
                 observe()
         token = _CONTEXT_OBSERVER.set(observe_here)
-        try:
-            yield
+        try: yield
         finally:
             _CONTEXT_OBSERVER.reset(token)
             observe_here()

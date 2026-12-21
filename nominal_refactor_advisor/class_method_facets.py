@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
-from typing import Callable, Self, TypeAlias
+from typing import Callable, TypeAlias
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line, ParameterAnnotations, declared_annotations, variadic_parameters
 from nominal_refactor_advisor.ast_tools import ParsedModule, fast_ast_dump
 from nominal_refactor_advisor.scan_cache import ScanCache
@@ -60,10 +60,8 @@ class ClassMethodReceiverRequirements:
     def receiver_aliases(method: ast.FunctionDef | ast.AsyncFunctionDef, receiver_name: str) -> frozenset[str]:
         alias_targets_by_source: dict[str, set[str]] = defaultdict(set)
         for node in ast.walk(method):
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
-                alias_targets_by_source[node.value.id].update((target.id for target in node.targets if isinstance(target, ast.Name)))
-            elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and isinstance(node.target, ast.Name) and isinstance(node.value, ast.Name):
-                alias_targets_by_source[node.value.id].add(node.target.id)
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name): alias_targets_by_source[node.value.id].update((target.id for target in node.targets if isinstance(target, ast.Name)))
+            elif isinstance(node, ast.AnnAssign | ast.NamedExpr) and isinstance(node.target, ast.Name) and isinstance(node.value, ast.Name): alias_targets_by_source[node.value.id].add(node.target.id)
         aliases = {receiver_name}
         pending = deque((receiver_name,))
         while pending:
@@ -143,8 +141,7 @@ class ClassMethodReceiverSteps:
                     aliases_set.add(target_name)
                     pending.append(target_name)
             aliases = frozenset(aliases_set)
-        else:
-            aliases = frozenset((receiver_name,))
+        else: aliases = frozenset((receiver_name,))
         members = frozenset(attr for root, attr in attribute_reads if root in aliases)
         calls = tuple(
             sorted(
@@ -185,14 +182,10 @@ def _is_direct_namespace_sensitive(inspection: MethodPromotionInspection) -> boo
 def _is_pure_constant_default(expression: ast.expr) -> bool:
     """Whether a default argument expression is a pure immutable literal with no evaluation-scope or aliasing hazard when promoted onto another class."""
     match expression:
-        case ast.Constant():
-            return True
-        case ast.UnaryOp(op=ast.UAdd() | ast.USub() | ast.Not(), operand=operand):
-            return _is_pure_constant_default(operand)
-        case ast.Tuple(elts=elements):
-            return all((_is_pure_constant_default(element) for element in elements))
-        case _:
-            return False
+        case ast.Constant(): return True
+        case ast.UnaryOp(op=ast.UAdd() | ast.USub() | ast.Not(), operand=operand): return _is_pure_constant_default(operand)
+        case ast.Tuple(elts=elements): return all((_is_pure_constant_default(element) for element in elements))
+        case _: return False
 
 def _has_evaluated_default(inspection: MethodPromotionInspection) -> bool:
     defaults = (*inspection.method.args.defaults, *(default for default in inspection.method.args.kw_defaults if default is not None))
@@ -264,22 +257,16 @@ _CompactClassMethodSemanticSkeletonNormalizer = declare_member('_CompactClassMet
 def _compact_class_method_coordinates(node: ast.AST, path: tuple[object, ...]=()) -> tuple[CompactMethodSemanticCoordinate, ...]:
     coordinates: list[CompactMethodSemanticCoordinate] = []
     coordinate_path = tuple((str(item) for item in path))
-    if isinstance(node, ast.Constant):
-        coordinates.append(CompactMethodSemanticCoordinate(coordinate_path, CompactMethodSemanticCoordinateKind.CONSTANT, repr(node.value)))
-    elif isinstance(node, ast.Name):
-        coordinates.append(CompactMethodSemanticCoordinate(coordinate_path, CompactMethodSemanticCoordinateKind.NAME, node.id))
+    if isinstance(node, ast.Constant): coordinates.append(CompactMethodSemanticCoordinate(coordinate_path, CompactMethodSemanticCoordinateKind.CONSTANT, repr(node.value)))
+    elif isinstance(node, ast.Name): coordinates.append(CompactMethodSemanticCoordinate(coordinate_path, CompactMethodSemanticCoordinateKind.NAME, node.id))
     elif isinstance(node, ast.Attribute):
-        if isinstance(node.value, ast.Name) and node.value.id == 'self':
-            coordinates.append(CompactMethodSemanticCoordinate(coordinate_path, CompactMethodSemanticCoordinateKind.SELF_ATTRIBUTE, node.attr))
-        else:
-            coordinates.append(CompactMethodSemanticCoordinate(coordinate_path, CompactMethodSemanticCoordinateKind.ATTRIBUTE, ast.unparse(node)))
-    elif isinstance(node, ast.Call):
-        coordinates.append(CompactMethodSemanticCoordinate(tuple((str(item) for item in (*path, 'func'))), CompactMethodSemanticCoordinateKind.CALL, ast.unparse(node.func)))
+        if isinstance(node.value, ast.Name) and node.value.id == 'self': coordinates.append(CompactMethodSemanticCoordinate(coordinate_path, CompactMethodSemanticCoordinateKind.SELF_ATTRIBUTE, node.attr))
+        else: coordinates.append(CompactMethodSemanticCoordinate(coordinate_path, CompactMethodSemanticCoordinateKind.ATTRIBUTE, ast.unparse(node)))
+    elif isinstance(node, ast.Call): coordinates.append(CompactMethodSemanticCoordinate(tuple((str(item) for item in (*path, 'func'))), CompactMethodSemanticCoordinateKind.CALL, ast.unparse(node.func)))
     skipped_fields = {'func'} if isinstance(node, ast.Call) else set()
     for field_name, value in ast.iter_fields(node):
         if field_name in skipped_fields: continue
-        if isinstance(value, ast.AST):
-            coordinates.extend(_compact_class_method_coordinates(value, (*path, field_name)))
+        if isinstance(value, ast.AST): coordinates.extend(_compact_class_method_coordinates(value, (*path, field_name)))
         elif isinstance(value, list):
             for index, item in enumerate(value):
                 if isinstance(item, ast.AST): coordinates.extend(_compact_class_method_coordinates(item, (*path, field_name, index)))
@@ -313,10 +300,8 @@ def _compact_class_methods(parsed_module: ParsedModule, indexed_class_nodes: tup
             key = (class_symbol, ''.join(source_lines[node.lineno - 1:node.end_lineno]), method_names, tuple((bindings.decorators_bound_to(statement, PROMOTABLE_METHOD_DECORATOR_IDENTITIES) if statement.decorator_list else () for statement in fn_stmts)))
             if (cached := cache.get(key)) is not None:
                 cached_lineno, cached_methods = cached
-                if (delta := (node.lineno - cached_lineno)) == 0:
-                    methods.extend(cached_methods)
-                else:
-                    methods.extend((replace(method, line=method.line + delta) for method in cached_methods))
+                if (delta := (node.lineno - cached_lineno)) == 0: methods.extend(cached_methods)
+                else: methods.extend((replace(method, line=method.line + delta) for method in cached_methods))
                 continue
         class_bound_names = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(node.body)
         establishes_nominal_family = any((ClassSymbolResolutionAuthority.establishes_nominal_family(declared_name) for base in node.bases if (declared_name := ClassSymbolResolutionAuthority.declared_base_name(base)) is not None))

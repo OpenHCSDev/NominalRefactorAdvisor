@@ -12,10 +12,9 @@ from nominal_refactor_advisor.ast_projection import visit_children
 from nominal_refactor_advisor.class_families.declarative import declare_record
 import ast
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import CollectedFamily, NonNestedScopeVisitor, ParsedModule, PythonSourcePathPolicy
+from nominal_refactor_advisor.ast_tools import CollectedFamily, ParsedModule, PythonSourcePathPolicy
 from nominal_refactor_advisor.class_index import CompactClassFamilyIndex, CompactClassReferenceResolver, CompactModuleClassHeader, CompactModuleClassProjectionFamily
 from nominal_refactor_advisor.detectors._base import CallAttributeProbe, CompactClassIndexMultiProjectionDetector, CompactProjectionGroups, DetectorConfig, FocusedCompactScopeContext, IssueDetector, ShallowMethodVisitor, finding_spec_template
 from nominal_refactor_advisor.models import RefactorFinding
@@ -35,8 +34,7 @@ def _is_string_literal_probe(node: ast.AST): return False if (node := as_ast(nod
 
 def _bin_op_assembly_probe(node: ast.AST, left: ast.expr, right: ast.expr):
     match node:
-        case ast.Mod():
-            return '%-format' if _is_string_literal_probe(left) else ''
+        case ast.Mod(): return '%-format' if _is_string_literal_probe(left) else ''
         case ast.Add():
             _result = ''
             left_lit = _is_string_literal_probe(left)
@@ -45,17 +43,13 @@ def _bin_op_assembly_probe(node: ast.AST, left: ast.expr, right: ast.expr):
             if left_lit or right_lit or _string_assembly_probe(left, frozenset()): return 'str-concat'
             if _string_assembly_probe(right, frozenset()): _result = 'str-concat'
             return _result
-        case _:
-            return ''
+        case _: return ''
 
 def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
     match node:
-        case ast.JoinedStr():
-            return 'f-string'
-        case ast.Name():
-            return 'local-formatted-string' if node.id in assembled_locals else ''
-        case ast.BinOp():
-            return _bin_op_assembly_probe(node.op, node.left, node.right)
+        case ast.JoinedStr(): return 'f-string'
+        case ast.Name(): return 'local-formatted-string' if node.id in assembled_locals else ''
+        case ast.BinOp(): return _bin_op_assembly_probe(node.op, node.left, node.right)
         case ast.Call():
             _result = ''
             attr_probe = CallAttributeProbe()
@@ -65,8 +59,7 @@ def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
             if _is_string_literal_probe(receiver): return assembly_label
             if attr_probe.attr == 'join' and _string_assembly_probe(receiver, assembled_locals): _result = assembly_label
             return _result
-        case _:
-            return ''
+        case _: return ''
 
 _CALL_ASSEMBLY_LABELS: dict[str, str] = {'join': 'str.join', 'format': 'str.format'}
 
@@ -78,10 +71,8 @@ def _function_body_scanner(_roots, *, parsed_module: ParsedModule, scope_symbol:
     _out = out
     def _track_binding(target: ast.expr, value: ast.expr) -> None:
         if not (ident := ExpressionReference.decoded(target).identifier): return
-        if _string_assembly_probe(value, frozenset(_assembled_locals)):
-            _assembled_locals.add(ident)
-        else:
-            _assembled_locals.discard(ident)
+        if _string_assembly_probe(value, frozenset(_assembled_locals)): _assembled_locals.add(ident)
+        else: _assembled_locals.discard(ident)
     def _first_parse_argument(node: ast.Call) -> ast.expr | None: return node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg and kw.arg in _PARSE_ARG_KEYWORDS), None)
     def _visit(_node):
         match _node:
@@ -98,10 +89,8 @@ def _function_body_scanner(_roots, *, parsed_module: ParsedModule, scope_symbol:
                 if attr_probe.attr in _PARSE_METHOD_NAMES and attr_probe.receiver and (parts := ExpressionReference.decoded(attr_probe.receiver).attribute_chain) and (arg_expr := _first_parse_argument(node)) and (asm := _string_assembly_probe(arg_expr, frozenset(_assembled_locals))):
                     _out.append(FormatThenParseSite(file_path=_module.file_path, lineno=node.lineno, symbol=_scope_symbol, group='.'.join((*parts, attr_probe.attr)), detail=(asm, attr_probe.attr), module_name=_module.module_name, enclosing_class_symbol=_enclosing_class_symbol, receiver_parts=parts, parse_method=attr_probe.attr, assembly_kind=asm))
                 visit_children(node, _visit)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                return
-            case _:
-                visit_children(_node, _visit)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
+            case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)
 
 class _FormatThenParseCollector(ShallowMethodVisitor):

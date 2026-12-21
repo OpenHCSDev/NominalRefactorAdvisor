@@ -16,7 +16,6 @@ bases' creation code once more, so a bundle whose ancestry declares
 creation code reads its own bases refuses (`ClassCreationProof.dropping`,
 `BasesReaders`), as dropping a restated base does.
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import ast
@@ -81,10 +80,8 @@ class ListedBases:
         for node, symbol in zip(self.nodes, self.symbols, strict=True):
             if symbol not in bundle: continue
             match node:
-                case ast.Subscript(slice=slice_node):
-                    pairs.append((symbol, ast.unparse(slice_node)))
-                case _:
-                    pairs.append((symbol, ''))
+                case ast.Subscript(slice=slice_node): pairs.append((symbol, ast.unparse(slice_node)))
+                case _: pairs.append((symbol, ''))
         return tuple(pairs)
     def bundle_argument_nodes(self, bundle: frozenset[str]) -> dict[str, tuple[ast.expr, ...]]:
         """Written argument nodes, retaining the scope where each base appears."""
@@ -92,20 +89,16 @@ class ListedBases:
         for node, symbol in zip(self.nodes, self.symbols, strict=True):
             if symbol not in bundle: continue
             match node:
-                case ast.Subscript(slice=ast.Tuple(elts=items)):
-                    arguments[symbol] = tuple(items)
-                case ast.Subscript(slice=argument):
-                    arguments[symbol] = (argument,)
-                case _:
-                    arguments[symbol] = ()
+                case ast.Subscript(slice=ast.Tuple(elts=items)): arguments[symbol] = tuple(items)
+                case ast.Subscript(slice=argument): arguments[symbol] = (argument,)
+                case _: arguments[symbol] = ()
         return arguments
     def bundle_local_type_param_refs(self, bundle: frozenset[str]) -> tuple[str, ...]:
         """Class-level PEP 695 type parameters referenced inside composed base subscripts."""
         local_params: set[str] = set()
         for tp in self.owner.node.type_params:
             match tp:
-                case ast.TypeVar(name=name) | ast.ParamSpec(name=name) | ast.TypeVarTuple(name=name):
-                    local_params.add(name)
+                case ast.TypeVar(name=name) | ast.ParamSpec(name=name) | ast.TypeVarTuple(name=name): local_params.add(name)
         if not local_params: return ()
         used: list[str] = []
         for node, symbol in zip(self.nodes, self.symbols, strict=True):
@@ -114,8 +107,7 @@ class ListedBases:
                 case ast.Subscript(slice=slice_node):
                     for child in ast.walk(slice_node):
                         match child:
-                            case ast.Name(id=ident) if ident in local_params and ident not in used:
-                                used.append(ident)
+                            case ast.Name(id=ident) if ident in local_params and ident not in used: used.append(ident)
         return tuple(used)
     def kept(self, bundle: frozenset[str]) -> tuple[int, ...]: return tuple((index for index, symbol in enumerate(self.symbols) if symbol not in bundle))
     def slots(self, bundle: frozenset[str]) -> tuple[int, ...]:
@@ -143,8 +135,7 @@ def _dotted_name_parts(expr: ast.expr) -> tuple[str, ...]:
             case ast.Attribute(value=inner, attr=attr):
                 parts.append(attr)
                 cur = inner
-            case _:
-                return ()
+            case _: return ()
 
 @dataclass(frozen=True, slots=True)
 class DirectBaseIntrospectionSite(ABC):
@@ -165,7 +156,6 @@ class ExplicitTargetIntrospectionSite(DirectBaseIntrospectionSite):
     def matched_bundle_symbols(self, *, readers: BasesReaders, parsed: ParsedModule, bundle: frozenset[str], lineage_by_base: Mapping[str, frozenset[str]]) -> tuple[str, ...]: return (resolved,) if (resolved := readers.named(parsed, self.target_expr)) is not None and resolved in bundle else ()
     def record_query_targets(self, *, resolve_parts: Callable[[tuple[str, ...]], str | None], probed: set[str], cls_probed_roots: set[str]) -> None:
         if (fqn := resolve_parts(self.target_parts)) is not None: probed.add(fqn)
-
 EnclosingClassIntrospectionSite = declare_record('EnclosingClassIntrospectionSite', [('enclosing_class', 'str')], _bases=(DirectBaseIntrospectionSite,), slots=True, namespace={'matched_bundle_symbols': lambda self, *, readers, parsed, bundle, lineage_by_base: tuple((sym for sym, lineage in lineage_by_base.items() if self.enclosing_class in lineage)), 'record_query_targets': lambda self, *, resolve_parts, probed, cls_probed_roots: (cls_probed_roots.add(self.enclosing_class), None)[1]})
 
 class _DirectBaseIntrospectionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
@@ -189,25 +179,20 @@ class _DirectBaseIntrospectionCollector(FunctionDefVisitorMixin, ast.NodeVisitor
         while_walks_subclasses = False
         for child in ast.walk(node):
             match child:
-                case ast.Call(func=ast.Attribute(attr='__subclasses__')):
-                    subclasses_calls += 1
-                case ast.Call(func=ast.Attribute(attr=attr_name)) if attr_name == node.name:
-                    calls_self_name = True
-                case ast.Call(func=ast.Name(id=fn_name)) if fn_name == node.name:
-                    calls_self_name = True
+                case ast.Call(func=ast.Attribute(attr='__subclasses__')): subclasses_calls += 1
+                case ast.Call(func=ast.Attribute(attr=attr_name)) if attr_name == node.name: calls_self_name = True
+                case ast.Call(func=ast.Name(id=fn_name)) if fn_name == node.name: calls_self_name = True
                 case ast.While(body=loop_body):
                     for stmt in loop_body:
                         for sub in ast.walk(stmt):
                             match sub:
-                                case ast.Call(func=ast.Attribute(attr='__subclasses__')):
-                                    while_walks_subclasses = True
+                                case ast.Call(func=ast.Attribute(attr='__subclasses__')): while_walks_subclasses = True
         return True if subclasses_calls >= 2 or while_walks_subclasses else subclasses_calls >= 1 and calls_self_name
     @staticmethod
     def _is_classmethod_def(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         for dec in node.decorator_list:
             match dec:
-                case ast.Name(id='classmethod'):
-                    return True
+                case ast.Name(id='classmethod'): return True
         return False
     def _visit_fn(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         prev_cls_param = self._classmethod_cls_param
@@ -217,18 +202,15 @@ class _DirectBaseIntrospectionCollector(FunctionDefVisitorMixin, ast.NodeVisitor
         if self._class_stack and self._is_classmethod_def(node) and node.args.args: self._classmethod_cls_param = node.args.args[0].arg
         self._current_fn = node
         self._recursive_subclasses_fn = None
-        try:
-            self.generic_visit(node)
+        try: self.generic_visit(node)
         finally:
             self._classmethod_cls_param = prev_cls_param
             self._current_fn = prev_fn
             self._recursive_subclasses_fn = prev_recursive
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._class_stack.append(node.name)
-        try:
-            self.generic_visit(node)
-        finally:
-            self._class_stack.pop()
+        try: self.generic_visit(node)
+        finally: self._class_stack.pop()
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None: self._visit_fn(node)
     def _record_target(self, expr: ast.expr, lineno: int, node: ast.AST, reason: str) -> None:
         if not (parts := _dotted_name_parts(expr)): return
@@ -240,8 +222,7 @@ class _DirectBaseIntrospectionCollector(FunctionDefVisitorMixin, ast.NodeVisitor
         self.sites.append(ExplicitTargetIntrospectionSite(lineno, snippet, reason, expr, parts))
     def visit_Compare(self, node: ast.Compare) -> None:
         match node:
-            case ast.Compare(left=tested, ops=[ast.In() | ast.NotIn()], comparators=[ast.Attribute(attr='__bases__')]):
-                self._record_target(tested, node.lineno, node, 'checks direct `__bases__` membership')
+            case ast.Compare(left=tested, ops=[ast.In() | ast.NotIn()], comparators=[ast.Attribute(attr='__bases__')]): self._record_target(tested, node.lineno, node, 'checks direct `__bases__` membership')
         self.generic_visit(node)
     def visit_Call(self, node: ast.Call) -> None:
         match node:
@@ -265,10 +246,8 @@ def _direct_base_introspection_refusals(snapshot: CodemodSourceSnapshot, bundle:
     verdicts = snapshot.class_overlap_verdicts
     lineage_by_base: dict[str, frozenset[str]] = {}
     for sym in bundle:
-        try:
-            lineage_by_base[sym] = frozenset(verdicts.linearized(sym))
-        except (ValueError, NeedsInput):
-            lineage_by_base[sym] = frozenset((sym,))
+        try: lineage_by_base[sym] = frozenset(verdicts.linearized(sym))
+        except (ValueError, NeedsInput): lineage_by_base[sym] = frozenset((sym,))
     refusals: list[NeedsInput] = []
     seen_keys: set[tuple[str, int, str]] = set()
     for parsed, sites in _snapshot_direct_base_introspection_sites(snapshot):
@@ -279,7 +258,6 @@ def _direct_base_introspection_refusals(snapshot: CodemodSourceSnapshot, bundle:
                 base_name = sym.rpartition('.')[2]
                 refusals.append(NeedsInput(f'{parsed.file_path}:{site.lineno} `{site.snippet}` {site.reason} for `{base_name}`; composing `{base_name}` into a composite base would hijack or replace its direct subclasses', NeededInput.PROOF))
     return refusals
-
 CompositeGlobalParameter = declare_record('CompositeGlobalParameter', [('symbol', 'str'), ('module', 'ParsedModule')], namespace={'name': property(lambda self: self.symbol.rpartition('.')[2])})
 
 @dataclass(frozen=True)
@@ -304,17 +282,12 @@ class CompositeGenericLayout:
             for parameter in declared:
                 if parameter in parameters: continue
                 module_name, _dot, name = parameter.rpartition('.')
-                if (module := modules.get(module_name)) is None:
-                    raise NeedsInput(f'The defining module of parameter `{parameter}` is outside the source snapshot', NeededInput.PROOF)
-                if len((definitions := module.fact(GlobalTypeVariableSources).bindings.get(name, ()))) != 1:
-                    raise NeedsInput(f'`{parameter}` needs one proved global TypeVar declaration', NeededInput.PROOF)
+                if (module := modules.get(module_name)) is None: raise NeedsInput(f'The defining module of parameter `{parameter}` is outside the source snapshot', NeededInput.PROOF)
+                if len((definitions := module.fact(GlobalTypeVariableSources).bindings.get(name, ()))) != 1: raise NeedsInput(f'`{parameter}` needs one proved global TypeVar declaration', NeededInput.PROOF)
                 match definitions[0]:
-                    case ast.Assign(targets=[ast.Name(id=target)], value=ast.Call(func=callee)):
-                        constructor = _dotted_name_parts(callee) if target == name else ()
-                    case ast.AnnAssign(target=ast.Name(id=target), value=ast.Call(func=callee)):
-                        constructor = _dotted_name_parts(callee) if target == name else ()
-                    case _:
-                        constructor = ()
+                    case ast.Assign(targets=[ast.Name(id=target)], value=ast.Call(func=callee)): constructor = _dotted_name_parts(callee) if target == name else ()
+                    case ast.AnnAssign(target=ast.Name(id=target), value=ast.Call(func=callee)): constructor = _dotted_name_parts(callee) if target == name else ()
+                    case _: constructor = ()
                 if not constructor or typing.qualified(module_name, constructor) != 'typing.TypeVar':
                     raise NeedsInput(f'`{parameter}` is not a proved global plain TypeVar; its constraints cannot be copied', NeededInput.PROOF)
                 parameters[parameter] = CompositeGlobalParameter(parameter, module)
@@ -328,12 +301,10 @@ class CompositeGenericLayout:
         arguments = listed.bundle_argument_nodes(bundle)
         bindings: dict[str, str] = {}
         for symbol, parameters in self.base_parameters:
-            if len((written := arguments[symbol])) != len(parameters):
-                raise NeedsInput(f'`{listed.owner.qualname}` has a different bare/parameterized shape for `{symbol}`', NeededInput.SOURCE_CHANGE)
+            if len((written := arguments[symbol])) != len(parameters): raise NeedsInput(f'`{listed.owner.qualname}` has a different bare/parameterized shape for `{symbol}`', NeededInput.SOURCE_CHANGE)
             for parameter, argument in zip(parameters, written, strict=True):
                 if not isinstance(argument, ast.Name): raise NeedsInput(f'`{listed.owner.qualname}` needs a proved plain reference for `{parameter}`', NeededInput.PROOF)
-                if bindings.setdefault(parameter, argument.id) != argument.id:
-                    raise NeedsInput(f'`{listed.owner.qualname}` binds shared parameter `{parameter}` differently', NeededInput.SOURCE_CHANGE)
+                if bindings.setdefault(parameter, argument.id) != argument.id: raise NeedsInput(f'`{listed.owner.qualname}` binds shared parameter `{parameter}` differently', NeededInput.SOURCE_CHANGE)
         return bindings
     def base_spellings(self, listed: ListedBases, source: str) -> tuple[str, ...]:
         nodes = dict(zip(listed.symbols, listed.nodes, strict=True))
@@ -345,8 +316,7 @@ class CompositeGenericLayout:
                 base = ClassHeaderSpanSourceAuthority.item_source_in(source, node.value)
                 names = (parameter.rpartition('.')[2] for parameter in parameters)
                 spellings.append(f"{base}[{', '.join(names)}]")
-            else:
-                spellings.append(ClassHeaderSpanSourceAuthority.item_source_in(source, node))
+            else: spellings.append(ClassHeaderSpanSourceAuthority.item_source_in(source, node))
         return tuple(spellings)
     def import_edits(self, snapshot: CodemodSourceSnapshot, anchor: OverlapClass, composite_name: str) -> tuple[NominalSourceEdit, ...]:
         typing = DeclaredReceiverTyping.from_modules(snapshot.module_set)
@@ -370,8 +340,7 @@ class BaseBundle:
     @classmethod
     def require(cls, snapshot: CodemodSourceSnapshot, sources: tuple[SourceRewriteTarget, ...], bases: tuple[str, ...]) -> BaseBundle:
         classes = tuple((OverlapClass.require(snapshot, source) for source in sources))
-        if len({each.symbol for each in classes}) < 2 or len(set(bases)) < 2:
-            raise NeedsInput('compose-bases needs at least two --from classes and two --bases', NeededInput.OPERATION)
+        if len({each.symbol for each in classes}) < 2 or len(set(bases)) < 2: raise NeedsInput('compose-bases needs at least two --from classes and two --bases', NeededInput.OPERATION)
         bundle = frozenset(bases)
         listed_by_class = tuple((ListedBases.of(snapshot, each) for each in classes))
         orders = tuple((listed.bundle_order(bundle) for listed in listed_by_class))
@@ -421,7 +390,6 @@ class BaseBundle:
     def shared_metaclass_keyword(self, snapshot: CodemodSourceSnapshot) -> str:
         """When every source class declares the same explicit `metaclass=...`, return the anchor's exact keyword text so the composite inherits that metaclass."""
         return '' if '' in (unique := frozenset((_explicit_metaclass_identity(each) for each in self.sources))) or len(unique) != 1 else _explicit_metaclass_keyword_text(snapshot, self.anchor)
-
 _OverlapClassFamilyOperation = declare_record('_OverlapClassFamilyOperation', _bases=(RepositorySourceReprovedOperation,), kw_only=True, namespace={'current_source_authority_claims': lambda self, context: (ast_target_authority_claim_from_target(OverlapClass.require(context.execution_snapshot(), self.target), authority_kind=SemanticAuthorityKind.CLASS_FAMILY),)})
 
 @dataclass(frozen=True, kw_only=True)
@@ -449,7 +417,6 @@ class DeclareCompositeOperation(_OverlapClassFamilyOperation):
         creation_keywords = _composite_creation_keywords(snapshot, self.bases, lineage)
         header_items = (*spelled, *((self.metaclass_keyword,) if self.metaclass_keyword else ()), *(f'{keyword}=None' for keyword in creation_keywords))
         return (*self.parameter_import_edits(snapshot, anchor), SourceInsertion(file_path=anchor.file_path, insertion_line=first_line, inserted_lines=(f"{indentation}class {self.composite_name}({', '.join(header_items)}):\n", f'{indentation}    """{self.docstring}"""\n', '\n\n'), rationale=self.rationale_text(f"Declare `{self.composite_name}` composing {', '.join(spelled)}.")))
-
 DeclareGenericCompositeOperation = declare_record('DeclareGenericCompositeOperation', _bases=(DeclareCompositeOperation,), kw_only=True, namespace={'base_spellings': lambda self, snapshot, listed, source: CompositeGenericLayout.of(snapshot, listed, frozenset(self.bases)).base_spellings(listed, source), 'parameter_import_edits': lambda self, snapshot, anchor: CompositeGenericLayout.of(snapshot, ListedBases.of(snapshot, anchor), frozenset(self.bases)).import_edits(snapshot, anchor, self.composite_name)})
 GenericBaseBundle = declare_member('GenericBaseBundle', (BaseBundle,), declaration_operation_type=lambda self: DeclareGenericCompositeOperation)
 
@@ -489,9 +456,8 @@ class CompositeSlot:
     def _reference(cls, snapshot: CodemodSourceSnapshot, listed: ListedBases, composite_listed: ListedBases, bundle: frozenset[str]) -> str:
         """The composite reference, with every required argument proved in its own scope."""
         composite = composite_listed.owner
-        if any((composite_type_args := dict(composite_listed.bundle_type_args(bundle))).values()):
-            typing = DeclaredReceiverTyping.from_modules(snapshot.module_set)
-            if (parameters := typing.type_parameters(composite.symbol)): return cls._generic_reference(snapshot, listed, composite_listed, bundle, parameters, typing)
+        if any((composite_type_args := dict(composite_listed.bundle_type_args(bundle))).values()) and (parameters := (typing := DeclaredReceiverTyping.from_modules(snapshot.module_set)).type_parameters(composite.symbol)):
+            return cls._generic_reference(snapshot, listed, composite_listed, bundle, parameters, typing)
         owner_type_args = dict(listed.bundle_type_args(bundle))
         mismatched_generics = [f"{symbol.rpartition('.')[2]}[{argument}] vs {symbol.rpartition('.')[2]}[{forwarded}]" for symbol, argument in owner_type_args.items() if (forwarded := composite_type_args.get(symbol, '')) != argument]
         if mismatched_generics:
@@ -514,8 +480,7 @@ class CompositeSlot:
         """Bind an empty composite that forwards the providers' original global parameters."""
         if (composite := composite_listed.owner).node.type_params or any((not isinstance(statement, ast.Pass) and (not is_docstring_statement(statement)) for statement in composite.node.body)):
             raise NeedsInput(f'`{composite.qualname}` must be an empty composite forwarding existing parameters', NeededInput.PROOF)
-        if composite.name in LEXICAL_SCOPE_BINDING_AUTHORITY.type_parameter_names(listed.owner.node):
-            raise NeedsInput(f'`{composite.name}` would be shadowed by a class-local type parameter', NeededInput.SOURCE_CHANGE)
+        if composite.name in LEXICAL_SCOPE_BINDING_AUTHORITY.type_parameter_names(listed.owner.node): raise NeedsInput(f'`{composite.name}` would be shadowed by a class-local type parameter', NeededInput.SOURCE_CHANGE)
         original_arguments = listed.bundle_argument_nodes(bundle)
         forwarded_arguments = composite_listed.bundle_argument_nodes(bundle)
         module = snapshot.parsed_module_for_source_path(composite.file_path).module_name
@@ -527,12 +492,9 @@ class CompositeSlot:
             if len(original) != len(forwarded) or (forwarded and len(forwarded) != len(declared)):
                 raise NeedsInput(f'`{symbol}` has incompatible explicit argument arity in the source and composite', NeededInput.SOURCE_CHANGE)
             for parameter, argument, source_argument in zip(declared, forwarded, original):
-                if not isinstance(argument, ast.Name) or not isinstance(source_argument, ast.Name):
-                    raise NeedsInput('Generic composite forwarding needs proved plain argument references', NeededInput.PROOF)
-                if parameter not in parameters or typing.qualified(module, (argument.id,)) != parameter:
-                    raise NeedsInput(f'`{composite.qualname}` does not forward `{parameter}` unchanged', NeededInput.PROOF)
-                if bindings.setdefault(parameter, source_argument.id) != source_argument.id:
-                    raise NeedsInput(f'`{listed.owner.qualname}` binds shared parameter `{parameter}` differently', NeededInput.SOURCE_CHANGE)
+                if not isinstance(argument, ast.Name) or not isinstance(source_argument, ast.Name): raise NeedsInput('Generic composite forwarding needs proved plain argument references', NeededInput.PROOF)
+                if parameter not in parameters or typing.qualified(module, (argument.id,)) != parameter: raise NeedsInput(f'`{composite.qualname}` does not forward `{parameter}` unchanged', NeededInput.PROOF)
+                if bindings.setdefault(parameter, source_argument.id) != source_argument.id: raise NeedsInput(f'`{listed.owner.qualname}` binds shared parameter `{parameter}` differently', NeededInput.SOURCE_CHANGE)
         if set(bindings) != set(parameters): raise NeedsInput(f'Not every parameter of `{composite.qualname}` has a proved source binding', NeededInput.PROOF)
         cls._require_native_generic_subscription(snapshot, composite)
         return f"{composite.name}[{', '.join((bindings[parameter] for parameter in parameters))}]"
@@ -545,8 +507,7 @@ class CompositeSlot:
             if isinstance((comp_owner := parents.get(parent)), ast.SetComp): return True
             if isinstance(comp_owner, ast.GeneratorExp) and isinstance((call := parents.get(comp_owner)), ast.Call):
                 match call.func:
-                    case ast.Name(id='any' | 'all' | 'set' | 'frozenset' | 'sorted'):
-                        return True
+                    case ast.Name(id='any' | 'all' | 'set' | 'frozenset' | 'sorted'): return True
                     case ast.Attribute(value=ast.Name(id=recv), attr='update' | 'union'):
                         if _local_var_initialized_as_set(call, recv, parents): return True
         return False
@@ -605,8 +566,7 @@ class CompositeSlot:
                 new_tail = after[pos_after[cls_sym] + 1:]
                 for node in nodes:
                     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'super'):
-                        if not (isinstance((parent := parents.get(node)), ast.Attribute) and parent.value is node):
-                            return f'`{cls_sym}` uses non-attribute `super()` under changed MRO'
+                        if not (isinstance((parent := parents.get(node)), ast.Attribute) and parent.value is node): return f'`{cls_sym}` uses non-attribute `super()` under changed MRO'
                         if (old_next := next_owner(old_tail, parent.attr)) != (new_next := next_owner(new_tail, parent.attr)):
                             return f"`{cls_sym}`'s `super().{parent.attr}` would resolve to `{new_next}` instead of `{old_next}`"
                     elif isinstance(node, ast.Attribute):
@@ -642,8 +602,7 @@ class RebaseOntoCompositeOperation(_OverlapClassFamilyOperation):
             replaced = (*replaced, *tuple((kw.value for kw in owner.node.keywords if kw.arg == 'metaclass')))
             kept_keywords = tuple((item for kw, item in zip(owner.node.keywords, header.keyword_items) if kw.arg != 'metaclass'))
             header_lines = header.with_items(slot.items, kept_keywords)
-        else:
-            header_lines = header.with_base_items(slot.items)
+        else: header_lines = header.with_base_items(slot.items)
         header_edits = header.source_edits(header_lines, file_path=owner.file_path, rationale=rationale)
         return (*(() if composite.file_path == owner.file_path else owner_import(snapshot, composite, owner, rationale).edits()), *header_edits, *obsolete_import_edits(snapshot, owner.file_path, replaced, rationale))
 
@@ -657,7 +616,6 @@ class _CompositePlacement(ABC):
     def relocation(self) -> RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation | None: """The relocation operation when the composite moves to another module."""
     @abstractmethod
     def steps(self, declaration: DeclareCompositeOperation, rebases: tuple[RebaseOntoCompositeOperation, ...]) -> tuple[RepositorySourceReprovedOperation, ...]: """Ordered codemod steps to declare, optionally relocate, and rebase."""
-
 _InPlaceComposite = declare_record('_InPlaceComposite', [('file_path', 'str')], _bases=(_CompositePlacement,), namespace={'destination_path': AliasProperty[str]('file_path'), 'relocation': ConstantProperty[None](None), 'steps': lambda self, declaration, rebases: (declaration, *rebases)})
 _RelocatedComposite = declare_record('_RelocatedComposite', [('move', 'RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation')], _bases=(_CompositePlacement,), namespace={'destination_path': AliasProperty[str]('move.destination_path'), 'relocation': AliasProperty[RelocateSymbolsToModuleOperation | RelocateSymbolsToNewModuleOperation]('move'), 'steps': lambda self, declaration, rebases: (declaration, self.move, *rebases)})
 
@@ -705,8 +663,7 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
             try:
                 listed = ListedBases.of(snapshot, OverlapClass.require(snapshot, source))
                 order = listed.bundle_order(bundle_set)
-                if (local_refs := listed.bundle_local_type_param_refs(bundle_set)):
-                    raise NeedsInput(f"uses class type parameter(s) {', '.join(local_refs)} in composed generic base", NeededInput.SOURCE_CHANGE)
+                if (local_refs := listed.bundle_local_type_param_refs(bundle_set)): raise NeedsInput(f"uses class type parameter(s) {', '.join(local_refs)} in composed generic base", NeededInput.SOURCE_CHANGE)
                 type_args = listed.bundle_type_args(bundle_set)
             except NeedsInput as exc:
                 skipped.append((source.qualname or str(source), str(exc)))
@@ -722,10 +679,8 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
         clean: list[SourceRewriteTarget] = []
         for source in best_group:
             rebase_op = RebaseOntoCompositeOperation(target=source, composite=composite, bases=seed_bundle.order)
-            try:
-                rebase_op.source_edits_from_snapshot(post_decl_state)
-            except NeedsInput as exc:
-                skipped.append((source.qualname or str(source), str(exc)))
+            try: rebase_op.source_edits_from_snapshot(post_decl_state)
+            except NeedsInput as exc: skipped.append((source.qualname or str(source), str(exc)))
             else:
                 clean.append(source)
         if len(clean) < 2: raise original_error
@@ -735,13 +690,11 @@ class ComposeBasesOperation(RelocationStep, RepositorySourceReprovedOperation):
             skipped_note = f' Skipped {len(skipped)} blocked source(s): {details}.'
         return self._with_subset(tuple(clean))._execute_full(snapshot, skipped_note=skipped_note)
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
-        try:
-            return self._execute_full(snapshot)
+        try: return self._execute_full(snapshot)
         except NeedsInput as exc:
             if not self.partial or len(self.sources) < 3: raise
             return self._execute_partial(snapshot, exc)
     def current_source_authority_claims(self, context: CodemodSelectorContext) -> tuple[AuthorityClaim, ...]: return tuple((ast_target_authority_claim_from_target(source, authority_kind=SemanticAuthorityKind.CLASS_FAMILY) for source in self.bundle(context.execution_snapshot()).sources))
-
 _SAFE_COMPOSITE_HOOK_CALLS: frozenset[str] = frozenset({'all', 'any', 'bool', 'decoded', 'dict', 'dir', 'fromkeys', 'frozenset', 'get', 'getattr', 'hasattr', 'isalnum', 'iscoroutinefunction', 'isinstance', 'issubclass', 'isupper', 'items', 'keys', 'len', 'list', 'lower', 'lstrip', 'members_with', 'methodcaller', 'name', 'partialmethod', 'replace', 'reversed', 'set', 'signature', 'split', 'startswith', 'strip', 'tuple', 'values', 'vars'})
 _SAFE_LOCAL_CONTAINER_MUTATORS: frozenset[str] = frozenset({'add', 'append', 'clear', 'extend', 'setdefault', 'update'})
 _SAFE_CLASS_DUNDERS: frozenset[str] = frozenset({'__name__', '__qualname__', '__module__', '__mro__', '__bases__', '__dict__', '__doc__'})
@@ -756,8 +709,7 @@ def _class_def_in_module(module: ParsedModule, qualname: str) -> ast.ClassDef | 
     return found
 
 def _class_def_and_module(snapshot: CodemodSourceSnapshot, symbol: str) -> tuple[ast.ClassDef, ParsedModule] | None:
-    if (verdicts := snapshot.class_overlap_verdicts).class_index.class_for(symbol) is not None:
-        return ((owner := OverlapClass.for_symbol(snapshot, symbol)).node, snapshot.parsed_module_for_source_path(owner.file_path))
+    if (verdicts := snapshot.class_overlap_verdicts).class_index.class_for(symbol) is not None: return ((owner := OverlapClass.for_symbol(snapshot, symbol)).node, snapshot.parsed_module_for_source_path(owner.file_path))
     if (indexed := verdicts.ancestor(symbol)) is not None and (parsed := InstalledModule.parsed(indexed.module_name)) is not None and ((node := _class_def_in_module(parsed, indexed.qualname)) is not None):
         return (node, parsed)
     module_name, _, class_name = symbol.rpartition('.')
@@ -772,10 +724,8 @@ def _init_subclass_function_def(snapshot: CodemodSourceSnapshot, symbol: str) ->
 def _is_dataclass_class_def(node: ast.ClassDef) -> bool:
     for dec in node.decorator_list:
         match dec:
-            case ast.Name(id='dataclass') | ast.Attribute(attr='dataclass'):
-                return True
-            case ast.Call(func=ast.Name(id='dataclass') | ast.Attribute(attr='dataclass')):
-                return True
+            case ast.Name(id='dataclass') | ast.Attribute(attr='dataclass'): return True
+            case ast.Call(func=ast.Name(id='dataclass') | ast.Attribute(attr='dataclass')): return True
     return False
 
 def _dataclass_base_has_no_creation_hooks(module: ParsedModule, base: ast.expr, class_defs: Mapping[str, ast.ClassDef]) -> bool:
@@ -798,11 +748,9 @@ def _pure_init_class_names(module: ParsedModule, *, extra_calls: frozenset[str]=
     for stmt in class_defs.values():
         if '__new__' in (methods := {member.name: member for member in stmt.body if isinstance(member, ast.FunctionDef)}): continue
         if '__init__' in methods:
-            init_fn = methods['__init__']
-            if (params := init_fn.args.args) and _body_only_binds_receiver_attrs(init_fn.body, params[0].arg, extra_calls=extra_calls): pure.add(stmt.name)
+            if (params := (init_fn := methods['__init__']).args.args) and _body_only_binds_receiver_attrs(init_fn.body, params[0].arg, extra_calls=extra_calls): pure.add(stmt.name)
         elif '__post_init__' not in methods:
-            if not stmt.bases:
-                pure.add(stmt.name)
+            if not stmt.bases: pure.add(stmt.name)
             elif _is_dataclass_class_def(stmt) and all((_dataclass_base_has_no_creation_hooks(module, base, class_defs) for base in stmt.bases)): pure.add(stmt.name)
     for name, callee in module_callees(module.module.body).items():
         if not callee.binds_receiver or not (params := callee.function.args.args): continue
@@ -813,8 +761,7 @@ def _body_only_binds_receiver_attrs(body: list[ast.stmt], receiver_name: str, *,
     local_containers: set[str] = set()
     for stmt in body:
         match stmt:
-            case ast.Pass() | ast.Expr(value=ast.Constant(value=str())):
-                continue
+            case ast.Pass() | ast.Expr(value=ast.Constant(value=str())): continue
             case ast.Assign(targets=[ast.Attribute(value=ast.Name(id=recv), attr=attr)], value=val) if recv == receiver_name and _expr_is_pure_read(val, extra_calls=extra_calls):
                 if _is_fresh_local_container(val): local_containers.add(f'{recv}.{attr}')
                 continue
@@ -824,8 +771,7 @@ def _body_only_binds_receiver_attrs(body: list[ast.stmt], receiver_name: str, *,
             case ast.For(target=target, iter=iter_expr, body=loop_body, orelse=[]) if _target_is_local_names(target) and _expr_is_pure_read(iter_expr, extra_calls=extra_calls):
                 if all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=extra_calls, receiver_name=receiver_name) for s in loop_body)): continue
                 return False
-            case _:
-                return False
+            case _: return False
     return True
 
 def _method_body_is_pure_read(method: ast.FunctionDef, *, allowed_calls: frozenset[str], allow_yield: bool=True) -> bool:
@@ -837,36 +783,28 @@ def _method_body_is_pure_read(method: ast.FunctionDef, *, allowed_calls: frozens
 
 def _dotted_local_container(expr: ast.expr) -> str | None:
     match expr:
-        case ast.Name(id=name):
-            return name
-        case ast.Attribute(value=ast.Name(id=recv), attr=attr):
-            return f'{recv}.{attr}'
-        case ast.Call(func=ast.Attribute(value=inner, attr='setdefault')):
-            return _dotted_local_container(inner)
+        case ast.Name(id=name): return name
+        case ast.Attribute(value=ast.Name(id=recv), attr=attr): return f'{recv}.{attr}'
+        case ast.Call(func=ast.Attribute(value=inner, attr='setdefault')): return _dotted_local_container(inner)
     return None
 
 def _is_fresh_receiver_ctor_call(val: ast.expr, receiver_name: str | None) -> bool:
     if receiver_name is None: return False
     match val:
-        case ast.Call(func=ast.Name(id=called)) if called == receiver_name:
-            return True
+        case ast.Call(func=ast.Name(id=called)) if called == receiver_name: return True
     return False
 
 def _is_pure_local_assign_target(target: ast.expr, local_containers: set[str]) -> bool:
     if _target_is_local_names(target): return True
     match target:
-        case ast.Attribute(value=ast.Name(id=owner)) if owner in local_containers:
-            return True
+        case ast.Attribute(value=ast.Name(id=owner)) if owner in local_containers: return True
     return False
 
 def _pure_helper_stmt(stmt: ast.stmt, *, local_containers: set[str], allowed_calls: frozenset[str], receiver_name: str | None=None, allow_yield: bool=True) -> bool:
     match stmt:
-        case ast.Pass() | ast.Break() | ast.Continue() | ast.Expr(value=ast.Constant(value=str())):
-            return True
-        case ast.Return(value=val):
-            return val is None or _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield)
-        case ast.Expr(value=ast.Yield(value=val) | ast.YieldFrom(value=val)) if allow_yield:
-            return val is None or _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield)
+        case ast.Pass() | ast.Break() | ast.Continue() | ast.Expr(value=ast.Constant(value=str())): return True
+        case ast.Return(value=val): return val is None or _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield)
+        case ast.Expr(value=ast.Yield(value=val) | ast.YieldFrom(value=val)) if allow_yield: return val is None or _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield)
         case ast.Assign(targets=targets, value=val) if all((_is_pure_local_assign_target(t, local_containers) for t in targets)) and _expr_is_pure_read(val, extra_calls=allowed_calls, allow_yield=allow_yield):
             if _is_fresh_local_container(val) or _is_fresh_receiver_ctor_call(val, receiver_name):
                 for t in targets:
@@ -883,17 +821,13 @@ def _pure_helper_stmt(stmt: ast.stmt, *, local_containers: set[str], allowed_cal
             return True if len(body) == 1 and isinstance(body[0], ast.Raise) and (not orelse) else all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for s in body)) and all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for s in orelse))
         case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
             return all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for s in (*body, *orelse, *finalbody))) and all((_pure_helper_stmt(s, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for h in handlers for s in h.body))
-        case _:
-            return False
+        case _: return False
 
 def _is_fresh_local_container(expr: ast.expr) -> bool:
     match expr:
-        case ast.Dict() | ast.List() | ast.Set():
-            return True
-        case ast.Call(func=ast.Name(id='dict' | 'list' | 'set')):
-            return True
-        case _:
-            return False
+        case ast.Dict() | ast.List() | ast.Set(): return True
+        case ast.Call(func=ast.Name(id='dict' | 'list' | 'set')): return True
+        case _: return False
 
 def _same_package_imported_modules(snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, *, max_depth: int=2) -> tuple[ParsedModule, ...]:
     top_pkg = owner_module.module_name.split('.', 1)[0]
@@ -916,8 +850,7 @@ def _same_package_imported_modules(snapshot: CodemodSourceSnapshot, owner_module
                     target_mod = '.'.join((*prefix, stmt.module)) if stmt.module else '.'.join(prefix)
                 if not target_mod or target_mod in seen or target_mod.split('.', 1)[0] != top_pkg: continue
                 seen.add(target_mod)
-                source_file = snapshot.module_import_graph.unique_source_file_for_module_name(target_mod)
-                if (parsed := (snapshot.parsed_module_for_source_path(source_file.file_path) if source_file is not None else InstalledModule.parsed(target_mod))) is not None:
+                if (parsed := (snapshot.parsed_module_for_source_path(source_file.file_path) if (source_file := snapshot.module_import_graph.unique_source_file_for_module_name(target_mod)) is not None else InstalledModule.parsed(target_mod))) is not None:
                     found.append(parsed)
                     next_frontier.append(parsed)
         if not next_frontier: break
@@ -931,8 +864,7 @@ def _pure_class_helper_methods(snapshot: CodemodSourceSnapshot, composite_mro: t
     methods: list[tuple[str | None, ast.FunctionDef]] = []
     for mod in related_modules:
         for stmt in mod.module.body:
-            if isinstance(stmt, ast.FunctionDef):
-                methods.append((None, stmt))
+            if isinstance(stmt, ast.FunctionDef): methods.append((None, stmt))
             elif isinstance(stmt, ast.ClassDef):
                 for member in stmt.body:
                     if isinstance(member, ast.FunctionDef) and member.name not in _CREATION_HOOK_METHOD_NAMES: methods.append((stmt.name, member))
@@ -990,17 +922,12 @@ def _metaclass_is_empty_combiner(snapshot: CodemodSourceSnapshot, meta: str, see
     meta_node, _ = located
     for stmt in meta_node.body:
         match stmt:
-            case ast.Pass() | ast.Expr(value=ast.Constant(value=str())):
-                continue
-            case _:
-                return False
-    verdicts = snapshot.class_overlap_verdicts
-    if (indexed := verdicts.ancestor(meta)) is None: return False
+            case ast.Pass() | ast.Expr(value=ast.Constant(value=str())): continue
+            case _: return False
+    if (indexed := (verdicts := snapshot.class_overlap_verdicts).ancestor(meta)) is None: return False
     next_seen = seen | {meta}
     for ref in indexed.base_references:
-        base_sym = '.'.join(ref.resolved_parts)
-        canonical = verdicts.ancestor(base_sym)
-        if (resolved := (canonical.symbol if canonical is not None else base_sym)) in _INERT_COMPOSITE_METACLASSES: continue
+        if (resolved := (canonical.symbol if (canonical := verdicts.ancestor((base_sym := '.'.join(ref.resolved_parts)))) is not None else base_sym)) in _INERT_COMPOSITE_METACLASSES: continue
         if canonical is not None and (not _metaclass_is_empty_combiner(snapshot, resolved, next_seen)): return False
     return True
 
@@ -1019,12 +946,9 @@ def _metaclass_inert_for_empty_composite(snapshot: CodemodSourceSnapshot, meta: 
 
 def _metaclass_only_validates_own_namespace_prefix(snapshot: CodemodSourceSnapshot, meta: str) -> bool:
     """Whether `meta` subclasses only inert metaclasses, has no `__init__`, and its `__new__` only scans `namespace.items()` behind an `attr_name.startswith(<non-dunder>)` guard (no-op on an empty composite) before returning `super().__new__(...)`."""
-    verdicts = snapshot.class_overlap_verdicts
-    if (indexed := verdicts.ancestor(meta)) is None: return False
+    if (indexed := (verdicts := snapshot.class_overlap_verdicts).ancestor(meta)) is None: return False
     for ref in indexed.base_references:
-        base_sym = '.'.join(ref.resolved_parts)
-        canonical_base = verdicts.ancestor(base_sym)
-        if (resolved_base := (canonical_base.symbol if canonical_base is not None else base_sym)) not in _INERT_COMPOSITE_METACLASSES and resolved_base != 'builtins.type':
+        if (resolved_base := (canonical_base.symbol if (canonical_base := verdicts.ancestor((base_sym := '.'.join(ref.resolved_parts)))) is not None else base_sym)) not in _INERT_COMPOSITE_METACLASSES and resolved_base != 'builtins.type':
             return False
     if (located := _class_def_and_module(snapshot, meta)) is None: return False
     meta_node, _ = located
@@ -1036,12 +960,9 @@ def _metaclass_only_validates_own_namespace_prefix(snapshot: CodemodSourceSnapsh
     saw_return = False
     for stmt in new_fn.body:
         match stmt:
-            case ast.Pass() | ast.Expr(value=ast.Constant(value=str())):
-                continue
-            case ast.Assign(targets=[ast.Name(id=var)], value=ast.Constant(value=str(val))):
-                const_prefixes[var] = val
-            case ast.Assign(targets=[ast.Name()], value=ast.Call(func=ast.Name(id='len'), args=[ast.Name(id=len_ref)], keywords=[])) if len_ref in const_prefixes:
-                continue
+            case ast.Pass() | ast.Expr(value=ast.Constant(value=str())): continue
+            case ast.Assign(targets=[ast.Name(id=var)], value=ast.Constant(value=str(val))): const_prefixes[var] = val
+            case ast.Assign(targets=[ast.Name()], value=ast.Call(func=ast.Name(id='len'), args=[ast.Name(id=len_ref)], keywords=[])) if len_ref in const_prefixes: continue
             case ast.For(target=ast.Tuple(elts=[ast.Name(id=key_var), ast.Name()]), iter=ast.Call(func=ast.Attribute(value=ast.Name(id=ns_name), attr='items'), args=[], keywords=[]), body=[ast.If(test=guard, orelse=[])], orelse=[]) if ns_name == ns_param:
                 conjuncts = guard.values if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And) else [guard]
                 matched_prefix = False
@@ -1052,10 +973,8 @@ def _metaclass_only_validates_own_namespace_prefix(snapshot: CodemodSourceSnapsh
                                 matched_prefix = True
                                 break
                 if not matched_prefix: return False
-            case ast.Return(value=val) if val is not None and _is_super_new_call(val):
-                saw_return = True
-            case _:
-                return False
+            case ast.Return(value=val) if val is not None and _is_super_new_call(val): saw_return = True
+            case _: return False
     return saw_return
 
 def _declaration_filter_new_pattern(body: list[ast.stmt], bases_param: str) -> tuple[str | None, str | None]:
@@ -1066,42 +985,35 @@ def _declaration_filter_new_pattern(body: list[ast.stmt], bases_param: str) -> t
     saw_super_new = False
     for stmt in body:
         match stmt:
-            case ast.Pass() | ast.Expr(value=ast.Constant(value=str())):
-                continue
+            case ast.Pass() | ast.Expr(value=ast.Constant(value=str())): continue
             case ast.Assign(targets=[ast.Name(id=var)], value=ast.Call(func=ast.Attribute(value=ast.Name(id=helper_cls), attr='of'), args=[ast.Name(id=arg_name)], keywords=[])) if filter_var is None and arg_name == bases_param:
                 filter_var = var
                 filter_callee = helper_cls
             case ast.If(test=ast.Compare(left=ast.Call(func=ast.Name(id='len'), args=[ast.Name(id=var)], keywords=[]), ops=[ast.Gt()], comparators=[ast.Constant(value=int(limit))]), body=[ast.Raise()], orelse=[]) if filter_var is not None and var == filter_var and (limit >= 0):
                 continue
-            case ast.For(iter=ast.Name(id=var), orelse=[]) if filter_var is not None and var == filter_var:
-                continue
+            case ast.For(iter=ast.Name(id=var), orelse=[]) if filter_var is not None and var == filter_var: continue
             case ast.Assign(targets=[ast.Name(id=var)], value=val) if not saw_super_new and _is_super_new_call(val):
                 cls_var = var
                 saw_super_new = True
-            case ast.Return(value=ast.Name(id=var)) if saw_super_new and var == cls_var:
-                return (filter_var, filter_callee)
-            case _:
-                return (None, None)
+            case ast.Return(value=ast.Name(id=var)) if saw_super_new and var == cls_var: return (filter_var, filter_callee)
+            case _: return (None, None)
     return (None, None)
 
 def _is_super_new_call(expr: ast.expr) -> bool:
     match unwrap_cast(expr):
-        case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__new__')):
-            return True
+        case ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__new__')): return True
     return False
 
 def _returns_empty_tuple(body: list[ast.stmt] | None) -> bool:
     if body is None or len(body) != 1: return False
     match body[0]:
-        case ast.Return(value=ast.Tuple(elts=[])):
-            return True
+        case ast.Return(value=ast.Tuple(elts=[])): return True
     return False
 
 def _returns_registered_only_tuple(body: list[ast.stmt] | None) -> bool:
     if body is None or len(body) != 1: return False
     match body[0]:
-        case ast.Return(value=ast.IfExp(test=guard, orelse=ast.Tuple(elts=[]))):
-            return 'registry_dict' in ast.unparse(guard)
+        case ast.Return(value=ast.IfExp(test=guard, orelse=ast.Tuple(elts=[]))): return 'registry_dict' in ast.unparse(guard)
     return False
 
 def _declaration_filter_returns_empty_for_meta_and_plain(module: ParsedModule, helper_name: str, *, meta_name: str) -> bool:
@@ -1112,17 +1024,14 @@ def _declaration_filter_returns_empty_for_meta_and_plain(module: ParsedModule, h
         if not isinstance(stmt, ast.FunctionDef): continue
         for dec in stmt.decorator_list:
             match dec:
-                case ast.Call(func=ast.Name(id='handles'), args=[ast.Name(id=target)]):
-                    bodies_by_target[target] = [s for s in stmt.body if not isinstance(s, ast.Expr) or not isinstance(s.value, ast.Constant)]
+                case ast.Call(func=ast.Name(id='handles'), args=[ast.Name(id=target)]): bodies_by_target[target] = [s for s in stmt.body if not isinstance(s, ast.Expr) or not isinstance(s.value, ast.Constant)]
     return _returns_empty_tuple(bodies_by_target.get(meta_name)) and _returns_empty_tuple(bodies_by_target.get(type.__name__)) and _returns_registered_only_tuple(bodies_by_target.get(FamilyMeta.__name__))
 
 def _base_excluded_from_family_declaration_filter(snapshot: CodemodSourceSnapshot, base_symbol: str, meta_symbol: str) -> bool:
     """Whether `base_symbol` is proved not to be a registered non-`meta_symbol` `FamilyMeta` member."""
     verdicts = snapshot.class_overlap_verdicts
-    try:
-        base_mro = verdicts.linearized(base_symbol)
-    except NeedsInput:
-        return False
+    try: base_mro = verdicts.linearized(base_symbol)
+    except NeedsInput: return False
     if (base_indexed := verdicts.ancestor(base_symbol)) is None: return False
     ancestry = tuple((indexed for sym in base_mro if NativeMroBase.for_qualified_name(sym) is None and (indexed := verdicts.ancestor(sym)) is not None))
     if meta_symbol in (base_metas := frozenset(ClassCreationProof.constructing(snapshot, base_indexed, ancestry).metaclasses())) or not any((_metaclass_inherits_family_meta(snapshot, m) for m in base_metas)) or base_symbol.rsplit('.', 1)[-1] == DeclaredFamily.__name__:
@@ -1131,8 +1040,7 @@ def _base_excluded_from_family_declaration_filter(snapshot: CodemodSourceSnapsho
     base_node, _ = located
     for kw in base_node.keywords:
         match kw:
-            case ast.keyword(arg='declared_name', value=ast.Constant(value=None)):
-                return True
+            case ast.keyword(arg='declared_name', value=ast.Constant(value=None)): return True
     return False
 
 def _composite_creation_keywords(snapshot: CodemodSourceSnapshot, order: tuple[str, ...], lineage: frozenset[str]) -> tuple[str, ...]:
@@ -1141,20 +1049,15 @@ def _composite_creation_keywords(snapshot: CodemodSourceSnapshot, order: tuple[s
     index = snapshot.class_overlap_verdicts.class_index
     for symbol in lineage:
         if symbol.rsplit('.', 1)[-1] == 'DeclaredFamily': return ('declared_name',)
-        if (indexed := index.class_for(symbol)) is not None and any((base.rsplit('.', 1)[-1] == 'DeclaredFamily' for base in indexed.declared_base_names)):
-            return ('declared_name',)
+        if (indexed := index.class_for(symbol)) is not None and any((base.rsplit('.', 1)[-1] == 'DeclaredFamily' for base in indexed.declared_base_names)): return ('declared_name',)
     return ()
 
 def _is_super_init_subclass_stmt(statement: ast.stmt) -> bool:
     match statement:
-        case ast.Pass():
-            return True
-        case ast.Expr(value=ast.Constant(value=str())):
-            return True
-        case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__init_subclass__'))):
-            return True
-        case _:
-            return False
+        case ast.Pass(): return True
+        case ast.Expr(value=ast.Constant(value=str())): return True
+        case ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='super')), attr='__init_subclass__'))): return True
+        case _: return False
 
 def _default_falsy_hook_params(hook: ast.FunctionDef) -> tuple[frozenset[str], frozenset[str]]:
     none_defaults: set[str] = set()
@@ -1178,10 +1081,8 @@ def _default_falsy_hook_params(hook: ast.FunctionDef) -> tuple[frozenset[str], f
 
 def _expr_names_cls_name(expr: ast.expr, cls_param: str, name_aliases: frozenset[str]) -> bool:
     match expr:
-        case ast.Name(id=alias) if alias in name_aliases:
-            return True
-        case ast.Attribute(value=ast.Name(id=param), attr='__name__') if param == cls_param:
-            return True
+        case ast.Name(id=alias) if alias in name_aliases: return True
+        case ast.Attribute(value=ast.Name(id=param), attr='__name__') if param == cls_param: return True
     return False
 
 def _condition_always_false_for_empty_composite(test: ast.expr, *, cls_param: str, ancestor_name: str, is_direct_base: bool, none_defaults: frozenset[str], falsy_defaults: frozenset[str], composite_name: str='', name_aliases: frozenset[str]=frozenset()) -> bool:
@@ -1194,12 +1095,9 @@ def _condition_always_false_for_empty_composite(test: ast.expr, *, cls_param: st
             case ast.UnaryOp(op=ast.Not(), operand=ast.Call(func=ast.Attribute(value=name_expr, attr='startswith'), args=[ast.Constant(value=str(prefix))], keywords=[])) if _expr_names_cls_name(name_expr, cls_param, name_aliases):
                 return composite_name.startswith(prefix)
     match test:
-        case ast.Compare(left=ast.Name(id=param), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]) if param in none_defaults:
-            return True
-        case ast.Compare(left=ast.Constant(value=None), ops=[ast.IsNot()], comparators=[ast.Name(id=param)]) if param in none_defaults:
-            return True
-        case ast.Name(id=param) if param in falsy_defaults:
-            return True
+        case ast.Compare(left=ast.Name(id=param), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]) if param in none_defaults: return True
+        case ast.Compare(left=ast.Constant(value=None), ops=[ast.IsNot()], comparators=[ast.Name(id=param)]) if param in none_defaults: return True
+        case ast.Name(id=param) if param in falsy_defaults: return True
     match test:
         case ast.Compare(left=ast.Name(id=tested), ops=[ast.In()], comparators=[ast.Attribute(value=ast.Name(id=param), attr='__bases__')]) if not is_direct_base and tested == ancestor_name and (param == cls_param):
             return True
@@ -1213,49 +1111,39 @@ def _expr_is_pure_read(expr: ast.expr, *, extra_calls: frozenset[str]=frozenset(
     allowed = _SAFE_COMPOSITE_HOOK_CALLS | extra_calls
     for node in ast.walk(expr):
         match node:
-            case ast.Await():
-                return False
-            case ast.NamedExpr(target=target) if not isinstance(target, ast.Name):
-                return False
-            case ast.Yield() | ast.YieldFrom() if not allow_yield:
-                return False
+            case ast.Await(): return False
+            case ast.NamedExpr(target=target) if not isinstance(target, ast.Name): return False
+            case ast.Yield() | ast.YieldFrom() if not allow_yield: return False
             case ast.Call(func=ast.Name(id=name)):
                 if name not in allowed: return False
             case ast.Call(func=ast.Attribute(attr=attr)):
                 if attr not in allowed: return False
-            case ast.Call():
-                return False
+            case ast.Call(): return False
     return True
 
 def _target_is_local_names(target: ast.expr) -> bool: return True if isinstance(target, ast.Name) else all((_target_is_local_names(elt) for elt in target.elts)) if isinstance(target, (ast.Tuple, ast.List)) else False
 
 def _target_is_own_cls_non_dunder_attr(target: ast.expr, cls_param: str) -> bool:
     match target:
-        case ast.Attribute(value=ast.Name(id=owner), attr=attr) if owner == cls_param:
-            return not (attr.startswith('__') and attr.endswith('__'))
+        case ast.Attribute(value=ast.Name(id=owner), attr=attr) if owner == cls_param: return not (attr.startswith('__') and attr.endswith('__'))
     return False
 
 def _expr_is_non_dunder_attr_name(expr: ast.expr, non_dunder_vars: frozenset[str]) -> bool:
     match expr:
-        case ast.Constant(value=str(text)):
-            return bool(text) and (not (text.startswith('__') and text.endswith('__')))
-        case ast.Name(id=var_name):
-            return var_name in non_dunder_vars
-        case ast.JoinedStr(values=[ast.Constant(value=str(prefix)), *_]):
-            return bool(prefix) and (not prefix.startswith('__'))
+        case ast.Constant(value=str(text)): return bool(text) and (not (text.startswith('__') and text.endswith('__')))
+        case ast.Name(id=var_name): return var_name in non_dunder_vars
+        case ast.JoinedStr(values=[ast.Constant(value=str(prefix)), *_]): return bool(prefix) and (not prefix.startswith('__'))
     return False
 
 def _is_pure_cls_init_loop_stmt(stmt: ast.stmt, *, cls_param: str, local_containers: set[str], non_dunder_vars: set[str], allowed_calls: frozenset[str]) -> bool:
     if _pure_helper_stmt(stmt, local_containers=local_containers, allowed_calls=allowed_calls):
         match stmt:
-            case ast.Assign(targets=[ast.Name(id=var_name)], value=val) if _expr_is_non_dunder_attr_name(val, frozenset(non_dunder_vars)):
-                non_dunder_vars.add(var_name)
+            case ast.Assign(targets=[ast.Name(id=var_name)], value=val) if _expr_is_non_dunder_attr_name(val, frozenset(non_dunder_vars)): non_dunder_vars.add(var_name)
         return True
     match stmt:
         case ast.Expr(value=ast.Call(func=ast.Name(id='setattr'), args=[ast.Name(id=owner), attr_expr, val_expr], keywords=[])) if owner == cls_param and _expr_is_non_dunder_attr_name(attr_expr, frozenset(non_dunder_vars)) and _expr_is_pure_read(val_expr, extra_calls=allowed_calls):
             return True
-        case ast.Expr(value=ast.Call() as call) if _expr_is_pure_read(call, extra_calls=allowed_calls):
-            return True
+        case ast.Expr(value=ast.Call() as call) if _expr_is_pure_read(call, extra_calls=allowed_calls): return True
     return False
 
 def _is_pure_non_mutating_cls_attr_init_stmt(statement: ast.stmt, *, cls_param: str, local_containers: set[str], allowed_calls: frozenset[str]) -> bool:
@@ -1317,23 +1205,20 @@ def _init_subclass_safe_for_empty_composite(snapshot: CodemodSourceSnapshot, res
 def _unwrap_mro_tail_slice(attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST]) -> tuple[ast.AST, ast.AST | None]:
     """Return `(target, parent)` unwrapping an optional `[1:]` slice over `.__mro__`."""
     match (parent := parents.get(attr_node)):
-        case ast.Subscript(value=value, slice=ast.Slice(lower=ast.Constant(value=1), upper=None, step=None)) if value is attr_node:
-            return (parent, parents.get(parent))
+        case ast.Subscript(value=value, slice=ast.Slice(lower=ast.Constant(value=1), upper=None, step=None)) if value is attr_node: return (parent, parents.get(parent))
     return (attr_node, parent)
 
 def _enclosing_function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
     current: ast.AST | None = node
     while current is not None:
         match current:
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                return current
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): return current
         current = parents.get(current)
     return None
 
 def _is_set_initializer(val: ast.expr) -> bool:
     match val:
-        case ast.Set() | ast.SetComp() | ast.Call(func=ast.Name(id='set')):
-            return True
+        case ast.Set() | ast.SetComp() | ast.Call(func=ast.Name(id='set')): return True
     return False
 
 def _local_var_initialized_as_set(node: ast.AST, var_name: str, parents: dict[ast.AST, ast.AST]) -> bool:
@@ -1358,15 +1243,11 @@ def _is_first_own_member_mro_read_invariant(attr_node: ast.Attribute, parents: d
     if not (isinstance(parent, ast.comprehension) and parent.iter is target): return False
     comp = parents.get(parent)
     match (parent, comp):
-        case [ast.comprehension(target=ast.Name(id=loop_var), ifs=[cond], is_async=0), ast.GeneratorExp(generators=[only])] if only is parent:
-            pass
-        case _:
-            return False
+        case [ast.comprehension(target=ast.Name(id=loop_var), ifs=[cond], is_async=0), ast.GeneratorExp(generators=[only])] if only is parent: pass
+        case _: return False
     match (call := parents.get(comp)):
-        case ast.Call(func=ast.Name(id='next'), args=[first_arg, *_], keywords=[]) if first_arg is comp:
-            pass
-        case _:
-            return False
+        case ast.Call(func=ast.Name(id='next'), args=[first_arg, *_], keywords=[]) if first_arg is comp: pass
+        case _: return False
     if not (member_name := _vars_membership_attr(cond, loop_var)): return False
     class_index = snapshot.class_overlap_verdicts.class_index
     def first_declaring(order: tuple[str, ...]) -> tuple[bool, str]:
@@ -1385,16 +1266,13 @@ def _is_unique_keyed_dict_mro_read(attr_node: ast.Attribute, parents: dict[ast.A
     if not (isinstance((gen_comp := parents.get(attr_node)), ast.comprehension) and gen_comp.iter is attr_node) or not isinstance((gen_exp := parents.get(gen_comp)), ast.GeneratorExp) or (fn := _enclosing_function(gen_exp, parents)) is None:
         return False
     match (assign := parents.get(gen_exp)):
-        case ast.Assign(targets=[ast.Name(id=gen_var)], value=val) if val is gen_exp:
-            pass
-        case _:
-            return False
+        case ast.Assign(targets=[ast.Name(id=gen_var)], value=val) if val is gen_exp: pass
+        case _: return False
     loop_stmt: ast.For | None = None
     dict_vars: set[str] = set()
     for stmt in fn.body:
         match stmt:
-            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Dict(keys=[])) | ast.AnnAssign(target=ast.Name(id=name), value=ast.Dict(keys=[])):
-                dict_vars.add(name)
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Dict(keys=[])) | ast.AnnAssign(target=ast.Name(id=name), value=ast.Dict(keys=[])): dict_vars.add(name)
             case ast.For(target=ast.Name(), iter=ast.Name(id=iter_name), body=[ast.If(test=ast.Compare(left=check_key, ops=[ast.In()], comparators=[ast.Name(id=check_dict)]), body=[ast.Raise()], orelse=[]), ast.Assign(targets=[ast.Subscript(value=ast.Name(id=store_dict), slice=store_key, ctx=ast.Store())])], orelse=[]) if iter_name == gen_var and check_dict == store_dict and (check_dict in dict_vars) and (ast.dump(check_key) == ast.dump(store_key)):
                 loop_stmt = stmt
     if loop_stmt is None: return False
@@ -1406,22 +1284,17 @@ def _class_body_may_bind_instance_of_guard(snapshot: CodemodSourceSnapshot, sym:
     owner = OverlapClass.for_symbol(snapshot, sym)
     for stmt in owner.node.body:
         match stmt:
-            case ast.AnnAssign(value=ast.expr() as assigned_value):
-                pass
-            case _:
-                continue
+            case ast.AnnAssign(value=ast.expr() as assigned_value): pass
+            case _: continue
         match assigned_value:
-            case ast.Constant():
-                continue
-            case ast.Tuple(elts=[]) | ast.List(elts=[]) | ast.Dict(keys=[]) | ast.Set(elts=[]):
-                continue
+            case ast.Constant(): continue
+            case ast.Tuple(elts=[]) | ast.List(elts=[]) | ast.Dict(keys=[]) | ast.Set(elts=[]): continue
             case ast.Name():
                 module = snapshot.parsed_module_for_source_path(owner.file_path)
                 if (witness := snapshot.module_binding_proof.reference_or_builtin_witness_at(module, assigned_value, line=stmt.lineno)) is not None and (class_index.class_for(witness.qualified_name) is not None or witness.qualified_name.startswith('builtins.')):
                     continue
                 return True
-            case _:
-                return True
+            case _: return True
     return False
 
 def _is_annotation_matched_mro_loop_invariant(attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST], *, snapshot: CodemodSourceSnapshot, before: tuple[str, ...], after: tuple[str, ...]) -> bool:
@@ -1429,8 +1302,7 @@ def _is_annotation_matched_mro_loop_invariant(attr_node: ast.Attribute, parents:
     match (loop := parents.get(attr_node)):
         case ast.For(target=ast.Name(id=owner_var), iter=iterated, body=[ast.Assign(targets=[ast.Name(id=decl_var)], value=ann_expr), ast.For(body=[ast.Match(subject=ast.Call(func=ast.Attribute(value=ast.Call(func=ast.Name(id='vars'), args=[ast.Name(id=vars_owner)], keywords=[]), attr='get'), args=[ast.Name()], keywords=[]), cases=[ast.match_case(pattern=ast.MatchClass() | ast.MatchAs(pattern=ast.MatchClass()))])], orelse=[])], orelse=[]) if iterated is attr_node and vars_owner == owner_var:
             pass
-        case _:
-            return False
+        case _: return False
     if not any((isinstance(n, ast.Call) and (isinstance(n.func, ast.Name) and n.func.id == 'get_annotations' or (isinstance(n.func, ast.Attribute) and n.func.attr == 'get_annotations')) and n.args and isinstance(n.args[0], ast.Name) and (n.args[0].id == owner_var) for n in ast.walk(ann_expr))):
         return False
     del decl_var
@@ -1439,10 +1311,8 @@ def _is_annotation_matched_mro_loop_invariant(attr_node: ast.Attribute, parents:
 def _is_subclass_filtered_mro_comp_invariant(attr_node: ast.Attribute, parents: dict[ast.AST, ast.AST], *, snapshot: CodemodSourceSnapshot, owner_module: ParsedModule, before: tuple[str, ...], after: tuple[str, ...]) -> bool:
     """`(... for p in x.__mro__ if issubclass(p, Base) [and ...])` is invariant when the subsequence of classes inheriting `Base` is identical in `before` and `after`."""
     match (comp_gen := parents.get(attr_node)):
-        case ast.comprehension(target=ast.Name(id=loop_var), iter=iterated, ifs=[cond], is_async=0) if iterated is attr_node:
-            pass
-        case _:
-            return False
+        case ast.comprehension(target=ast.Name(id=loop_var), iter=iterated, ifs=[cond], is_async=0) if iterated is attr_node: pass
+        case _: return False
     checks = cond.values if isinstance(cond, ast.BoolOp) and isinstance(cond.op, ast.And) else [cond]
     base_expr: ast.expr | None = None
     for part in checks:
@@ -1450,8 +1320,7 @@ def _is_subclass_filtered_mro_comp_invariant(attr_node: ast.Attribute, parents: 
             case ast.Call(func=ast.Name(id='issubclass'), args=[ast.Name(id=tested), candidate], keywords=[]) if tested == loop_var:
                 base_expr = candidate
                 break
-    if base_expr is None or (witness := snapshot.module_binding_proof.reference_or_builtin_witness_at(owner_module, base_expr, line=len(owner_module.source.splitlines()) + 1)) is None:
-        return False
+    if base_expr is None or (witness := snapshot.module_binding_proof.reference_or_builtin_witness_at(owner_module, base_expr, line=len(owner_module.source.splitlines()) + 1)) is None: return False
     base_sym = witness.qualified_name
     verdicts = snapshot.class_overlap_verdicts
     def inherits(sym: str) -> bool: return sym == base_sym if verdicts.class_index.class_for(sym) is None else base_sym in verdicts.linearized(sym)
@@ -1464,13 +1333,10 @@ def _is_first_family_member_mro_read_invariant(attr_node: ast.Attribute, parents
     match (gen0, comp):
         case [ast.comprehension(target=ast.Name(id=base_var), iter=iterated, ifs=[], is_async=0), ast.GeneratorExp(elt=ast.Name(id=elt_var), generators=[first_gen, ast.comprehension(target=ast.Name(id=member_var), iter=ast.Attribute(value=family_expr, attr='members') | ast.Call(func=ast.Attribute(value=family_expr, attr='members'), args=[], keywords=[]), ifs=[ast.Compare(left=ast.Name(id=lhs), ops=[ast.Is()], comparators=[ast.Name(id=rhs)])], is_async=0)])] if iterated is attr_node and first_gen is gen0 and (elt_var in (base_var, member_var)) and ({lhs, rhs} == {base_var, member_var}):
             pass
-        case _:
-            return False
+        case _: return False
     match (call := parents.get(comp)):
-        case ast.Call(func=ast.Name(id='next'), args=[first_arg, *_], keywords=[]) if first_arg is comp:
-            pass
-        case _:
-            return False
+        case ast.Call(func=ast.Name(id='next'), args=[first_arg, *_], keywords=[]) if first_arg is comp: pass
+        case _: return False
     if (witness := snapshot.module_binding_proof.reference_or_builtin_witness_at(owner_module, family_expr, line=len(owner_module.source.splitlines()) + 1)) is None: return False
     family_sym = witness.qualified_name
     verdicts = snapshot.class_overlap_verdicts

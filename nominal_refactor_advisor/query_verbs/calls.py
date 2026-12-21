@@ -69,8 +69,7 @@ class CallsQueryVerb(SubtreeScoped):
     def target_tokens(cls, args: argparse.Namespace) -> tuple[str, ...]: return tuple((part.strip() for part in args.target.split(',') if part.strip()))
     @classmethod
     def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
-        if not (targets := tuple(dict.fromkeys((part.strip() for part in args.target.split(',') if part.strip())))):
-            return QueryResult.not_found('call target', args.target, index.root)
+        if not (targets := tuple(dict.fromkeys((part.strip() for part in args.target.split(',') if part.strip())))): return QueryResult.not_found('call target', args.target, index.root)
         bare_targets = frozenset((tok for tok in targets if '.' not in tok))
         dotted_targets = tuple((_QualifiedReferenceTarget.parse(index, token) for token in targets if '.' in token))
         resolved_calls: dict[tuple[str, int, str, str], str] = {}
@@ -88,8 +87,7 @@ class CallsQueryVerb(SubtreeScoped):
             for callee_leaf, callee_dotted, lineno, scope, loop_depth, expr in calls_by_path.get(mod.source_path, ()):
                 if in_loop_only and loop_depth <= 0: continue
                 matched_target = ''
-                if callee_leaf in bare_targets:
-                    matched_target = callee_leaf
+                if callee_leaf in bare_targets: matched_target = callee_leaf
                 else:
                     if not (matched_target := resolved_calls.get((mod.source_path, lineno, scope, expr), '')):
                         for target in dotted_targets:
@@ -101,8 +99,7 @@ class CallsQueryVerb(SubtreeScoped):
             if dotted_targets:
                 for fname, lineno, scope, mode, owner_hint, loop_depth, _receiver_type, _receiver_chain in fields_by_path.get(mod.source_path, ()):
                     if in_loop_only and loop_depth <= 0: continue
-                    full_chain = f'{owner_hint}.{fname}'
-                    if (rel_path, lineno, full_chain) in called_dotted_keys: continue
+                    if (rel_path, lineno, (full_chain := f'{owner_hint}.{fname}')) in called_dotted_keys: continue
                     for target in dotted_targets:
                         if target.matches_spelling(full_chain):
                             hits.append((rel_path, lineno, scope, target.token, f'attr:{mode}', loop_depth, full_chain))
@@ -131,10 +128,8 @@ class CallsQueryVerb(SubtreeScoped):
         lines = [f"CALLS {','.join(targets)!r} in {index.root}{scope_note}{(' --in-loop' if in_loop_only else '')} ({len(hits)} sites, {in_loop_count} in-loop; {breakdown})"]
         for typed in typed_targets:
             if (note := typed.scope_text()): lines.append(f'  {typed.token}: {note}')
-            if unresolved_receivers.get(typed.token):
-                lines.append(f'  {typed.token}: unresolved receivers: {unresolved_receivers[typed.token]} untyped `x.{typed.member}` reads not attributed to any class')
+            if unresolved_receivers.get(typed.token): lines.append(f'  {typed.token}: unresolved receivers: {unresolved_receivers[typed.token]} untyped `x.{typed.member}` reads not attributed to any class')
         limit = args.limit
-        for rel_path, lineno, scope, matched_target, kind, loop_depth, expr in limit.take(hits):
-            lines.append(f"  {f'[loop={loop_depth}]':<8s} {rel_path}:{lineno}  in {scope}  :: {expr}  [{kind}]")
+        for rel_path, lineno, scope, matched_target, kind, loop_depth, expr in limit.take(hits): lines.append(f"  {f'[loop={loop_depth}]':<8s} {rel_path}:{lineno}  in {scope}  :: {expr}  [{kind}]")
         lines.extend(limit.more(len(hits), '  '))
         return QueryResult.from_lines(lines, {'targets': list(targets), 'in_subtrees': list(subtrees), 'in_loop_only': in_loop_only, 'total': len(hits), 'in_loop_count': in_loop_count, 'counts_by_target': counts_by_target, 'unresolved_receivers': unresolved_receivers, 'scope_notes': {typed.token: note for typed in typed_targets if (note := typed.scope_text())}, 'sites': [{'file': item[0], 'line': item[1], 'scope': item[2], 'target': item[3], 'kind': item[4], 'loop_depth': item[5], 'expr': item[6]} for item in hits]})

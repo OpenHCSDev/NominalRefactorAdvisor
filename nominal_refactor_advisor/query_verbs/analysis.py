@@ -44,21 +44,18 @@ def _parse_signature_param_names(sig: str) -> tuple[str, ...]:
     open_idx = sig.find('(')
     close_idx = sig.rfind(')')
     if open_idx < 0 or close_idx <= open_idx or (not (inner := sig[open_idx + 1:close_idx].strip())): return ()
-    if _NESTED_SIG_BRACKETS_RE.search(inner) is None:
-        parts = [part.strip() for part in inner.split(',')]
+    if _NESTED_SIG_BRACKETS_RE.search(inner) is None: parts = [part.strip() for part in inner.split(',')]
     else:
         parts = []
         depth = 0
         buf: list[str] = []
         for ch in inner:
-            if ch in '([{':
-                depth += 1
+            if ch in '([{': depth += 1
             elif ch in ')]}': depth = max(depth - 1, 0)
             if ch == ',' and depth == 0:
                 parts.append(''.join(buf).strip())
                 buf = []
-            else:
-                buf.append(ch)
+            else: buf.append(ch)
         if buf: parts.append(''.join(buf).strip())
     names: list[str] = []
     for part in parts:
@@ -271,8 +268,7 @@ def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Seque
         for cls_rec in mod.classes:
             for member in cls_rec.members:
                 m_name, _m_kind, _m_line, m_sig, is_abs, is_call = member
-                if is_abs or not is_call or (not is_non_dunder_method(m_name)) or (target_leaf and m_name != target_leaf) or (not (params := _parse_signature_param_names(m_sig)) and (not target_leaf)):
-                    continue
+                if is_abs or not is_call or (not is_non_dunder_method(m_name)) or (target_leaf and m_name != target_leaf) or (not (params := _parse_signature_param_names(m_sig)) and (not target_leaf)): continue
                 groups[m_name, params].append((cls_rec, member, rel_file))
     scope_ops: dict[str, set[str]] = defaultdict(set)
     for sites in index.call_sites_by_path.values():
@@ -303,18 +299,14 @@ def _find_parallel_method_contracts(index: RepositoryQueryIndex, subtrees: Seque
             if cached_loc is None and src_p:
                 loc_obj = _CallableLocator.from_parsed_module(index.module_parsed_source(cls_rec.owner_module))
                 _store_locator_cache_entry(shared_locators, src_p, (rel_f, loc_obj))
-            else:
-                loc_obj = cached_loc[1] if cached_loc is not None else None
-            if (fn_ast := (loc_obj.by_qualname.get(f'{cls_rec.local_qualname}.{m_name}') if loc_obj is not None else None)) is not None and is_pure_literal_data_callable(fn_ast):
-                continue
+            else: loc_obj = cached_loc[1] if cached_loc is not None else None
+            if (fn_ast := (loc_obj.by_qualname.get(f'{cls_rec.local_qualname}.{m_name}') if loc_obj is not None else None)) is not None and is_pure_literal_data_callable(fn_ast): continue
             non_literal_entries.append((cls_rec, member_tup, rel_f))
-        if len((root_entries := non_literal_entries)) < effective_min or (len((distinct_modules := {cls_rec.owner_module for cls_rec, _m, _f in root_entries})) < 2 and (not target_leaf)):
-            continue
+        if len((root_entries := non_literal_entries)) < effective_min or (len((distinct_modules := {cls_rec.owner_module for cls_rec, _m, _f in root_entries})) < 2 and (not target_leaf)): continue
         root_fqns = {cls_rec.fqn for cls_rec, _m, _f in root_entries}
         consumer_counts: Counter[str] = Counter()
         for src_path, _lineno, caller_scope, mode, owner_hint, _loop_depth, _recv_type in index.accesses_by_name(UseAccess).get(m_name, ()):
-            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)) or (index.enclosing_class(caller_scope) in root_fqns and owner_hint in {'self', 'cls'}):
-                continue
+            if subtrees and (not matches_subtrees(index.relpath(src_path), subtrees)) or (index.enclosing_class(caller_scope) in root_fqns and owner_hint in {'self', 'cls'}): continue
             consumer_counts[caller_scope] += 1
         empty_ops: set[str] = set()
         op_sets: list[set[str]] = [scope_ops.get(f'{cls_rec.fqn}.{m_name}', empty_ops) for cls_rec, _m, _f in root_entries]
@@ -351,13 +343,11 @@ def _disambiguate_cluster_convergence(index: RepositoryQueryIndex, members: Sequ
     shared_caller_scope_counts: Counter[str] = Counter()
     for c_set in caller_scopes_per_member:
         for c_scope in c_set: shared_caller_scope_counts[c_scope] += 1
-    if (common_callers := [s for s, n in shared_caller_scope_counts.items() if n >= 2]):
-        return (_ConvergentCallersRelation, f"shared callers: {', '.join((s.rsplit('.', 1)[-1] for s in sorted(common_callers)[:3]))}")
+    if (common_callers := [s for s, n in shared_caller_scope_counts.items() if n >= 2]): return (_ConvergentCallersRelation, f"shared callers: {', '.join((s.rsplit('.', 1)[-1] for s in sorted(common_callers)[:3]))}")
     shared_base_counts: Counter[str] = Counter()
     for b_set in caller_bases_per_member:
         for base_fqn in b_set: shared_base_counts[base_fqn] += 1
-    if (common_bases := [b for b, n in shared_base_counts.items() if n >= 2]):
-        return (_ConvergentCallersRelation, f"shared caller MRO base: {', '.join((b.rsplit('.', 1)[-1] for b in sorted(common_bases)[:3]))}")
+    if (common_bases := [b for b, n in shared_base_counts.items() if n >= 2]): return (_ConvergentCallersRelation, f"shared caller MRO base: {', '.join((b.rsplit('.', 1)[-1] for b in sorted(common_bases)[:3]))}")
     if len((distinct_files := {member.rel_file for member in members})) == 1: return (_SameOwnerRelation, f'same module: {next(iter(distinct_files))}')
     parent_dirs = [Path(member.rel_file).parent for member in members]
     if len((distinct_parents := {p.as_posix() for p in parent_dirs})) == 1: return (_SiblingSubpackagesRelation, f'package: {next(iter(distinct_parents))}')
@@ -379,8 +369,7 @@ def _score_motif_pair(prof_a: _ScopeMotifProfile, prof_b: _ScopeMotifProfile, *,
     (the corpus median): a helper built from generic tensor ops is "contained" in every large
     orchestrator, which turned orchestrators into hubs that split genuine twins apart.
     """
-    shared = prof_a.op_set & prof_b.op_set
-    if (shared_count := len(shared)) < min_ops: return (0.0, shared_count)
+    if (shared_count := len((shared := (prof_a.op_set & prof_b.op_set)))) < min_ops: return (0.0, shared_count)
     dot = sum((idf_sq[op] for op in shared))
     denom = norm_a * norm_b
     len_bg_a = len(prof_a.bigrams)
@@ -412,8 +401,7 @@ def _summarize_cluster_holes(member_profs: Sequence[_ScopeMotifProfile], shared_
 
 def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequence[str], *, target_filter: str, min_ops: int, min_similarity: float, min_cluster: int, convergent_only: bool, edge_scope: type[_MotifEdgeScope], profiles: Sequence[_ScopeMotifProfile] | None=None, locator_cache: dict[str, tuple[str, _CallableLocator]] | None=None, cache_dir: Path | None=None) -> list[_MotifClusterRow]:
     """Track B: Phase-1 inverted-index IDF motif clustering + Phase-2 caller disambiguation."""
-    profiles = list(profiles) if profiles is not None else _extract_scope_motifs(index, subtrees, min_ops=min_ops)
-    if (n_scopes := len(profiles)) < 2: return []
+    if (n_scopes := len((profiles := (list(profiles) if profiles is not None else _extract_scope_motifs(index, subtrees, min_ops=min_ops))))) < 2: return []
     df: Counter[str] = Counter()
     for prof in profiles:
         for op in prof.op_set: df[op] += 1
@@ -445,8 +433,7 @@ def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequenc
                     if sid_a == sid_b: continue
                     pair = (sid_a, sid_b) if sid_a < sid_b else (sid_b, sid_a)
                     pair_shared_rare[pair] += 1
-        else:
-            pair_shared_rare.update(combinations(scope_ids, 2))
+        else: pair_shared_rare.update(combinations(scope_ids, 2))
     for pair in sole_kernel_pairs:
         if not target_indices or target_indices.intersection(pair): pair_shared_rare.setdefault(pair, 0)
     scored_edges: list[_MotifEdge] = []
@@ -500,8 +487,7 @@ def _find_parallel_motif_clusters(index: RepositoryQueryIndex, subtrees: Sequenc
         lead = member_profs[0]
         hint_targets: list[str] = []
         for prof in member_profs[:4]:
-            if (label := (f"{prof.enclosing_cls.rsplit('.', 1)[-1]}.{prof.method_name}" if prof.enclosing_cls else prof.method_name)) not in hint_targets:
-                hint_targets.append(label)
+            if (label := (f"{prof.enclosing_cls.rsplit('.', 1)[-1]}.{prof.method_name}" if prof.enclosing_cls else prof.method_name)) not in hint_targets: hint_targets.append(label)
         codemod_hint = SymbolQueryVerb.example_command(targets=tuple(hint_targets[:3]), root_override=str(index.root), source=True)
         differing_holes = _summarize_cluster_holes(member_profs, shared_ops)
         pending_rows.append((f'{lead.rel_file}:{lead.line}', relation_cls.label, relation_detail, relation_cls.included_under(convergent_only=True), round(seed_score, 2), len(member_profs), shared_ops, shared_loop_ops, sole_loop_kernels, tuple(member_rows), codemod_hint, differing_holes))

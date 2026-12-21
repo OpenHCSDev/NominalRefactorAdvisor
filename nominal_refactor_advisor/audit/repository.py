@@ -6,7 +6,6 @@ and its identity is the empty string."""
 
 from __future__ import annotations
 from nominal_refactor_advisor.class_families.declarative import declare_record
-import ast
 import io
 import subprocess
 import tokenize
@@ -18,7 +17,6 @@ from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Self
 from nominal_refactor_advisor.audit.family import Family
-from nominal_refactor_advisor.audit.lexical import ModuleScope
 from nominal_refactor_advisor.audit.measures import Measured, MeasuredRevisions, ParseOutcome, Tally, Unparsed, scoped
 Commit = declare_record('Commit', [('sha', 'str'), ('time', 'int'), ('subject', 'str'), ('format', 'ClassVar[str]', '--format=%h%x00%ct%x00%s')], namespace={'listed': classmethod(lambda cls, log: tuple((cls(sha, int(time), subject) for line in log.decode().splitlines() for sha, time, subject in (line.split('\x00', 2),))))})
 GIT_SOURCE_VIRTUAL_DIR = '.nra-git-source'
@@ -35,14 +33,11 @@ class Repository:
         repo_path = Path(*parts[:marker_index])
         revision = parts[marker_index + 1]
         relative = PurePosixPath(*parts[marker_index + 2:]).as_posix()
-        try:
-            return None if relative not in (repository := cls(repo_path)).python_paths(revision, '.') else repository.source(revision, relative)
-        except (OSError, RuntimeError, ValueError):
-            return None
+        try: return None if relative not in (repository := cls(repo_path)).python_paths(revision, '.') else repository.source(revision, relative)
+        except (OSError, RuntimeError, ValueError): return None
     def _run(self, *args: str, input: bytes=b'') -> bytes:
         """Git's output for one command, as bytes; a failing command fails loud."""
-        if (result := subprocess.run(['git', '-C', str(self.path), *args], input=input, capture_output=True, timeout=20)).returncode != 0:
-            raise RuntimeError(f"git {' '.join(args)}: {result.stderr.decode().strip()}")
+        if (result := subprocess.run(['git', '-C', str(self.path), *args], input=input, capture_output=True, timeout=20)).returncode != 0: raise RuntimeError(f"git {' '.join(args)}: {result.stderr.decode().strip()}")
         return result.stdout
     @staticmethod
     def python(path: str) -> bool:
@@ -108,8 +103,7 @@ class Repository:
         for identity in objects:
             recorded, kind, size = stream.readline().split()
             if recorded != identity or kind != b'blob': raise ValueError('Git returned an unrelated object')
-            length = int(size)
-            if len((content := stream.read(length))) != length or stream.read(1) != b'\n': raise ValueError('Git returned an incomplete object')
+            if len((content := stream.read((length := int(size))))) != length or stream.read(1) != b'\n': raise ValueError('Git returned an incomplete object')
             blobs[identity] = content
         if stream.read(1): raise ValueError('Git returned unrequested objects')
         return [(path, blobs[identities[path]]) for path in sorted(selected)]
@@ -164,12 +158,9 @@ class Change(Family, ABC, root=True):
         """What this change added: after minus before. Deleting code counts as negative."""
         before, after = self.before(census, base), self.after(census, rev)
         match before, after:
-            case Measured(tally=old), Measured(tally=new):
-                return Measured(self.path, after.code_lines, new - old)
-            case Unparsed() as failed, _:
-                return failed
-            case _, failed:
-                return failed
+            case Measured(tally=old), Measured(tally=new): return Measured(self.path, after.code_lines, new - old)
+            case Unparsed() as failed, _: return failed
+            case _, failed: return failed
 
 def _absent(path: str) -> ParseOutcome: return Measured(path, 0, Tally())
 
@@ -193,12 +184,10 @@ class Copied(Added, name='C'):
     def from_paths(cls, paths: list[str]) -> Copied: return cls(paths[-1], paths[0])
 
 @dataclass(frozen=True)
-class Modified(SinglePathChange, name='M'):
-    pass
+class Modified(SinglePathChange, name='M'): pass
 
 @dataclass(frozen=True)
-class TypeChanged(Modified, name='T'):
-    pass
+class TypeChanged(Modified, name='T'): pass
 
 @dataclass(frozen=True)
 class Renamed(Change, name='R'):

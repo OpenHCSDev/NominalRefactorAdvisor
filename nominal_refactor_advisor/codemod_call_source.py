@@ -25,8 +25,7 @@ class DeclaredCallAuthority:
         caller_symbol = source_index.symbol_for_target(self.caller)
         callee_symbol = source_index.symbol_for_target(self.callee)
         callee_symbols = frozenset((callee_symbol,))
-        repository = self.snapshot.product_flow_repository
-        if (context := repository.flow_context_for_symbol(caller_symbol)) is None: raise ValueError(f'Call scope has no unique flow authority: {caller_symbol!r}')
+        if (context := (repository := self.snapshot.product_flow_repository).flow_context_for_symbol(caller_symbol)) is None: raise ValueError(f'Call scope has no unique flow authority: {caller_symbol!r}')
         calls = tuple((repository.resolve_function_call(context, call) for call in context.flow.calls))
         selected = tuple((resolved for resolution in calls if (resolved := resolution.resolved_call) is not None and resolved.callee.identity.symbol == callee_symbol))
         if any((resolution.resolved_call is None and resolution.target_resolution.candidate_symbols_within(callee_symbols) for resolution in calls)):
@@ -72,8 +71,7 @@ class DeclaredCallArgumentsRewrite(DeclaredCallRewriteABC):
         return CompactCallArguments[CompactValueExpression].from_call(expression, CompactValueExpression.project)
     def replacement_span(self, node: ast.Call) -> SourceTextSpan: return self.geometry.call_argument_span(node)
     def source_for_call(self, call: CompactResolvedFunctionCall) -> str:
-        if not (binding := call.target_resolution.bind_arguments(self.arguments)).is_exact:
-            raise ValueError(f'Replacement arguments do not bind to {call.callee.identity.symbol!r}: {binding.violation}')
+        if not (binding := call.target_resolution.bind_arguments(self.arguments)).is_exact: raise ValueError(f'Replacement arguments do not bind to {call.callee.identity.symbol!r}: {binding.violation}')
         return self.replacement_source
 
 @dataclass(frozen=True)

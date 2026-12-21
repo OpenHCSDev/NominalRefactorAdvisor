@@ -17,10 +17,8 @@ from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 def parse_external_module_classes(identity: PythonModulePathIdentity, text: str) -> tuple[dict[str, QueryClassRecord], dict[str, str]] | None:
     """Extract all external classes and bindings from one captured source snapshot."""
-    try:
-        tree = ast.parse(text, filename=str(identity.path))
-    except SyntaxError:
-        return None
+    try: tree = ast.parse(text, filename=str(identity.path))
+    except SyntaxError: return None
     module_name = identity.import_name
     imports = _TopLevelImportStatementCollector(identity)
     imports.walk_top_level(tree.body)
@@ -60,10 +58,8 @@ class ExternalModuleSource:
     source_text: QuerySourceText
     @classmethod
     def capture(cls, path: Path, module_name: str) -> ExternalModuleSource | None:
-        try:
-            text = path.read_text(encoding='utf-8', errors='replace')
-        except OSError:
-            return None
+        try: text = path.read_text(encoding='utf-8', errors='replace')
+        except OSError: return None
         return cls(PythonModulePathIdentity(path=path, import_name=module_name), QuerySourceText(text))
     @cached_property
     def inputs(self) -> ExternalModuleInput: return ExternalModuleInput(identity=self.identity, source_digest=self.source_text.digest, producer_revision=query_cache_revision(__name__), interpreter=query_runtime_identity())

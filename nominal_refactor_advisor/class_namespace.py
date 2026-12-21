@@ -19,8 +19,7 @@ from nominal_refactor_advisor.native_reference import NativeReferenceEnvironment
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects as LiteralExpressionEffects
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
-if TYPE_CHECKING:
-    from nominal_refactor_advisor.class_index import ModuleNominalBindingView
+if TYPE_CHECKING: pass
 
 PROMOTABLE_METHOD_DECORATOR_IDENTITIES = frozenset((native.qualified_name for native in NativeDecoratorContract.admitted_native_declarations()))
 
@@ -66,10 +65,8 @@ class DefinitionHeaderEffect(ClassNamespaceEffect):
         source = environment.source
         definition = source.definition_operation(self.node)
         target: CompactDefinitionTarget = cast(CompactMutation, definition.event).target
-        if not isinstance((use := operation.event), CompactValueUse) or not any((original is use for original in target.header_uses)):
-            raise ValueError('Definition input requires its original header receipt')
-        if source.source_operation((context := source.context_for_owner(definition.owner)), use) is not operation:
-            raise ValueError('Definition input requires its original source operation')
+        if not isinstance((use := operation.event), CompactValueUse) or not any((original is use for original in target.header_uses)): raise ValueError('Definition input requires its original header receipt')
+        if source.source_operation((context := source.context_for_owner(definition.owner)), use) is not operation: raise ValueError('Definition input requires its original source operation')
         environment.kernel._read_use(use, context, frozenset()).require_closed()
     def require_closed(self, environment: NativeReferenceEnvironment) -> None: raise ValueError('Definition headers require their original input operations')
 
@@ -144,10 +141,8 @@ class LiteralIterationEffect(ClassNamespaceEffect):
     """Iterator acquisition is distinct from constructing or testing a value."""
     def require_closed(self, environment: NativeReferenceEnvironment) -> None:
         value = LiteralExpressionEffects(self.node).value
-        try:
-            iter(value)
-        except TypeError as error:
-            raise ValueError('Literal iterator acquisition remains unproved') from error
+        try: iter(value)
+        except TypeError as error: raise ValueError('Literal iterator acquisition remains unproved') from error
 
 SourceEffectSite = declare_record('SourceEffectSite', [('trigger', 'ast.AST'), ('effects', 'tuple[ClassNamespaceEffect, ...]'), ('scope_path', 'tuple[LexicalScopeABC, ...]'), ('binding_phase', 'ModuleBindingResolutionPhase')])
 
@@ -255,8 +250,7 @@ class _ClassNamespaceEffectProjection(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign | ast.AnnAssign | ast.NamedExpr) -> None: self._record_effect(AssignmentSourceEffect, node)
     visit_NamedExpr = visit_Assign
     def visit_AugAssign(self, node: ast.AugAssign) -> None:
-        if isinstance(node.target, ast.Attribute):
-            self._record_effect(AugmentedReferenceAccessEffect, node.target)
+        if isinstance(node.target, ast.Attribute): self._record_effect(AugmentedReferenceAccessEffect, node.target)
         elif isinstance(node.target, ast.Subscript): self._record_effect(AugmentedSubscriptionEffect, node.target)
         self._record_effect(AugmentedAssignmentSourceEffect, node)
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -276,8 +270,7 @@ class _SourceExecutionEffectCollector(_DeclarationDependencyCollector):
         self.effect_sites: list[SourceEffectSite] = []
         self.completed_scopes: list[LexicalScopeABC] = []
     def visit(self, node: ast.AST) -> None:
-        if self.scopes and (effects := _ClassNamespaceEffectProjection.project(node, self)):
-            self.effect_sites.append(SourceEffectSite(node, effects, tuple(self.scopes), self.binding_phase))
+        if self.scopes and (effects := _ClassNamespaceEffectProjection.project(node, self)): self.effect_sites.append(SourceEffectSite(node, effects, tuple(self.scopes), self.binding_phase))
         super().visit(node)
     def _scope(self, scope: LexicalScopeABC) -> _CompletedScopeGuard: return _CompletedScopeGuard(self.scopes, scope, self.completed_scopes)
 

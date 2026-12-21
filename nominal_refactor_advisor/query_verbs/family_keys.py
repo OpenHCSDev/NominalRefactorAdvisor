@@ -23,8 +23,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
     def execute_one(cls, index: RepositoryQueryIndex, target_name: str, args: argparse.Namespace) -> QueryResult:
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
         matches = index.find_classes(target_name)
-        if subtrees and len(matches) > 1 and (scoped := tuple((item for item in matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))):
-            matches = scoped
+        if subtrees and len(matches) > 1 and (scoped := tuple((item for item in matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))): matches = scoped
         if not matches: return QueryResult.not_found('class', target_name, index.root, suggestions=index.suggest_classes(target_name))
         if len(matches) > 1: return QueryResult.ambiguous_classes(index, target_name, matches)
         family_cls = matches[0]
@@ -51,20 +50,14 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
                 via_member_attr = False
                 for tok in raw_keys:
                     if tok.startswith('@member:'):
-                        ref = tok[len('@member:'):]
-                        if (wire := member_fqn_to_wire.get(ref)) is None and member_short_counts.get((ref_short := ref.rsplit('.', 1)[-1]), 0) == 1:
-                            wire = member_short_to_wire.get(ref_short)
+                        if (wire := member_fqn_to_wire.get((ref := tok[len('@member:'):]))) is None and member_short_counts.get((ref_short := ref.rsplit('.', 1)[-1]), 0) == 1: wire = member_short_to_wire.get(ref_short)
                         if wire is not None:
                             matched_wires.add(wire)
                             via_member_attr = True
-                        else:
-                            extra_keys.append(ref.rsplit('.', 1)[-1])
-                    elif tok in member_names:
-                        matched_wires.add(tok)
-                    else:
-                        extra_keys.append(tok)
-                if len(matched_wires) >= min_overlap:
-                    roster_hits.append((mod_rel, lineno, scope, kind, tuple(sorted(matched_wires)), len(raw_keys), tuple(extra_keys), via_member_attr))
+                        else: extra_keys.append(ref.rsplit('.', 1)[-1])
+                    elif tok in member_names: matched_wires.add(tok)
+                    else: extra_keys.append(tok)
+                if len(matched_wires) >= min_overlap: roster_hits.append((mod_rel, lineno, scope, kind, tuple(sorted(matched_wires)), len(raw_keys), tuple(extra_keys), via_member_attr))
         roster_hits.sort(key=lambda item: (-len(item[4]), item[0], item[1]))
         excluded_fqns = frozenset(index.c3_mro(family_cls.fqn)) | frozenset((sub.fqn for sub in index.all_subclasses(family_cls.fqn)))
         member_name_set = frozenset(member_names)
@@ -86,8 +79,7 @@ class FamilyKeysQueryVerb(_BatchTargetQueryVerb):
             lines.append(f"    {r_file}:{r_line}  in {r_scope}  [{(f'{r_kind}:member.declared_name' if r_via_attr else r_kind)}]  {len(r_matched)}/{r_total} matched: {', '.join(r_matched)}{extra_note}")
         lines.extend(limit.more(len(roster_hits), '    '))
         lines.append(f'  colliding sibling families ({len(colliding_families)}):')
-        for c_fqn, c_file, c_line, c_overlap, c_total in limit.take(colliding_families):
-            lines.append(f"    {c_fqn}  ({c_file}:{c_line})  {len(c_overlap)}/{c_total} matched: {', '.join(c_overlap)}")
+        for c_fqn, c_file, c_line, c_overlap, c_total in limit.take(colliding_families): lines.append(f"    {c_fqn}  ({c_file}:{c_line})  {len(c_overlap)}/{c_total} matched: {', '.join(c_overlap)}")
         lines.extend(limit.more(len(colliding_families), '    '))
         if roster_hits or colliding_families:
             lines.append('')

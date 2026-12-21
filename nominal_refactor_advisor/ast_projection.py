@@ -27,8 +27,7 @@ def iter_ast_non_nested(root: ast.AST) -> Iterator[ast.AST]:
     stack: list[ast.AST] = [root]
     while stack:
         match (node := stack.pop()):
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                continue
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): continue
         yield node
         if (children := list(ast.iter_child_nodes(node))): stack.extend(reversed(children))
 
@@ -215,8 +214,7 @@ def explicit_metaclass(node: ast.ClassDef) -> ast.expr | None:
     construction obligations; this projection does not prove full binding.
     """
     if CallKeywords.of(node.keywords).splats: raise ValueError('Expanded class keywords leave metaclass selection unproved')
-    if len((operands := tuple((keyword.value for keyword in node.keywords if keyword.arg == 'metaclass')))) > 1:
-        raise ValueError('Class header has multiple explicit metaclass operands')
+    if len((operands := tuple((keyword.value for keyword in node.keywords if keyword.arg == 'metaclass')))) > 1: raise ValueError('Class header has multiple explicit metaclass operands')
     return next(iter(operands), None)
 
 def require_explicit_metaclass(node: ast.ClassDef) -> ast.expr:
@@ -276,8 +274,7 @@ ValuedStatement = ast.Assign | ast.AnnAssign | ast.Return
 def single_name_targets(statement: ast.Assign | ast.AnnAssign) -> tuple[ast.Name, ...]:
     """The name a single-target assignment binds: none for tuples, attributes or chains."""
     match statement:
-        case ast.Assign(targets=[ast.Name() as target]) | ast.AnnAssign(target=ast.Name() as target):
-            return (target,)
+        case ast.Assign(targets=[ast.Name() as target]) | ast.AnnAssign(target=ast.Name() as target): return (target,)
     return ()
 
 KeyT = TypeVar('KeyT')

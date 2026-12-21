@@ -1,11 +1,11 @@
 """Where a module came from: the pull request that added it, decoded once from git's log."""
 from __future__ import annotations
+from typing import ClassVar
 from nominal_refactor_advisor.class_families.declarative import declare_member, declare_record
 import collections
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import ClassVar
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.measures import Measured, Tally, interpreter
 from nominal_refactor_advisor.audit.repository import Repository
@@ -43,10 +43,8 @@ def origin_of(repo: Repository, rev: str, path: str) -> ModuleOrigin:
 def decode_origin(merged_at: int, subject: str) -> ModuleOrigin:
     """A first-parent commit subject, decoded once: a merged pull request, or a direct commit."""
     match (MergedPullRequest.github_merge.search(subject), MergedPullRequest.squash_merge.search(subject)):
-        case [re.Match() as merge, _]:
-            return MergedPullRequest(merged_at, int(merge.group(1)), merge.group(2))
-        case [None, re.Match() as squash]:
-            return MergedPullRequest(merged_at, int(squash.group(1)), subject)
+        case [re.Match() as merge, _]: return MergedPullRequest(merged_at, int(merge.group(1)), merge.group(2))
+        case [None, re.Match() as squash]: return MergedPullRequest(merged_at, int(squash.group(1)), subject)
     return DirectCommit(merged_at, subject)
 
 Timing = declare_member('Timing', (Family, ABC), _kwds={'root': True, 'affix': 'Foundation'}, of=staticmethod(lambda origin, foundation: MergedBeforeFoundation if origin.merged_at < foundation.merged_at else MergedAfterFoundation))

@@ -4,14 +4,13 @@ Entering `with param:` or `async with param:` on a parameter the function did no
 construct invokes `param.__exit__` on return and silently closes or tears down
 the caller's open resource handle (Paper 1 §2; IDEN-1 / lifecycle ownership).
 """
-
 from __future__ import annotations
 from nominal_refactor_advisor.ast_projection import visit_children
 import ast
 from collections.abc import Iterator, Sequence
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
 from nominal_refactor_advisor.ast_projection import ExpressionReference
-from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
+from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, SingleFamilyRestatedFactDetector
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
@@ -35,8 +34,7 @@ def _shallow_borrowed_with_collector(_roots, param_names: frozenset[str]):
         visit_children(node, _visit)
     def _visit(_node):
         match _node:
-            case ast.Lambda():
-                pass
+            case ast.Lambda(): pass
             case ast.Assign() as node:
                 for target in node.targets:
                     if (name := ExpressionReference.decoded(target).identifier) in _param_names: rebound_names.add(name)
@@ -47,20 +45,15 @@ def _shallow_borrowed_with_collector(_roots, param_names: frozenset[str]):
             case ast.NamedExpr() as node:
                 if (name := ExpressionReference.decoded(node.target).identifier) in _param_names: rebound_names.add(name)
                 visit_children(node, _visit)
-            case ast.With() as node:
-                _record_with(node)
-            case ast.AsyncWith() as node:
-                _record_with(node)
-            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-                return
-            case _:
-                visit_children(_node, _visit)
+            case ast.With() as node: _record_with(node)
+            case ast.AsyncWith() as node: _record_with(node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef(): return
+            case _: visit_children(_node, _visit)
     for _item in _roots: _visit(_item)
     return (entered, rebound_names)
 
 class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule]):
     """Per-module collector for `with param:` / `async with param:` on borrowed parameters."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if 'with ' not in parsed_module.source: return
@@ -89,5 +82,4 @@ class BorrowedContextManagerEntryDetector(SingleFamilyRestatedFactDetector):
         site = sites[0]
         param_name, ann_leaf = site.detail
         return f"`{site.symbol}` enters `with {param_name}` on borrowed parameter `{param_name}{(f': {ann_leaf}' if ann_leaf else '')}` without constructing it, invoking `__exit__` on the caller's handle."
-
 __all__ = ('BorrowedContextManagerEntryDetector', 'BorrowedContextManagerSiteFamily')

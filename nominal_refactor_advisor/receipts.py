@@ -9,13 +9,13 @@ receipts, each over its own family of kinds.
 """
 
 from __future__ import annotations
-from nominal_refactor_advisor.class_families.declarative import declare_record
 from dataclasses import dataclass
+from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.class_families.declarative import declare_record
 from enum import StrEnum
 from typing import Self
 from nominal_refactor_advisor.json_reports import SemanticRecord, json_report_property
 from nominal_refactor_advisor.needed_input import NeededInput
-from nominal_refactor_advisor.source_location import SourceLocation
 
 class ReceiptKind(StrEnum):
     """One kind of evidence, with its log-odds weight per unit, whether it guards, and, for a guard, the kind of input that clears it."""

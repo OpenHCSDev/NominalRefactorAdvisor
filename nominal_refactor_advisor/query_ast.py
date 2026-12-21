@@ -71,10 +71,8 @@ def _dataclass_decorator_probe_fn(_target: ast.AST):
     kw_only_default = False
     init_enabled = True
     match _target:
-        case ast.Name() as node:
-            is_dataclass = node.id == 'dataclass'
-        case ast.Attribute() as node:
-            is_dataclass = node.attr == 'dataclass'
+        case ast.Name() as node: is_dataclass = node.id == 'dataclass'
+        case ast.Attribute() as node: is_dataclass = node.attr == 'dataclass'
         case ast.Call() as node:
             if _name_or_attr_tail(node.func) != 'dataclass': return (is_dataclass, is_frozen, kw_only_default, init_enabled)
             true_kw_args: set[str] = set()
@@ -105,12 +103,9 @@ def _singledispatch_register_owner(decorator: ast.expr) -> str:
 def _named_annotation_probe_fn(_target: ast.AST, target_name: str, *, allow_string: bool=False):
     matched = False
     match _target:
-        case ast.Name() as node:
-            matched = node.id == target_name
-        case ast.Attribute() as node:
-            matched = node.attr == target_name
-        case ast.Subscript() as node:
-            matched = _name_or_attr_tail(node.value) == target_name
+        case ast.Name() as node: matched = node.id == target_name
+        case ast.Attribute() as node: matched = node.attr == target_name
+        case ast.Subscript() as node: matched = _name_or_attr_tail(node.value) == target_name
         case ast.Constant() as node:
             if not allow_string: return matched
             matched = str(node.value).strip().startswith((target_name, f'typing.{target_name}'))
@@ -132,8 +127,7 @@ class _FieldDefaultProbe(ShallowAstNodeProbe):
             parts = [f'{kw.arg}={ast.unparse(kw.value)}' for kw in node.keywords if kw.arg]
             self.rendered = ', '.join(parts) if parts else 'field(...)'
             self.field_keywords = tuple(node.keywords)
-        else:
-            self.rendered = ast.unparse(node)
+        else: self.rendered = ast.unparse(node)
     def generic_visit(self, node: ast.AST) -> None: self.rendered = ast.unparse(node)
     @classmethod
     def of(cls, value: ast.expr) -> _FieldDefaultProbe:
@@ -192,8 +186,7 @@ def _class_member_stmt_probe(_roots, members: list[ClassMemberTuple]):
         for slot in (name for item in ast.walk(node.value) for name in _constant_str_values(item)): _members.append((slot, 'slot', node.lineno, slot, False, False))
     def _visit(_node):
         match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef() as node:
-                _record_function(node)
+            case ast.FunctionDef() | ast.AsyncFunctionDef() as node: _record_function(node)
             case ast.AnnAssign() as node:
                 if not (attr_name := _bare_name_id(node.target)): return
                 kind = 'classvar' if _is_classvar_annotation(node.annotation) else 'field'
@@ -213,8 +206,7 @@ def _method_digest_probe(_roots: Iterable[ast.AST]):
     digests: list[tuple[str, str]] = []
     for _node in _roots:
         match _node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                digests.append((_node.name, _implementation_digest(_node)))
+            case ast.FunctionDef() | ast.AsyncFunctionDef(): digests.append((_node.name, _implementation_digest(_node)))
             case ast.AnnAssign():
                 if (attr_name := _bare_name_id(_node.target)): digests.append((attr_name, _field_declaration_digest(_node)))
             case ast.Assign():
@@ -249,20 +241,13 @@ _CONSTANT_TYPE_NAMES: dict[type[object], str] = {type(None): 'None', bool: 'bool
 
 def _value_meaning_probe(node: ast.AST):
     match node:
-        case ast.Constant():
-            return _CONSTANT_TYPE_NAMES.get(type(node.value), '')
-        case ast.List():
-            return 'list'
-        case ast.Dict():
-            return 'dict'
-        case ast.Set():
-            return 'set'
-        case ast.Tuple():
-            return 'tuple'
-        case ast.Call():
-            return ast.unparse(node.func)
-        case _:
-            return ''
+        case ast.Constant(): return _CONSTANT_TYPE_NAMES.get(type(node.value), '')
+        case ast.List(): return 'list'
+        case ast.Dict(): return 'dict'
+        case ast.Set(): return 'set'
+        case ast.Tuple(): return 'tuple'
+        case ast.Call(): return ast.unparse(node.func)
+        case _: return ''
 
 class _MethodStmtFieldProbe(ShallowAstNodeProbe):
     """Collect ``self.<attr>`` writes inside a method body, skipping nested scopes."""
@@ -329,8 +314,7 @@ def _class_instance_field_probe(_node: ast.AST):
             idx += 1
         writes = probe.writes
     match _node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            _visit_method(_node)
+        case ast.FunctionDef() | ast.AsyncFunctionDef(): _visit_method(_node)
     return writes
 
 def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, ...]:
@@ -351,8 +335,7 @@ def _family_body_name_probe(node: ast.AST):
                 for val in optional_values(node):
                     for raw in _constant_str_values(val): _result = raw
             return _result
-        case _:
-            return ''
+        case _: return ''
 
 def _enum_member_assign_probe(node: ast.AST) -> list[tuple[str, str]]:
     if (node := as_ast(node, ast.Assign)) is None: return []
@@ -458,8 +441,7 @@ class _FreeNameCollector(AstNodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         ctx_probe = _CtxModeProbe()
         ctx_probe.visit(node.ctx)
-        if ctx_probe.is_write:
-            self.bound.add(node.id)
+        if ctx_probe.is_write: self.bound.add(node.id)
         elif ctx_probe.is_load: self.loaded.add(node.id)
 
 class _DeclarationFreeNames:
@@ -479,12 +461,9 @@ _STMT_CONTAINER_FIELDS = frozenset({'body', 'orelse', 'finalbody', 'handlers', '
 
 def _type_checking_guard_test_probe(node: ast.AST):
     match node:
-        case ast.Name():
-            return True if node.id == 'TYPE_CHECKING' else False
-        case ast.Attribute():
-            return True if node.attr == 'TYPE_CHECKING' else False
-        case _:
-            return False
+        case ast.Name(): return True if node.id == 'TYPE_CHECKING' else False
+        case ast.Attribute(): return True if node.attr == 'TYPE_CHECKING' else False
+        case _: return False
 
 class _NestedImportCollector(FunctionDefVisitorMixin, AstNodeVisitor):
     def __init__(self, recorder: _ImportStatementCollector) -> None:
@@ -521,8 +500,7 @@ class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
             self.edges.append((alias.name, (), stmt.lineno, top_level))
             if top_level:
                 if self._in_type_checking: self.type_checking_imports.add(alias.name)
-                if alias.asname:
-                    self.top_bindings[alias.asname] = alias.name
+                if alias.asname: self.top_bindings[alias.asname] = alias.name
                 else:
                     root = alias.name.split('.', 1)[0]
                     self.top_bindings[root] = root
@@ -539,10 +517,8 @@ class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
                 self.top_bindings[alias.asname or alias.name] = f'{resolved}.{alias.name}'
         elif enclosing_symbol:
             for alias in stmt.names:
-                if '*' in alias.name:
-                    self.symbol_local_imports.add((enclosing_symbol, resolved))
-                else:
-                    self.symbol_local_imports.add((enclosing_symbol, f'{resolved}.{alias.name}'))
+                if '*' in alias.name: self.symbol_local_imports.add((enclosing_symbol, resolved))
+                else: self.symbol_local_imports.add((enclosing_symbol, f'{resolved}.{alias.name}'))
     def walk_top_level(self, stmts: Sequence[ast.stmt]) -> None:
         for stmt in stmts: self.visit(stmt)
     def visit_Import(self, node: ast.Import) -> None: self.record_import(node, top_level=True)
@@ -594,26 +570,18 @@ def _guard_test_probe_fn(_target: ast.AST):
     _MAIN_COMPARE_TEXTS: ClassVar[frozenset[str]] = frozenset(("__name__ == '__main__'", "'__main__' == __name__"))
     is_guard = False
     match _target:
-        case ast.Name() as node:
-            is_guard = node.id == 'TYPE_CHECKING'
-        case ast.Attribute() as node:
-            is_guard = node.attr == 'TYPE_CHECKING'
-        case ast.Compare() as node:
-            is_guard = ast.unparse(node) in _MAIN_COMPARE_TEXTS
+        case ast.Name() as node: is_guard = node.id == 'TYPE_CHECKING'
+        case ast.Attribute() as node: is_guard = node.attr == 'TYPE_CHECKING'
+        case ast.Compare() as node: is_guard = ast.unparse(node) in _MAIN_COMPARE_TEXTS
     return is_guard
 
 def _pure_declaration_stmt_probe(node: ast.AST):
     match node:
-        case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.TypeAlias() | ast.Pass():
-            return True
-        case ast.AnnAssign():
-            return bool(_bare_name_id(node.target))
-        case ast.Assign():
-            return bool(node.targets) and all((bool((name := _bare_name_id(target))) and name != '__all__' for target in node.targets))
-        case ast.If():
-            return _is_pure_declaration_if(node)
-        case _:
-            return False
+        case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.TypeAlias() | ast.Pass(): return True
+        case ast.AnnAssign(): return bool(_bare_name_id(node.target))
+        case ast.Assign(): return bool(node.targets) and all((bool((name := _bare_name_id(target))) and name != '__all__' for target in node.targets))
+        case ast.If(): return _is_pure_declaration_if(node)
+        case _: return False
 
 def _is_pure_declaration_if(stmt: ast.If) -> bool:
     if _guard_test_probe_fn(stmt.test): return False
@@ -630,8 +598,7 @@ class _TopLevelDeclarationFlattener(ShallowAstNodeProbe):
         self._guard_free_names = guard_free_names
         try:
             for stmt in stmts: self.visit(stmt)
-        finally:
-            self._guard_free_names = previous
+        finally: self._guard_free_names = previous
     def visit_If(self, node: ast.If) -> None:
         if _is_pure_declaration_if(node):
             next_guard = tuple(sorted({*self._guard_free_names, *self._free_names.for_node(node.test)}))
@@ -665,8 +632,7 @@ def _collect_class_defs(stmts: Sequence[ast.stmt]) -> list[ast.ClassDef]:
     out: list[ast.ClassDef] = []
     for stmt in stmts:
         match stmt:
-            case ast.ClassDef():
-                out.append(stmt)
+            case ast.ClassDef(): out.append(stmt)
             case _:
                 if (synth := _synthetic_dynamic_class_def(stmt)) is not None: out.append(synth)
     return out
@@ -767,15 +733,12 @@ class _RuntimeClassBases(_ModuleSyntaxProbe):
         self._bases.extend(BuiltinCall.decoded(node).created_class_bases)
         super().visit_Call(node)
 
-class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases):
-    """Original use positions and dynamic class bases share one syntax walk."""
+class _ModuleSyntaxFacts(_FirstUseIndex, _RuntimeClassBases): """Original use positions and dynamic class bases share one syntax walk."""
 
 def compile_summary_request(request: PendingModuleSummary) -> ModuleCompilationOutcome:
     """Prepare syntax and facts in one worker."""
-    try:
-        inputs, source_text, syntax, tree = request.prepare()
-    except SyntaxError as error:
-        return ForeignSyntaxSkip(source_path=error.filename or request.display_source_path, lineno=error.lineno, reason=error.msg or 'invalid syntax')
+    try: inputs, source_text, syntax, tree = request.prepare()
+    except SyntaxError as error: return ForeignSyntaxSkip(source_path=error.filename or request.display_source_path, lineno=error.lineno, reason=error.msg or 'invalid syntax')
     return CompiledModuleSummary(summary=_summarize_module(inputs, tree, source_text), syntax=syntax)
 
 def _build_class_record(cls_node: ast.ClassDef, *, module_name: str, qual: str, top_bindings: Mapping[str, str], local_top_level: frozenset[str], free_names: tuple[str, ...], member_types: tuple[tuple[str, str, str], ...], include_full_dataclass_flags: bool=True, subclass_hook_computes: bool=False, method_digests: tuple[tuple[str, str], ...]=()) -> QueryClassRecord:

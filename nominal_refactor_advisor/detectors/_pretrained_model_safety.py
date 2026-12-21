@@ -8,7 +8,6 @@
   tensor bytes into a cryptographic hasher on CPU instead of indexing weight files
   with a file-digest cache or using on-device scalar reductions (IMPL-13 / BOUND-2).
 """
-
 from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
@@ -20,7 +19,7 @@ from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, Sin
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_observations import scoped_definitions
-from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily, RestatingSiteModule
+from nominal_refactor_advisor.restated_fact_observations import RestatingSiteFamily
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.ast_projection import iter_ast_preorder
 from collections.abc import Iterable
@@ -69,12 +68,10 @@ class _PretrainedLoadVisitor(ast.NodeVisitor):
         if not (attr_info := self._attr_by_id.get(id(node.func))): return
         attr_name, receiver_id = attr_info
         if (handler := _PRETRAINED_CALL_HANDLERS.get(attr_name)) is not None: handler(self, node, receiver_id)
-
 _PRETRAINED_CALL_HANDLERS = {'from_pretrained': _PretrainedLoadVisitor._record_from_pretrained, 'to': _PretrainedLoadVisitor._record_device_transfer}
 
 class CpuStagedPretrainedLoadSiteFamily(RestatingSiteFamily):
     """Collect HuggingFace `.from_pretrained(...).to(device)` calls staging weights on CPU."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'from_pretrained' not in parsed_module.source: return
@@ -123,7 +120,6 @@ def _state_dict_hash_visitor(_roots: Iterable[ast.AST]):
 
 class StateDictCpuHashSiteFamily(RestatingSiteFamily):
     """Collect functions hashing raw `model.state_dict()` tensors on CPU."""
-    item_type = RestatingSiteModule
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:
         if is_test_module_path(parsed_module.file_path) or 'state_dict' not in parsed_module.source: return
@@ -140,5 +136,4 @@ class StateDictCpuHashDetector(SingleFamilyRestatedFactDetector):
     restated = RestatedFact(fact='Iterating `model.state_dict()` to hash raw tensor bytes copies multi-GB model weights from CUDA to CPU on every run instead of indexing immutable weight files by content digest (IMPL-13 / BOUND-2).', owner='Model-weight cache identity belongs to a file-digest index over the checkpoint files (`FileDigestIndexCache`) or a batched on-device reduction.', factoring='Replace the `for ..., tensor in model.state_dict().items()` byte-hashing loop with `FileDigestIndexCache` over the checkpoint safetensors/weight files (or an on-device batched reduction).')
     finding_spec = restated.spec(PatternId.STATE_DICT_CPU_HASH, 'Raw tensor-byte hashing over `model.state_dict()` loop', 'checkpoint file-digest indexing (`FileDigestIndexCache`) instead of CUDA->CPU state_dict byte hashing', 'hashing function iterating `.state_dict()` and feeding raw tensors into a digest without on-device reduction', (CapabilityTag.FAIL_LOUD_CONTRACTS, CapabilityTag.PROVENANCE), (ObservationTag.PARTIAL_VIEW, ObservationTag.DATAFLOW_ROOT))
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str: return f'`{sites[0].symbol}` iterates `{_listed((detail for site in sites for detail in site.detail))}` and feeds raw tensor bytes into a hasher on CPU — replace with `FileDigestIndexCache` over the checkpoint files or an on-device scalar reduction.'
-
 __all__ = ['CpuStagedPretrainedLoadDetector', 'CpuStagedPretrainedLoadSiteFamily', 'StateDictCpuHashDetector', 'StateDictCpuHashSiteFamily']
