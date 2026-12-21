@@ -29,6 +29,7 @@ from nominal_refactor_advisor.product_flow_authority import (
     SourceProductFlowRepository,
 )
 from nominal_refactor_advisor.value_expression import LexicalValueReference
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -46,9 +47,7 @@ class CarrierCollapseCallEdge(ABC):
     resolved_call: CompactResolvedFunctionCall
     field_bindings: tuple[CarrierCollapseFieldBinding, ...]
 
-    @property
-    def caller_symbol(self) -> str:
-        return self.resolved_call.context.owner_symbol
+    caller_symbol = AliasProperty[str]('resolved_call.context.owner_symbol')
 
     @property
     def call_identity(self) -> CompactFunctionCallIdentity:
@@ -70,9 +69,7 @@ class CarrierCollapseCallEdge(ABC):
 
         raise NotImplementedError
 
-    @property
-    def callee_symbol(self) -> str:
-        return self.resolved_call.callee.identity.symbol
+    callee_symbol = AliasProperty[str]('resolved_call.callee.identity.symbol')
 
     @property
     def field_names(self) -> tuple[str, ...]:
@@ -93,9 +90,7 @@ class CarrierCollapseParticipant:
     declaration: CompactFunctionDeclaration
     context: CompactFlowContext
 
-    @property
-    def symbol(self) -> str:
-        return self.declaration.identity.symbol
+    symbol = AliasProperty[str]('declaration.identity.symbol')
 
 
 @dataclass(frozen=True, kw_only=True)

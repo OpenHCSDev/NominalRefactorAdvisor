@@ -48,6 +48,9 @@ from nominal_refactor_advisor.refactors.severed_cooperative_super import (
     _MethodBodyDefaultProbe,
 )
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
+from functools import singledispatch
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _IMPORT_ERROR_NAMES: frozenset[str] = frozenset({"ImportError", "ModuleNotFoundError"})
 _REFLECTION_CALL_NAMES: frozenset[str] = frozenset({"getattr", "hasattr", "setattr", "delattr"})
@@ -224,7 +227,7 @@ class _PureArgumentProbe(ast.NodeVisitor):
         self.pure = False
 
 
-class _HookCallAndReflectionScanner(ast.NodeVisitor):
+class _HookCallAndReflectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect removable pure bare hook calls and count unsafe attribute/reflection uses."""
 
     def __init__(
@@ -274,9 +277,6 @@ class _HookCallAndReflectionScanner(ast.NodeVisitor):
         self._scan_block(node.body)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_func(node)
 
     def visit_If(self, node: ast.If) -> None:
@@ -538,23 +538,18 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-class _ImportErrorHandlerProbe(ast.NodeVisitor):
-    """True when an `except` type expression catches only `ImportError` / `ModuleNotFoundError`."""
+@singledispatch
+def _import_error_handler_probe(node: ast.AST):
+    del node
+    return False
 
-    def __init__(self) -> None:
-        self.only_import_error = False
+@_import_error_handler_probe.register(ast.Name)
+def _import_error_handler_probe_name(node: ast.Name):
+    return node.id in _IMPORT_ERROR_NAMES
 
-    def visit_Name(self, node: ast.Name) -> None:
-        self.only_import_error = node.id in _IMPORT_ERROR_NAMES
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.only_import_error = bool(node.elts) and all(
-            ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES
-            for elt in node.elts
-        )
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+@_import_error_handler_probe.register(ast.Tuple)
+def _import_error_handler_probe_tuple(node: ast.Tuple):
+    return bool(node.elts) and all((ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES for elt in node.elts))
 
 
 def _catches_only_import_error(handlers: Sequence[ast.ExceptHandler]) -> bool:
@@ -563,9 +558,7 @@ def _catches_only_import_error(handlers: Sequence[ast.ExceptHandler]) -> bool:
     exc_type = handlers[0].type
     if exc_type is None:
         return False
-    probe = _ImportErrorHandlerProbe()
-    probe.visit(exc_type)
-    return probe.only_import_error
+    return _import_error_handler_probe(exc_type)
 
 
 class _FirstPartyImportBodyProbe(ast.NodeVisitor):
@@ -652,17 +645,13 @@ def _flatten_isinstance_types(node: ast.expr) -> tuple[tuple[ast.expr, ...], boo
     return (tuple(probe.members), probe.is_union)
 
 
-class _CallCalleeCollector(ast.NodeVisitor):
-    """Collect terminal callee names of every `ast.Call` in a module."""
-
-    def __init__(self) -> None:
-        self.callees: set[str] = set()
-
-    def visit_Call(self, node: ast.Call) -> None:
+def _call_callee_collector(root: ast.AST) -> set[str]:
+    _result: set[str] = set()
+    for node in iter_ast_nodes(root, ast.Call):
         callee = ExpressionReference.decoded(node.func).terminal_name
         if callee:
-            self.callees.add(callee)
-        self.generic_visit(node)
+            _result.add(callee)
+    return _result
 
 
 def _produced_concrete_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str]:
@@ -682,9 +671,8 @@ def _produced_concrete_symbols(snapshot: CodemodSourceSnapshot) -> frozenset[str
         if PythonSourcePathPolicy.is_test_path(Path(parsed.file_path)):
             continue
         mod_node = snapshot.module_nodes_by_file_path[parsed.file_path]
-        collector = _CallCalleeCollector()
-        collector.visit(mod_node)
-        for callee in collector.callees:
+        collector = _call_callee_collector(mod_node)
+        for callee in collector:
             if callee in by_simple_name:
                 produced.update(by_simple_name[callee])
     return frozenset(produced)

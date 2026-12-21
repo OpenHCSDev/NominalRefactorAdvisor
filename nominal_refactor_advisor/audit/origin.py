@@ -10,6 +10,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.audit.family import Family
 from nominal_refactor_advisor.audit.measures import Measured, Tally, interpreter
 from nominal_refactor_advisor.audit.repository import Repository
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 class ChangeKind(Family, ABC, root=True, affix="Change"):
@@ -81,9 +82,7 @@ class DirectCommit(ModuleOrigin):
     def label(self) -> str:
         return f"direct  {self.subject[:48]}"
 
-    @property
-    def branch_kind(self) -> str:
-        return "direct"
+    branch_kind = ConstantProperty[str]('direct')
 
 
 def origin_of(repo: Repository, rev: str, path: str) -> ModuleOrigin:

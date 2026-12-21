@@ -66,6 +66,7 @@ from nominal_refactor_advisor.semantic_descent import (
     AutoRegisterClassAuthority,
     SemanticAuthorityKind,
 )
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
@@ -290,13 +291,9 @@ class _ClosedFamilyModel(ABC):
                 )
         return None
 
-    @property
-    def keys_already_tuple(self) -> bool:
-        return False
+    keys_already_tuple = ConstantProperty[bool](False)
 
-    @property
-    def classes_already_tuple(self) -> bool:
-        return False
+    classes_already_tuple = ConstantProperty[bool](False)
 
     @abstractmethod
     def keys_expr(self) -> str:
@@ -362,18 +359,14 @@ class _DirectSubclassesFamilyModel(_ClosedFamilyModel):
 class _DeclaredFamilyBaseModel(_ClosedFamilyModel):
     """Base for `DeclaredFamily`-backed models whose `.members_with(...)` returns a tuple."""
 
-    @property
-    def classes_already_tuple(self) -> bool:
-        return True
+    classes_already_tuple = ConstantProperty[bool](True)
 
 
 @dataclass(frozen=True, kw_only=True)
 class _DeclaredFamilyModel(_DeclaredFamilyBaseModel):
     """Root or intermediate `DeclaredFamily` subclass (both inherit `.names()` and `.members_with()`)."""
 
-    @property
-    def keys_already_tuple(self) -> bool:
-        return True
+    keys_already_tuple = ConstantProperty[bool](True)
 
     def keys_expr(self) -> str:
         return f"{self.authority_name}.names()"

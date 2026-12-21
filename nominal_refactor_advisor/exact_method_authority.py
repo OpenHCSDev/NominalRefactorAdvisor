@@ -800,9 +800,7 @@ class ExactMethodRoleComponentBuilder:
 
     exact_method_builder: ExactLeafMethodAncestorPromotionComponentBuilder
 
-    @property
-    def class_index(self) -> CompactClassFamilyIndex:
-        return self.exact_method_builder.class_index
+    class_index = AliasProperty[CompactClassFamilyIndex]('exact_method_builder.class_index')
 
     @cached_property
     def proven_components(self) -> tuple[ExactMethodRoleComponent, ...]:
@@ -912,9 +910,7 @@ class ParallelMirroredLeafFamilyComponentBuilder:
     minimum_product_role_count: ClassVar[int] = 3
     exact_method_builder: ExactLeafMethodAncestorPromotionComponentBuilder
 
-    @property
-    def class_index(self) -> CompactClassFamilyIndex:
-        return self.exact_method_builder.class_index
+    class_index = AliasProperty[CompactClassFamilyIndex]('exact_method_builder.class_index')
 
     @classmethod
     def from_projections(

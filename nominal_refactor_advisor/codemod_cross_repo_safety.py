@@ -40,6 +40,8 @@ from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.runtime_dependency_sources import distribution_name
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import ModuleNameSite
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 _MAX_SIBLING_PARENT_ENTRIES = 64
@@ -368,9 +370,7 @@ class CheckoutConsumerRepository(SiblingConsumerRepository):
         del existing
         return self
 
-    @property
-    def entry_point_location(self) -> str:
-        return self.pyproject_location
+    entry_point_location = AliasProperty[str]('pyproject_location')
 
     def is_covered(
         self,
@@ -789,7 +789,7 @@ def _dotted_expr_name(expr: ast.expr) -> str | None:
     return ".".join(extractor.parts)
 
 
-class _ClassBodySurfaceVisitor(ast.NodeVisitor):
+class _ClassBodySurfaceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect public direct members and `entry_point_group` literals on one `ast.ClassDef`."""
 
     def __init__(self) -> None:
@@ -801,9 +801,6 @@ class _ClassBodySurfaceVisitor(ast.NodeVisitor):
             self.members.add(name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_def(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record_def(node.name)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -833,7 +830,7 @@ class _ClassBodySurfaceVisitor(ast.NodeVisitor):
         return None
 
 
-class _ModuleTopLevelSurfaceVisitor(ast.NodeVisitor):
+class _ModuleTopLevelSurfaceVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect public top-level symbols, class members, bases, and entry-point groups."""
 
     def __init__(self) -> None:
@@ -857,9 +854,6 @@ class _ModuleTopLevelSurfaceVisitor(ast.NodeVisitor):
             self._record_top_level_name(name)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_func(node.name)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:

@@ -28,6 +28,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ImportBoundNameProjection,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _NESTED_METHOD_SCOPES = (
     ast.AsyncFunctionDef,
@@ -50,9 +51,7 @@ class ClassBehaviorProofContext:
     source_lines: tuple[str, ...]
     scope: ClassBodyModuleScope
 
-    @property
-    def binding_snapshot(self) -> ModuleNominalBindingSnapshot:
-        return self.scope.declaration
+    binding_snapshot = AliasProperty[ModuleNominalBindingSnapshot]('scope.declaration')
 
     @classmethod
     def from_declaration(

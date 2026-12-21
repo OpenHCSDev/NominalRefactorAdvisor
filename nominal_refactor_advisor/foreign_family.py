@@ -9,6 +9,7 @@ from typing import ClassVar, Self, cast
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.declared_family import DeclaredFamily, ForeignAdapter
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 class LiteralSequence(ForeignAdapter):
@@ -23,17 +24,9 @@ class LiteralSequence(ForeignAdapter):
 
         return cast(LiteralSequence, super().decoded(node))
 
-    @property
-    def elements(self) -> tuple[ast.expr, ...] | None:
-        """The literal's elements; any other expression has none."""
+    elements = ConstantProperty[tuple[ast.expr, ...] | None](None)
 
-        return None
-
-    @property
-    def tuple_elements(self) -> tuple[ast.expr, ...] | None:
-        """The elements only when this literal constructs a tuple."""
-
-        return None
+    tuple_elements = ConstantProperty[tuple[ast.expr, ...] | None](None)
 
     def holds(self, element: object) -> bool:
         """Whether `element` is one of the literal's own elements."""
@@ -73,9 +66,7 @@ class _SequenceDisplay(LiteralSequence):
 class _TupleSequence(_SequenceDisplay):
     adapts = ast.Tuple
 
-    @property
-    def tuple_elements(self) -> tuple[ast.expr, ...]:
-        return self.elements
+    tuple_elements = AliasProperty[tuple[ast.expr, ...]]('elements')
 
 
 class _ListSequence(_SequenceDisplay):
@@ -371,11 +362,7 @@ class AssignmentStatement(ForeignAdapter):
     def targets(self) -> tuple[ast.expr, ...]:
         """Every expression the statement binds."""
 
-    @property
-    def value(self) -> ast.expr | None:
-        """The assigned expression, absent for a bare annotation."""
-
-        return self.node.value
+    value = AliasProperty[ast.expr | None]('node.value')
 
     @property
     def values(self) -> tuple[ast.expr, ...]:
@@ -383,11 +370,7 @@ class AssignmentStatement(ForeignAdapter):
 
         return tuple(child for child in (self.value,) if child is not None)
 
-    @property
-    def annotation(self) -> ast.expr | None:
-        """The declared annotation, absent unless the statement carries one."""
-
-        return None
+    annotation = ConstantProperty[ast.expr | None](None)
 
     @property
     def annotations(self) -> tuple[ast.expr, ...]:
@@ -431,9 +414,7 @@ class AnnAssignStatement(AssignmentStatement):
     def targets(self) -> tuple[ast.expr, ...]:
         return (self.node.target,)
 
-    @property
-    def annotation(self) -> ast.expr | None:
-        return self.node.annotation
+    annotation = AliasProperty[ast.expr | None]('node.annotation')
 
 
 class LoopIteration(ForeignAdapter):
@@ -442,13 +423,9 @@ class LoopIteration(ForeignAdapter):
 
     __registry_key__ = "adapts"
 
-    @property
-    def target(self) -> ast.expr:
-        return self.node.target
+    target = AliasProperty[ast.expr]('node.target')
 
-    @property
-    def iterable(self) -> ast.expr:
-        return self.node.iter
+    iterable = AliasProperty[ast.expr]('node.iter')
 
     @abstractmethod
     def region(self, parents: Mapping[ast.AST, ast.AST]) -> tuple[ast.AST, ...]:

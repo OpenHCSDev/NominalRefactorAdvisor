@@ -89,6 +89,10 @@ from nominal_refactor_advisor.refactors.sibling_override_block import (
     _StaticMethodBinding,
 )
 from nominal_refactor_advisor.registration_facets import _string_constant
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import as_ast, constant_str, decorator_leaf_name, is_ast, is_write_context, name_id, tuple_or_list_elts
+from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _TRIVIAL_WRAPPER_BASES: frozenset[str] = frozenset({"object", "Generic"})
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
@@ -235,221 +239,96 @@ class EphemeralHelperCollapseMode(WrapperCollapseMode):
 
 
 class _WrapperAstProbe(_CollapseAstProbe):
-    """Single reusable AST shape probe for wrapper collapse (zero type checks, zero getattr)."""
+    """Stateless AST shape helpers for wrapper collapse backed by `semantic_match`."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self._is_func = False
-        self._sync_func: ast.FunctionDef | None = None
-        self._assign: ast.Assign | None = None
-        self._subscript_slice: ast.expr | None = None
-        self._simple_attr: tuple[str, str] | None = None
-        self._dec_name = ""
-        self._follow_call = False
-        self._ann_tag = ""
-        self._seq_elts: tuple[ast.expr, ...] = ()
-        self._blocks: tuple[list[ast.stmt], ...] = ()
-        self._collect_blocks = False
-        self._is_exec_stmt = True
+    @staticmethod
+    def name_id(node: ast.AST) -> str:
+        return name_id(node) or ""
 
-    def name_id(self, node: ast.AST) -> str:
-        return super().name_id(node) or ""
+    @staticmethod
+    def is_name(node: ast.AST) -> bool:
+        return is_ast(node, ast.Name)
 
-    def is_name(self, node: ast.AST) -> bool:
-        return bool(self.name_id(node))
+    @staticmethod
+    def is_function(node: ast.AST) -> bool:
+        return is_ast(node, (ast.FunctionDef, ast.AsyncFunctionDef))
 
-    def is_function(self, node: ast.AST) -> bool:
-        self._is_func = False
-        self.visit(node)
-        return self._is_func
+    @staticmethod
+    def as_function(node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        return _CollapseAstProbe.as_function_def(node)
 
-    def as_function(self, node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        return self.as_function_def(node)
+    @staticmethod
+    def as_sync_function(node: ast.AST) -> ast.FunctionDef | None:
+        return as_ast(node, ast.FunctionDef)
 
-    def as_sync_function(self, node: ast.AST) -> ast.FunctionDef | None:
-        self._sync_func = None
-        self.visit(node)
-        return self._sync_func
+    @staticmethod
+    def is_async_function(node: ast.AST) -> bool:
+        return is_ast(node, ast.AsyncFunctionDef)
 
-    def is_async_function(self, node: ast.AST) -> bool:
-        return self.is_async_fn(node)
+    @staticmethod
+    def is_write_ctx(ctx: ast.expr_context) -> bool:
+        return is_write_context(ctx)
 
-    def is_write_ctx(self, ctx: ast.expr_context) -> bool:
-        return self.is_store_or_del_ctx(ctx)
+    @staticmethod
+    def as_assign(node: ast.AST) -> ast.Assign | None:
+        return as_ast(node, ast.Assign)
 
-    def as_call(self, node: ast.AST) -> ast.Call | None:
-        self._follow_call = False
-        return super().as_call(node)
+    @staticmethod
+    def simple_attr(node: ast.AST) -> tuple[str, str] | None:
+        attr = as_ast(node, ast.Attribute)
+        if attr is None:
+            return None
+        base_id = name_id(attr.value)
+        return (base_id, attr.attr) if base_id else None
 
-    def as_assign(self, node: ast.AST) -> ast.Assign | None:
-        self._assign = None
-        self.visit(node)
-        return self._assign
+    @staticmethod
+    def decorator_simple_name(dec: ast.expr) -> str:
+        return decorator_leaf_name(dec) or ""
 
-    def simple_attr(self, node: ast.AST) -> tuple[str, str] | None:
-        self._simple_attr = None
-        self.visit(node)
-        return self._simple_attr
+    @staticmethod
+    def annotation_tag(annotation: ast.expr) -> str:
+        cur: ast.expr = annotation
+        while (sub := as_ast(cur, ast.Subscript)) is not None:
+            cur = sub.value
+        if (bare := name_id(cur)) is not None:
+            return bare
+        if (attr := as_ast(cur, ast.Attribute)) is not None:
+            return attr.attr
+        raw = constant_str(cur)
+        return raw.split("[", 1)[0].strip() if raw is not None else ""
 
-    def decorator_simple_name(self, dec: ast.expr) -> str:
-        self._dec_name = ""
-        self._follow_call = True
-        self.visit(dec)
-        self._follow_call = False
-        return self._dec_name
+    @staticmethod
+    def subscript_slice(node: ast.expr) -> ast.expr | None:
+        sub = as_ast(node, ast.Subscript)
+        return None if sub is None else sub.slice
 
-    def annotation_tag(self, annotation: ast.expr) -> str:
-        self._ann_tag = ""
-        self.visit(annotation)
-        return self._ann_tag
+    @staticmethod
+    def sequence_elts(node: ast.AST) -> tuple[ast.expr, ...]:
+        return tuple_or_list_elts(node) or ()
 
-    def subscript_slice(self, node: ast.expr) -> ast.expr | None:
-        self._subscript_slice = None
-        self.visit(node)
-        return self._subscript_slice
+    @staticmethod
+    def stmt_blocks(node: ast.AST) -> tuple[list[ast.stmt], ...]:
+        if (s := as_ast(node, ast.FunctionDef) or as_ast(node, ast.AsyncFunctionDef) or as_ast(node, ast.ClassDef) or as_ast(node, ast.With) or as_ast(node, ast.AsyncWith) or as_ast(node, ast.ExceptHandler) or as_ast(node, ast.match_case)) is not None:
+            return (s.body,)
+        if (b := as_ast(node, ast.If) or as_ast(node, ast.For) or as_ast(node, ast.AsyncFor) or as_ast(node, ast.While)) is not None:
+            return (b.body, b.orelse)
+        if (t := as_ast(node, ast.Try) or as_ast(node, ast.TryStar)) is not None:
+            return (t.body, t.orelse, t.finalbody)
+        return ()
 
-
-    def sequence_elts(self, node: ast.AST) -> tuple[ast.expr, ...]:
-        self._seq_elts = ()
-        self.visit(node)
-        return self._seq_elts
-
-    def stmt_blocks(self, node: ast.AST) -> tuple[list[ast.stmt], ...]:
-        self._blocks = ()
-        self._collect_blocks = True
-        self.visit(node)
-        self._collect_blocks = False
-        return self._blocks
-
-    def is_runtime_executable_stmt(self, stmt: ast.stmt) -> bool:
-        self._is_exec_stmt = True
-        self.visit(stmt)
-        return self._is_exec_stmt
-
-    def visit_Name(self, node: ast.Name) -> None:
-        super().visit_Name(node)
-        self._dec_name = node.id
-        self._ann_tag = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        super().visit_Attribute(node)
-        self._dec_name = node.attr
-        self._ann_tag = node.attr
-        base_id = _WrapperAstProbe().name_id(node.value)
-        if base_id:
-            self._simple_attr = (base_id, node.attr)
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        super().visit_Subscript(node)
-        self._ann_tag = _WrapperAstProbe().annotation_tag(node.value)
-        self._subscript_slice = node.slice
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        super().visit_Constant(node)
-        raw = _string_constant(node)
-        if raw is not None:
-            self._ann_tag = raw.split("[", 1)[0].strip()
-
-    def visit_Call(self, node: ast.Call) -> None:
-        super().visit_Call(node)
-        if self._follow_call:
-            self.visit(node.func)
-
-    def visit_Import(self, node: ast.Import) -> None:
-        del node
-        self._is_exec_stmt = False
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        super().visit_ImportFrom(node)
-        self._is_exec_stmt = False
-
-    def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
-        del node
-        self._is_exec_stmt = False
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        del node
-        self._is_exec_stmt = False
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        super().visit_Expr(node)
-        self._is_exec_stmt = not _WrapperAstProbe().is_constant(node.value)
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        super().visit_FunctionDef(node)
-        self._is_func = True
-        self._sync_func = node
-        self._is_exec_stmt = False
-        if self._collect_blocks:
-            self._blocks = (node.body,)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        super().visit_AsyncFunctionDef(node)
-        self._is_func = True
-        self._is_exec_stmt = False
-        if self._collect_blocks:
-            self._blocks = (node.body,)
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        super().visit_ClassDef(node)
-        self._is_exec_stmt = False
-        if self._collect_blocks:
-            self._blocks = (node.body,)
-
-    def visit_If(self, node: ast.If) -> None:
-        self._is_exec_stmt = _WrapperAstProbe().decorator_simple_name(node.test) != "TYPE_CHECKING"
-        if self._collect_blocks:
-            self._blocks = (node.body, node.orelse)
-
-    def visit_For(self, node: ast.For) -> None:
-        if self._collect_blocks:
-            self._blocks = (node.body, node.orelse)
-
-    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
-        if self._collect_blocks:
-            self._blocks = (node.body, node.orelse)
-
-    def visit_While(self, node: ast.While) -> None:
-        if self._collect_blocks:
-            self._blocks = (node.body, node.orelse)
-
-    def visit_With(self, node: ast.With) -> None:
-        if self._collect_blocks:
-            self._blocks = (node.body,)
-
-    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
-        if self._collect_blocks:
-            self._blocks = (node.body,)
-
-    def visit_Try(self, node: ast.Try) -> None:
-        if self._collect_blocks:
-            self._blocks = (node.body, node.orelse, node.finalbody)
-
-    def visit_TryStar(self, node: ast.TryStar) -> None:
-        if self._collect_blocks:
-            self._blocks = (node.body, node.orelse, node.finalbody)
-
-    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if self._collect_blocks:
-            self._blocks = (node.body,)
-
-    def visit_match_case(self, node: ast.match_case) -> None:
-        if self._collect_blocks:
-            self._blocks = (node.body,)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self._assign = node
-        self._is_exec_stmt = _expr_contains_call(node.value)
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        super().visit_AnnAssign(node)
-        self._is_exec_stmt = bool(node.value and _expr_contains_call(node.value))
-
-    def visit_List(self, node: ast.List) -> None:
-        self._seq_elts = tuple(node.elts)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._seq_elts = tuple(node.elts)
+    @staticmethod
+    def is_runtime_executable_stmt(stmt: ast.stmt) -> bool:
+        if is_ast(stmt, (ast.Import, ast.ImportFrom, ast.TypeAlias, ast.Pass, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return False
+        if (ex := as_ast(stmt, ast.Expr)) is not None:
+            return not is_ast(ex.value, ast.Constant)
+        if (if_s := as_ast(stmt, ast.If)) is not None:
+            return _WrapperAstProbe.decorator_simple_name(if_s.test) != "TYPE_CHECKING"
+        if (asgn := as_ast(stmt, ast.Assign)) is not None:
+            return _expr_contains_call(asgn.value)
+        if (ann := as_ast(stmt, ast.AnnAssign)) is not None:
+            return bool(ann.value and _expr_contains_call(ann.value))
+        return True
 
 
 def _node_end_line(node: PositionedAstNode) -> int:
@@ -556,10 +435,6 @@ def _owner_passthrough_target(expr: ast.expr) -> str | None:
 
 def _decorator_simple_name(dec: ast.expr) -> str:
     return _WrapperAstProbe().decorator_simple_name(dec)
-
-
-def _is_classvar_annotation(annotation: ast.expr) -> bool:
-    return _WrapperAstProbe().annotation_tag(annotation) == "ClassVar"
 
 
 def _is_initvar_annotation(annotation: ast.expr) -> bool:
@@ -1224,7 +1099,7 @@ class _WrapperBodyInspector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _ScopedNameRefCollector(ast.NodeVisitor):
+class _ScopedNameRefCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect non-import references to `target_name` with enclosing class/function/parent."""
 
     def __init__(
@@ -1267,11 +1142,6 @@ class _ScopedNameRefCollector(ast.NodeVisitor):
         self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._fn_stack.append(node)
-        self._visit_with_parent(node)
-        self._fn_stack.pop()
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._fn_stack.append(node)
         self._visit_with_parent(node)
         self._fn_stack.pop()
@@ -1396,7 +1266,7 @@ def _find_parent_map(root: ast.AST) -> dict[ast.AST, ast.AST]:
     return parents
 
 
-class _LocalBindingCollector(ast.NodeVisitor):
+class _LocalBindingCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect parameter names, local writes, and nonlocal/global declarations inside a function."""
 
     def __init__(self, fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
@@ -1442,16 +1312,11 @@ class _LocalBindingCollector(ast.NodeVisitor):
         for stmt in node.body:
             self.visit(stmt)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._record_write(node.name)
-        for stmt in node.body:
-            self.visit(stmt)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._record_write(node.name)
 
 
-class _ReceiverUsageCollector(ast.NodeVisitor):
+class _ReceiverUsageCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Verify every occurrence of `receiver_name` (`self`/`cls`) in a Mode 2 method is `recv.<member>`."""
 
     def __init__(self, receiver_name: str) -> None:
@@ -1471,12 +1336,6 @@ class _ReceiverUsageCollector(ast.NodeVisitor):
             return
         self.generic_visit(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        nested_params = {a.arg for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
-        if self.receiver_name in nested_params:
-            return
-        self.generic_visit(node)
-
     def visit_Name(self, node: ast.Name) -> None:
         if node.id != self.receiver_name:
             return
@@ -1487,7 +1346,7 @@ class _ReceiverUsageCollector(ast.NodeVisitor):
             self.bare_escape = True
 
 
-class _InitBodyValidator(ast.NodeVisitor):
+class _InitBodyValidator(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Validate an `__init__` or `__post_init__` body for safe inlining into an owner method."""
 
     def __init__(self) -> None:
@@ -1508,9 +1367,6 @@ class _InitBodyValidator(ast.NodeVisitor):
         self.has_nonlocal_or_global = True
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.local_writes.add(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.local_writes.add(node.name)
 
     def visit_Name(self, node: ast.Name) -> None:
@@ -3149,28 +3005,19 @@ def _build_owner_delegate_plan(
     )
 
 
-class _ReadonlyInitRhsScanner(ast.NodeVisitor):
-    """Verify RHS does not reference `self` and collect bound `__init__` parameter replacements."""
-
-    def __init__(
-        self,
-        init_self_name: str,
-        bound_params: Mapping[str, tuple[ast.expr, str, str]],
-    ) -> None:
-        self.init_self_name = init_self_name
-        self.bound_params = bound_params
-        self.uses_self = False
-        self.reps: list[_SpanReplacement] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
+def _readonly_init_rhs_scanner(root: ast.AST, init_self_name: str, bound_params: Mapping[str, tuple[ast.expr, str, str]]):
+    _r_uses_self = False
+    _r_reps: list[_SpanReplacement] = []
+    for node in iter_ast_nodes(root, ast.Name):
         if not _WrapperAstProbe().is_load_ctx(node.ctx):
-            return
-        if node.id == self.init_self_name:
-            self.uses_self = True
-            return
-        if node.id in self.bound_params:
-            _pexpr, ptext, _pann = self.bound_params[node.id]
-            self.reps.append(_SpanReplacement.for_node(node, ptext))
+            continue
+        if node.id == init_self_name:
+            _r_uses_self = True
+            continue
+        if node.id in bound_params:
+            _pexpr, ptext, _pann = bound_params[node.id]
+            _r_reps.append(_SpanReplacement.for_node(node, ptext))
+    return (_r_uses_self, _r_reps)
 
 
 def _extract_readonly_init_fields(
@@ -3205,9 +3052,8 @@ def _extract_readonly_init_fields(
                 NeededInput.PROOF,
             )
         seen_fields.add(fname)
-        scanner = _ReadonlyInitRhsScanner(init_self_name, bound_params)
-        scanner.visit(rhs)
-        if scanner.uses_self:
+        _scanner_uses_self, _scanner_reps = _readonly_init_rhs_scanner(rhs, init_self_name, bound_params)
+        if _scanner_uses_self:
             raise NeedsInput(
                 f"`{wrapper_name}.__init__` reads `self` while computing `self.{fname}`.",
                 NeededInput.PROOF,
@@ -3226,7 +3072,7 @@ def _extract_readonly_init_fields(
             rhs_s_ln = statement_start_line(stmt)
             rhs_e_ln = _node_end_line(stmt)
             rewritten_stmt_lines = _apply_span_replacements_to_block(
-                wrapper_lines[rhs_s_ln - 1 : rhs_e_ln], rhs_s_ln, scanner.reps
+                wrapper_lines[rhs_s_ln - 1 : rhs_e_ln], rhs_s_ln, _scanner_reps
             )
             rewritten_text = "".join(rewritten_stmt_lines).strip()
             eq_idx = rewritten_text.find("=")
@@ -3865,7 +3711,7 @@ def _discover_single_caller_plan(
     )
 
 
-class _EnclosingScopeLocator(ast.NodeVisitor):
+class _EnclosingScopeLocator(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Locate the innermost enclosing class and function containing `target_line`."""
 
     def __init__(self, target_line: int) -> None:
@@ -3888,26 +3734,18 @@ class _EnclosingScopeLocator(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._visit_fn(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_fn(node)
 
-
-class _WrapperCallFinder(ast.NodeVisitor):
-    """Find all calls targeting `wrapper_simple(...)` or `<mod>.wrapper_simple(...)`."""
-
-    def __init__(self, wrapper_simple: str) -> None:
-        self.wrapper_simple = wrapper_simple
-        self.calls: list[ast.Call] = []
-
-    def visit_Call(self, node: ast.Call) -> None:
+def _wrapper_call_finder(root: ast.AST, wrapper_simple: str) -> list[ast.Call]:
+    _result: list[ast.Call] = []
+    for node in iter_ast_nodes(root, ast.Call):
         probe = _WrapperAstProbe()
-        if probe.name_id(node.func) == self.wrapper_simple:
-            self.calls.append(node)
+        if probe.name_id(node.func) == wrapper_simple:
+            _result.append(node)
         else:
             attr = probe.as_attribute(node.func)
-            if attr is not None and attr.attr == self.wrapper_simple:
-                self.calls.append(node)
-        self.generic_visit(node)
+            if attr is not None and attr.attr == wrapper_simple:
+                _result.append(node)
+    return _result
 
 
 class _OwnerAttrPrescreenChecker(ast.NodeVisitor):
@@ -3938,53 +3776,36 @@ class _OwnerAttrPrescreenChecker(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _LocalVarPrescreenChecker(ast.NodeVisitor):
-    """Fast check that every read of `var_name` inside `enclosing_fn` is a valid chained member access."""
-
-    def __init__(
-        self,
-        var_name: str,
-        ctor_stmt: ast.stmt,
-        fn_parents: Mapping[ast.AST, ast.AST],
-        catalog: _WrapperMemberCatalog,
-    ) -> None:
-        self.var_name = var_name
-        self.ctor_stmt = ctor_stmt
-        self.fn_parents = fn_parents
-        self.catalog = catalog
-        self.ok = True
-        self.uses = 0
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if not self.ok or node.id != self.var_name:
-            return
+def _local_var_prescreen_checker(root: ast.AST, var_name: str, ctor_stmt: ast.stmt, fn_parents: Mapping[ast.AST, ast.AST], catalog: _WrapperMemberCatalog):
+    _r_ok = True
+    _r_uses = 0
+    for node in iter_ast_nodes(root, ast.Name):
+        if not _r_ok or node.id != var_name:
+            continue
         probe = _WrapperAstProbe()
-        if _node_is_inside(node, self.ctor_stmt) and _NamespaceAstProbe().is_store_ctx(node.ctx):
-            return
+        if _node_is_inside(node, ctor_stmt) and _NamespaceAstProbe().is_store_ctx(node.ctx):
+            continue
         if probe.is_write_ctx(node.ctx):
-            self.ok = False
-            return
-        attr_node = _lookup_parent_attr(self.fn_parents, node)
+            _r_ok = False
+            continue
+        attr_node = _lookup_parent_attr(fn_parents, node)
         if attr_node is None or probe.is_write_ctx(attr_node.ctx):
-            self.ok = False
-            return
-        if self.catalog.is_callable_method(attr_node.attr):
-            if _lookup_parent_call(self.fn_parents, attr_node) is None:
-                self.ok = False
-                return
-        self.uses += 1
+            _r_ok = False
+            continue
+        if catalog.is_callable_method(attr_node.attr):
+            if _lookup_parent_call(fn_parents, attr_node) is None:
+                _r_ok = False
+                continue
+        _r_uses += 1
+    return (_r_ok, _r_uses)
 
 
-class _NameLoadPresenceProbe(ast.NodeVisitor):
-    """Check whether `target_name` appears anywhere inside an expression."""
-
-    def __init__(self, target_name: str) -> None:
-        self.target_name = target_name
-        self.found = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == self.target_name:
-            self.found = True
+def _name_load_presence_probe(root: ast.AST, target_name: str):
+    _result = False
+    for node in iter_ast_nodes(root, ast.Name):
+        if node.id == target_name:
+            _result = True
+    return _result
 
 
 def _prescreen_mode2_field_order(
@@ -4020,9 +3841,7 @@ def _prescreen_mode2_field_order(
             assigned = _single_self_attr_assign(i_st, init_self)
             if assigned is None:
                 return None
-            self_probe = _NameLoadPresenceProbe(init_self)
-            self_probe.visit(assigned[1])
-            if self_probe.found:
+            if _name_load_presence_probe(assigned[1], init_self):
                 return None
     return tuple(sorted(inspector.init_self_writes))
 
@@ -4064,9 +3883,7 @@ def screen_single_caller_wrapper_candidate(
     if any(not (enclosing_fn.lineno <= ln <= fn_end) for ln in caller_lines_of_calls):
         return None
 
-    finder = _WrapperCallFinder(wrapper_simple)
-    finder.visit(enclosing_fn)
-    ctor_calls = finder.calls
+    ctor_calls = _wrapper_call_finder(enclosing_fn, wrapper_simple)
     if not ctor_calls:
         return None
     probe = _WrapperAstProbe()
@@ -4117,9 +3934,8 @@ def screen_single_caller_wrapper_candidate(
             var_name = var_assign[0]
             if local_info.is_unsafe_single_binding(var_name):
                 return None
-            v_check = _LocalVarPrescreenChecker(var_name, stmt, fn_parents, catalog)
-            v_check.visit(enclosing_fn)
-            if not v_check.ok or v_check.uses == 0:
+            _v_check_ok, _v_check_uses = _local_var_prescreen_checker(enclosing_fn, var_name, stmt, fn_parents, catalog)
+            if not _v_check_ok or _v_check_uses == 0:
                 return None
             label = label or var_name
             continue

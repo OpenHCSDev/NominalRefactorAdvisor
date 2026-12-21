@@ -530,43 +530,6 @@ def _declared_class_scope(
     )
 
 
-def _declared_class_scope_for_sites(
-    modules: ParsedModuleSet,
-    index: CompactClassFamilyIndex,
-    sites: Sequence[TypeTestShape],
-) -> DeclaredClassScope:
-    module_names = tuple(m.module_name for m in modules)
-    module_name_set = frozenset(module_names)
-    known_symbols = frozenset(index.known_symbols)
-
-    def _may_be_scanned_alias(name: str) -> bool:
-        if name in known_symbols:
-            return False
-        owner = name.rpartition(".")[0]
-        return bool(owner) and owner in module_name_set
-
-    needs_union_aliases = any(
-        any(_may_be_scanned_alias(name) for name in site.type_names)
-        or (
-            isinstance(site.subject, ForeignUnionSubject)
-            and any(_may_be_scanned_alias(member) for member in site.subject.members)
-        )
-        or (
-            isinstance(site.subject, ImportedTypeAliasSubject)
-            and _may_be_scanned_alias(site.subject.alias_name)
-        )
-        for site in sites
-    )
-    return DeclaredClassScope(
-        module_names,
-        _family_class_symbols_from_index(index),
-        resolve_declared_union_type_aliases_from_modules(modules)
-        if needs_union_aliases
-        else (),
-        known_symbols,
-    )
-
-
 class OwnTypeTestDetector(
     JoinedRestatedFactDetector[DeclaredClassScope, TypeTestShape],
     OwnTypeTestFindingRecipeSynthesizer,
@@ -1782,53 +1745,6 @@ class ForeignAbsenceProbeDetector(
         return self._normalize_findings(
             self._findings_from_compact_projection_groups_context(
                 grouped,
-                _probe_owner_context_from_modules(query, modules),
-                config,
-            ),
-            config,
-        )
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = ParsedModuleSet.of(
-            tuple(module for module in modules if includes_path(module.path))
-        )
-        if not target_modules:
-            return []
-        target_sites = tuple(
-            projection
-            for module in target_modules
-            for projection in collect_family_items(module, ForeignAbsenceSiteFamily)
-        )
-        if not any(item.sites for item in target_sites):
-            return []
-        CollectedFamilyCacheContext.preload_families_batches(
-            modules,
-            (CompactModuleClassProjectionFamily, ModuleReferenceFamily),
-        )
-        projections_by_family: CompactProjectionGroups = {
-            ForeignAbsenceSiteFamily: target_sites,
-            CompactModuleClassProjectionFamily: tuple(
-                projection
-                for module in modules
-                for projection in collect_family_items(
-                    module, CompactModuleClassProjectionFamily
-                )
-            ),
-            ModuleReferenceFamily: tuple(
-                projection
-                for module in modules
-                for projection in collect_family_items(module, ModuleReferenceFamily)
-            ),
-        }
-        query = ProbeOwnerQuery.of(projections_by_family)
-        return self._normalize_findings(
-            self._findings_from_compact_projection_groups_context(
-                projections_by_family,
                 _probe_owner_context_from_modules(query, modules),
                 config,
             ),

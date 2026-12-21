@@ -68,6 +68,7 @@ from nominal_refactor_advisor.probe_owner import (
     InferredReceiverType,
     ProbeOwnerResolver,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _PROTOCOL_BASES: frozenset[str] = frozenset(
     {
@@ -4031,9 +4032,7 @@ class AnsweredUse:
     file_path: str
     attribute: ast.Attribute
 
-    @property
-    def node(self) -> ast.expr:
-        return self.attribute
+    node = AliasProperty[ast.expr]('attribute')
 
     @property
     def where(self) -> str:
@@ -4046,9 +4045,7 @@ class MethodCall(AnsweredUse):
 
     call: ast.Call
 
-    @property
-    def node(self) -> ast.expr:
-        return self.call
+    node = AliasProperty[ast.expr]('call')
 
 
 class FamilySuperReads(AnsweredMethod):
@@ -4073,9 +4070,7 @@ class NamedFamilyMember(FamilySuperReads):
 
     member_name: str
 
-    @property
-    def name(self) -> str:
-        return self.member_name
+    name = AliasProperty[str]('member_name')
 
 
 @dataclass(frozen=True)

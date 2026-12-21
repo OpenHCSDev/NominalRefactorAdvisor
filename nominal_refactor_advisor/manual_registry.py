@@ -48,6 +48,7 @@ from nominal_refactor_advisor.enum_semantics import (
     PYTHON_ENUM_BASE_AUTHORITY,
     PythonEnumDeclarationAuthority,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 RegistryAssignment: TypeAlias = ast.Assign | ast.AnnAssign
 
@@ -223,9 +224,7 @@ class SourceClassKeyEntry:
                 f"Registry key equivalence remains unproved for {self.key_source!r}"
             ) from error
 
-    @property
-    def class_name(self) -> str:
-        return self.class_node.name
+    class_name = AliasProperty[str]('class_node.name')
 
     @property
     def key_source(self) -> str:
@@ -515,9 +514,7 @@ class DirectManualRegistryComponent(RegistryEntries):
     def class_graph(self) -> DirectModuleClassGraph:
         return DirectModuleClassGraph(self.module)
 
-    @property
-    def classes_by_name(self) -> dict[str, ast.ClassDef]:
-        return self.class_graph.classes_by_name
+    classes_by_name = AliasProperty[dict[str, ast.ClassDef]]('class_graph.classes_by_name')
 
     @property
     def registration_statements(self) -> tuple[ast.stmt, ...]:
@@ -820,9 +817,7 @@ class AutoRegisterInstanceViewComponent(RegistryEntries):
             entries=tuple(entries),
         )
 
-    @property
-    def authority_name(self) -> str:
-        return self.authority.node.name
+    authority_name = AliasProperty[str]('authority.node.name')
 
     @property
     def assignment_name(self) -> str:

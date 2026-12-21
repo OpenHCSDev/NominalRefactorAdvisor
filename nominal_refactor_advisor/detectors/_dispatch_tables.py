@@ -57,6 +57,9 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import is_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _MIN_HANDLER_TABLE_ENTRIES = 3
 _SAFE_CATCH_NAMES = frozenset(
@@ -85,27 +88,26 @@ class _DictLiteralUnwrapProbe(ShallowAstNodeProbe):
         return probe.dict_node
 
 
-class _KindKeyLabelProbe(ShallowAstNodeProbe):
-    """Extract a string key label from a string literal or `<Member>.declared_name`."""
+@singledispatch
+def _kind_key_label_probe(node: ast.AST) -> str | None:
+    del node
+    return None
 
-    def __init__(self) -> None:
-        self.label: str | None = None
+@_kind_key_label_probe.register(ast.Constant)
+def _kind_key_label_probe_constant(node: ast.Constant) -> str | None:
+    _result: str | None = None
+    if isinstance(node.value, str):
+        _result = node.value
+    return _result
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str):
-            self.label = node.value
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr == "declared_name":
-            chain = ExpressionReference.decoded(node).attribute_chain
-            if chain:
-                self.label = ".".join(chain)
-
-    @classmethod
-    def extract(cls, expr: ast.expr) -> str | None:
-        probe = cls()
-        probe.visit(expr)
-        return probe.label
+@_kind_key_label_probe.register(ast.Attribute)
+def _kind_key_label_probe_attribute(node: ast.Attribute) -> str | None:
+    _result: str | None = None
+    if node.attr == 'declared_name':
+        chain = ExpressionReference.decoded(node).attribute_chain
+        if chain:
+            _result = '.'.join(chain)
+    return _result
 
 
 class _HandlerValueProbe(ShallowAstNodeProbe):
@@ -138,31 +140,30 @@ class _HandlerValueProbe(ShallowAstNodeProbe):
         return probe.is_handler
 
 
-class _TableAssignmentProbe(ShallowAstNodeProbe):
-    """Extract `(target_name, value_expr)` from a simple name assignment or annotated assignment."""
+@singledispatch
+def _table_assignment_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
+    del node
+    return None
 
-    def __init__(self) -> None:
-        self.result: tuple[str, ast.expr] | None = None
+@_table_assignment_probe.register(ast.AnnAssign)
+def _table_assignment_probe_annassign(node: ast.AnnAssign) -> tuple[str, ast.expr] | None:
+    _result: tuple[str, ast.expr] | None = None
+    target_name = ExpressionReference.decoded(node.target).identifier
+    if target_name is None:
+        return _result
+    for val in optional_values(node):
+        _result = (target_name, val)
+    return _result
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        target_name = ExpressionReference.decoded(node.target).identifier
-        if target_name is None:
-            return
-        for val in optional_values(node):
-            self.result = (target_name, val)
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        target_name = ExpressionReference.decoded(node.targets[0]).identifier
-        if target_name is not None:
-            self.result = (target_name, node.value)
-
-    @classmethod
-    def extract(cls, stmt: ast.stmt) -> tuple[str, ast.expr] | None:
-        probe = cls()
-        probe.visit(stmt)
-        return probe.result
+@_table_assignment_probe.register(ast.Assign)
+def _table_assignment_probe_assign(node: ast.Assign) -> tuple[str, ast.expr] | None:
+    _result: tuple[str, ast.expr] | None = None
+    if len(node.targets) != 1:
+        return _result
+    target_name = ExpressionReference.decoded(node.targets[0]).identifier
+    if target_name is not None:
+        _result = (target_name, node.value)
+    return _result
 
 
 class _TableLookupProbe(ShallowAstNodeProbe):
@@ -263,7 +264,7 @@ def _collect_handler_tables_in_scope(
 ) -> tuple[_CandidateHandlerTable, ...]:
     candidates: list[_CandidateHandlerTable] = []
     for stmt in body:
-        assigned = _TableAssignmentProbe.extract(stmt)
+        assigned = _table_assignment_probe(stmt)
         if assigned is None:
             continue
         name, val_expr = assigned
@@ -276,7 +277,7 @@ def _collect_handler_tables_in_scope(
             if key_expr is None:
                 valid = False
                 break
-            label = _KindKeyLabelProbe.extract(key_expr)
+            label = _kind_key_label_probe(key_expr)
             if label is None or not _HandlerValueProbe.matches(
                 entry_val, local_function_names
             ):
@@ -445,21 +446,6 @@ class _CaughtExceptionNamesProbe(ShallowAstNodeProbe):
         return tuple(probe.names)
 
 
-class _SlicePredicateProbe(ShallowAstNodeProbe):
-    """Return True only for `ast.Slice` nodes."""
-
-    def __init__(self) -> None:
-        self.is_slice = False
-
-    def visit_Slice(self, node: ast.Slice) -> None:
-        del node
-        self.is_slice = True
-
-    @classmethod
-    def matches(cls, node: ast.AST) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.is_slice
 
 
 def _is_unchecked_pop_call(node: ast.Call) -> bool:
@@ -487,7 +473,7 @@ class _TryBodyFamilyLookupScanner(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        if not _SlicePredicateProbe.matches(node.slice):
+        if not is_ast(node.slice, ast.Slice):
             self.has_key_error_source = True
         self.generic_visit(node)
 
@@ -521,7 +507,7 @@ def _dead_key_error_handlers(try_node: ast.Try) -> tuple[tuple[int, str], ...]:
     return tuple((line, callee) for line in key_error_lines)
 
 
-class _DeadExceptFamilyLookupVisitor(ast.NodeVisitor):
+class _DeadExceptFamilyLookupVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     def __init__(self) -> None:
         self.hits: list[tuple[int, str]] = []
 
@@ -530,9 +516,6 @@ class _DeadExceptFamilyLookupVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
 
 

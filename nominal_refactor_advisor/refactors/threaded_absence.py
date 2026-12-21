@@ -106,6 +106,7 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     _rewrite_loop_continues_to_returns,
     _statement_list_children,
 )
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 def _is_none_const(node: ast.AST) -> bool:
@@ -1458,13 +1459,9 @@ class _CallArgWrapping(ABC):
     def needed_symbols(self, family_name: str) -> tuple[str, ...]:
         raise NotImplementedError
 
-    @property
-    def uses_from_optional(self) -> bool:
-        return False
+    uses_from_optional = ConstantProperty[bool](False)
 
-    @property
-    def is_always_held(self) -> bool:
-        return False
+    is_always_held = ConstantProperty[bool](False)
 
 
 @dataclass(frozen=True)
@@ -1485,9 +1482,7 @@ class _HeldArgWrap(_CallArgWrapping):
 
     expr: ast.expr
 
-    @property
-    def is_always_held(self) -> bool:
-        return True
+    is_always_held = ConstantProperty[bool](True)
 
     def render(self, source: str, family_name: str) -> str:
         geometry = SourceTextGeometry(source)
@@ -1535,9 +1530,7 @@ class _FromOptionalArgWrap(_CallArgWrapping):
     def needed_symbols(self, family_name: str) -> tuple[str, ...]:
         return (family_name,)
 
-    @property
-    def uses_from_optional(self) -> bool:
-        return True
+    uses_from_optional = ConstantProperty[bool](True)
 
 
 @dataclass(frozen=True)

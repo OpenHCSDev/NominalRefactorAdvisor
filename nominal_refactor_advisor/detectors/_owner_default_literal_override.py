@@ -52,6 +52,7 @@ from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.codemod_authority_claims import ast_target_authority_claim_from_target
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,7 @@ class OwnerDefaultProjectionModule(RestatingSiteModule):
     sites: tuple[OwnerDefaultProjectionSite, ...]
 
 
-class _OwnerDefaultCollector(ast.NodeVisitor):
+class _OwnerDefaultCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect owner default constants and scalar-kwarg calls without type-switching AST nodes."""
 
     def __init__(self, module: ParsedModule) -> None:
@@ -119,9 +120,6 @@ class _OwnerDefaultCollector(ast.NodeVisitor):
         self._scope_parts.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def visit_Call(self, node: ast.Call) -> None:

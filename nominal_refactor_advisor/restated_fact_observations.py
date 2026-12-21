@@ -76,6 +76,7 @@ from nominal_refactor_advisor.registration_facets import (
     static_module_name,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 # A subject needs this many distinct string arms before it is a family spelled out.
 STRING_DISPATCH_MIN_ARMS = 3
@@ -532,9 +533,7 @@ class AttributeProbeSyntax:
     imported_modules: Mapping[str, str]
     """Each name `import` binds in the module, and the module it binds."""
 
-    @property
-    def receiver(self) -> ast.expr:
-        return self.access.object_argument
+    receiver = AliasProperty[ast.expr]('access.object_argument')
 
     @cached_property
     def ancestors(self) -> tuple[ast.AST, ...]:
@@ -1963,11 +1962,7 @@ class ModuleReferenceFacts:
             path=Path(self.file_path), import_name=self.module_name
         )
 
-    @property
-    def package_name(self) -> str:
-        """The package this module sits in (itself, if it is a package's `__init__`)."""
-
-        return self.module_identity.package_name
+    package_name = AliasProperty[str]('module_identity.package_name')
 
     @property
     def is_package_entry_file(self) -> bool:

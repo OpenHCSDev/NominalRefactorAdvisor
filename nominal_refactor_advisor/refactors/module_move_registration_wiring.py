@@ -49,6 +49,9 @@ from nominal_refactor_advisor.refactors.module_move_redirects import (
 )
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _INERT_MOVE_DECORATORS = frozenset(
     (
@@ -124,57 +127,44 @@ _INERT_REGISTRATION_BASE_NAMES = frozenset(
 )
 
 
-class _EmptyDictOrNoneProbe(ShallowAstNodeProbe):
-    """Whether an expression is a fresh empty dict (`{}`, `dict()`) or `None`."""
+@singledispatch
+def _empty_dict_or_none_probe(node: ast.AST) -> bool:
+    del node
+    return False
 
-    is_self_owned: bool = False
+@_empty_dict_or_none_probe.register(ast.Dict)
+def _empty_dict_or_none_probe_dict(node: ast.Dict) -> bool:
+    return not node.keys
 
-    def visit_Dict(self, node: ast.Dict) -> None:
-        self.is_self_owned = not node.keys
+@_empty_dict_or_none_probe.register(ast.Constant)
+def _empty_dict_or_none_probe_constant(node: ast.Constant) -> bool:
+    return node.value is None
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_self_owned = node.value is None
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.is_self_owned = (
-            ExpressionReference.decoded(node.func).qualified_name == "dict"
-            and not node.args
-            and not node.keywords
-        )
-
-    @classmethod
-    def matches(cls, node: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.is_self_owned
+@_empty_dict_or_none_probe.register(ast.Call)
+def _empty_dict_or_none_probe_call(node: ast.Call) -> bool:
+    return ExpressionReference.decoded(node.func).qualified_name == 'dict' and (not node.args) and (not node.keywords)
 
 
-class _EmptySequenceOrNoneProbe(ShallowAstNodeProbe):
-    """Whether an expression is `None` or an empty sequence (`[]`, `()`, `list()`, `tuple()`)."""
+@singledispatch
+def _empty_sequence_or_none_probe(node: ast.AST) -> bool:
+    del node
+    return False
 
-    is_empty: bool = False
+@_empty_sequence_or_none_probe.register(ast.Constant)
+def _empty_sequence_or_none_probe_constant(node: ast.Constant) -> bool:
+    return node.value is None
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_empty = node.value is None
+@_empty_sequence_or_none_probe.register(ast.List)
+def _empty_sequence_or_none_probe_list(node: ast.List) -> bool:
+    return not node.elts
 
-    def visit_List(self, node: ast.List) -> None:
-        self.is_empty = not node.elts
+@_empty_sequence_or_none_probe.register(ast.Tuple)
+def _empty_sequence_or_none_probe_tuple(node: ast.Tuple) -> bool:
+    return not node.elts
 
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.is_empty = not node.elts
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.is_empty = (
-            ExpressionReference.decoded(node.func).qualified_name in {"list", "tuple"}
-            and not node.args
-            and not node.keywords
-        )
-
-    @classmethod
-    def matches(cls, node: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.is_empty
+@_empty_sequence_or_none_probe.register(ast.Call)
+def _empty_sequence_or_none_probe_call(node: ast.Call) -> bool:
+    return ExpressionReference.decoded(node.func).qualified_name in {'list', 'tuple'} and (not node.args) and (not node.keywords)
 
 
 class _StarredExprProbe(ShallowAstNodeProbe):
@@ -192,40 +182,38 @@ class _StarredExprProbe(ShallowAstNodeProbe):
         return probe.is_starred
 
 
-class _SelfOwnedRegistryConfigProbe(ShallowAstNodeProbe):
-    """Whether a `RegistryConfig(...)` expression allocates only a class-owned registry."""
+@singledispatch
+def _self_owned_registry_config_probe(node: ast.AST) -> bool:
+    del node
+    return False
 
-    is_self_owned: bool = False
+@_self_owned_registry_config_probe.register(ast.Constant)
+def _self_owned_registry_config_probe_constant(node: ast.Constant) -> bool:
+    return node.value is None
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_self_owned = node.value is None
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if ExpressionReference.decoded(node.func).terminal_name != "RegistryConfig":
-            return
-        if any(_StarredExprProbe.matches(arg) for arg in node.args):
-            return
-        keywords = CallKeywords.of(node.keywords)
-        if keywords.splats:
-            return
-        kw_map = {entry.name: entry.value for entry in keywords.named}
-        dict_expr = kw_map.get("registry_dict")
-        if dict_expr is None and node.args:
-            dict_expr = node.args[0]
-        if dict_expr is None or not _EmptyDictOrNoneProbe.matches(dict_expr):
-            return
-        sec_expr = kw_map.get("secondary_registries")
-        if sec_expr is None and len(node.args) >= 5:
-            sec_expr = node.args[4]
-        if sec_expr is not None and not _EmptySequenceOrNoneProbe.matches(sec_expr):
-            return
-        self.is_self_owned = True
-
-    @classmethod
-    def matches(cls, node: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.is_self_owned
+@_self_owned_registry_config_probe.register(ast.Call)
+def _self_owned_registry_config_probe_call(node: ast.Call) -> bool:
+    _result: bool = False
+    if ExpressionReference.decoded(node.func).terminal_name != 'RegistryConfig':
+        return _result
+    if any((_StarredExprProbe.matches(arg) for arg in node.args)):
+        return _result
+    keywords = CallKeywords.of(node.keywords)
+    if keywords.splats:
+        return _result
+    kw_map = {entry.name: entry.value for entry in keywords.named}
+    dict_expr = kw_map.get('registry_dict')
+    if dict_expr is None and node.args:
+        dict_expr = node.args[0]
+    if dict_expr is None or not _empty_dict_or_none_probe(dict_expr):
+        return _result
+    sec_expr = kw_map.get('secondary_registries')
+    if sec_expr is None and len(node.args) >= 5:
+        sec_expr = node.args[4]
+    if sec_expr is not None and (not _empty_sequence_or_none_probe(sec_expr)):
+        return _result
+    _result = True
+    return _result
 
 
 class _SelfOwnedRegistryAttrRule(Family, ABC, root=True):
@@ -251,7 +239,7 @@ class _SelfOwnedRegistryAttrRule(Family, ABC, root=True):
 class _RegistryAttrRule(_SelfOwnedRegistryAttrRule, name="__registry__"):
     @classmethod
     def allows_value(cls, node: ast.expr) -> bool:
-        return _EmptyDictOrNoneProbe.matches(node)
+        return _empty_dict_or_none_probe(node)
 
 
 class _SecondaryRegistriesAttrRule(
@@ -259,13 +247,13 @@ class _SecondaryRegistriesAttrRule(
 ):
     @classmethod
     def allows_value(cls, node: ast.expr) -> bool:
-        return _EmptySequenceOrNoneProbe.matches(node)
+        return _empty_sequence_or_none_probe(node)
 
 
 class _RegistryConfigAttrRule(_SelfOwnedRegistryAttrRule, name="__registry_config__"):
     @classmethod
     def allows_value(cls, node: ast.expr) -> bool:
-        return _SelfOwnedRegistryConfigProbe.matches(node)
+        return _self_owned_registry_config_probe(node)
 
 
 class _ExternalRegistryAttrProbe(ShallowAstNodeProbe):
@@ -354,9 +342,7 @@ def _class_declares_external_registry_target(class_node: ast.ClassDef) -> bool:
     if meta_name is not None and meta_name not in _SELF_OWNED_METACLASS_NAMES:
         return True
     for kw in CallKeywords.of(class_node.keywords).named:
-        if kw.name == "registry_config" and not _SelfOwnedRegistryConfigProbe.matches(
-            kw.value
-        ):
+        if kw.name == "registry_config" and not _self_owned_registry_config_probe(kw.value):
             return True
     return _ExternalRegistryAttrProbe.body_declares_external(class_node.body)
 
@@ -519,20 +505,9 @@ _MUTATING_METHOD_NAMES = frozenset(
 )
 
 
-class _AttributeReceiverProbe(ShallowAstNodeProbe):
-    """The receiver of `receiver.name`; no receiver for any other expression."""
-
-    def __init__(self) -> None:
-        self.receivers: tuple[ast.expr, ...] = ()
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.receivers = (node.value,)
-
-    @classmethod
-    def of(cls, node: ast.expr) -> tuple[ast.expr, ...]:
-        probe = cls()
-        probe.visit(node)
-        return probe.receivers
+def _attribute_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
+    node = as_ast(node, ast.Attribute)
+    return () if node is None else ((node.value,))
 
 
 class _CallArgumentsProbe(ShallowAstNodeProbe):
@@ -570,7 +545,7 @@ class _FreshValueProbe(ShallowAstNodeProbe):
             self.fresh = True
             return
         self.fresh = any(
-            _is_super_call(receiver) for receiver in _AttributeReceiverProbe.of(node.func)
+            _is_super_call(receiver) for receiver in _attribute_receiver_probe(node.func)
         )
 
     @classmethod
@@ -614,13 +589,10 @@ class _HookTargetWrite(ShallowAstNodeProbe):
             self.probe.escape_through(node.value)
 
 
-class _SkipsNestedScopes(ast.NodeVisitor):
+class _SkipsNestedScopes(FunctionDefVisitorMixin, ast.NodeVisitor):
     """A visitor of one scope's own statements: a nested function or lambda runs later."""
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        return
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         return
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
@@ -744,7 +716,7 @@ class _InitSubclassEscapeProbe(_SkipsNestedScopes):
         reference = ExpressionReference.decoded(func)
         if reference.identifier in _CLASS_LOCAL_BUILTIN_CALLS:
             return
-        for receiver in _AttributeReceiverProbe.of(func):
+        for receiver in _attribute_receiver_probe(func):
             if _is_super_call(receiver) or self.is_owned(receiver):
                 return
             if reference.terminal_name in _MUTATING_METHOD_NAMES:
@@ -950,19 +922,9 @@ def _metaclass_declares_registration(
     return False
 
 
-class _FalsyConstantProbe(ShallowAstNodeProbe):
-    """Whether an AST expression is a literal `None` or `False` constant."""
-
-    is_falsy_constant: bool = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_falsy_constant = node.value in (None, False)
-
-    @classmethod
-    def matches(cls, node: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.is_falsy_constant
+def _falsy_constant_probe(node: ast.AST) -> bool:
+    node = as_ast(node, ast.Constant)
+    return False if node is None else (node.value in (None, False))
 
 
 class _RegistryDictAssignProbe(ast.NodeVisitor):
@@ -973,7 +935,7 @@ class _RegistryDictAssignProbe(ast.NodeVisitor):
         self.allocates_registry = False
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        if _EmptyDictOrNoneProbe.matches(node.value):
+        if _empty_dict_or_none_probe(node.value):
             for target in node.targets:
                 if (
                     ExpressionReference.decoded(target).qualified_name
@@ -1035,7 +997,7 @@ def _moved_class_establishes_self_owned_registry(
     root_keywords = frozenset(
         kw.name
         for kw in CallKeywords.of(moved_anc.keywords).named
-        if kw.name != "metaclass" and not _FalsyConstantProbe.matches(kw.value)
+        if kw.name != "metaclass" and not _falsy_constant_probe(kw.value)
     )
     if not _init_subclass_allocates_own_registry_for_keywords(anc_node, root_keywords):
         return False
@@ -1188,25 +1150,23 @@ def _source_runtime_imports_package(
     return _table_runtime_imports_module(source_table, package_name, import_graph)
 
 
-class _DunderPathNameProbe(ShallowAstNodeProbe):
-    """Whether an expression is the identifier `__path__`."""
-
-    is_dunder_path: bool = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_dunder_path = node.id == "__path__"
+def _dunder_path_name_probe(node: ast.AST) -> bool:
+    node = as_ast(node, ast.Name)
+    return False if node is None else (node.id == '__path__')
 
 
-class _CalleeTerminalNameProbe(ShallowAstNodeProbe):
-    """Extract the terminal identifier from a bare name or attribute call target."""
+@singledispatch
+def _callee_terminal_name_probe(node: ast.AST) -> str | None:
+    del node
+    return None
 
-    terminal_name: str | None = None
+@_callee_terminal_name_probe.register(ast.Name)
+def _callee_terminal_name_probe_name(node: ast.Name) -> str | None:
+    return node.id
 
-    def visit_Name(self, node: ast.Name) -> None:
-        self.terminal_name = node.id
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.terminal_name = node.attr
+@_callee_terminal_name_probe.register(ast.Attribute)
+def _callee_terminal_name_probe_attribute(node: ast.Attribute) -> str | None:
+    return node.attr
 
 
 class _PackageDynamicSubmoduleDiscoveryProbe(ast.NodeVisitor):
@@ -1221,9 +1181,7 @@ class _PackageDynamicSubmoduleDiscoveryProbe(ast.NodeVisitor):
         self.imports_modules = False
 
     def visit_Call(self, node: ast.Call) -> None:
-        callee_probe = _CalleeTerminalNameProbe()
-        callee_probe.visit(node.func)
-        callee = callee_probe.terminal_name
+        callee = _callee_terminal_name_probe(node.func)
         if callee in self._ITER_NAMES and self._passes_dunder_path(node):
             self.iterates_path = True
         elif callee in self._IMPORT_NAMES:
@@ -1233,15 +1191,11 @@ class _PackageDynamicSubmoduleDiscoveryProbe(ast.NodeVisitor):
     @staticmethod
     def _passes_dunder_path(call: ast.Call) -> bool:
         if call.args:
-            probe = _DunderPathNameProbe()
-            probe.visit(call.args[0])
-            if probe.is_dunder_path:
+            if _dunder_path_name_probe(call.args[0]):
                 return True
         for keyword in call.keywords:
             if keyword.arg == "path":
-                probe = _DunderPathNameProbe()
-                probe.visit(keyword.value)
-                if probe.is_dunder_path:
+                if _dunder_path_name_probe(keyword.value):
                     return True
         return False
 

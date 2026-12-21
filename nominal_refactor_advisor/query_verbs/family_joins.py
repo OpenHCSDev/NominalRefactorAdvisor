@@ -17,6 +17,7 @@ from typing import Any
 
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import QueryClassRecord
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _LOOKUP_METHODS = frozenset({"member_named", "member_or_default"})
 _SELF_OR_CLS_NAMES = frozenset({"self", "cls"})
@@ -262,7 +263,7 @@ def _callee_simple_name(func_expr: ast.AST) -> str:
     return attr_probe.attr_name
 
 
-class _ModuleJoinScanner(ast.NodeVisitor):
+class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Scan one module for `Target.member_named(...)` sites and helper/partial forwarders."""
 
     def __init__(self) -> None:
@@ -291,9 +292,6 @@ class _ModuleJoinScanner(ast.NodeVisitor):
         self._func_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._enter_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._enter_function(node)
 
     def _resolve_enclosing_param(self, arg_name: str) -> tuple[str, int]:

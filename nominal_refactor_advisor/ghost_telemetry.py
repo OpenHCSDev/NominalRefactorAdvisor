@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout
+from nominal_refactor_advisor.cache_paths import open_wal_sqlite
 
 _DEFAULT_DB_FILENAME = "hits.sqlite3"
 _BUSY_TIMEOUT_MS = 50
@@ -62,19 +63,15 @@ class GhostTelemetryStore:
         return cls(layout.ghost_telemetry / cls.db_filename)
 
     def _connect(self, *, create: bool) -> sqlite3.Connection | None:
-        if create:
-            self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        elif not self.db_path.is_file():
+        if not create and not self.db_path.is_file():
             return None
-        conn = sqlite3.connect(
-            str(self.db_path),
+        conn = open_wal_sqlite(
+            self.db_path,
             timeout=_BUSY_TIMEOUT_MS / 1000.0,
-            isolation_level=None,
+            busy_timeout_ms=_BUSY_TIMEOUT_MS,
+            ensure_wal=create,
         )
-        conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
         if create:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute(_SCHEMA_SQL)
         return conn
 

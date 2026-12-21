@@ -55,6 +55,9 @@ from nominal_refactor_advisor.refactors.collapse_protocol import (
     _AllExportFinder,
     _import_from_remaining_line,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _DATACLASS_DEFAULT_KEYS: frozenset[str] = frozenset({"default", "default_factory"})
@@ -209,9 +212,7 @@ class _CollapsedClassTarget:
     cls_obj: OverlapClass
     module_name: str
 
-    @property
-    def simple_name(self) -> str:
-        return self.cls_obj.facts.simple_name
+    simple_name = AliasProperty[str]('cls_obj.facts.simple_name')
 
 
 class _ModuleRefRewriteVisitor(ast.NodeVisitor):
@@ -1792,7 +1793,7 @@ class _ResolvedBoundaryReplacement:
         return f"from {self.replacement_parsed.module_name} import {self.replacement_name}"
 
 
-class _TopLevelFunctionSpanFinder(ast.NodeVisitor):
+class _TopLevelFunctionSpanFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Locate a module-level function definition and its full decorator-inclusive line span."""
 
     def __init__(self, target_name: str) -> None:
@@ -1804,11 +1805,6 @@ class _TopLevelFunctionSpanFinder(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node.name == self._target_name and self._span is None:
-            dec_lines = [d.lineno for d in node.decorator_list]
-            self._span = (min(dec_lines, default=node.lineno), node.end_lineno or node.lineno)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         if node.name == self._target_name and self._span is None:
             dec_lines = [d.lineno for d in node.decorator_list]
             self._span = (min(dec_lines, default=node.lineno), node.end_lineno or node.lineno)
@@ -1841,7 +1837,7 @@ class _DirectNameMatcher(ast.NodeVisitor):
         return
 
 
-class _TopLevelSymbolPresenceFinder(ast.NodeVisitor):
+class _TopLevelSymbolPresenceFinder(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Check whether a symbol is declared or imported at module top level."""
 
     def __init__(self, target_name: str) -> None:
@@ -1853,10 +1849,6 @@ class _TopLevelSymbolPresenceFinder(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node.name == self._target_name:
-            self.found = True
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         if node.name == self._target_name:
             self.found = True
 
@@ -2006,14 +1998,11 @@ class _AbsorbedOptionalFieldVisitor(ast.NodeVisitor):
         )
 
 
-class _StringConstantProbe(ast.NodeVisitor):
-    """Detect a string literal AST Constant without isinstance."""
-
-    def __init__(self) -> None:
-        self.is_str: bool = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_str = str(node.value) == node.value
+def _string_constant_probe(root: ast.AST) -> bool:
+    _result: bool = False
+    for node in iter_ast_nodes(root, ast.Constant):
+        _result = str(node.value) == node.value
+    return _result
 
 
 class _KeepFieldInsertLineVisitor(ast.NodeVisitor):
@@ -2026,9 +2015,7 @@ class _KeepFieldInsertLineVisitor(ast.NodeVisitor):
     def visit_Expr(self, node: ast.Expr) -> None:
         if self.insert_after_line != self._class_lineno:
             return
-        probe = _StringConstantProbe()
-        probe.visit(node.value)
-        if probe.is_str:
+        if _string_constant_probe(node.value):
             self.insert_after_line = node.end_lineno or node.lineno
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -2237,7 +2224,7 @@ def _validate_parallel_duplicate(
     )
 
 
-class _IdentityDiscriminationProbe(ast.NodeVisitor):
+class _IdentityDiscriminationProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Detect runtime checks that distinguish `keep_name` from a `dup_name` in the same function."""
 
     def __init__(self, keep_name: str, dup_names: frozenset[str]) -> None:
@@ -2268,9 +2255,6 @@ class _IdentityDiscriminationProbe(ast.NodeVisitor):
             self._seen_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_scope(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_scope(node)
 
     def visit_Call(self, node: ast.Call) -> None:

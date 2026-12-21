@@ -62,6 +62,7 @@ from nominal_refactor_advisor.refactors.module_move import (
     RelocateSymbolsToModuleOperation,
     RelocateSymbolsToNewModuleOperation,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -71,9 +72,7 @@ class HubEdge:
     refusal: ClosesCycle
     names: tuple[str, ...]
 
-    @property
-    def reader(self) -> str:
-        return self.refusal.hidden.module.module_name
+    reader = AliasProperty[str]('refusal.hidden.module.module_name')
 
     @staticmethod
     def hub_of(refusal: ClosesCycle) -> str | None:

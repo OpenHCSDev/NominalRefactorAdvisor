@@ -89,6 +89,7 @@ from nominal_refactor_advisor.semantic_descent import (
     SemanticAuthorityKind,
 )
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from functools import singledispatch
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1731,18 +1732,11 @@ class PartialSiblingCapabilityFindingRecipeSynthesizer(
                 qualname=base_cls.qualname,
             ),
         )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Make `{mixin_cls.qualname}` inherit `{base_cls.qualname}` and prune redundant "
+        return self.prove_operation_for_finding(
+            finding, context, operation, f"Make `{mixin_cls.qualname}` inherit `{base_cls.qualname}` and prune redundant "
                     f"`{base_cls.simple_name}` from leaf headers so edit locations drop to 1 "
-                    "without adding the mixin to omitted siblings."
-                ),
-            ).with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+                    "without adding the mixin to omitted siblings.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 class _EllipsisConstantProbe(ShallowAstNodeProbe):
@@ -1754,26 +1748,27 @@ class _EllipsisConstantProbe(ShallowAstNodeProbe):
         self.is_ellipsis = node.value is Ellipsis
 
 
-class _MemberlessStatementProbe(ShallowAstNodeProbe):
-    """Whether a class-body statement is `pass` or a bare `...` expression."""
+@singledispatch
+def _memberless_statement_probe(node: ast.AST) -> bool:
+    del node
+    return False
 
-    is_empty: bool = False
+@_memberless_statement_probe.register(ast.Pass)
+def _memberless_statement_probe_pass(node: ast.Pass) -> bool:
+    del node
+    return True
 
-    def visit_Pass(self, node: ast.Pass) -> None:
-        self.is_empty = True
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        probe = _EllipsisConstantProbe()
-        probe.visit(node.value)
-        self.is_empty = probe.is_ellipsis
+@_memberless_statement_probe.register(ast.Expr)
+def _memberless_statement_probe_expr(node: ast.Expr) -> bool:
+    probe = _EllipsisConstantProbe()
+    probe.visit(node.value)
+    return probe.is_ellipsis
 
 
 def _is_memberless_class_node(class_node: ast.ClassDef) -> bool:
     start_idx = 1 if ast.get_docstring(class_node) is not None else 0
     for stmt in class_node.body[start_idx:]:
-        probe = _MemberlessStatementProbe()
-        probe.visit(stmt)
-        if not probe.is_empty:
+        if not _memberless_statement_probe(stmt):
             return False
     return True
 

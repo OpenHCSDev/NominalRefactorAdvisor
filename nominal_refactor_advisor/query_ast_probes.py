@@ -17,6 +17,8 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.query_records import ForeignValueAdapter
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 
 _PASSTHROUGH_ITER_FUNCS: frozenset[str] = frozenset(
     {"enumerate", "reversed", "sorted", "iter", "tuple", "list", "set", "frozenset"}
@@ -105,18 +107,17 @@ class _NoneConstantAdapter(_ConstantValueAdapter):
         probe.is_unnamed = True
 
 
-class _ConstantStrProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.values: list[str] = []
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.values.extend(_ConstantValueAdapter.decode(node.value).as_str_tuple())
+def _constant_str_probe(node: ast.AST) -> list[str]:
+    node = as_ast(node, ast.Constant)
+    if node is None:
+        return []
+    _result: list[str] = []
+    _result.extend(_ConstantValueAdapter.decode(node.value).as_str_tuple())
+    return _result
 
 
 def _constant_str_values(node: ast.AST) -> tuple[str, ...]:
-    probe = _ConstantStrProbe()
-    probe.visit(node)
-    return tuple(probe.values)
+    return tuple(_constant_str_probe(node))
 
 
 def _bare_name_id(node: ast.AST) -> str:
@@ -334,12 +335,9 @@ class _AttrAccessProbe(ShallowAstNodeProbe):
         self.matches.append((node.value, node.attr))
 
 
-class _EnumerateCallProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_enumerate = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.is_enumerate = _bare_name_id(node.func) == "enumerate"
+def _enumerate_call_probe(node: ast.AST):
+    node = as_ast(node, ast.Call)
+    return False if node is None else (_bare_name_id(node.func) == 'enumerate')
 
 
 class _LambdaNodeProbe(ShallowAstNodeProbe):
@@ -364,43 +362,26 @@ class _DottedOwnerProbe(ShallowAstNodeProbe):
 
 
 def _is_enumerate_call(node: ast.expr) -> bool:
-    probe = _EnumerateCallProbe()
-    probe.visit(node)
-    return probe.is_enumerate
+    return _enumerate_call_probe(node)
 
 
-class _ItemsCallProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_items = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.is_items = not node.args and _name_or_attr_tail(node.func) == "items" and (
-            _bare_name_id(node.func) != "items"
-        )
+def _items_call_probe(node: ast.AST):
+    node = as_ast(node, ast.Call)
+    return False if node is None else (not node.args and _name_or_attr_tail(node.func) == 'items' and (_bare_name_id(node.func) != 'items'))
 
 
 def _is_items_call(node: ast.expr) -> bool:
     """`mapping.items()`: iteration yields `(key, value)` pairs."""
-    probe = _ItemsCallProbe()
-    probe.visit(node)
-    return probe.is_items
+    return _items_call_probe(node)
 
 
-class _StarredProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_starred = False
-
-    def visit_Starred(self, node: ast.Starred) -> None:
-        self.is_starred = True
 
 
 def _leading_positional_args(call: ast.Call) -> tuple[ast.expr, ...]:
     """Positional arguments before the first `*args`: their positions are known."""
     leading: list[ast.expr] = []
     for arg in call.args:
-        probe = _StarredProbe()
-        probe.visit(arg)
-        if probe.is_starred:
+        if is_ast(arg, ast.Starred):
             break
         leading.append(arg)
     return tuple(leading)
@@ -461,27 +442,19 @@ def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
             yield from _statement_blocks(block)
 
 
-class _LiteralProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_literal = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_literal = True
 
 
 def _passes_literal(call: ast.Call) -> bool:
     """Whether any argument the call passes is a literal constant (`step=0`, `None`, `True`)."""
     for arg in (*call.args, *(keyword.value for keyword in call.keywords)):
-        probe = _LiteralProbe()
-        probe.visit(arg)
-        if probe.is_literal:
+        if is_ast(arg, ast.Constant):
             return True
     return False
 
 
 def _method_call(node: ast.expr) -> tuple[ast.Call, ast.expr, str] | None:
     """(the call, its receiver, the method) when `node` calls a method on a receiver."""
-    call = _CallNodeProbe.of(node)
+    call = as_ast(node, ast.Call)
     if call is None:
         return None
     probe = _AttrAccessProbe()
@@ -496,7 +469,7 @@ class _ConstructionAssignProbe(ShallowAstNodeProbe):
         self.bound: tuple[ast.expr, ast.Call] | None = None
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        call = _CallNodeProbe.of(node.value)
+        call = as_ast(node.value, ast.Call)
         if len(node.targets) == 1 and call is not None:
             self.bound = (node.targets[0], call)
 
@@ -507,37 +480,20 @@ class _ConstructionAssignProbe(ShallowAstNodeProbe):
         return probe.bound
 
 
-class _CallNodeProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.call: ast.Call | None = None
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.call = node
-
-    @classmethod
-    def of(cls, node: ast.AST) -> ast.Call | None:
-        probe = cls()
-        probe.visit(node)
-        return probe.call
 
 
-class _StatementCallProbe(ShallowAstNodeProbe):
-    """Extract a bare statement's call (`obj.setup(...)` or `await obj.setup(...)`)."""
+@singledispatch
+def _statement_call_probe(node: ast.AST) -> ast.Call | None:
+    del node
+    return None
 
-    def __init__(self) -> None:
-        self.call: ast.Call | None = None
+@_statement_call_probe.register(ast.Call)
+def _statement_call_probe_call(node: ast.Call) -> ast.Call | None:
+    return node
 
-    def visit_Call(self, node: ast.Call) -> None:
-        self.call = node
-
-    def visit_Await(self, node: ast.Await) -> None:
-        self.call = _CallNodeProbe.of(node.value)
-
-    @classmethod
-    def of(cls, node: ast.AST) -> ast.Call | None:
-        probe = cls()
-        probe.visit(node)
-        return probe.call
+@_statement_call_probe.register(ast.Await)
+def _statement_call_probe_await(node: ast.Await) -> ast.Call | None:
+    return as_ast(node.value, ast.Call)
 
 
 class _ModuleSyntaxProbe(AstNodeVisitor):
@@ -683,7 +639,7 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
         self.generic_visit(node)
 
     def visit_Expr(self, node: ast.Expr) -> None:
-        call = _StatementCallProbe.of(node.value)
+        call = _statement_call_probe(node.value)
         if call is not None:
             method = _method_call(call)
             if method is not None:
@@ -742,39 +698,36 @@ def _self_call(node: ast.expr, leading: str) -> str:
     return member if _bare_name_id(receiver) in {"self", "cls"} and first == leading else ""
 
 
-class _OrProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_or = False
-
-    def visit_Or(self, node: ast.Or) -> None:
-        self.is_or = True
 
 
-class _AnsweredValueProbe(ShallowAstNodeProbe):
-    """How a returned expression answers from a sibling call on `leading`."""
+@singledispatch
+def _answered_value_probe(node: ast.AST, leading: str) -> tuple[str, str]:
+    del node, leading
+    return ('', '')
 
-    def __init__(self, leading: str) -> None:
-        self.leading = leading
-        self.answer: tuple[str, str] = ("", "")
+@_answered_value_probe.register(ast.BoolOp)
+def _answered_value_probe_boolop(node: ast.BoolOp, leading: str) -> tuple[str, str]:
+    _result: tuple[str, str] = ('', '')
+    if is_ast(node.op, ast.Or) and len(node.values) == 2:
+        _result = (_self_call(node.values[0], leading), '`or` default')
+    return _result
 
-    def visit_BoolOp(self, node: ast.BoolOp) -> None:
-        op = _OrProbe()
-        op.visit(node.op)
-        if op.is_or and len(node.values) == 2:
-            self.answer = (_self_call(node.values[0], self.leading), "`or` default")
+@_answered_value_probe.register(ast.IfExp)
+def _answered_value_probe_ifexp(node: ast.IfExp, leading: str) -> tuple[str, str]:
+    sibling = _self_call(node.body, leading) or _self_call(node.orelse, leading)
+    return (sibling, 'conditional default')
 
-    def visit_IfExp(self, node: ast.IfExp) -> None:
-        sibling = _self_call(node.body, self.leading) or _self_call(node.orelse, self.leading)
-        self.answer = (sibling, "conditional default")
-
-    def visit_Call(self, node: ast.Call) -> None:
-        sibling = _self_call(node, self.leading)
-        convert = _bare_name_id(node.func)
-        if sibling and not sibling.startswith("_"):
-            self.answer = (sibling, "no fallback (an alias)")
-        elif convert and _passes_one_value(node):
-            inner = _self_call(node.args[0], self.leading)
-            self.answer = (inner, f"its result converted by `{convert}`") if inner else ("", "")
+@_answered_value_probe.register(ast.Call)
+def _answered_value_probe_call(node: ast.Call, leading: str) -> tuple[str, str]:
+    _result: tuple[str, str] = ('', '')
+    sibling = _self_call(node, leading)
+    convert = _bare_name_id(node.func)
+    if sibling and (not sibling.startswith('_')):
+        _result = (sibling, 'no fallback (an alias)')
+    elif convert and _passes_one_value(node):
+        inner = _self_call(node.args[0], leading)
+        _result = (inner, f'its result converted by `{convert}`') if inner else ('', '')
+    return _result
 
 
 def _passes_one_value(call: ast.Call) -> bool:
@@ -782,24 +735,26 @@ def _passes_one_value(call: ast.Call) -> bool:
     return len(call.args) == 1 and not call.keywords
 
 
-class _AnsweringStatementProbe(ShallowAstNodeProbe):
-    """How a function's only statement answers from a sibling call on `leading`."""
+@singledispatch
+def _answering_statement_probe(node: ast.AST, leading: str) -> tuple[str, str]:
+    del node, leading
+    return ('', '')
 
-    def __init__(self, leading: str) -> None:
-        self.leading = leading
-        self.answer: tuple[str, str] = ("", "")
+@_answering_statement_probe.register(ast.Return)
+def _answering_statement_probe_return(node: ast.Return, leading: str) -> tuple[str, str]:
+    _result: tuple[str, str] = ('', '')
+    for value in optional_values(node):
+        _result = _answered_value_probe(value, leading)
+    return _result
 
-    def visit_Return(self, node: ast.Return) -> None:
-        for value in optional_values(node):
-            probe = _AnsweredValueProbe(self.leading)
-            probe.visit(value)
-            self.answer = probe.answer
-
-    def visit_Try(self, node: ast.Try) -> None:
-        returned = _ReturnedValueProbe.of(node.body)
-        handled = [_ReturnedValueProbe.returns(handler.body) for handler in node.handlers]
-        if returned is not None and handled == [True]:
-            self.answer = (_self_call(returned, self.leading), "default on exception")
+@_answering_statement_probe.register(ast.Try)
+def _answering_statement_probe_try(node: ast.Try, leading: str) -> tuple[str, str]:
+    _result: tuple[str, str] = ('', '')
+    returned = _ReturnedValueProbe.of(node.body)
+    handled = [_ReturnedValueProbe.returns(handler.body) for handler in node.handlers]
+    if returned is not None and handled == [True]:
+        _result = (_self_call(returned, leading), 'default on exception')
+    return _result
 
 
 class _ReturnedValueProbe(ShallowAstNodeProbe):
@@ -842,6 +797,4 @@ def _answered_from(body: Sequence[ast.stmt], leading: str) -> tuple[str, str]:
     statements = body[1:] if leading_docstring else body
     if len(statements) != 1:
         return "", ""
-    probe = _AnsweringStatementProbe(leading)
-    probe.visit(statements[0])
-    return probe.answer
+    return _answering_statement_probe(statements[0], leading)

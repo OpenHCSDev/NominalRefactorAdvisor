@@ -20,10 +20,7 @@ from typing import ClassVar, cast
 
 from nominal_refactor_advisor.ast_field_decoders import alias_names
 from nominal_refactor_advisor.source_operand_provenance import SourceOperandOrigin
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.declared_family import ForeignAdapter
 from nominal_refactor_advisor.foreign_family import LiteralSequence
 from nominal_refactor_advisor.refactors.module_move_redirects import (
@@ -167,6 +164,9 @@ from nominal_refactor_advisor.public_exports import (
     module_public_export_contract,
 )
 from nominal_refactor_advisor.python_module_identity import PythonModulePathIdentity
+from nominal_refactor_advisor.semantic_match import is_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -318,9 +318,7 @@ class SourceTopLevelSymbolClosureMoveRequest:
     maximum_moved_symbol_count: int | None
     rationale: str = ""
 
-    @property
-    def source_path(self) -> str:
-        return self.selection.source_path
+    source_path = AliasProperty[str]('selection.source_path')
 
 
 def _stranded_noqa_f401_imports(
@@ -4908,21 +4906,6 @@ class _MovedImports:
         return f"from {parents.pop()} import {names}"
 
 
-class _StoreContextProbe(ShallowAstNodeProbe):
-    """Detect whether an AST expression context node is ``ast.Store``."""
-
-    def __init__(self) -> None:
-        self._is_store = False
-
-    def visit_Store(self, node: ast.Store) -> None:
-        del node
-        self._is_store = True
-
-    @classmethod
-    def matches(cls, ctx: ast.expr_context) -> bool:
-        probe = cls()
-        probe.visit(ctx)
-        return probe._is_store
 
 
 @dataclass(frozen=True)
@@ -4945,7 +4928,7 @@ class _MovedScopeBindings:
         )
 
 
-class _MovedScopeBindingCollector(ast.NodeVisitor):
+class _MovedScopeBindingCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect direct non-import bindings and local imports within one scope."""
 
     def __init__(
@@ -4992,12 +4975,6 @@ class _MovedScopeBindingCollector(ast.NodeVisitor):
         else:
             self._non_import_names.add(node.name)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if node is self._root:
-            self._collect_function_root(node)
-        else:
-            self._non_import_names.add(node.name)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if node is self._root:
             for statement in node.body:
@@ -5009,7 +4986,7 @@ class _MovedScopeBindingCollector(ast.NodeVisitor):
         del node
 
     def visit_Name(self, node: ast.Name) -> None:
-        if _StoreContextProbe.matches(node.ctx):
+        if is_ast(node.ctx, ast.Store):
             self._non_import_names.add(node.id)
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
@@ -5061,7 +5038,7 @@ class _MovedScopeBindingCollector(ast.NodeVisitor):
             )
 
 
-class _RedundantLocalImportVisitor(ast.NodeVisitor):
+class _RedundantLocalImportVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Find local import statements inside moved declarations already bound at
     the destination module's runtime top level."""
 
@@ -5098,9 +5075,6 @@ class _RedundantLocalImportVisitor(ast.NodeVisitor):
         self._visit_suite(node.body)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_scoped(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_scoped(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:

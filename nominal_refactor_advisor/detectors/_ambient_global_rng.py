@@ -12,10 +12,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterator, Sequence
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
 from nominal_refactor_advisor.detectors._restated_facts import (
@@ -31,6 +28,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from functools import singledispatch
 
 _GLOBAL_SEED_CALLS = frozenset(
     {
@@ -64,31 +62,27 @@ def _is_exempt_entrypoint(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return _takes_cli_namespace(fn)
 
 
-class _ContextTargetProbe(ShallowAstNodeProbe):
-    """Extract the dotted callable target of a `with` item's context expression."""
+@singledispatch
+def _context_target_probe(node: ast.AST):
+    del node
+    return ''
 
-    def __init__(self) -> None:
-        self.target = ""
+@_context_target_probe.register(ast.Call)
+def _context_target_probe_call(node: ast.Call):
+    return ExpressionReference.decoded(node.func).qualified_name or ''
 
-    def visit_Call(self, node: ast.Call) -> None:
-        self.target = ExpressionReference.decoded(node.func).qualified_name or ""
+@_context_target_probe.register(ast.Attribute)
+def _context_target_probe_attribute(node: ast.Attribute):
+    return ExpressionReference.decoded(node).qualified_name or ''
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.target = ExpressionReference.decoded(node).qualified_name or ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.target = node.id
-
-    @classmethod
-    def target_of(cls, expr: ast.expr) -> str:
-        probe = cls()
-        probe.visit(expr)
-        return probe.target
+@_context_target_probe.register(ast.Name)
+def _context_target_probe_name(node: ast.Name):
+    return node.id
 
 
 def _is_scoped_rng_context(node: ast.With | ast.AsyncWith) -> bool:
     for item in node.items:
-        target = _ContextTargetProbe.target_of(item.context_expr)
+        target = _context_target_probe(item.context_expr)
         if any(token in target for token in _SCOPED_RNG_TOKENS):
             return True
     return False

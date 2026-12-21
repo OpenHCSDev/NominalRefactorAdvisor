@@ -45,6 +45,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.semantic_match import base_simple_name as _base_simple_name
 
 _DECLARED_FAMILY_NAME = "DeclaredFamily"
 _NULL_MEMBER_NAME = "NullMember"
@@ -275,17 +276,6 @@ def _extract_annotated_class_name(annotation: ast.expr) -> str:
         return "" if annotation.id == "None" else annotation.id
     if isinstance(annotation, ast.Attribute):
         return annotation.attr
-    return ""
-
-
-def _base_simple_name(base: ast.expr) -> str:
-    current: ast.expr = base
-    if isinstance(current, ast.Subscript):
-        current = current.value
-    if isinstance(current, ast.Name):
-        return current.id
-    if isinstance(current, ast.Attribute):
-        return current.attr
     return ""
 
 

@@ -57,6 +57,7 @@ from nominal_refactor_advisor.refactors.sibling_predicate import (
     ExtractSiblingPredicateHelperOperation,
     _ClassNodeLocator,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _INERT_BASES: frozenset[str] = frozenset(
     {
@@ -72,7 +73,7 @@ _INERT_BASES: frozenset[str] = frozenset(
 )
 
 
-class _DirectMethodFinder(ShallowAstNodeProbe):
+class _DirectMethodFinder(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     """Locate one direct `def`/`async def` statement in a class body without `isinstance`."""
 
     def __init__(self, method_name: str) -> None:
@@ -80,10 +81,6 @@ class _DirectMethodFinder(ShallowAstNodeProbe):
         self.matched: ast.FunctionDef | ast.AsyncFunctionDef | None = None
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node.name == self._method_name:
-            self.matched = node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         if node.name == self._method_name:
             self.matched = node
 

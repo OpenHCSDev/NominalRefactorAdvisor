@@ -29,6 +29,7 @@ from nominal_refactor_advisor.value_expression import (
     OpaqueValueExpression as OpaqueValueExpression,
 )
 from nominal_refactor_advisor.value_graph import DataclassGraphValue
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 CallValueT = TypeVar("CallValueT")
 
@@ -180,9 +181,7 @@ class UnannotatedParameter(CompactFunctionParameter, ABC):
     def undefaulted(self) -> UndefaultedFunctionParameter:
         return UndefaultedUnannotatedParameter(self.name, self.kind)
 
-    @property
-    def plain_undefaulted_names(self) -> frozenset[str]:
-        return self.undefaulted_names
+    plain_undefaulted_names = AliasProperty[frozenset[str]]('undefaulted_names')
 
     @property
     def annotations_by_name(self) -> dict[str, str]:
@@ -266,13 +265,9 @@ class CompactCallBinding(ABC, Generic[CallValueT]):
 class ExactCompactCallBinding(CompactCallBinding[CallValueT]):
     arguments: tuple[CompactBoundCallArgument[CallValueT], ...]
 
-    @property
-    def is_exact(self) -> bool:
-        return True
+    is_exact = ConstantProperty[bool](True)
 
-    @property
-    def violation(self) -> None:
-        return None
+    violation = ConstantProperty[None](None)
 
     def argument_for(
         self, parameter_name: str
@@ -294,13 +289,9 @@ class ExactCompactCallBinding(CompactCallBinding[CallValueT]):
 class ViolatedCompactCallBinding(CompactCallBinding[CallValueT]):
     violation_kind: CompactCallBindingViolation
 
-    @property
-    def is_exact(self) -> bool:
-        return False
+    is_exact = ConstantProperty[bool](False)
 
-    @property
-    def violation(self) -> CompactCallBindingViolation:
-        return self.violation_kind
+    violation = AliasProperty[CompactCallBindingViolation]('violation_kind')
 
     def argument_for(self, parameter_name: str) -> None:
         del parameter_name

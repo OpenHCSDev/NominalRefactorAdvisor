@@ -13,11 +13,12 @@ from typing import Callable, Self
 from nominal_refactor_advisor.ast_projection import StatementValues
 from nominal_refactor_advisor.resident_store import SingletonValue
 from nominal_refactor_advisor.value_expression import LiteralExpressionEffects
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 QualifiedReferenceResolver = Callable[[ast.expr, frozenset[str]], str | None]
 
 
-class PythonEnumBaseKind(StrEnum):
+class PythonEnumBaseKind(AttributedStrEnum):
     """Exact standard-library enum bases with member-owned native behavior."""
 
     ENUM = "enum", Enum
@@ -27,12 +28,6 @@ class PythonEnumBaseKind(StrEnum):
     STR_ENUM = "str_enum", StrEnum
 
     native_type: type[Enum]
-
-    def __new__(cls, value: str, native_type: type[Enum]) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.native_type = native_type
-        return member
 
     @property
     def qualified_name(self) -> str:

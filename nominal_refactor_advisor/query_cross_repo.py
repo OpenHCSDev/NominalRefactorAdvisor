@@ -17,21 +17,18 @@ from nominal_refactor_advisor.ast_projection import AstNodeVisitor
 from nominal_refactor_advisor.query_index import QueryResult, RepositoryQueryIndex
 from nominal_refactor_advisor.query_records import UseAccess
 from nominal_refactor_advisor.query_report_rows import CallSiteRow
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 
-class _CallLineCollector(AstNodeVisitor):
-    def __init__(self) -> None:
-        self.by_line: dict[int, list[ast.Call]] = {}
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.by_line.setdefault(node.lineno, []).append(node)
-        self.generic_visit(node)
+def _call_line_collector(root: ast.AST) -> dict[int, list[ast.Call]]:
+    _result: dict[int, list[ast.Call]] = {}
+    for node in iter_ast_nodes(root, ast.Call):
+        _result.setdefault(node.lineno, []).append(node)
+    return _result
 
 
 def _collect_calls_by_line(tree: ast.Module) -> dict[int, list[ast.Call]]:
-    collector = _CallLineCollector()
-    collector.visit(tree)
-    return collector.by_line
+    return _call_line_collector(tree)
 
 
 @dataclass(frozen=True)

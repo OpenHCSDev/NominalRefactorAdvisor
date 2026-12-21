@@ -75,6 +75,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceAc
 from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.refactors.class_overlap import source_rewrite_target
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _MIN_BASE_LEAVES = 2
 _MIN_DIRECT_LEAF_MI_SITES = 2
@@ -645,17 +646,10 @@ class ForgottenCapabilityMixinDetector(
             ),
         )
         forgot = ", ".join(f"`{leaf.qualname}`" for leaf in candidate.forgetters)
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"`{candidate.base.qualname}` inherits `{candidate.mixin.qualname}` once, "
-                    f"so {forgot} get it and no future member can forget it."
-                ),
-            ).with_proved_operation(operation, context)
-        except (NeedsInput, ValueError) as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(
+            finding, context, operation, f"`{candidate.base.qualname}` inherits `{candidate.mixin.qualname}` once, "
+                    f"so {forgot} get it and no future member can forget it.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 @dataclass(frozen=True)
@@ -693,7 +687,7 @@ class _CollectionElementsProbe(ast.NodeVisitor):
         self.elements = list(node.elts)
 
 
-class _SuitcaseModuleCollector(ast.NodeVisitor):
+class _SuitcaseModuleCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect `_ = (RefA, RefB, ...)` assignments of bare dotted references per module."""
 
     def __init__(self, parsed_module: ParsedModule) -> None:
@@ -712,11 +706,6 @@ class _SuitcaseModuleCollector(ast.NodeVisitor):
         self._scope_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scope_stack.append(node.name)
-        self.generic_visit(node)
-        self._scope_stack.pop()
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._scope_stack.append(node.name)
         self.generic_visit(node)
         self._scope_stack.pop()

@@ -18,6 +18,12 @@ ACTIVE_VIRTUAL_ENV: ContextVar[str | None] = ContextVar(
 )
 
 
+def current_virtual_env() -> str | None:
+    """Return the active virtual environment override or `VIRTUAL_ENV` from the environment."""
+
+    return ACTIVE_VIRTUAL_ENV.get() or os.environ.get("VIRTUAL_ENV")
+
+
 @contextmanager
 def with_virtual_env(virtual_env: str | None) -> Iterator[None]:
     """Use `virtual_env`'s site-packages for external module lookup within this scope."""
@@ -47,7 +53,7 @@ class SdkEnvironment:
             sys.executable,
             sys.implementation.cache_tag,
             tuple(dict.fromkeys((*cwd_entries, *sys.path[1:]))),
-            os.environ.get("VIRTUAL_ENV"),
+            current_virtual_env(),
             os.environ.get("PYTHONPATH"),
         )
 

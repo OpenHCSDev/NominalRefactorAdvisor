@@ -59,6 +59,10 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import is_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import as_ast
 
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<!^)(?=[A-Z])")
 _SCHEMA_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
@@ -259,9 +263,7 @@ class _UnionTypeNamesCollector(ast.NodeVisitor):
             self.visit(elt)
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        op_probe = _BitOrProbe()
-        op_probe.visit(node.op)
-        if op_probe.matched:
+        if is_ast(node.op, ast.BitOr):
             self.saw_union = True
             self.visit(node.left)
             self.visit(node.right)
@@ -275,12 +277,6 @@ class _UnionTypeNamesCollector(ast.NodeVisitor):
             self.names.append(node.attr)
 
 
-class _BitOrProbe(ShallowAstNodeProbe):
-    matched: bool = False
-
-    def visit_BitOr(self, node: ast.BitOr) -> None:
-        del node
-        self.matched = True
 
 
 class _OrOpProbe(ShallowAstNodeProbe):
@@ -421,18 +417,18 @@ class _StubModuleClassifier(ShallowAstNodeProbe):
         self.has_non_stub_stmt = True
 
 
-class _SubscriptKeyProbe(ShallowAstNodeProbe):
-    """Extract `(var_name, literal_key)` from `var["key"]`."""
-
-    var_name: str = ""
-    key: str = ""
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        var_name = _bare_identifier(node.value)
-        key = _extract_str_key(node.slice)
-        if var_name and key:
-            self.var_name = var_name
-            self.key = key
+def _subscript_key_probe(node: ast.AST):
+    node = as_ast(node, ast.Subscript)
+    if node is None:
+        return ('', '')
+    _r_var_name: str = ''
+    _r_key: str = ''
+    var_name = _bare_identifier(node.value)
+    key = _extract_str_key(node.slice)
+    if var_name and key:
+        _r_var_name = var_name
+        _r_key = key
+    return (_r_var_name, _r_key)
 
 
 class _MatchCaseStringCollector(ShallowAstNodeProbe):
@@ -455,15 +451,21 @@ class _MatchCaseStringCollector(ShallowAstNodeProbe):
             self.visit(node.pattern)
 
 
-class _ClassFieldProbe(ShallowAstNodeProbe):
-    field_name: str = ""
+@singledispatch
+def _class_field_probe(node: ast.AST) -> str:
+    del node
+    return ''
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.field_name = _bare_identifier(node.target)
+@_class_field_probe.register(ast.AnnAssign)
+def _class_field_probe_annassign(node: ast.AnnAssign) -> str:
+    return _bare_identifier(node.target)
 
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1:
-            self.field_name = _bare_identifier(node.targets[0])
+@_class_field_probe.register(ast.Assign)
+def _class_field_probe_assign(node: ast.Assign) -> str:
+    _result: str = ''
+    if len(node.targets) == 1:
+        _result = _bare_identifier(node.targets[0])
+    return _result
 
 
 @dataclass(slots=True)
@@ -485,7 +487,7 @@ class _FunctionScopeState:
             self.variant_branches[subject_text][lit] = lineno
 
 
-class _ModuleCompatCollector(ast.NodeVisitor):
+class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Single-pass module visitor collecting writers, readers, imports, producers, and shims."""
 
     def __init__(self, parsed_module: ParsedModule) -> None:
@@ -584,10 +586,9 @@ class _ModuleCompatCollector(ast.NodeVisitor):
         self._class_stack.pop()
 
     def _record_class_field(self, stmt: ast.stmt) -> None:
-        field_probe = _ClassFieldProbe()
-        field_probe.visit(stmt)
-        if field_probe.field_name:
-            self.written_dict_keys.add(field_probe.field_name)
+        field_probe = _class_field_probe(stmt)
+        if field_probe:
+            self.written_dict_keys.add(field_probe)
 
     def visit_Dict(self, node: ast.Dict) -> None:
         for key_expr, val_expr in zip(node.keys, node.values, strict=True):
@@ -604,10 +605,9 @@ class _ModuleCompatCollector(ast.NodeVisitor):
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
-            sub_probe = _SubscriptKeyProbe()
-            sub_probe.visit(target)
-            if sub_probe.key:
-                self.written_dict_keys.add(sub_probe.key)
+            _, _sub_probe_key = _subscript_key_probe(target)
+            if _sub_probe_key:
+                self.written_dict_keys.add(_sub_probe_key)
         val_text = _extract_str_key(node.value)
         if val_text:
             self.written_variant_values.add(val_text)
@@ -825,9 +825,6 @@ class _ModuleCompatCollector(ast.NodeVisitor):
                 )
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scan_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._scan_function(node)
 
 

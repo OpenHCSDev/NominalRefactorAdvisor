@@ -55,6 +55,7 @@ from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluation
 from nominal_refactor_advisor.codemod_runtime import FindingRecipeEvaluator
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.refactors.finding_recipes import PrimaryEvidenceActionKeysMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _BOOLEAN_TOKEN_VOCABULARY = frozenset(
     (
@@ -230,9 +231,7 @@ class _FunctionScope:
     module: ParsedModule
     node: FunctionNode
 
-    @property
-    def symbol(self) -> str:
-        return self.node.name
+    symbol = AliasProperty[str]('node.name')
 
     @property
     def authority_selectors(self) -> tuple[str, ...]:
@@ -1253,9 +1252,7 @@ class _EnvironmentBooleanDriftCandidate(SourceLocation):
     summary_detail: str
     authority: _DeclaredEnvironmentFlagAuthority | None = None
 
-    @property
-    def environment_key(self) -> str:
-        return self.metrics.environment_key
+    environment_key = AliasProperty[str]('metrics.environment_key')
 
     @property
     def projection_evidence(self) -> SourceLocation:

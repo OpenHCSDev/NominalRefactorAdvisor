@@ -32,14 +32,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     match_patterns,
     variadic_parameters,
 )
-from nominal_refactor_advisor.ast_projection import (
-    NoStatementValue,
-    ShallowAstNodeProbe,
-    StatementValue,
-    StatementValueQuestion,
-    StatementValues,
-    SuppliedValue,
-)
+from nominal_refactor_advisor.ast_projection import NoStatementValue, StatementValue, StatementValueQuestion, StatementValues, SuppliedValue
 from nominal_refactor_advisor.ast_tools import (
     AstParentIndex,
     ParsedModule,
@@ -78,6 +71,9 @@ from nominal_refactor_advisor.semantic_descent import (
     SemanticAuthorityKind,
 )
 from nominal_refactor_advisor.value_expression import CompactValueExpression
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 BOOLEAN_CALLS = frozenset(
     (
@@ -90,9 +86,7 @@ BOOLEAN_CALLS = frozenset(
 
 
 class CallbackName(Question):
-    @property
-    def prompt(self) -> str:
-        return "parameter name for the fall-through the family calls back"
+    prompt = ConstantProperty[str]('parameter name for the fall-through the family calls back')
 
 
 class Unknown:
@@ -2456,7 +2450,7 @@ class FreeBody(Enclosure):
 FREE_BODY = FreeBody()
 
 
-class ScopeCollector(ast.NodeVisitor):
+class ScopeCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Maps each node of a module to the scope its bare names are read in."""
 
     def __init__(self, module: ParsedModule) -> None:
@@ -2470,9 +2464,6 @@ class ScopeCollector(ast.NodeVisitor):
         self._visit_within(ClassBody(node, self.bindings[node.lineno]), node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def _visit_function(self, function: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
@@ -2917,14 +2908,9 @@ def _match_held_member_compare(
     return visitor.match
 
 
-class _IfTestNodeProbe(ShallowAstNodeProbe):
-    """Extract the `test` expression from an `ast.If` statement."""
-
-    def __init__(self) -> None:
-        self.tests: tuple[ast.expr, ...] = ()
-
-    def visit_If(self, node: ast.If) -> None:
-        self.tests = (node.test,)
+def _if_test_node_probe(node: ast.AST) -> tuple[ast.expr, ...]:
+    node = as_ast(node, ast.If)
+    return () if node is None else ((node.test,))
 
 
 class _FieldAttributeRenamesCollector(ast.NodeVisitor):
@@ -3378,9 +3364,7 @@ class Guard(Site):
         self.callback = answer(CallbackName(self.module, self.node))
 
     def _field_read_roots(self) -> Iterable[ast.AST]:
-        probe = _IfTestNodeProbe()
-        probe.visit(self.node)
-        return probe.tests
+        return _if_test_node_probe(self.node)
 
     def _plan_install(
         self,

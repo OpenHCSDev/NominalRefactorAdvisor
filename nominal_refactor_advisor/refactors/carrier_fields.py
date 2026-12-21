@@ -45,6 +45,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 )
 from nominal_refactor_advisor.collection_algebra import UniqueIdentityIndexAuthority
 from nominal_refactor_advisor.enum_semantics import PYTHON_ENUM_BASE_AUTHORITY
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -142,9 +143,7 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
     def carrier_field(self) -> CarrierFieldDeclaration:
         return CarrierFieldDeclaration(self.carrier_field_declaration)
 
-    @property
-    def carrier_field_name(self) -> str:
-        return self.carrier_field.field_name
+    carrier_field_name = AliasProperty[str]('carrier_field.field_name')
 
     @property
     def field_projection_map(self) -> Mapping[str, str]:

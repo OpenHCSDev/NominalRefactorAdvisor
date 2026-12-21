@@ -74,6 +74,7 @@ from nominal_refactor_advisor.fresh_names import (
 )
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 MINIMUM_SHARED_WEIGHT = 1.5
@@ -323,9 +324,7 @@ class ComposeExistingOwner(BlockOwnerCandidate):
     symbols: tuple[str, ...] = ()
     """The owners in base order: the composers' leading fields come from the last."""
 
-    @property
-    def subject(self) -> tuple[str, ...]:
-        return self.symbols
+    subject = AliasProperty[tuple[str, ...]]('symbols')
 
     def describe(self) -> str:
         return "existing classes " + " + ".join(f"`{symbol}`" for symbol in self.symbols)
@@ -343,10 +342,7 @@ class CopySourceOwner(BlockOwnerCandidate):
     """The class whose values the copying class copied."""
     keeps_both_copies: ClassVar[bool] = False
 
-    @property
-    def subject(self) -> tuple[str, ...]:
-        """The copying class."""
-        return self.composers
+    subject = AliasProperty[tuple[str, ...]]('composers')
 
     def with_kept_copy_refusal(self, refusal):
         return self

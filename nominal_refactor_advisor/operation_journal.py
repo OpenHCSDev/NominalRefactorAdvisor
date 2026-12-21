@@ -40,6 +40,7 @@ from nominal_refactor_advisor.heavy_run_reservations import (
 )
 from nominal_refactor_advisor.operation_identity import OperationIdentity
 from nominal_refactor_advisor.runtime_layout import RuntimeLayout, RuntimeRef
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 @dataclass(frozen=True)
@@ -118,9 +119,7 @@ class RunReceipt:
         completed = self.completed(record)
         return ReapedRun(completed.request, completed.inputs, record)
 
-    @property
-    def execution_reaped(self) -> bool:
-        return False
+    execution_reaped = ConstantProperty[bool](False)
 
     def reaping_description(self) -> str:
         return 'reaping pending; keep the original inputs unchanged'
@@ -379,9 +378,7 @@ class TerminalRun(AnsweredRun, AdmittedExecution):
 class ReapedRun(NoRemoteWork, TerminalRun):
     """The zygote removed the queued job or reaped its active worker."""
 
-    @property
-    def execution_reaped(self) -> bool:
-        return True
+    execution_reaped = ConstantProperty[bool](True)
 
     def reaping_description(self) -> str:
         return 'reaped'

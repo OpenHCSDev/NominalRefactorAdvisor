@@ -40,6 +40,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextSpanReplacement,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.semantic_match import as_ast
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -225,15 +226,9 @@ class _DefaultReturnExprProbe(ast.NodeVisitor):
         return
 
 
-class _EllipsisExprProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_ellipsis = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_ellipsis = node.value is Ellipsis
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+def _ellipsis_expr_probe(node: ast.AST):
+    node = as_ast(node, ast.Constant)
+    return False if node is None else (node.value is Ellipsis)
 
 
 class _MethodBodyDefaultProbe(ast.NodeVisitor):
@@ -263,9 +258,7 @@ class _MethodBodyDefaultProbe(ast.NodeVisitor):
 
     def visit_Expr(self, node: ast.Expr) -> None:
         self._non_delete_count += 1
-        ellipsis_probe = _EllipsisExprProbe()
-        ellipsis_probe.visit(node.value)
-        if not ellipsis_probe.is_ellipsis:
+        if not _ellipsis_expr_probe(node.value):
             self._all_noop = False
 
     def visit_Return(self, node: ast.Return) -> None:

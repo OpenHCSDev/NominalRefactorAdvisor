@@ -24,6 +24,7 @@ from nominal_refactor_advisor.product_flow_authority import (
     CompactResolvedFunctionCall,
 )
 from nominal_refactor_advisor.value_expression import LexicalValueReference
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 @dataclass(frozen=True, kw_only=True)
 class ResolvedFieldBindingCall:
@@ -275,9 +276,7 @@ class DeclaredCarrierExpansionAssessment(ClosedCarrierCollapseComponent):
             raise ValueError("carrier expansion has no proven product authority")
         return self.proof.carrier_authority
 
-    @property
-    def edges(self) -> tuple[CarrierCollapseCallEdge, ...]:
-        return self.component.edges
+    edges = AliasProperty[tuple[CarrierCollapseCallEdge, ...]]('component.edges')
 
     @property
     def field_mapping_by_participant(

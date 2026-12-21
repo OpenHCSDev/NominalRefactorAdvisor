@@ -19,6 +19,7 @@ from nominal_refactor_advisor.json_reports import (
     DataclassJsonReport,
     json_report_property,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 @dataclass(frozen=True)
@@ -270,9 +271,7 @@ class ModuleImportBindingIdentity(DataclassJsonReport):
 class DirectModuleImportBindingIdentity(ModuleImportBindingIdentity):
     """Canonical identity and rendering for ``import module`` bindings."""
 
-    @property
-    def imported_name(self) -> None:
-        return None
+    imported_name = ConstantProperty[None](None)
 
     def binds_root_package(self, bound_name: str) -> bool:
         return self.module_name == bound_name
@@ -342,9 +341,7 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
 
     member_name: str
 
-    @property
-    def imported_name(self) -> str:
-        return self.member_name
+    imported_name = AliasProperty[str]('member_name')
 
     def imports_module(self, target_module_name: str) -> bool:
         return (

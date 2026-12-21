@@ -146,6 +146,9 @@ from nominal_refactor_advisor.refactors.classitis_codemods import (
     CollapseStatefulLeavesToEnumOperation as CollapseStatefulLeavesToEnumOperation,
     collapse_stateful_leaves_to_enum_operation as collapse_stateful_leaves_to_enum_operation,
 )
+from nominal_refactor_advisor.refactors.collapse_ast_probe import (
+    CollapseShallowAstProbeOperation as CollapseShallowAstProbeOperation,
+)
 from nominal_refactor_advisor.refactors.collapse_wrapper import (
     CollapseSingleCallerWrapperOperation as CollapseSingleCallerWrapperOperation,
     CollapseWrapperTowerOperation as CollapseWrapperTowerOperation,

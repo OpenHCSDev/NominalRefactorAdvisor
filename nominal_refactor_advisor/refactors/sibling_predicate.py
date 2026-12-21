@@ -47,6 +47,7 @@ from nominal_refactor_advisor.refactors.sibling_override_block import (
 )
 from nominal_refactor_advisor.relocation_observations import function_nodes
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 _IDENT_WORDS_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9]*")
@@ -407,7 +408,7 @@ def _iter_method_predicates(
     yield from probe.hits
 
 
-class _DirectMethodCollector(ShallowAstNodeProbe):
+class _DirectMethodCollector(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     def __init__(self, target: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
         self._target = target
 
@@ -418,11 +419,8 @@ class _DirectMethodCollector(ShallowAstNodeProbe):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._add(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._add(node)
 
-
-class _ClassBodyCollector(ast.NodeVisitor):
+class _ClassBodyCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect every class in a module along with its direct non-dunder methods."""
 
     def __init__(self) -> None:
@@ -446,9 +444,6 @@ class _ClassBodyCollector(ast.NodeVisitor):
         self._prefix.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
 
 

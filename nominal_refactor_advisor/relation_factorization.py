@@ -26,6 +26,7 @@ from nominal_refactor_advisor.json_reports import (
     json_report_field,
     json_report_object,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 CERTIFICATE_SCHEMA = "relation-factorization-certificate/v1"
 LEXICAL_TIE_BREAK = "maximum-cardinality-then-lexical/v1"
@@ -394,9 +395,7 @@ class LaminarRepairCertificate(DataclassJsonReport):
     search_limits: ExactSearchLimits = json_report_field(included=False)
     tie_break: str = LEXICAL_TIE_BREAK
 
-    @property
-    def optimal_repair_count(self) -> int:
-        return self.statistics.optimal_subsets
+    optimal_repair_count = AliasProperty[int]('statistics.optimal_subsets')
 
     def verify(self) -> None:
         expected = factor_laminar_relation(self.required, limits=self.search_limits)
@@ -530,9 +529,7 @@ class ProviderCoverCertificate(DataclassJsonReport):
     search_limits: ExactSearchLimits = json_report_field(included=False)
     tie_break: str = COVER_TIE_BREAK
 
-    @property
-    def optimal_cover_count(self) -> int:
-        return self.cover_statistics.optimal_covers
+    optimal_cover_count = AliasProperty[int]('cover_statistics.optimal_covers')
 
     def verify(self) -> None:
         expected = factor_provider_cover(self.relation, limits=self.search_limits)

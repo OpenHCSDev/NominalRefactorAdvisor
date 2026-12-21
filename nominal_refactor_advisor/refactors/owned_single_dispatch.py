@@ -671,14 +671,9 @@ class OwnedSingleDispatchFindingRecipeSynthesizer(
             target=target,
             method_name=proof.method_name,
         )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(
+            finding, context, operation, proof.rationale(), recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 __all__ = (

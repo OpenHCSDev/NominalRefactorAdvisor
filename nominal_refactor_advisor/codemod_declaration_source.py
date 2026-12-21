@@ -274,17 +274,11 @@ class ClassHeaderSpanSourceAuthority(ClassSourceAuthority):
     def source_span(self) -> ClassHeaderSourceSpan:
         return ClassHeaderSourceSpan(self.node, self.geometry.lines)
 
-    @property
-    def source_lines(self) -> tuple[str, ...]:
-        return self.source_span.source_lines
+    source_lines = AliasProperty[tuple[str, ...]]('source_span.source_lines')
 
-    @property
-    def start_line(self) -> int:
-        return self.source_span.start_line
+    start_line = AliasProperty[int]('source_span.start_line')
 
-    @property
-    def end_line(self) -> int:
-        return self.source_span.end_line
+    end_line = AliasProperty[int]('source_span.end_line')
 
     @staticmethod
     def item_source_in(source: str, node: ast.AST) -> str:

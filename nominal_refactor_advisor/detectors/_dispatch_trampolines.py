@@ -31,6 +31,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import is_ast
 
 _TRAMPOLINE_PREFIXES = ("handle_", "when_has_", "for_row_")
 _MIN_TRAMPOLINE_PARAMS = 6
@@ -60,76 +62,54 @@ def _non_receiver_param_names(method: FunctionNode) -> tuple[str, ...]:
     return tuple(arg.arg for arg in (*kept_pos, *method.args.kwonlyargs))
 
 
-class _IsDeleteStmtProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_delete = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Delete(self, node: ast.Delete) -> None:
-        del node
-        self.is_delete = True
 
 
-class _NoopExprProbe(ast.NodeVisitor):
-    """Whether a returned expression is None, a tuple of Nones, or a single parameter name."""
+@singledispatch
+def _noop_expr_probe(node: ast.AST, param_names: frozenset[str]):
+    del node, param_names
+    return False
 
-    def __init__(self, param_names: frozenset[str]) -> None:
-        self._param_names = param_names
-        self.is_noop = False
+@_noop_expr_probe.register(ast.Constant)
+def _noop_expr_probe_constant(node: ast.Constant, param_names: frozenset[str]):
+    return node.value is None
 
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+@_noop_expr_probe.register(ast.Name)
+def _noop_expr_probe_name(node: ast.Name, param_names: frozenset[str]):
+    return node.id in param_names
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_noop = node.value is None
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.is_noop = node.id in self._param_names
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        if not node.elts:
-            return
-        for elt in node.elts:
-            sub = _NoopExprProbe(frozenset())
-            sub.visit(elt)
-            if not sub.is_noop:
-                return
-        self.is_noop = True
+@_noop_expr_probe.register(ast.Tuple)
+def _noop_expr_probe_tuple(node: ast.Tuple, param_names: frozenset[str]):
+    del param_names
+    return bool(node.elts) and all(_noop_expr_probe(elt, frozenset()) for elt in node.elts)
 
 
-class _NoopStmtProbe(ast.NodeVisitor):
-    """Whether a single effective method statement is pass, ellipsis, or a no-op return."""
+@singledispatch
+def _noop_stmt_probe(node: ast.AST, param_names: frozenset[str]):
+    del node, param_names
+    return False
 
-    def __init__(self, param_names: frozenset[str]) -> None:
-        self._param_names = param_names
-        self.is_noop = False
+@_noop_stmt_probe.register(ast.Pass)
+def _noop_stmt_probe_pass(node: ast.Pass, param_names: frozenset[str]):
+    del node
+    return True
 
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+@_noop_stmt_probe.register(ast.Expr)
+def _noop_stmt_probe_expr(node: ast.Expr, param_names: frozenset[str]):
+    return ast.unparse(node.value) == '...'
 
-    def visit_Pass(self, node: ast.Pass) -> None:
-        del node
-        self.is_noop = True
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self.is_noop = ast.unparse(node.value) == "..."
-
-    def visit_Return(self, node: ast.Return) -> None:
-        returned = optional_values(node)
-        if not returned:
-            self.is_noop = True
-            return
-        expr_probe = _NoopExprProbe(self._param_names)
-        expr_probe.visit(returned[0])
-        self.is_noop = expr_probe.is_noop
+@_noop_stmt_probe.register(ast.Return)
+def _noop_stmt_probe_return(node: ast.Return, param_names: frozenset[str]):
+    _result = False
+    returned = optional_values(node)
+    if not returned:
+        _result = True
+        return _result
+    _result = _noop_expr_probe(returned[0], param_names)
+    return _result
 
 
 def _is_delete_stmt(stmt: ast.stmt) -> bool:
-    probe = _IsDeleteStmtProbe()
-    probe.visit(stmt)
-    return probe.is_delete
+    return is_ast(stmt, ast.Delete)
 
 
 def _is_noop_stub_method(method: FunctionNode, param_names: frozenset[str]) -> bool:
@@ -142,9 +122,7 @@ def _is_noop_stub_method(method: FunctionNode, param_names: frozenset[str]) -> b
         return True
     if len(body) != 1:
         return False
-    probe = _NoopStmtProbe(param_names)
-    probe.visit(body[0])
-    return probe.is_noop
+    return _noop_stmt_probe(body[0], param_names)
 
 
 class DispatchTrampolineSiteFamily(RestatingSiteFamily[RestatingSiteModule]):

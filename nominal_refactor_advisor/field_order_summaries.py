@@ -29,6 +29,9 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.semantic_match import is_ast
 
 FIELDS_READER: str = f"{fields.__module__}.{fields.__name__}"
 READERS: frozenset[str] = frozenset(
@@ -42,58 +45,44 @@ UNORDERED_TABLE_BUILTINS: frozenset[str] = UNORDERED_COLLECTION_FACTORIES | froz
 TABLE = "__dataclass_fields__"
 
 
-class _MembershipOpProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_membership = False
-
-    def visit_In(self, node: ast.In) -> None:
-        del node
-        self.is_membership = True
-
-    def visit_NotIn(self, node: ast.NotIn) -> None:
-        del node
-        self.is_membership = True
+def _membership_op_probe(node: ast.AST) -> bool:
+    return is_ast(node, (ast.In, ast.NotIn))
 
 
-class _UnorderedBuiltinNameProbe(ShallowAstNodeProbe):
-    def __init__(self, allowed: frozenset[str]) -> None:
-        self.allowed = allowed
-        self.matched = False
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.matched = node.id in self.allowed
+def _unordered_builtin_name_probe(node: ast.AST, allowed: frozenset[str]):
+    node = as_ast(node, ast.Name)
+    return False if node is None else (node.id in allowed)
 
 
-class _UnorderedFactoryCallProbe(ShallowAstNodeProbe):
-    def __init__(self, expected_arg: ast.AST, allowed: frozenset[str]) -> None:
-        self.expected_arg = expected_arg
-        self.allowed = allowed
-        self.matched = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if len(node.args) == 1 and not node.keywords and node.args[0] is self.expected_arg:
-            name_probe = _UnorderedBuiltinNameProbe(self.allowed)
-            name_probe.visit(node.func)
-            self.matched = name_probe.matched
+def _unordered_factory_call_probe(node: ast.AST, expected_arg: ast.AST, allowed: frozenset[str]):
+    node = as_ast(node, ast.Call)
+    if node is None:
+        return False
+    _result = False
+    if len(node.args) == 1 and (not node.keywords) and (node.args[0] is expected_arg):
+        _result = _unordered_builtin_name_probe(node.func, allowed)
+    return _result
 
 
-class _UnorderedCompParentProbe(ShallowAstNodeProbe):
-    def __init__(self, parents: Mapping[ast.AST, ast.AST]) -> None:
-        self.parents = parents
-        self.is_unordered = False
+@singledispatch
+def _unordered_comp_parent_probe(node: ast.AST, parents: Mapping[ast.AST, ast.AST]):
+    del node, parents
+    return False
 
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self.is_unordered = len(node.generators) == 1
+@_unordered_comp_parent_probe.register(ast.SetComp)
+def _unordered_comp_parent_probe_setcomp(node: ast.SetComp, parents: Mapping[ast.AST, ast.AST]):
+    return len(node.generators) == 1
 
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        if len(node.generators) != 1:
-            return
-        parent = self.parents.get(node)
-        if parent is None:
-            return
-        call_probe = _UnorderedFactoryCallProbe(node, UNORDERED_COLLECTION_FACTORIES)
-        call_probe.visit(parent)
-        self.is_unordered = call_probe.matched
+@_unordered_comp_parent_probe.register(ast.GeneratorExp)
+def _unordered_comp_parent_probe_generatorexp(node: ast.GeneratorExp, parents: Mapping[ast.AST, ast.AST]):
+    _result = False
+    if len(node.generators) != 1:
+        return _result
+    parent = parents.get(node)
+    if parent is None:
+        return _result
+    _result = _unordered_factory_call_probe(parent, node, UNORDERED_COLLECTION_FACTORIES)
+    return _result
 
 
 class _UnorderedKeysUsageProbe(ShallowAstNodeProbe):
@@ -110,14 +99,10 @@ class _UnorderedKeysUsageProbe(ShallowAstNodeProbe):
             and len(node.comparators) == 1
             and node.comparators[0] is self.target
         ):
-            op_probe = _MembershipOpProbe()
-            op_probe.visit(node.ops[0])
-            self.order_independent = op_probe.is_membership
+            self.order_independent = _membership_op_probe(node.ops[0])
 
     def visit_Call(self, node: ast.Call) -> None:
-        call_probe = _UnorderedFactoryCallProbe(self.target, UNORDERED_TABLE_BUILTINS)
-        call_probe.visit(node)
-        self.order_independent = call_probe.matched
+        self.order_independent = _unordered_factory_call_probe(node, self.target, UNORDERED_TABLE_BUILTINS)
 
     def visit_comprehension(self, node: ast.comprehension) -> None:
         if node.iter is not self.target:
@@ -125,9 +110,7 @@ class _UnorderedKeysUsageProbe(ShallowAstNodeProbe):
         comp_parent = self.parents.get(node)
         if comp_parent is None:
             return
-        comp_probe = _UnorderedCompParentProbe(self.parents)
-        comp_probe.visit(comp_parent)
-        self.order_independent = comp_probe.is_unordered
+        self.order_independent = _unordered_comp_parent_probe(comp_parent, self.parents)
 
 
 class _TableMethodRule(ABC, metaclass=AutoRegisterMeta):
@@ -199,24 +182,17 @@ class KeysTableMethodRule(_TableMethodRule):
         return usage_probe.order_independent
 
 
-class _TableMethodCallProbe(ShallowAstNodeProbe):
-    """Classify `.values()`, `.keys()`, or `.get(...)` on `x.__dataclass_fields__`."""
-
-    def __init__(
-        self,
-        func_attr: ast.Attribute,
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> None:
-        self.func_attr = func_attr
-        self.parents = parents
-        self.order_independent = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if node.func is not self.func_attr:
-            return
-        rule = _TableMethodRule.__registry__.get(self.func_attr.attr)
-        if rule is not None:
-            self.order_independent = rule.allows_call(node, self.parents)
+def _table_method_call_probe(node: ast.AST, func_attr: ast.Attribute, parents: Mapping[ast.AST, ast.AST]):
+    node = as_ast(node, ast.Call)
+    if node is None:
+        return False
+    _result = False
+    if node.func is not func_attr:
+        return _result
+    rule = _TableMethodRule.__registry__.get(func_attr.attr)
+    if rule is not None:
+        _result = rule.allows_call(node, parents)
+    return _result
 
 
 class _TableParentProbe(_UnorderedKeysUsageProbe):
@@ -232,9 +208,7 @@ class _TableParentProbe(_UnorderedKeysUsageProbe):
         grandparent = self.parents.get(node)
         if grandparent is None:
             return
-        call_probe = _TableMethodCallProbe(node, self.parents)
-        call_probe.visit(grandparent)
-        self.order_independent = call_probe.order_independent
+        self.order_independent = _table_method_call_probe(grandparent, node, self.parents)
 
 
 def _is_order_independent_table_read(

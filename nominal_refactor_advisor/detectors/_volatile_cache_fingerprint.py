@@ -132,19 +132,7 @@ class VolatileCacheFingerprintSiteFamily(RestatingSiteFamily):
 class VolatileCacheFingerprintDetector(SingleFamilyRestatedFactDetector):
     """Cache key hashes filesystem `st_mtime*`."""
 
-    supports_focused_report_scope = True
     module_projection_family = VolatileCacheFingerprintSiteFamily
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        target_modules = tuple(module for module in modules if includes_path(module.path))
-        if not target_modules:
-            return []
-        return self.detect(ParsedModuleSet(target_modules), config)
 
     restated = RestatedFact(
         fact="This cache key hashes filesystem mtime (`st_mtime*`): a copy or restore changes it while the content stays (unchanged work recomputed), and `cp -p` or a checkout within one clock tick keeps it while the content changes (stale entries served) (IDEN-7).",

@@ -29,6 +29,7 @@ from nominal_refactor_advisor.relocation_escape_observations import (
 )
 from nominal_refactor_advisor.restated_fact_observations import RestatingSite
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _MRO_DISPATCH_BASE = "MroDispatch"
 _DISPATCH_CONTRACT_OVERRIDES = frozenset({"dispatch", "consume_handlers", "replace_value"})
@@ -373,7 +374,7 @@ class MroDispatchModuleFacts:
     external_dispatch_receivers: tuple[str, ...] = ()
 
 
-class _ClassBodyInspector(ast.NodeVisitor):
+class _ClassBodyInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect field annotations, method overrides, dispatch calls, and `@handles` handlers on a class."""
 
     def __init__(self, module_name: str, class_name: str) -> None:
@@ -439,9 +440,6 @@ class _ClassBodyInspector(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._visit_method(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_method(node)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         del node
 
@@ -456,7 +454,7 @@ class _NestedClassDispatchCollector(NonNestedScopeVisitor):
         self._parent.visit_ClassDef(node)
 
 
-class _ModuleMroDispatchCollector(ast.NodeVisitor):
+class _ModuleMroDispatchCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect MroDispatch facts and candidate handler nodes across a module."""
 
     def __init__(self, module_name: str) -> None:
@@ -500,9 +498,6 @@ class _ModuleMroDispatchCollector(ast.NodeVisitor):
         self.external_receivers.extend(scanner.receiver_types)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_top_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_top_function(node)
 
 

@@ -197,14 +197,9 @@ class HiddenImportDetector(
             if refused
             else "Each moved import closes no load-time cycle, even with every other accepted one in place."
         )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=reason,
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(
+            finding, context, operation, reason, recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 __all__ = (

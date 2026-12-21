@@ -54,6 +54,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_expression import CompactValueExpression
+from nominal_refactor_advisor.semantic_match import as_ast, name_id
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _ZERO_ARG_PUBLIC_METHOD_CALL_RE = re.compile(r"\.\s*[A-Za-z]\w*\s*\(\s*\)")
 _COLLECTION_WRAPPERS = frozenset({"list", "tuple", "set", "frozenset"})
@@ -157,52 +159,16 @@ class _ReceiverChainVisitor(ShallowAstNodeProbe):
             self.attr_steps = [*inner.attr_steps, node.attr]
 
 
-class _AttrCalleeVisitor(ShallowAstNodeProbe):
-    """Extract ``(value, attr)`` from an ``ast.Attribute`` callee."""
-
-    def __init__(self) -> None:
-        self._matched: tuple[ast.expr, str] | None = None
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._matched = (node.value, node.attr)
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> tuple[ast.expr, str] | None:
-        visitor = cls()
-        visitor.visit(node)
-        return visitor._matched
+def _attr_callee_visitor_probe(node: ast.AST) -> tuple[ast.expr, str] | None:
+    node = as_ast(node, ast.Attribute)
+    return None if node is None else ((node.value, node.attr))
 
 
-class _BareNameVisitor(ShallowAstNodeProbe):
-    """Extract ``id`` from an ``ast.Name`` expression."""
-
-    def __init__(self) -> None:
-        self._name: str = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._name = node.id
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> str:
-        visitor = cls()
-        visitor.visit(node)
-        return visitor._name
 
 
-class _StarredValueVisitor(ShallowAstNodeProbe):
-    """Extract ``value`` from an ``ast.Starred`` expression."""
-
-    def __init__(self) -> None:
-        self._value: ast.expr | None = None
-
-    def visit_Starred(self, node: ast.Starred) -> None:
-        self._value = node.value
-
-    @classmethod
-    def extract(cls, node: ast.AST) -> ast.expr | None:
-        visitor = cls()
-        visitor.visit(node)
-        return visitor._value
+def _starred_value_visitor_probe(node: ast.AST) -> ast.expr | None:
+    node = as_ast(node, ast.Starred)
+    return None if node is None else (node.value)
 
 
 class _RawMethodCallExtractor(ShallowAstNodeProbe):
@@ -223,7 +189,7 @@ class _RawMethodCallExtractor(ShallowAstNodeProbe):
 
     def visit_Call(self, node: ast.Call) -> None:
         if not node.args and not node.keywords:
-            matched = _AttrCalleeVisitor.extract(node.func)
+            matched = _attr_callee_visitor_probe(node.func)
             if matched is not None:
                 receiver, method_name = matched
                 if (
@@ -244,7 +210,7 @@ class _RawMethodCallExtractor(ShallowAstNodeProbe):
                         self._extraction = (receiver, method_name)
                         return
         if len(node.args) == 1 and not node.keywords:
-            if _BareNameVisitor.extract(node.func) in _COLLECTION_WRAPPERS:
+            if (name_id(node.func) or '') in _COLLECTION_WRAPPERS:
                 self.visit(node.args[0])
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
@@ -254,7 +220,7 @@ class _RawMethodCallExtractor(ShallowAstNodeProbe):
 
     def _visit_sequence_elts(self, elements: list[ast.expr]) -> None:
         for element in elements:
-            starred = _StarredValueVisitor.extract(element)
+            starred = _starred_value_visitor_probe(element)
             if starred is not None:
                 self.visit(starred)
                 if self._extraction is not None:
@@ -287,7 +253,7 @@ class _BindingTargetKeyVisitor(ShallowAstNodeProbe):
         self._key = node.id
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self._self_param and _BareNameVisitor.extract(node.value) == self._self_param:
+        if self._self_param and (name_id(node.value) or '') == self._self_param:
             self._key = f"{self._self_param}.{node.attr}"
             self._self_attr = node.attr
 
@@ -332,7 +298,7 @@ class _FunctionHasSchemaDictProbe(NonNestedScopeVisitor):
         self.generic_visit(node)
 
 
-class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
+class _FunctionDictAssemblyVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Scan one function body (without entering nested defs/classes) for raw-extraction dict assembly."""
 
     def __init__(
@@ -355,9 +321,6 @@ class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
         self.sites: list[ConsumerDictAssemblySite] = []
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -387,7 +350,7 @@ class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         if len(node.args) == 1 and not node.keywords:
-            matched = _AttrCalleeVisitor.extract(node.func)
+            matched = _attr_callee_visitor_probe(node.func)
             if matched is not None and matched[1] in _MUTATING_COLLECTION_METHODS:
                 key, _self_attr = _BindingTargetKeyVisitor.extract(
                     matched[0], self._self_param
@@ -450,7 +413,7 @@ class _FunctionDictAssemblyVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _ModuleFunctionCollector(ast.NodeVisitor):
+class _ModuleFunctionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Walk classes and functions in one module to run ``_FunctionDictAssemblyVisitor`` per scope."""
 
     def __init__(self, parsed_module: ParsedModule) -> None:
@@ -509,9 +472,6 @@ class _ModuleFunctionCollector(ast.NodeVisitor):
         self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scan_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._scan_function(node)
 
 

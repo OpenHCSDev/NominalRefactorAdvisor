@@ -194,6 +194,8 @@ from nominal_refactor_advisor.diff_base_reuse import DiffRootBaselineKey
 from nominal_refactor_advisor.worker_plan import NraHostProcesses
 from typing import cast
 import pickle
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB = 960 * 1024
@@ -322,7 +324,7 @@ def _class_header_digest(node: ast.ClassDef) -> str:
 type _MethodAst = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-class _DirectMethodNodeProbe(ShallowAstNodeProbe):
+class _DirectMethodNodeProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     """Collect direct method AST nodes of one class body without descending into nested classes."""
 
     def __init__(self) -> None:
@@ -331,11 +333,8 @@ class _DirectMethodNodeProbe(ShallowAstNodeProbe):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self.methods[node.name] = node
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.methods[node.name] = node
 
-
-class _TopLevelDeclCollector(ast.NodeVisitor):
+class _TopLevelDeclCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect top-level class and function AST nodes so digests run lazily only on relocation candidates."""
 
     def __init__(self) -> None:
@@ -349,9 +348,6 @@ class _TopLevelDeclCollector(ast.NodeVisitor):
         self.classes[node.name] = (node, probe.methods)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.functions[node.name] = node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.functions[node.name] = node
 
 
@@ -1260,7 +1256,7 @@ class StructuralCouplingDelta(CodeSizeDelta):
         return tuple(out)
 
 
-class _DeclarationSpanCollector(ast.NodeVisitor):
+class _DeclarationSpanCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect `(start_line, end_line)` spans for classes and functions in one module."""
 
     def __init__(self) -> None:
@@ -1275,9 +1271,6 @@ class _DeclarationSpanCollector(ast.NodeVisitor):
         self._record(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record(node)
 
 
@@ -1488,9 +1481,7 @@ class PartialTemplateHelperSweepCallout(SiblingSweepCallout):
     added_helpers: tuple[str, ...]
     untouched_template_sites: tuple[str, ...]
 
-    @property
-    def blocks_fail_on_new(self) -> bool:
-        return True
+    blocks_fail_on_new = ConstantProperty[bool](True)
 
     def render_callout_lines(self) -> tuple[str, ...]:
         helpers_text = ", ".join(f"`{h}`" for h in self.added_helpers[:4])
@@ -3692,9 +3683,7 @@ class ZeroCallerCapabilityMethod(_LocatedGateFinding):
     capability_tags = (CapabilityTag.SHARED_ALGORITHM_AUTHORITY, CapabilityTag.PROVENANCE)
     observation_tags = (ObservationTag.METHOD_ROLE,)
 
-    @property
-    def summary(self) -> str:
-        return self.text
+    summary = AliasProperty[str]('text')
 
 
 @dataclass(frozen=True)
@@ -4158,7 +4147,7 @@ class _CallTargetCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _ModuleDiffGateContextFacts(ast.NodeVisitor):
+class _ModuleDiffGateContextFacts(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Lightweight context scan collecting only needed attr/name refs and target domain factories,
     without calling `ast.dump` or `_CallTargetCollector` on every function in the repository."""
 
@@ -4221,9 +4210,6 @@ class _ModuleDiffGateContextFacts(ast.NodeVisitor):
         self._scope_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:

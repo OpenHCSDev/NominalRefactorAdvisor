@@ -34,6 +34,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -48,9 +49,7 @@ class ClassContractSite(RestatingSite):
     declared: tuple[str, ...]
     read: tuple[str, ...]
 
-    @property
-    def class_symbol(self) -> str:
-        return self.group
+    class_symbol = AliasProperty[str]('group')
 
     @property
     def name(self) -> str:

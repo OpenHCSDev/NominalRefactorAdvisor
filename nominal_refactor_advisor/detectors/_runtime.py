@@ -216,6 +216,7 @@ from nominal_refactor_advisor.refactors.projection_descent import TypedMirror
 from nominal_refactor_advisor.refactors.dispatch_polymorphism import LiteralDispatchFindingRecipeSynthesizer
 from nominal_refactor_advisor.needed_input import NeedsInput
 from nominal_refactor_advisor.observation_families import ShapeFamily
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 class RegexPatternOperation(StrEnum):
@@ -286,9 +287,7 @@ class RepeatedLocalRegexBundleCandidate(FunctionEvidenceLocationsCandidate):
     owner_name: str
     regex_literals: tuple[str, ...]
 
-    @property
-    def witness_name(self) -> str:
-        return "repeated local regex bundle"
+    witness_name = ConstantProperty[str]('repeated local regex bundle')
 
 
 @dataclass(frozen=True)
@@ -4174,9 +4173,7 @@ class MirroredImportFallbackCandidate(LineWitnessCandidate):
     imported_modules: tuple[str, ...]
     imported_name_count: int
 
-    @property
-    def witness_name(self) -> str:
-        return "mirrored import fallback"
+    witness_name = ConstantProperty[str]('mirrored import fallback')
 
 
 def _import_from_signature(

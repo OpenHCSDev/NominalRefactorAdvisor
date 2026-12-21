@@ -110,6 +110,7 @@ from nominal_refactor_advisor.resident_store import (
     ExecutionWorkingDirectory,
 )
 from nominal_refactor_advisor.result_reuse import ResultReuse
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 class OtherNraCode(RuntimeError):
@@ -338,9 +339,7 @@ class _WorkerBackend:
     conn: Connection
     dead: bool = False
 
-    @property
-    def pid(self) -> int:
-        return self.proc.pid
+    pid = AliasProperty[int]('proc.pid')
 
     def send(self, command: ZygoteCommand[HeavyRequest, HeavyAnswer]) -> bool:
         try:
@@ -1126,13 +1125,9 @@ class HeavyRunServer(ExecutionServer, ZygoteReplyTarget[HeavyAnswer]):
         )
         self._resident_watchdog.start()
 
-    @property
-    def zygote_backend(self) -> _WorkerTarget:
-        return self._zygote_target
+    zygote_backend = AliasProperty[_WorkerTarget]('_zygote_target')
 
-    @property
-    def resident_backend(self) -> _WorkerTarget:
-        return self._resident_pool
+    resident_backend = AliasProperty[_WorkerTarget]('_resident_pool')
 
     def _start_receiver_thread(
         self, backend: _WorkerBackend, target: _WorkerTarget

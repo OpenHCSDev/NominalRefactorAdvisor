@@ -62,6 +62,7 @@ from nominal_refactor_advisor.semantic_descent import (
 )
 from nominal_refactor_advisor.source_identity import python_source_cache_signature
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -2036,9 +2037,7 @@ class CheckoutShardedSourceSignatures(MutableMapping[str, CachedSourceFileSignat
             checkout.root_texts[0].encode("utf-8"), digest_size=8
         ).hexdigest()
 
-    @property
-    def storage(self) -> AnalysisCacheStorage | None:
-        return self._storage
+    storage = AliasProperty[AnalysisCacheStorage | None]('_storage')
 
     def _shard(self, path_text: str) -> dict[str, CachedSourceFileSignature]:
         return self._loaded(self.shard_key(path_text))

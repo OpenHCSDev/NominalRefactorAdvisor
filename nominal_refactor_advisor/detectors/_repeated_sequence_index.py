@@ -16,6 +16,7 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import ObservationTag
+from nominal_refactor_advisor.semantic_match import is_ast
 
 _MAX_TRIVIAL_LITERAL_LEN = 4
 
@@ -28,14 +29,8 @@ class _IndexHit:
     loop_vars: tuple[str, ...]
 
 
-@singledispatch
 def _is_load_ctx(_ctx: ast.expr_context) -> bool:
-    return False
-
-
-@_is_load_ctx.register(ast.Load)
-def _is_load_ctx_load(_ctx: ast.Load) -> bool:
-    return True
+    return is_ast(_ctx, ast.Load)
 
 
 @singledispatch
@@ -110,15 +105,8 @@ def _attr_owner_text_attr(expr: ast.Attribute) -> str | None:
     return ast.unparse(expr)
 
 
-@singledispatch
 def _is_membership_op(_op: ast.cmpop) -> bool:
-    return False
-
-
-@_is_membership_op.register(ast.In)
-@_is_membership_op.register(ast.NotIn)
-def _is_membership_op_hit(_op: ast.In | ast.NotIn) -> bool:
-    return True
+    return is_ast(_op, (ast.In, ast.NotIn))
 
 
 def _record_attr_owner(expr: ast.expr, owners: list[str], seen: set[str]) -> None:

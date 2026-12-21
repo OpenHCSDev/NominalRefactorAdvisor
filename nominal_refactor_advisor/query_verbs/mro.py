@@ -25,6 +25,7 @@ from nominal_refactor_advisor.query_report_rows import QueryReportRow, TextRepor
 from nominal_refactor_advisor.query_verbs.base import _BatchTargetQueryVerb
 from nominal_refactor_advisor.query_verbs.family_joins import attach_mro_companion_joins
 from nominal_refactor_advisor.query_verbs.structure import ClassQueryEvidence
+from nominal_refactor_advisor.semantic_match import as_ast
 
 
 @dataclass(frozen=True)
@@ -203,38 +204,8 @@ def _keyword_unparsed(call: ast.Call, arg_name: str) -> str | None:
     return None
 
 
-class _CallNodeExtractor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self._call: ast.Call | None = None
-
-    def generic_visit(self, node: ast.AST) -> None:
-        del node
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self._call = node
-
-    @classmethod
-    def extract(cls, node: ast.expr) -> ast.Call | None:
-        extractor = cls()
-        extractor.visit(node)
-        return extractor._call
 
 
-class _SubscriptNodeExtractor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self._subscript: ast.Subscript | None = None
-
-    def generic_visit(self, node: ast.AST) -> None:
-        del node
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self._subscript = node
-
-    @classmethod
-    def extract(cls, node: ast.expr) -> ast.Subscript | None:
-        extractor = cls()
-        extractor.visit(node)
-        return extractor._subscript
 
 
 class _SubscriptArgsExtractor(ast.NodeVisitor):
@@ -265,7 +236,7 @@ class _ModuleTypeVarCollector(ast.NodeVisitor):
     def visit_Assign(self, node: ast.Assign) -> None:
         if len(node.targets) != 1:
             return
-        call = _CallNodeExtractor.extract(node.value)
+        call = as_ast(node.value, ast.Call)
         if call is None:
             return
         target_name = ast.unparse(node.targets[0])
@@ -352,7 +323,7 @@ def _declared_type_params(
         return tuple(extractor.params)
 
     for base in cls_def.bases:
-        sub_base = _SubscriptNodeExtractor.extract(base)
+        sub_base = as_ast(base, ast.Subscript)
         if sub_base is None:
             continue
         base_name = ast.unparse(sub_base.value).rsplit(".", 1)[-1]
@@ -382,7 +353,7 @@ def _supplied_base_args(
 ) -> tuple[tuple[str, ...] | None, int]:
     resolved_bases = cls_rec.resolved_bases
     for idx, base_expr in enumerate(cls_def.bases):
-        sub_base = _SubscriptNodeExtractor.extract(base_expr)
+        sub_base = as_ast(base_expr, ast.Subscript)
         matched = False
         if idx < len(resolved_bases) and resolved_bases[idx] == base_rec.fqn:
             matched = True

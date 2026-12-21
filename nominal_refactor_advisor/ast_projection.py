@@ -13,6 +13,7 @@ from nominal_refactor_advisor.value_expression import (
     CompactValueExpression,
     UnassignedValueExpression,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 class FunctionDefVisitorMixin(ast.NodeVisitor):
@@ -272,11 +273,7 @@ class ExpressionReference(ForeignAdapter):
 
         return cast(Self, super().decoded(node))
 
-    @property
-    def identifier(self) -> str | None:
-        """A bare-name identifier; attribute access does not answer."""
-
-        return None
+    identifier = ConstantProperty[str | None](None)
 
     @property
     def name_nodes(self) -> tuple[ast.Name, ...]:
@@ -317,17 +314,9 @@ class ExpressionReference(ForeignAdapter):
         """Values a selecting expression can return without changing their type."""
         return ()
 
-    @property
-    def qualified_name(self) -> str | None:
-        """The complete spelling of a name or attribute expression."""
+    qualified_name = ConstantProperty[str | None](None)
 
-        return None
-
-    @property
-    def terminal_name(self) -> str | None:
-        """The terminal name, unwrapping subscription expressions."""
-
-        return None
+    terminal_name = ConstantProperty[str | None](None)
 
     @property
     def referenced(self) -> ast.expr:
@@ -335,17 +324,9 @@ class ExpressionReference(ForeignAdapter):
 
         return cast(ast.expr, self.node)
 
-    @property
-    def attribute_chain(self) -> tuple[str, ...] | None:
-        """Every component of a name or attribute expression."""
+    attribute_chain = ConstantProperty[tuple[str, ...] | None](None)
 
-        return None
-
-    @property
-    def attribute_projection(self) -> tuple[str, str] | None:
-        """An attribute's owner source and terminal field name."""
-
-        return None
+    attribute_projection = ConstantProperty[tuple[str, str] | None](None)
 
     @property
     def callee(self) -> ExpressionReference:
@@ -371,10 +352,7 @@ class ExpressionReference(ForeignAdapter):
 
         return ()
 
-    @property
-    def mapping_items(self) -> tuple[ast.expr, ...] | None:
-        """The component expressions of a dictionary display, if this is one."""
-        return None
+    mapping_items = ConstantProperty[tuple[ast.expr, ...] | None](None)
 
 
 class MappingReference(ExpressionReference):
@@ -418,9 +396,7 @@ class NameReference(SpelledReference):
     adapts = ast.Name
     node: ast.Name
 
-    @property
-    def identifier(self) -> str | None:
-        return self.node.id
+    identifier = AliasProperty[str | None]('node.id')
 
     @property
     def name_nodes(self) -> tuple[ast.Name, ...]:
@@ -429,9 +405,7 @@ class NameReference(SpelledReference):
     def binds_in_local_scope(self, external_names: frozenset[str]) -> bool:
         return self.node.id not in external_names
 
-    @property
-    def terminal_name(self) -> str | None:
-        return self.node.id
+    terminal_name = AliasProperty[str | None]('node.id')
 
     @property
     def attribute_chain(self) -> tuple[str, ...] | None:
@@ -448,9 +422,7 @@ class AttributeReference(SpelledReference):
     def attribute_owners(self) -> tuple[ast.expr, ...]:
         return (self.node.value,)
 
-    @property
-    def terminal_name(self) -> str | None:
-        return self.node.attr
+    terminal_name = AliasProperty[str | None]('node.attr')
 
     @property
     def attribute_chain(self) -> tuple[str, ...] | None:
@@ -471,17 +443,11 @@ class SubscriptReference(ExpressionReference):
     def subscripted(self) -> ExpressionReference:
         return ExpressionReference.decoded(self.node.value)
 
-    @property
-    def referenced(self) -> ast.expr:
-        return self.subscripted.referenced
+    referenced = AliasProperty[ast.expr]('subscripted.referenced')
 
-    @property
-    def terminal_name(self) -> str | None:
-        return self.subscripted.terminal_name
+    terminal_name = AliasProperty[str | None]('subscripted.terminal_name')
 
-    @property
-    def attribute_chain(self) -> tuple[str, ...] | None:
-        return self.subscripted.attribute_chain
+    attribute_chain = AliasProperty[tuple[str, ...] | None]('subscripted.attribute_chain')
 
 
 class CallReference(ExpressionReference):
@@ -580,9 +546,7 @@ class CallKeyword(ABC):
             return KeywordSplat(keyword)
         return NamedKeyword(keyword, keyword.arg)
 
-    @property
-    def value(self) -> ast.expr:
-        return self.node.value
+    value = AliasProperty[ast.expr]('node.value')
 
     @property
     @abstractmethod
@@ -611,9 +575,7 @@ class NamedKeyword(CallKeyword):
     node: ast.keyword
     name: str
 
-    @property
-    def spelled_name(self) -> str:
-        return self.name
+    spelled_name = AliasProperty[str]('name')
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -632,9 +594,7 @@ class NamedKeyword(CallKeyword):
 class KeywordSplat(CallKeyword):
     node: ast.keyword
 
-    @property
-    def spelled_name(self) -> str:
-        return "**"
+    spelled_name = ConstantProperty[str]('**')
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -810,9 +770,7 @@ class NoStatementValue(StatementValue):
     def walk(self) -> Iterable[ast.AST]:
         return ()
 
-    @property
-    def value_kind_name(self) -> str:
-        return "None"
+    value_kind_name = ConstantProperty[str]('None')
 
     def compact_value(self) -> CompactValueExpression:
         return UnassignedValueExpression()

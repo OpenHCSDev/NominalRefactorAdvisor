@@ -32,6 +32,7 @@ from nominal_refactor_advisor.product_flow_authority import (
     ProductFlowRepository,
     SourceProductFlowRepository,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 @dataclass(frozen=True)
@@ -187,17 +188,13 @@ class _MentionedNamesVisitor(ast.NodeVisitor):
             self.generic_visit(node)
 
 
-class _ModuleBoundNamesAndCallsVisitor(ast.NodeVisitor):
+class _ModuleBoundNamesAndCallsVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     def __init__(self) -> None:
         self.bound: set[str] = set()
         self.calls_by_line: dict[int, list[ast.Call]] = {}
         self.constants: set[object] = set()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.bound.add(node.name)
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.bound.add(node.name)
         self.generic_visit(node)
 
@@ -352,7 +349,7 @@ class _NestedEscapeSummary:
     unbounded_escape: bool
 
 
-class _NestedFunctionScopeVisitor(ast.NodeVisitor):
+class _NestedFunctionScopeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect nested functions together with their immediate enclosing function AST."""
 
     def __init__(self, module_name: str) -> None:
@@ -383,9 +380,6 @@ class _NestedFunctionScopeVisitor(ast.NodeVisitor):
         self._scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_func(node)
 
 
@@ -460,7 +454,7 @@ class _NestedSyntaxProbe(ast.NodeVisitor):
         return
 
 
-class _NestedEscapeVisitor(ast.NodeVisitor):
+class _NestedEscapeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Classify all references to `leaf_name` inside its enclosing function."""
 
     def __init__(self, leaf_name: str, nested_symbol_node: ast.AST) -> None:
@@ -471,11 +465,6 @@ class _NestedEscapeVisitor(ast.NodeVisitor):
         self.unbounded = False
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node is self._nested_node:
-            return
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         if node is self._nested_node:
             return
         self.generic_visit(node)
@@ -609,7 +598,7 @@ def _raw_callable_header(
     return "".join(lines[start_line - 1 : (node.end_lineno or node.lineno)])
 
 
-class _CallableHeaderVisitor(ast.NodeVisitor):
+class _CallableHeaderVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect every function's lightweight header entry without walking expression bodies."""
 
     def __init__(self, module_name: str, lines: tuple[str, ...]) -> None:
@@ -661,9 +650,6 @@ class _CallableHeaderVisitor(ast.NodeVisitor):
         self._scope_names.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def visit_If(self, node: ast.If) -> None:

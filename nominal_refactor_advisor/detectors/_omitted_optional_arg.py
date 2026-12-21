@@ -50,6 +50,7 @@ from nominal_refactor_advisor.refactors.omitted_optional_arg import PassAvailabl
 from nominal_refactor_advisor.codemod_runtime import RefactorRecipe
 from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.semantic_match import as_ast
 
 
 @dataclass(frozen=True)
@@ -107,34 +108,26 @@ class OptionalKwargMethodCatalogModule(RestatingSiteModule):
     sites: tuple[OptionalKwargMethodCatalogSite, ...]
 
 
-class _SelfAttrTargetProbe(ast.NodeVisitor):
-    """Detect `del self.attr` targets without AST type switches."""
-
-    def __init__(self) -> None:
-        self.self_attr = ""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        parts = _reference_parts(node.value)
-        if parts == ("self",):
-            self.self_attr = node.attr
+def _self_attr_target_probe(node: ast.AST):
+    node = as_ast(node, ast.Attribute)
+    if node is None:
+        return ''
+    _result = ''
+    parts = _reference_parts(node.value)
+    if parts == ('self',):
+        _result = node.attr
+    return _result
 
 
-class _AttrCallExtractor(ast.NodeVisitor):
-    """Extract `(receiver_parts, method_name)` from an attribute call target."""
-
-    def __init__(self) -> None:
-        self.receiver_parts: tuple[str, ...] = ()
-        self.method_name = ""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.receiver_parts = _reference_parts(node.value)
-        self.method_name = node.attr
+def _attr_call_extractor_probe(node: ast.AST):
+    node = as_ast(node, ast.Attribute)
+    if node is None:
+        return ((), '')
+    _r_receiver_parts: tuple[str, ...] = ()
+    _r_method_name = ''
+    _r_receiver_parts = _reference_parts(node.value)
+    _r_method_name = node.attr
+    return (_r_receiver_parts, _r_method_name)
 
 
 class _OmittedArgBlockWalker(NonNestedScopeVisitor):
@@ -204,10 +197,9 @@ class _OmittedArgBlockWalker(NonNestedScopeVisitor):
         assigned_self_attrs: frozenset[str],
     ) -> None:
         for call in calls:
-            probe = _AttrCallExtractor()
-            probe.visit(call.func)
-            method_name = probe.method_name
-            parts = probe.receiver_parts
+            _probe_receiver_parts, _probe_method_name = _attr_call_extractor_probe(call.func)
+            method_name = _probe_method_name
+            parts = _probe_receiver_parts
             if not method_name or not parts:
                 continue
             if method_name.startswith("_") or method_name == self._function_name:
@@ -257,11 +249,10 @@ class _OmittedArgBlockWalker(NonNestedScopeVisitor):
 
     def visit_Delete(self, node: ast.Delete) -> None:
         for target in node.targets:
-            probe = _SelfAttrTargetProbe()
-            probe.visit(target)
-            if probe.self_attr:
-                self._current_init_self.discard(probe.self_attr)
-                self._current_excluded_self.add(probe.self_attr)
+            probe = _self_attr_target_probe(target)
+            if probe:
+                self._current_init_self.discard(probe)
+                self._current_excluded_self.add(probe)
             else:
                 for deleted_name in _extract_target_names(target):
                     self._current_locals.discard(deleted_name)

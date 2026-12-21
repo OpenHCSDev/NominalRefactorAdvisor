@@ -171,6 +171,9 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
 )
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.semantic_match import has_future_annotations as _has_future_annotations
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 TYPING_SELF_QUALIFIED_NAMES: frozenset[str] = frozenset(
@@ -184,25 +187,19 @@ def is_typing_self_qualified_name(qualified_name: str) -> bool:
     return qualified_name in TYPING_SELF_QUALIFIED_NAMES
 
 
-class _DataclassFieldDefaultProbe(ShallowAstNodeProbe):
-    """Whether an `AnnAssign` value supplies a dataclass default (`= val`, `field(default=...)`,
-    `field(default_factory=...)`, or `field(**kwargs)` — NOT `field(repr=False)`)."""
-
-    def __init__(self) -> None:
-        self.has_default = True
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if ExpressionReference.decoded(node.func).terminal_name != "field":
-            return
-        keywords = CallKeywords.of(node.keywords)
-        if keywords.splats:
-            return
-        named_names = frozenset(keywords.names)
-        self.has_default = bool(
-            node.args
-            or "default" in named_names
-            or "default_factory" in named_names
-        )
+def _dataclass_field_default_probe(node: ast.AST):
+    node = as_ast(node, ast.Call)
+    if node is None:
+        return True
+    _result = True
+    if ExpressionReference.decoded(node.func).terminal_name != 'field':
+        return _result
+    keywords = CallKeywords.of(node.keywords)
+    if keywords.splats:
+        return _result
+    named_names = frozenset(keywords.names)
+    _result = bool(node.args or 'default' in named_names or 'default_factory' in named_names)
+    return _result
 
 
 class _AnnAssignDefaultsProbe(ShallowAstNodeProbe):
@@ -217,9 +214,7 @@ class _AnnAssignDefaultsProbe(ShallowAstNodeProbe):
             return
         has_default = False
         for value in optional_values(node):
-            value_probe = _DataclassFieldDefaultProbe()
-            value_probe.visit(value)
-            has_default = value_probe.has_default
+            has_default = _dataclass_field_default_probe(value)
         self.defaults_by_name[name] = has_default
 
 
@@ -384,9 +379,7 @@ class OverlapClass(ResolvedClassTarget):
             raise ValueError(f"Class {symbol!r} has no compact class facts")
         return cls.require(snapshot, source_rewrite_target(facts))
 
-    @property
-    def symbol(self) -> str:
-        return self.facts.symbol
+    symbol = AliasProperty[str]('facts.symbol')
 
     @property
     def header_line(self) -> int:
@@ -1186,9 +1179,7 @@ class ClassReferenceSite:
     tested_subclass: str | None
     """For an `issubclass` test, the scanned class it asks about."""
 
-    @property
-    def file_path(self) -> str:
-        return self.source.file_path
+    file_path = AliasProperty[str]('source.file_path')
 
     @property
     def location(self) -> str:
@@ -2367,15 +2358,6 @@ def _loads_name(node: ast.AST | None, name: str) -> bool:
         isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load) and item.id == name
         for item in ast.walk(node)
     )
-
-
-def _has_future_annotations(module_tree: ast.Module) -> bool:
-    for statement in module_tree.body:
-        match statement:
-            case ast.ImportFrom(module="__future__", names=aliases):
-                if any(alias.name == "annotations" for alias in aliases):
-                    return True
-    return False
 
 
 def _name_only_used_in_deferred_positions(
@@ -4526,9 +4508,7 @@ class PositionalConstruction:
     call: ast.Call
     parameter_names: tuple[str, ...]
 
-    @property
-    def file_path(self) -> str:
-        return self.source.file_path
+    file_path = AliasProperty[str]('source.file_path')
 
     @property
     def location(self) -> str:

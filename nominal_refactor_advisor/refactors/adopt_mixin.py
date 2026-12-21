@@ -73,32 +73,32 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
 )
+from functools import singledispatch
 
 
-class _ClassBodyMemberNameProbe(ShallowAstNodeProbe):
-    """Extract the declared member name from one direct class-body statement."""
+@singledispatch
+def _class_body_member_name_probe(node: ast.AST) -> str | None:
+    del node
+    return None
 
-    def __init__(self) -> None:
-        self.member_name: str | None = None
+@_class_body_member_name_probe.register(ast.FunctionDef)
+def _class_body_member_name_probe_functiondef(node: ast.FunctionDef) -> str | None:
+    return node.name
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.member_name = node.name
+@_class_body_member_name_probe.register(ast.AsyncFunctionDef)
+def _class_body_member_name_probe_asyncfunctiondef(node: ast.AsyncFunctionDef) -> str | None:
+    return node.name
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.member_name = node.name
+@_class_body_member_name_probe.register(ast.AnnAssign)
+def _class_body_member_name_probe_annassign(node: ast.AnnAssign) -> str | None:
+    return ExpressionReference.decoded(node.target).identifier
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self.member_name = ExpressionReference.decoded(node.target).identifier
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1:
-            self.member_name = ExpressionReference.decoded(node.targets[0]).identifier
-
-    @classmethod
-    def member_name_of(cls, stmt: ast.stmt) -> str | None:
-        probe = cls()
-        probe.visit(stmt)
-        return probe.member_name
+@_class_body_member_name_probe.register(ast.Assign)
+def _class_body_member_name_probe_assign(node: ast.Assign) -> str | None:
+    _result: str | None = None
+    if len(node.targets) == 1:
+        _result = ExpressionReference.decoded(node.targets[0]).identifier
+    return _result
 
 
 _OBJECT_BASE_SPELLINGS = frozenset(
@@ -117,7 +117,7 @@ def _declared_below(lower: ResolvedClassTarget, upper: ResolvedClassTarget) -> b
 def _class_body_member_names(class_node: ast.ClassDef) -> frozenset[str]:
     names: set[str] = set()
     for stmt in class_node.body:
-        member_name = _ClassBodyMemberNameProbe.member_name_of(stmt)
+        member_name = _class_body_member_name_probe(stmt)
         if member_name is not None:
             names.add(member_name)
     return frozenset(names)
@@ -1349,7 +1349,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 stmt_by_name = {
                     name: stmt
                     for stmt in adopter_class.node.body
-                    if (name := _ClassBodyMemberNameProbe.member_name_of(stmt)) is not None
+                    if (name := _class_body_member_name_probe(stmt)) is not None
                 }
                 for old_name, new_name in replace_pairs:
                     declaration = stmt_by_name.get(old_name)
@@ -1468,7 +1468,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
             matched_stmts = tuple(
                 stmt
                 for stmt in adopter_class.node.body
-                if _ClassBodyMemberNameProbe.member_name_of(stmt) in removable_member_names
+                if _class_body_member_name_probe(stmt) in removable_member_names
             )
             if not matched_stmts:
                 continue
@@ -1481,7 +1481,7 @@ class AdoptMixinOperation(RepositorySourceReprovedOperation):
                 removed_statement_spans.setdefault(adopter_class.file_path, []).append(
                     stmt_offsets
                 )
-                member_name = _ClassBodyMemberNameProbe.member_name_of(stmt) or ""
+                member_name = _class_body_member_name_probe(stmt) or ""
                 rationale = self.rationale_text(
                     f"Drop redundant {adopter_class.qualname}.{member_name} "
                     f"now inherited from {mixin_class.name!r}."

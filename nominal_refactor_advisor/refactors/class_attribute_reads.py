@@ -39,6 +39,8 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_identity import source_path_is_package_init
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import as_ast, name_id
 
 class _StdlibBasesReaderRule(Family, ABC, root=True, affix="BasesReaderRule"):
     """Known stdlib function reading `__bases__`/`__orig_bases__` safely under MRO shifts."""
@@ -149,20 +151,6 @@ _ITERABLE_ANNOTATION_HEADS = frozenset(
 )
 
 
-class _NameIdReader(ShallowAstNodeProbe):
-    """Read the identifier of a bare `ast.Name` node, or `None`."""
-
-    def __init__(self) -> None:
-        self.name_id: str | None = None
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.name_id = node.id
-
-    @classmethod
-    def read(cls, node: ast.AST) -> str | None:
-        reader = cls()
-        reader.visit(node)
-        return reader.name_id
 
 
 class _ClassChainStep(ShallowAstNodeProbe):
@@ -257,104 +245,76 @@ class _KeyExtractorAttributeReads(ParsedModuleSetFact):
         )
 
 
-class _ModuleExprChecker(ShallowAstNodeProbe):
-    """Check whether an expression directly yields a `ModuleType` (or `ModuleType | None`)."""
+@singledispatch
+def _module_expr_checker_probe(node: ast.AST, readers: ClassAttributeReaders, module: ParsedModule):
+    del node, readers, module
+    return False
 
-    def __init__(self, readers: ClassAttributeReaders, module: ParsedModule) -> None:
-        self._readers = readers
-        self._module = module
-        self.is_module = False
+@_module_expr_checker_probe.register(ast.Call)
+def _module_expr_checker_probe_call(node: ast.Call, readers: ClassAttributeReaders, module: ParsedModule):
+    _result = False
+    witness = readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, node.func, line=node.lineno)
+    if witness is not None and witness.qualified_name in _MODULE_RETURNING_CALL_SYMBOLS:
+        _result = True
+    return _result
 
-    def visit_Call(self, node: ast.Call) -> None:
-        witness = self._readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(
-            self._module, node.func, line=node.lineno
-        )
-        if witness is not None and witness.qualified_name in _MODULE_RETURNING_CALL_SYMBOLS:
-            self.is_module = True
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        witness = self._readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(
-            self._module, node.value, line=node.lineno
-        )
-        if witness is not None and witness.qualified_name == "sys.modules":
-            self.is_module = True
-
-    @classmethod
-    def check(
-        cls, readers: ClassAttributeReaders, module: ParsedModule, expr: ast.expr
-    ) -> bool:
-        checker = cls(readers, module)
-        checker.visit(expr)
-        return checker.is_module
+@_module_expr_checker_probe.register(ast.Subscript)
+def _module_expr_checker_probe_subscript(node: ast.Subscript, readers: ClassAttributeReaders, module: ParsedModule):
+    _result = False
+    witness = readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, node.value, line=node.lineno)
+    if witness is not None and witness.qualified_name == 'sys.modules':
+        _result = True
+    return _result
 
 
-class _StoreRhsExtractor(ShallowAstNodeProbe):
-    """Extract the assigned RHS expression when a parent statement binds exactly `target`."""
+@singledispatch
+def _store_rhs_extractor_probe(node: ast.AST, target: ast.AST) -> ast.expr | None:
+    del node, target
+    return None
 
-    def __init__(self, target: ast.AST) -> None:
-        self._target = target
-        self.rhs: ast.expr | None = None
+@_store_rhs_extractor_probe.register(ast.Assign)
+def _store_rhs_extractor_probe_assign(node: ast.Assign, target: ast.AST) -> ast.expr | None:
+    _result: ast.expr | None = None
+    if len(node.targets) == 1 and node.targets[0] is target:
+        _result = node.value
+    return _result
 
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1 and node.targets[0] is self._target:
-            self.rhs = node.value
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if node.target is self._target:
-            self.rhs = node.value
-
-    @classmethod
-    def read(cls, parent: ast.AST, target: ast.AST) -> ast.expr | None:
-        extractor = cls(target)
-        extractor.visit(parent)
-        return extractor.rhs
+@_store_rhs_extractor_probe.register(ast.AnnAssign)
+def _store_rhs_extractor_probe_annassign(node: ast.AnnAssign, target: ast.AST) -> ast.expr | None:
+    _result: ast.expr | None = None
+    if node.target is target:
+        _result = node.value
+    return _result
 
 
-class _StaticmethodWrapperReader(ShallowAstNodeProbe):
-    """Detect `staticmethod(target)` with a single positional argument."""
-
-    def __init__(self, target: ast.AST) -> None:
-        self._target = target
-        self.callee: ast.expr | None = None
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if not node.keywords and len(node.args) == 1 and node.args[0] is self._target:
-            self.callee = node.func
-
-    @classmethod
-    def read(cls, parent: ast.AST, target: ast.AST) -> ast.expr | None:
-        reader = cls(target)
-        reader.visit(parent)
-        return reader.callee
+def _staticmethod_wrapper_reader_probe(node: ast.AST, target: ast.AST) -> ast.expr | None:
+    node = as_ast(node, ast.Call)
+    if node is None:
+        return None
+    _result: ast.expr | None = None
+    if not node.keywords and len(node.args) == 1 and (node.args[0] is target):
+        _result = node.func
+    return _result
 
 
-class _KeyExtractorBindingChecker(ShallowAstNodeProbe):
-    """Detect `__key_extractor__ = <value>` (plain or annotated) inside a class body."""
+@singledispatch
+def _key_extractor_binding_checker_probe(node: ast.AST, value: ast.AST):
+    del node, value
+    return False
 
-    def __init__(self, value: ast.AST) -> None:
-        self._value = value
-        self.matched = False
+@_key_extractor_binding_checker_probe.register(ast.Assign)
+def _key_extractor_binding_checker_probe_assign(node: ast.Assign, value: ast.AST):
+    _result = False
+    if node.value is value and len(node.targets) == 1 and (name_id(node.targets[0]) == _KEY_EXTRACTOR_ATTRIBUTE):
+        _result = True
+    return _result
 
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if (
-            node.value is self._value
-            and len(node.targets) == 1
-            and _NameIdReader.read(node.targets[0]) == _KEY_EXTRACTOR_ATTRIBUTE
-        ):
-            self.matched = True
-
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if (
-            node.value is self._value
-            and _NameIdReader.read(node.target) == _KEY_EXTRACTOR_ATTRIBUTE
-        ):
-            self.matched = True
-
-    @classmethod
-    def matches(cls, statement: ast.AST, value: ast.AST) -> bool:
-        checker = cls(value)
-        checker.visit(statement)
-        return checker.matched
+@_key_extractor_binding_checker_probe.register(ast.AnnAssign)
+def _key_extractor_binding_checker_probe_annassign(node: ast.AnnAssign, value: ast.AST):
+    _result = False
+    if node.value is value and name_id(node.target) == _KEY_EXTRACTOR_ATTRIBUTE:
+        _result = True
+    return _result
 
 
 @dataclass(frozen=True)
@@ -1894,8 +1854,8 @@ class ClassAttributeReaders:
             parent = parents.get(store)
             if parent is None:
                 return False
-            rhs = _StoreRhsExtractor.read(parent, store)
-            if rhs is None or not _ModuleExprChecker.check(self, module, rhs):
+            rhs = _store_rhs_extractor_probe(parent, store)
+            if rhs is None or not _module_expr_checker_probe(rhs, self, module):
                 return False
         return True
 
@@ -1951,7 +1911,7 @@ class ClassAttributeReaders:
         parent = parents.get(load_node)
         if parent is None:
             return None
-        callee = _StaticmethodWrapperReader.read(parent, load_node)
+        callee = _staticmethod_wrapper_reader_probe(parent, load_node)
         if callee is not None:
             if self.named(module, callee) != "builtins.staticmethod":
                 return None
@@ -1959,7 +1919,7 @@ class ClassAttributeReaders:
             parent = parents.get(parent)
             if parent is None:
                 return None
-        if not _KeyExtractorBindingChecker.matches(parent, assigned_value):
+        if not _key_extractor_binding_checker_probe(parent, assigned_value):
             return None
         owner_symbol = _ClassChainStep.owner_symbol(module, parents, parent)
         if owner_symbol is None:

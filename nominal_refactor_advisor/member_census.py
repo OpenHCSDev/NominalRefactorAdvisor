@@ -65,6 +65,7 @@ from nominal_refactor_advisor.type_checker_session import (
     SourceTexts,
     TypeCheckerSession,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 class CensusFamilyKind(StrEnum):
@@ -455,9 +456,7 @@ class ForeignModuleSource(MemberCensusSource):
 class EnumSource(MemberCensusSource):
     """Enum cases recovered by branches outside the enum's declaration."""
 
-    @property
-    def class_index(self) -> CompactClassFamilyIndex:
-        return self.corpus.class_index
+    class_index = AliasProperty[CompactClassFamilyIndex]('corpus.class_index')
 
     @cached_property
     def enum_classes(self) -> dict[str, CompactIndexedClass]:
@@ -502,9 +501,7 @@ class OwnClassSource(MemberCensusSource):
     """The scanned project's own class families, named by type tests and class
     patterns. A family is the nearest class every tested class inherits from."""
 
-    @property
-    def class_index(self) -> CompactClassFamilyIndex:
-        return self.corpus.class_index
+    class_index = AliasProperty[CompactClassFamilyIndex]('corpus.class_index')
 
     def lineage(self, symbol: str) -> tuple[str, ...]:
         """The class and its ancestors, nearest first."""

@@ -33,6 +33,7 @@ from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 UNRESOLVED_NAME_RULES = ("F821", "F823")
 """ruff's undefined-name and local-read-before-assignment rules."""
@@ -159,9 +160,7 @@ class UnresolvedNameWritten(DiffGateFinding):
     capability_tags = (CapabilityTag.FAIL_LOUD_CONTRACTS,)
     observation_tags = (ObservationTag.PARTIAL_VIEW,)
 
-    @property
-    def relation(self) -> str:
-        return "ruff F821/F823 in isolated mode, absent from the base copy"
+    relation = ConstantProperty[str]('ruff F821/F823 in isolated mode, absent from the base copy')
 
     @property
     def summary(self) -> str:

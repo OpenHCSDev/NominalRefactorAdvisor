@@ -49,6 +49,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.codemod_statement_source import StatementDeletionSource
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.semantic_algebra import DirectedGraph
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -90,9 +91,7 @@ class ServedClass(CodemodPayloadRecord):
         authority = ClassHeaderSpanSourceAuthority(node=node, source=f"{self.served_header}:\n    pass\n")
         return "".join(authority.header_lines(tuple(ast.unparse(base) for base in node.bases), ""))
 
-    @property
-    def served_name(self) -> str:
-        return self.header.name
+    served_name = AliasProperty[str]('header.name')
 
     @property
     def header_reads(self) -> frozenset[str]:
@@ -152,9 +151,7 @@ class ResolvedServedClass:
         )
         return resolved
 
-    @property
-    def file_path(self) -> str:
-        return self.source_class.file_path
+    file_path = AliasProperty[str]('source_class.file_path')
 
     @property
     def moved(self) -> frozenset[str]:

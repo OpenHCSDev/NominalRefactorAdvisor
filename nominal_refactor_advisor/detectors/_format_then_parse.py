@@ -48,6 +48,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import as_ast
 
 _PARSE_METHOD_NAMES = frozenset(
     {
@@ -83,98 +85,82 @@ class FormatThenParseModule(RestatingSiteModule):
     sites: tuple[FormatThenParseSite, ...]
 
 
-class _IsStringLiteralProbe(ast.NodeVisitor):
-    """True iff the expression is a `str` constant literal."""
-
-    def __init__(self) -> None:
-        self.is_str_literal = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_str_literal = ast.unparse(node).startswith(("'", '"'))
+def _is_string_literal_probe(node: ast.AST):
+    node = as_ast(node, ast.Constant)
+    return False if node is None else (ast.unparse(node).startswith(("'", '"')))
 
 
-class _BinOpAssemblyProbe(ast.NodeVisitor):
-    """Classify `%`-formatting or string `+` concatenation with dynamic parts."""
+@singledispatch
+def _bin_op_assembly_probe(node: ast.AST, left: ast.expr, right: ast.expr):
+    del node, left, right
+    return ''
 
-    def __init__(self, left: ast.expr, right: ast.expr) -> None:
-        self._left = left
-        self._right = right
-        self.kind = ""
+@_bin_op_assembly_probe.register(ast.Mod)
+def _bin_op_assembly_probe_mod(node: ast.Mod, left: ast.expr, right: ast.expr):
+    del node
+    _result = ''
+    if _is_string_literal_probe(left):
+        _result = '%-format'
+    return _result
 
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Mod(self, node: ast.Mod) -> None:
-        left_probe = _IsStringLiteralProbe()
-        left_probe.visit(self._left)
-        if left_probe.is_str_literal:
-            self.kind = "%-format"
-
-    def visit_Add(self, node: ast.Add) -> None:
-        left_lit = _IsStringLiteralProbe()
-        left_lit.visit(self._left)
-        right_lit = _IsStringLiteralProbe()
-        right_lit.visit(self._right)
-        if left_lit.is_str_literal and right_lit.is_str_literal:
-            return
-        if left_lit.is_str_literal or right_lit.is_str_literal:
-            self.kind = "str-concat"
-            return
-        left_asm = _StringAssemblyProbe(frozenset())
-        left_asm.visit(self._left)
-        if left_asm.kind:
-            self.kind = "str-concat"
-            return
-        right_asm = _StringAssemblyProbe(frozenset())
-        right_asm.visit(self._right)
-        if right_asm.kind:
-            self.kind = "str-concat"
+@_bin_op_assembly_probe.register(ast.Add)
+def _bin_op_assembly_probe_add(node: ast.Add, left: ast.expr, right: ast.expr):
+    del node
+    _result = ''
+    left_lit = _is_string_literal_probe(left)
+    right_lit = _is_string_literal_probe(right)
+    if left_lit and right_lit:
+        return _result
+    if left_lit or right_lit:
+        _result = 'str-concat'
+        return _result
+    if _string_assembly_probe(left, frozenset()):
+        _result = 'str-concat'
+        return _result
+    if _string_assembly_probe(right, frozenset()):
+        _result = 'str-concat'
+    return _result
 
 
-class _StringAssemblyProbe(ast.NodeVisitor):
-    """Classify whether an expression dynamically assembles a string from in-memory values."""
+@singledispatch
+def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
+    del node, assembled_locals
+    return ''
 
-    def __init__(self, assembled_locals: frozenset[str]) -> None:
-        self._assembled_locals = assembled_locals
-        self.kind = ""
+@_string_assembly_probe.register(ast.JoinedStr)
+def _string_assembly_probe_joinedstr(node: ast.JoinedStr, assembled_locals: frozenset[str]):
+    del node
+    return 'f-string'
 
-    def generic_visit(self, node: ast.AST) -> None:
-        return
+@_string_assembly_probe.register(ast.Name)
+def _string_assembly_probe_name(node: ast.Name, assembled_locals: frozenset[str]):
+    _result = ''
+    if node.id in assembled_locals:
+        _result = 'local-formatted-string'
+    return _result
 
-    def visit_JoinedStr(self, node: ast.JoinedStr) -> None:
-        self.kind = "f-string"
+@_string_assembly_probe.register(ast.BinOp)
+def _string_assembly_probe_binop(node: ast.BinOp, assembled_locals: frozenset[str]):
+    return _bin_op_assembly_probe(node.op, node.left, node.right)
 
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._assembled_locals:
-            self.kind = "local-formatted-string"
-
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        op_probe = _BinOpAssemblyProbe(node.left, node.right)
-        op_probe.visit(node.op)
-        self.kind = op_probe.kind
-
-    def visit_Call(self, node: ast.Call) -> None:
-        attr_probe = CallAttributeProbe()
-        attr_probe.visit(node.func)
-        receiver = attr_probe.receiver
-        if not receiver:
-            return
-        assembly_label = _CALL_ASSEMBLY_LABELS.get(attr_probe.attr)
-        if not assembly_label:
-            return
-        lit_probe = _IsStringLiteralProbe()
-        lit_probe.visit(receiver)
-        if lit_probe.is_str_literal:
-            self.kind = assembly_label
-            return
-        if attr_probe.attr == "join":
-            asm_probe = _StringAssemblyProbe(self._assembled_locals)
-            asm_probe.visit(receiver)
-            if asm_probe.kind:
-                self.kind = assembly_label
+@_string_assembly_probe.register(ast.Call)
+def _string_assembly_probe_call(node: ast.Call, assembled_locals: frozenset[str]):
+    _result = ''
+    attr_probe = CallAttributeProbe()
+    attr_probe.visit(node.func)
+    receiver = attr_probe.receiver
+    if not receiver:
+        return _result
+    assembly_label = _CALL_ASSEMBLY_LABELS.get(attr_probe.attr)
+    if not assembly_label:
+        return _result
+    if _is_string_literal_probe(receiver):
+        _result = assembly_label
+        return _result
+    if attr_probe.attr == 'join':
+        if _string_assembly_probe(receiver, assembled_locals):
+            _result = assembly_label
+    return _result
 
 
 _CALL_ASSEMBLY_LABELS: dict[str, str] = {
@@ -204,9 +190,7 @@ class _FunctionBodyScanner(NonNestedScopeVisitor):
         ident = ExpressionReference.decoded(target).identifier
         if not ident:
             return
-        asm = _StringAssemblyProbe(frozenset(self._assembled_locals))
-        asm.visit(value)
-        if asm.kind:
+        if _string_assembly_probe(value, frozenset(self._assembled_locals)):
             self._assembled_locals.add(ident)
         else:
             self._assembled_locals.discard(ident)
@@ -229,21 +213,20 @@ class _FunctionBodyScanner(NonNestedScopeVisitor):
             if parts:
                 arg_expr = self._first_parse_argument(node)
                 if arg_expr:
-                    asm = _StringAssemblyProbe(frozenset(self._assembled_locals))
-                    asm.visit(arg_expr)
-                    if asm.kind:
+                    asm = _string_assembly_probe(arg_expr, frozenset(self._assembled_locals))
+                    if asm:
                         self._out.append(
                             FormatThenParseSite(
                                 file_path=self._module.file_path,
                                 lineno=node.lineno,
                                 symbol=self._scope_symbol,
                                 group=".".join((*parts, attr_probe.attr)),
-                                detail=(asm.kind, attr_probe.attr),
+                                detail=(asm, attr_probe.attr),
                                 module_name=self._module.module_name,
                                 enclosing_class_symbol=self._enclosing_class_symbol,
                                 receiver_parts=parts,
                                 parse_method=attr_probe.attr,
-                                assembly_kind=asm.kind,
+                                assembly_kind=asm,
                             )
                         )
         self.generic_visit(node)

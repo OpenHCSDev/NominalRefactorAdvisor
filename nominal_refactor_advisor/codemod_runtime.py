@@ -2265,9 +2265,7 @@ class CodemodPlanDocumentPreflight:
 
     edit_batch: NominalEditBatch | None
 
-    @property
-    def rewrites(self) -> tuple[PlannedSourceRewrite, ...]:
-        return self.required_edit_batch.planned_rewrites
+    rewrites = AliasProperty[tuple[PlannedSourceRewrite, ...]]('required_edit_batch.planned_rewrites')
 
     @property
     def required_edit_batch(self) -> NominalEditBatch:
@@ -3341,9 +3339,7 @@ class SourceRewriteSimulationResult(DataclassJsonReport):
 
     preflight_report: CodemodPlanPreflightReport
 
-    @property
-    def guard_subject(self) -> str:
-        return "Codemod simulation"
+    guard_subject = ConstantProperty[str]('Codemod simulation')
 
     @json_report_property()
     def is_clean(self) -> bool:
@@ -3405,9 +3401,7 @@ class CodemodPlanDocumentSimulation(SourceRewriteSimulationResult):
         ):
             raise ValueError("document simulation guard evidence has different rules")
 
-    @property
-    def required_after_snapshot(self) -> CodemodSourceSnapshot:
-        return self.after_snapshot_projection.snapshot
+    required_after_snapshot = AliasProperty[CodemodSourceSnapshot]('after_snapshot_projection.snapshot')
 
     def without_retained_snapshot(
         self,
@@ -3807,9 +3801,7 @@ class FindingRecipeSetAssessment(DataclassJsonReport):
         if self != expected_assessment:
             raise ValueError("recipe-set assessment does not describe its simulation")
 
-    @property
-    def proved(self) -> bool:
-        return self.disposition.proved
+    proved = AliasProperty[bool]('disposition.proved')
 
 
 @dataclass(frozen=True)
@@ -4008,9 +4000,7 @@ class FindingRecipeSynthesisRecord(DataclassJsonReport):
     def recipe(self) -> RefactorRecipe | None:
         return self.evaluation.recipe
 
-    @property
-    def candidate_recipes(self) -> tuple[RefactorRecipe, ...]:
-        return self.evaluation.candidate_recipes
+    candidate_recipes = AliasProperty[tuple[RefactorRecipe, ...]]('evaluation.candidate_recipes')
 
     @json_report_property()
     def proof_obstacles(self) -> tuple[FindingRecipeProofObstacle, ...]:
@@ -4042,9 +4032,7 @@ class FindingRecipePlanCandidate:
 
     record: FindingRecipeSynthesisRecord
 
-    @property
-    def finding_id(self) -> str:
-        return self.record.finding_id
+    finding_id = AliasProperty[str]('record.finding_id')
 
     @property
     def stable_identity_key(
@@ -4459,9 +4447,7 @@ class FindingRecipeSynthesisReport(DataclassJsonReport):
         buckets.sort(key=lambda b: (-b.lost_loc, -b.count, b.reason_pattern))
         return tuple(buckets)
 
-    @property
-    def requires_trajectory_proof(self) -> bool:
-        return self.planning_horizon.requires_trajectory_proof
+    requires_trajectory_proof = AliasProperty[bool]('planning_horizon.requires_trajectory_proof')
 
     @json_report_property()
     def application_blocked(self) -> bool:
@@ -4589,9 +4575,7 @@ class MissingRecipeEvaluatorEvaluation(FindingRecipeEvaluation):
 
     status = FindingRecipeSynthesisStatus.NO_EVALUATOR
 
-    @property
-    def rejection_reason(self) -> str:
-        return self.status.default_reason
+    rejection_reason = AliasProperty[str]('status.default_reason')
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4600,13 +4584,9 @@ class DeclaredRecipeEvaluation(FindingRecipeEvaluation):
 
     evaluation_declaration_type: type[object]
 
-    @property
-    def evaluation_declaration_name(self) -> str:
-        return self.evaluation_declaration_type.__name__
+    evaluation_declaration_name = AliasProperty[str]('evaluation_declaration_type.__name__')
 
-    @property
-    def required_evaluation_declaration_type(self) -> type[object]:
-        return self.evaluation_declaration_type
+    required_evaluation_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
 
     @property
     def refactor_concept_type(self) -> type[RefactorConcept] | None:
@@ -4633,9 +4613,7 @@ class RejectedRecipeEvaluation(ReasonedRecipeRejectionMixin, DeclaredRecipeEvalu
     needs: tuple[NeededInput, ...] = field()
     obstacles: tuple[FindingRecipeProofObstacle, ...] = ()
 
-    @property
-    def proof_obstacles(self) -> tuple[FindingRecipeProofObstacle, ...]:
-        return self.obstacles
+    proof_obstacles = AliasProperty[tuple[FindingRecipeProofObstacle, ...]]('obstacles')
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -4682,13 +4660,9 @@ class RejectedRecipeProposalEvaluation(DeclaredRecipeEvaluation):
         if self.preflight.is_clean:
             raise ValueError("A rejected proposal requires failed preflight evidence")
 
-    @property
-    def proposal(self) -> RefactorRecipe:
-        return self.proposed_recipe
+    proposal = AliasProperty[RefactorRecipe]('proposed_recipe')
 
-    @property
-    def proposal_preflight(self) -> CodemodPlanPreflightReport:
-        return self.preflight
+    proposal_preflight = AliasProperty[CodemodPlanPreflightReport]('preflight')
 
     @property
     def rejection_reason(self) -> str:
@@ -4733,21 +4707,13 @@ class ExecutableRecipeEvaluation(DeclaredRecipeEvaluation):
             preflight=preflight,
         )
 
-    @property
-    def required_recipe(self) -> RefactorRecipe:
-        return self.executable_recipe
+    required_recipe = AliasProperty[RefactorRecipe]('executable_recipe')
 
-    @property
-    def required_executable_declaration_type(self) -> type[object]:
-        return self.evaluation_declaration_type
+    required_executable_declaration_type = AliasProperty[type[object]]('evaluation_declaration_type')
 
-    @property
-    def recipe_id(self) -> str:
-        return self.executable_recipe.recipe_id
+    recipe_id = AliasProperty[str]('executable_recipe.recipe_id')
 
-    @property
-    def recipe(self) -> RefactorRecipe:
-        return self.executable_recipe
+    recipe = AliasProperty[RefactorRecipe]('executable_recipe')
 
     @property
     def candidate_recipes(self) -> tuple[RefactorRecipe, ...]:
@@ -4960,9 +4926,7 @@ class ConflictingTrajectoryBranchEvaluation(NonPlanningExecutableRecipeEvaluatio
         FindingRecipePlanningHorizon.UNPROVED
     )
 
-    @property
-    def conflict_evidence(self) -> CurrentSnapshotRecipeConflictEvidence:
-        return self.evidence
+    conflict_evidence = AliasProperty[CurrentSnapshotRecipeConflictEvidence]('evidence')
 
 
 @dataclass(frozen=True, kw_only=True)

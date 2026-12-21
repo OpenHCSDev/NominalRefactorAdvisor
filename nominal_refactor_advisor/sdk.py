@@ -21,6 +21,7 @@ from nominal_refactor_advisor.heavy_run_client import HeavyRun, HeavyRunClient
 from nominal_refactor_advisor.operation_receipts import ReceiptJournal
 from nominal_refactor_advisor.runtime_layout import RuntimeRef
 from nominal_refactor_advisor.sdk_environment import SdkEnvironment
+from nominal_refactor_advisor.sdk_environment import current_virtual_env
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -89,7 +90,7 @@ def run_sdk_argv(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="nra sdk", description="Run a Python SDK script with heavy admission and a retained outcome",
     )
-    project = os.environ.get("VIRTUAL_ENV")
+    project = current_virtual_env()
     parser.add_argument(
         "--python", type=Path,
         default=Path(project) / "bin" / "python" if project else Path(sys.executable),

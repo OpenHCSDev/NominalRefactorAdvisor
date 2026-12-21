@@ -2367,9 +2367,7 @@ class SourceImportStoreABC(SourceBindingReturnABC, SourceActivationAuthorityABC)
         "native_frame_prefix"
     )
 
-    @property
-    def activation_position(self) -> CompactFlowPosition:
-        return self.binding.position
+    activation_position = AliasProperty[CompactFlowPosition]('binding.position')
 
     def require_operation_kind(self) -> None:
         _ = self.origin
@@ -2805,9 +2803,7 @@ class SourceFunctionReturn(SourceEventReturnABC, SourceNativeExpressionABC):
         receipt.frame.resolve(self)
         return receipt
 
-    @property
-    def native_bindings(self) -> tuple[NativeBindingTransfer, ...]:
-        return self.receipt.bindings
+    native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]]('receipt.bindings')
 
     def _require_native_production(self, value: NativeProducedValue) -> None:
         self.receipt.require_value(value)
@@ -2903,9 +2899,7 @@ class SourceAssignmentStore(SourceBindingReturnABC, SourceAssignmentValueABC):
         self.production.require_value(value)
         _ = self.native_lookup_prefix
 
-    @property
-    def native_bindings(self) -> tuple[NativeBindingTransfer, ...]:
-        return self.execution.fast_local_bindings
+    native_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]]('execution.fast_local_bindings')
 
     def require_native_installation(
         self, prefix: AdmittedExecutionPrefixABC
@@ -3688,9 +3682,7 @@ class SourceClassBodyEntryABC(
     def qualified_name(self) -> str:
         return f"{self.execution.module.module_name}.{self.context.flow.owner.qualname}"
 
-    @property
-    def initial(self) -> InitialNativeIsland:
-        return self.execution.initial
+    initial = AliasProperty[InitialNativeIsland]('execution.initial')
 
     @cached_property
     def capture(self) -> ExactNativeClassCapture:
@@ -4965,13 +4957,9 @@ class SourceFunctionEntry(
         prefix.require_admitted(self.initial)
         return prefix.endpoint.frame
 
-    @property
-    def globals(self) -> NamespaceEvidenceABC | OpenCapturedReference:
-        return self.creator_frame.globals
+    globals = AliasProperty[NamespaceEvidenceABC | OpenCapturedReference]('creator_frame.globals')
 
-    @property
-    def builtins(self) -> NamespaceEvidenceABC | OpenCapturedReference:
-        return self.creator_frame.builtins
+    builtins = AliasProperty[NamespaceEvidenceABC | OpenCapturedReference]('creator_frame.builtins')
 
     @cached_property
     def initial_entries(
@@ -5130,9 +5118,7 @@ class SourceFunctionExecution(SourceExecutionABC, CompactBranchPredicateResolver
     def initial_contents(self) -> CapturedEntryContents:
         return CapturedEntryContents(self.kernel, self.entry)
 
-    @property
-    def fast_local_bindings(self) -> tuple[NativeBindingTransfer, ...]:
-        return self.entry.activation.entry_continuation.bindings
+    fast_local_bindings = AliasProperty[tuple[NativeBindingTransfer, ...]]('entry.activation.entry_continuation.bindings')
 
     @cached_property
     def completed_return(self) -> SourceFunctionReturn:

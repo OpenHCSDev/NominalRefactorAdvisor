@@ -41,6 +41,8 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _CLAUSE_SPLIT_RE = re.compile(r"[\n;}]+")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -125,7 +127,7 @@ def _normalize_template_clauses(raw_template: str) -> tuple[str, ...]:
     return tuple(clauses)
 
 
-class _UnparseLineBoundCounter(ast.NodeVisitor):
+class _UnparseLineBoundCounter(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Exact upper bound on `ast.unparse(stmt).splitlines()` count, stopping at `_limit`.
 
     Simple statements never emit literal newlines under `ast.unparse` (string constants use
@@ -149,10 +151,6 @@ class _UnparseLineBoundCounter(ast.NodeVisitor):
         self.count += 1
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-        self.count = self._limit
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
         self.count = self._limit
 
@@ -252,18 +250,18 @@ def _normalize_body_lines(stmts: Sequence[ast.stmt]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(lines))
 
 
-class _DocstringExprProbe(ShallowAstNodeProbe):
-    is_docstring: bool = False
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        if _string_constant(node.value) is not None:
-            self.is_docstring = True
+def _docstring_expr_probe(node: ast.AST) -> bool:
+    node = as_ast(node, ast.Expr)
+    if node is None:
+        return False
+    _result: bool = False
+    if _string_constant(node.value) is not None:
+        _result = True
+    return _result
 
 
 def _is_docstring_stmt(stmt: ast.stmt) -> bool:
-    probe = _DocstringExprProbe()
-    probe.visit(stmt)
-    return probe.is_docstring
+    return _docstring_expr_probe(stmt)
 
 
 class _TemplateTextRenderer(ShallowAstNodeProbe):
@@ -292,7 +290,7 @@ class _TemplateTextRenderer(ShallowAstNodeProbe):
         return "".join(renderer._parts)
 
 
-class _TemplateModuleCollector(ast.NodeVisitor):
+class _TemplateModuleCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Single-pass visitor extracting structured template literals and class method bodies."""
 
     def __init__(self, parsed_module: ParsedModule) -> None:
@@ -368,9 +366,6 @@ class _TemplateModuleCollector(ast.NodeVisitor):
         self._func_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_func(node)
 
     def visit_Expr(self, node: ast.Expr) -> None:

@@ -32,6 +32,7 @@ from nominal_refactor_advisor.query_syntax import (
     QuerySourceText,
     QuerySyntaxInput,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 def parse_external_module_classes(
@@ -96,9 +97,7 @@ class ExternalModuleClasses(QuerySourceSnapshot, QuerySyntaxInput):
     classes: dict[str, QueryClassRecord]
     top_bindings: dict[str, str]
 
-    @property
-    def cache_key(self) -> str:
-        return self.inputs.cache_token
+    cache_key = AliasProperty[str]('inputs.cache_token')
 
     @property
     def syntax_input(self) -> QuerySyntaxInput:

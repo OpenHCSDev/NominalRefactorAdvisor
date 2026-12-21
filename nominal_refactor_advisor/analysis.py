@@ -159,6 +159,7 @@ from nominal_refactor_advisor.source_identity import (
     resolved_source_path_text,
     source_path_text,
 )
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 @dataclass(frozen=True)
@@ -176,9 +177,7 @@ class _PreparedProjectionSequence(DeferredBatchSequence[object]):
         super().__init__()
         self._items = items
 
-    @property
-    def batch_count(self) -> int:
-        return 1
+    batch_count = ConstantProperty[int](1)
 
     def _load_batch(self, index: int) -> tuple[object, ...]:
         if index != 0:

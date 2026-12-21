@@ -123,21 +123,7 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
     base: SourceRewriteTarget = codemod_payload_field(PayloadRecordValueCodec(SourceRewriteTarget))
     method_name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
-    def preflight_reports(
-        self, context: CodemodSelectorContext
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        try:
-            self.source_edits(context)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
-        return (
-            CodemodOperationPreflightReport(
-                operation=self.operation_key(),
-                status=CodemodPreflightStatus.PASSED,
-                message="Every class the subject can be dispatches to the capability's answer",
-                detail=SourceReproofDiagnostic(self.target, ()),
-            ),
-        )
+    preflight_passed_message = "Every class the subject can be dispatches to the capability's answer"
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

@@ -88,6 +88,8 @@ from nominal_refactor_advisor.role_suffixes import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from functools import singledispatch
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _MIN_SIBLING_METHOD_COUNT = 3
 _MIN_SHARED_UNROOTED_METHODS = 2
@@ -981,7 +983,7 @@ class _HalvingOpProbe(ShallowAstNodeProbe):
         rhs = _NumericConstantProbe.value_of(node.right)
         if rhs is None:
             return
-        op_kind = _HalvingOperatorKind.kind_of(node.op)
+        op_kind = _halving_operator_kind_probe(node.op)
         expected = _HALVING_RHS_BY_OP.get(op_kind)
         if expected is not None and rhs == expected:
             self.matched = True
@@ -1015,29 +1017,25 @@ class _NumericConstantProbe(ShallowAstNodeProbe):
         return probe.number
 
 
-class _HalvingOperatorKind(ShallowAstNodeProbe):
-    """Classify `//`, `*`, `>>` operators without `isinstance` chains."""
+@singledispatch
+def _halving_operator_kind_probe(node: ast.AST):
+    del node
+    return ''
 
-    def __init__(self) -> None:
-        self.kind = ""
+@_halving_operator_kind_probe.register(ast.FloorDiv)
+def _halving_operator_kind_probe_floordiv(node: ast.FloorDiv):
+    del node
+    return 'floordiv'
 
-    def visit_FloorDiv(self, node: ast.FloorDiv) -> None:
-        del node
-        self.kind = "floordiv"
+@_halving_operator_kind_probe.register(ast.Mult)
+def _halving_operator_kind_probe_mult(node: ast.Mult):
+    del node
+    return 'mult'
 
-    def visit_Mult(self, node: ast.Mult) -> None:
-        del node
-        self.kind = "mult"
-
-    def visit_RShift(self, node: ast.RShift) -> None:
-        del node
-        self.kind = "rshift"
-
-    @classmethod
-    def kind_of(cls, node: ast.AST) -> str:
-        probe = cls()
-        probe.visit(node)
-        return probe.kind
+@_halving_operator_kind_probe.register(ast.RShift)
+def _halving_operator_kind_probe_rshift(node: ast.RShift):
+    del node
+    return 'rshift'
 
 
 def _except_type_is_oom(handler: ast.ExceptHandler) -> bool:
@@ -1047,7 +1045,7 @@ def _except_type_is_oom(handler: ast.ExceptHandler) -> bool:
     return any(token in text for token in _OOM_EXCEPTION_TOKENS)
 
 
-class _OomRetryHandlerVisitor(ast.NodeVisitor):
+class _OomRetryHandlerVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Find OOM `except` handlers performing backoff/retry inside one function."""
 
     def __init__(self, func_name: str) -> None:
@@ -1065,9 +1063,6 @@ class _OomRetryHandlerVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
 
 
@@ -1272,14 +1267,14 @@ class _ZeroArgAttrCallProbe(ShallowAstNodeProbe):
         return probe.receiver_text, probe.attr_name
 
 
-class _ManualNbytesVisitor(ast.NodeVisitor):
+class _ManualNbytesVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Find `<x>.numel() * <x>.element_size()` multiplications."""
 
     def __init__(self) -> None:
         self.hits: list[tuple[ast.BinOp, str]] = []
 
     def visit_BinOp(self, node: ast.BinOp) -> None:
-        if _HalvingOperatorKind.kind_of(node.op) == "mult":
+        if _halving_operator_kind_probe(node.op) == "mult":
             left_recv, left_attr = _ZeroArgAttrCallProbe.extract(node.left)
             right_recv, right_attr = _ZeroArgAttrCallProbe.extract(node.right)
             if left_recv and left_recv == right_recv:
@@ -1288,9 +1283,6 @@ class _ManualNbytesVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        del node
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         del node
 
 

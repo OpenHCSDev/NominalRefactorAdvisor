@@ -22,7 +22,7 @@ import re
 import textwrap
 import tokenize
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import ClassVar, Generic, TypeVar, cast
 
@@ -159,6 +159,10 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
 )
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from typing import Any
+from nominal_refactor_advisor.semantic_match import as_ast, name_id
+from nominal_refactor_advisor.semantic_match import has_future_annotations as _has_future_annotations
+from nominal_refactor_advisor.semantic_match import is_docstring_stmt as _is_docstring_stmt
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 class DispatchKind(DispatchReceiver, ABC):
@@ -523,17 +527,11 @@ class PushableCallSiteMixin(ABC):
     def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
         raise NotImplementedError
 
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return False
+    checks_local_store_escapes = ConstantProperty[bool](False)
 
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.is_whole_function
+    propagates_function_return_type = AliasProperty[bool]('is_whole_function')
 
-    @property
-    def is_void_method(self) -> bool:
-        return False
+    is_void_method = ConstantProperty[bool](False)
 
     @property
     def reassigned_targets(self) -> frozenset[str]:
@@ -557,21 +555,13 @@ class ElifSiteMixin:
     def replaced_ast_nodes(self) -> tuple[ast.AST, ...]:
         return self.inner.replaced_ast_nodes()
 
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return self.inner.checks_local_store_escapes
+    checks_local_store_escapes = AliasProperty[bool]('inner.checks_local_store_escapes')
 
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.inner.propagates_function_return_type
+    propagates_function_return_type = AliasProperty[bool]('inner.propagates_function_return_type')
 
-    @property
-    def is_void_method(self) -> bool:
-        return self.inner.is_void_method
+    is_void_method = AliasProperty[bool]('inner.is_void_method')
 
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return self.inner.reassigned_targets
+    reassigned_targets = AliasProperty[frozenset[str]]('inner.reassigned_targets')
 
 
 class InlineCallReplacementMixin:
@@ -585,25 +575,19 @@ class InlineCallReplacementMixin:
 class NonPropagatingReturnTypeMixin:
     """Shared `propagates_function_return_type = False` capability."""
 
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return False
+    propagates_function_return_type = ConstantProperty[bool](False)
 
 
 class VoidSiteMixin(NonPropagatingReturnTypeMixin):
     """Shared `is_void_method = True` capability for void statement sites."""
 
-    @property
-    def is_void_method(self) -> bool:
-        return True
+    is_void_method = ConstantProperty[bool](True)
 
 
 class PropagatingReturnTypeMixin:
     """Shared `propagates_function_return_type = True` capability."""
 
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return True
+    propagates_function_return_type = ConstantProperty[bool](True)
 
 
 class VoidStatementSiteMixin(VoidSiteMixin, InlineCallReplacementMixin):
@@ -617,9 +601,7 @@ class VoidStatementSiteMixin(VoidSiteMixin, InlineCallReplacementMixin):
 class LocalEscapeCheckedNonPropagatingSiteMixin(NonPropagatingReturnTypeMixin):
     """Shared local-escape-checked, non-return-propagating capability for statement sites."""
 
-    @property
-    def checks_local_store_escapes(self) -> bool:
-        return True
+    checks_local_store_escapes = ConstantProperty[bool](True)
 
 
 class ReturningCallSiteMixin(PropagatingReturnTypeMixin):
@@ -737,9 +719,7 @@ class PrefixGuardedOrSiteMixin:
     def checks_local_store_escapes(self) -> bool:
         return not self.returns_value
 
-    @property
-    def propagates_function_return_type(self) -> bool:
-        return self.returns_value
+    propagates_function_return_type = AliasProperty[bool]('returns_value')
 
     @property
     def is_void_method(self) -> bool:
@@ -802,9 +782,7 @@ class DispatchSite(InlineCallReplacementMixin, PushableCallSiteMixin):
             expr for arm in self.arms for expr in arm.tested_exprs
         )
 
-    @property
-    def is_yielding(self) -> bool:
-        return False
+    is_yielding = ConstantProperty[bool](False)
 
     def with_yielding_arms(
         self,
@@ -814,9 +792,7 @@ class DispatchSite(InlineCallReplacementMixin, PushableCallSiteMixin):
         del arms, default_body
         return None
 
-    @property
-    def returns_constant_bool(self) -> bool:
-        return False
+    returns_constant_bool = ConstantProperty[bool](False)
 
     def trailing_return_merge_parts(
         self, subject_dump: str, kind: DispatchKind
@@ -962,9 +938,7 @@ class BooleanPredicateDispatchSite(_SingleReturnExprInPlaceDefaultMixin, Dispatc
     predicate_expr: ast.expr
     conjunctive_tested_exprs: tuple[ast.expr, ...] = field(default=(), kw_only=True)
 
-    @property
-    def extra_conjunctive_tested_exprs(self) -> tuple[ast.expr, ...]:
-        return self.conjunctive_tested_exprs
+    extra_conjunctive_tested_exprs = AliasProperty[tuple[ast.expr, ...]]('conjunctive_tested_exprs')
 
     @property
     def constant_tautological_obsolete_nodes(self) -> tuple[ast.AST, ...]:
@@ -1086,9 +1060,7 @@ class BoolOpSuffixDispatchSite(
 
     end_expr: ast.expr
 
-    @property
-    def constant_tautological_obsolete_nodes(self) -> tuple[ast.AST, ...]:
-        return self.test_nodes
+    constant_tautological_obsolete_nodes = AliasProperty[tuple[ast.AST, ...]]('test_nodes')
 
     def with_tautological_conjunction(self) -> DispatchSite:
         return self
@@ -1133,9 +1105,7 @@ class ElifDispatchSite(ElifSiteMixin, _GuardedNoTautologicalUnwrap, DispatchSite
     def has_single_evaluation_subject(self) -> bool:
         return self.inner.has_single_evaluation_subject()
 
-    @property
-    def returns_constant_bool(self) -> bool:
-        return self.inner.returns_constant_bool
+    returns_constant_bool = AliasProperty[bool]('inner.returns_constant_bool')
 
     @classmethod
     def wrapping(cls, inner: DispatchSite) -> ElifDispatchSite:
@@ -1275,9 +1245,7 @@ class StatementDispatchSite(VoidStatementSiteMixin, _StatementSpanDispatchSite):
 class YieldingStatementDispatchSite(_StatementSpanDispatchSite):
     """Synchronous generator type-test branch replaced by `yield from x.method(...)`."""
 
-    @property
-    def is_yielding(self) -> bool:
-        return True
+    is_yielding = ConstantProperty[bool](True)
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         del line_indent
@@ -1289,9 +1257,7 @@ class _ReassignedTargetsMixin:
 
     _reassigned_targets: frozenset[str]
 
-    @property
-    def reassigned_targets(self) -> frozenset[str]:
-        return self._reassigned_targets
+    reassigned_targets = AliasProperty[frozenset[str]]('_reassigned_targets')
 
 
 class CompOffsetsMixin:
@@ -1349,9 +1315,7 @@ class AnalysisDispatchSiteAdapter(
     _reassigned_targets: frozenset[str] = frozenset()
     _is_yielding: bool = False
 
-    @property
-    def is_yielding(self) -> bool:
-        return self._is_yielding
+    is_yielding = AliasProperty[bool]('_is_yielding')
 
     def replaced_offsets(self, geometry: SourceTextGeometry) -> tuple[int, int]:
         raise NotImplementedError
@@ -1485,9 +1449,7 @@ class LoopBoolReturnDispatchSite(
 
     return_expr: ast.expr = field(default_factory=lambda: ast.Constant(value=True))
 
-    @property
-    def returns_constant_bool(self) -> bool:
-        return True
+    returns_constant_bool = ConstantProperty[bool](True)
 
     def render_call_replacement(self, call_expr: str, line_indent: str = "") -> str:
         return f"if {call_expr}:\n{line_indent}    return {ast.unparse(self.return_expr)}"
@@ -1742,13 +1704,6 @@ def _is_definitely_bound_before(
         return None
 
     return bool(search(function.body, False))
-
-
-def _is_docstring_stmt(statement: ast.stmt) -> bool:
-    match statement:
-        case ast.Expr(value=ast.Constant(value=str())):
-            return True
-    return False
 
 
 def _body_without_docstring(function: FunctionNode) -> list[ast.stmt]:
@@ -6057,15 +6012,6 @@ def _qualname_expr(qualname: str) -> ast.expr:
     return expr
 
 
-def _has_future_annotations(module: ast.Module) -> bool:
-    for stmt in module.body:
-        match stmt:
-            case ast.ImportFrom(module="__future__", names=aliases):
-                if any(alias.name == "annotations" for alias in aliases):
-                    return True
-    return False
-
-
 def _is_bound_before_line(module: ast.Module, name: str, line: int) -> bool:
     """Whether `name` is unconditionally bound at top-level of `module` strictly before `line`."""
 
@@ -7351,9 +7297,7 @@ class ProofMethodTargetABC(Generic[_ProofT], ABC):
 class DispatchMethodTarget(ProofMethodTargetABC["TypeTestDispatchProof"]):
     """Whether a type-test push adds a new polymorphic method family or reuses an exact existing one."""
 
-    @property
-    def docstring(self) -> str | None:
-        return None
+    docstring = ConstantProperty[str | None](None)
 
     def consumer_replacement(
         self, proof: TypeTestDispatchProof, line_indent: str
@@ -7405,9 +7349,7 @@ class NewDispatchMethod(DispatchMethodTarget):
 
     _docstring: str | None = None
 
-    @property
-    def docstring(self) -> str | None:
-        return self._docstring
+    docstring = AliasProperty[str | None]('_docstring')
 
     def member_and_import_edits(
         self,
@@ -8009,46 +7951,25 @@ def _upgrade_dispatch_site_to_assigning(
     )
 
 
-class _ChurchNameProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.name: str | None = None
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.name = node.id
 
 
 def _expr_name_id(node: ast.AST) -> str | None:
-    probe = _ChurchNameProbe()
-    probe.visit(node)
-    return probe.name
+    return name_id(node)
 
 
-class _ChurchCallProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.call: ast.Call | None = None
-
-    def visit_Call(self, node: ast.Call) -> None:
-        self.call = node
 
 
-class _ChurchNoneProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.is_none = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_none = node.value is None
+def _church_none_probe(node: ast.AST):
+    node = as_ast(node, ast.Constant)
+    return False if node is None else (node.value is None)
 
 
 def _expr_call(node: ast.AST) -> ast.Call | None:
-    probe = _ChurchCallProbe()
-    probe.visit(node)
-    return probe.call
+    return as_ast(node, ast.Call)
 
 
 def _is_none_const_expr(node: ast.AST) -> bool:
-    probe = _ChurchNoneProbe()
-    probe.visit(node)
-    return probe.is_none
+    return _church_none_probe(node)
 
 
 class _SynthesizedChurchStmtProbe(ShallowAstNodeProbe):
@@ -8069,9 +7990,7 @@ class _SynthesizedChurchStmtProbe(ShallowAstNodeProbe):
         if not returned:
             self.role = NoOpChurchRole
             return
-        none_probe = _ChurchNoneProbe()
-        none_probe.visit(returned[0])
-        if none_probe.is_none:
+        if _church_none_probe(returned[0]):
             self.role = NoOpChurchRole
             return
         selected = _expr_name_id(returned[0])
@@ -8085,9 +8004,7 @@ class _SynthesizedChurchStmtProbe(ShallowAstNodeProbe):
         self._check_param_call(node.value)
 
     def _check_param_call(self, expr: ast.expr) -> None:
-        call_probe = _ChurchCallProbe()
-        call_probe.visit(expr)
-        call = call_probe.call
+        call = as_ast(expr, ast.Call)
         if call is None:
             return
         called = _expr_name_id(call.func)

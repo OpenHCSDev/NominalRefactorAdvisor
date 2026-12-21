@@ -155,6 +155,8 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     require_non_trampoline_dispatch,
     _trivial_pure_return,
 )
+from functools import singledispatch
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 NON_CONCRETE_OWNER_BASES = frozenset(
     (
@@ -363,9 +365,7 @@ class AbsenceBranchSite(PushableCallSiteMixin):
     method_body: tuple[ast.stmt, ...]
     is_whole_function: bool
 
-    @property
-    def returns_bool(self) -> bool:
-        return False
+    returns_bool = ConstantProperty[bool](False)
 
     yields_items: ClassVar[bool] = False
 
@@ -495,9 +495,7 @@ class ElifAbsenceBranchSite(ElifSiteMixin, AbsenceBranchSite):
     def subject_allowed(self) -> bool:
         return self.inner.subject_allowed()
 
-    @property
-    def returns_bool(self) -> bool:
-        return self.inner.returns_bool
+    returns_bool = AliasProperty[bool]('inner.returns_bool')
 
     def guard_exprs(self) -> tuple[ast.expr, ...]:
         return self.inner.guard_exprs()
@@ -659,9 +657,7 @@ _UNPUSHABLE_EXPR_NODES = (
 class _BoolReturningAbsenceSiteMixin:
     """Shared `returns_bool = True` capability for boolean-returning absence sites."""
 
-    @property
-    def returns_bool(self) -> bool:
-        return True
+    returns_bool = ConstantProperty[bool](True)
 
 
 @dataclass(frozen=True)
@@ -1209,9 +1205,7 @@ class BoolOpAbsenceBranchSite(_SingleExprAbsenceBranchSite):
     node: ast.BoolOp
     is_bool_expr: bool = False
 
-    @property
-    def returns_bool(self) -> bool:
-        return self.is_bool_expr
+    returns_bool = AliasProperty[bool]('is_bool_expr')
 
 
 @dataclass(frozen=True)
@@ -2904,31 +2898,29 @@ class _AbsenceTrampolineBodyAudit(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _SimpleTrampolineStmtProbe(ShallowAstNodeProbe):
-    def __init__(self, param_names: frozenset[str]) -> None:
-        self._param_names = param_names
-        self.is_simple = False
+@singledispatch
+def _simple_trampoline_stmt_probe(node: ast.AST, param_names: frozenset[str]):
+    del node, param_names
+    return False
 
-    def visit_Return(self, node: ast.Return) -> None:
-        del node
-        self.is_simple = True
+@_simple_trampoline_stmt_probe.register(ast.Return)
+def _simple_trampoline_stmt_probe_return(node: ast.Return, param_names: frozenset[str]):
+    del node
+    return True
 
-    def visit_Expr(self, node: ast.Expr) -> None:
-        call = _expr_call(node.value)
-        callee = None if call is None else _expr_name_id(call.func)
-        self.is_simple = callee is not None and callee in self._param_names
+@_simple_trampoline_stmt_probe.register(ast.Expr)
+def _simple_trampoline_stmt_probe_expr(node: ast.Expr, param_names: frozenset[str]):
+    call = _expr_call(node.value)
+    callee = None if call is None else _expr_name_id(call.func)
+    return callee is not None and callee in param_names
 
-    def visit_If(self, node: ast.If) -> None:
-        self.is_simple = all(
-            _is_simple_trampoline_stmt(child, self._param_names)
-            for child in (*node.body, *node.orelse)
-        )
+@_simple_trampoline_stmt_probe.register(ast.If)
+def _simple_trampoline_stmt_probe_if(node: ast.If, param_names: frozenset[str]):
+    return all((_is_simple_trampoline_stmt(child, param_names) for child in (*node.body, *node.orelse)))
 
 
 def _is_simple_trampoline_stmt(stmt: ast.stmt, param_names: frozenset[str]) -> bool:
-    probe = _SimpleTrampolineStmtProbe(param_names)
-    probe.visit(stmt)
-    return probe.is_simple
+    return _simple_trampoline_stmt_probe(stmt, param_names)
 
 
 def _optional_callback_trampoline_reason(
@@ -2985,9 +2977,7 @@ class ForeignAbsenceBranchProof(MethodTargetProofABC):
     matching_existing_methods: tuple[str, ...] = ()
     dispatch_kind: DispatchKind = InstanceDispatchKind()
 
-    @property
-    def method_name(self) -> str:
-        return self.method_target.method_name
+    method_name = AliasProperty[str]('method_target.method_name')
 
     @classmethod
     def proved(

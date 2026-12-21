@@ -72,6 +72,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
     TestCollection,
     UnreachedModules,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 
 _PACKAGE_ENTRY_FILENAMES: frozenset[str] = frozenset({"__init__.py", "__main__.py"})
@@ -88,7 +90,7 @@ _MODULE_IDENTITY_ATTRS: frozenset[str] = frozenset({"__module__"})
 _METACLASS_ROOT_BASES: frozenset[str] = frozenset({"type", "ABCMeta"})
 
 
-class _ModuleIdentityDependencyProbe(ast.NodeVisitor):
+class _ModuleIdentityDependencyProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect class-creation hooks for `.__module__` reads and declarations for module globals."""
 
     def __init__(
@@ -103,9 +105,6 @@ class _ModuleIdentityDependencyProbe(ast.NodeVisitor):
         self.matched = ""
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_hook_or_body(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_hook_or_body(node)
 
     def _visit_hook_or_body(
@@ -439,20 +438,15 @@ def _partition_import_statements(
     return tuple(collector.plain_imports), tuple(collector.from_imports)
 
 
-class _FutureImportDetector(ast.NodeVisitor):
-    """Detect `from __future__ import ...` statements without `isinstance` switches."""
-
-    def __init__(self) -> None:
-        self.is_future = False
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.is_future = node.level == 0 and node.module == "__future__"
+def _future_import_detector(root: ast.AST):
+    _result = False
+    for node in iter_ast_nodes(root, ast.ImportFrom):
+        _result = node.level == 0 and node.module == '__future__'
+    return _result
 
 
 def _is_future_import_stmt(stmt: ast.Import | ast.ImportFrom) -> bool:
-    detector = _FutureImportDetector()
-    detector.visit(stmt)
-    return detector.is_future
+    return _future_import_detector(stmt)
 
 
 class _ModuleDocstringDetector(ast.NodeVisitor):
@@ -478,7 +472,7 @@ def _is_module_docstring(stmt: ast.stmt) -> bool:
     return detector.is_docstring
 
 
-class _TopLevelStatementClassifier(ast.NodeVisitor):
+class _TopLevelStatementClassifier(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Classify one top-level module statement into imports, declarations, or side effects."""
 
     def __init__(self, *, allow_docstring: bool) -> None:
@@ -530,10 +524,6 @@ class _TopLevelStatementClassifier(ast.NodeVisitor):
         self.declarations.append(node)
         self.declared_names.append(node.name)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.declarations.append(node)
-        self.declared_names.append(node.name)
-
     def visit_TypeAlias(self, node: ast.TypeAlias) -> None:
         self.declarations.append(node)
         self.declared_names.append(node.name.id)
@@ -574,7 +564,7 @@ def module_is_declaration_empty(module: ast.Module) -> bool:
     return not classifier.declarations and not classifier.side_effect_lines
 
 
-class _ReferencedIdentifierCollector(ast.NodeVisitor):
+class _ReferencedIdentifierCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect every identifier name read by AST `Name` nodes or string annotations."""
 
     def __init__(
@@ -599,9 +589,6 @@ class _ReferencedIdentifierCollector(ast.NodeVisitor):
                 self.visit(child)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
     def visit_arg(self, node: ast.arg) -> None:

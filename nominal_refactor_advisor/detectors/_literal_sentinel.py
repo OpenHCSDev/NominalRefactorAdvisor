@@ -21,6 +21,8 @@ from nominal_refactor_advisor.models import (
 )
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex, package_of_module
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _ENUM_BASE_NAMES = frozenset({"Enum", "StrEnum", "IntEnum", "Flag", "IntFlag"})
 _IGNORED_DUNDERS = frozenset({"__str__", "__repr__", "__format__", "__hash__", "__bool__"})
@@ -88,11 +90,10 @@ class _DomainLiteralExtractor(ast.NodeVisitor):
         neg.visit(node.op)
         if not neg.is_usub:
             return
-        inner = _NumericConstantExtractor()
-        inner.visit(node.operand)
-        if inner.found:
+        _inner_found, _inner_value = _numeric_constant_extractor(node.operand)
+        if _inner_found:
             self.found = True
-            self.value = -inner.value
+            self.value = -_inner_value
 
 
 class _NegationProbe(ast.NodeVisitor):
@@ -104,16 +105,15 @@ class _NegationProbe(ast.NodeVisitor):
         self.is_usub = True
 
 
-class _NumericConstantExtractor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.found = False
-        self.value: int | float = 0
-
-    def visit_Constant(self, node: ast.Constant) -> None:
+def _numeric_constant_extractor(root: ast.AST):
+    _r_found = False
+    _r_value: int | float = 0
+    for node in iter_ast_nodes(root, ast.Constant):
         val = node.value
         if type(val) in _NUMERIC_LITERAL_TYPES:
-            self.found = True
-            self.value = val  # type: ignore[assignment]
+            _r_found = True
+            _r_value = val
+    return (_r_found, _r_value)
 
 
 def _extract_domain_literal(node: ast.AST) -> tuple[bool, _ScalarLiteral]:
@@ -218,17 +218,14 @@ class _DocstringProbe(ast.NodeVisitor):
         self.is_docstring = False
 
     def visit_Expr(self, node: ast.Expr) -> None:
-        str_probe = _StrConstantProbe()
-        str_probe.visit(node.value)
-        self.is_docstring = str_probe.is_str
+        self.is_docstring = _str_constant_probe(node.value)
 
 
-class _StrConstantProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_str = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.is_str = type(node.value) in _STR_LITERAL_TYPES
+def _str_constant_probe(root: ast.AST):
+    _result = False
+    for node in iter_ast_nodes(root, ast.Constant):
+        _result = type(node.value) in _STR_LITERAL_TYPES
+    return _result
 
 
 def _strip_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
@@ -376,7 +373,7 @@ class _ClassCoercionScanner(ast.NodeVisitor):
         self.hits.extend(method_scanner.hits)
 
 
-class _MethodCoercionScanner(ast.NodeVisitor):
+class _MethodCoercionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Scan direct methods of one class for literal sentinel coercions."""
 
     def __init__(
@@ -411,9 +408,6 @@ class _MethodCoercionScanner(ast.NodeVisitor):
         self.hits.append((loc, attr_name, lit_val, self._module_name))
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._inspect_fn(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._inspect_fn(node)
 
 

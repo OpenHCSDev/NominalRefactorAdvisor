@@ -86,6 +86,9 @@ from nominal_refactor_advisor.typeshed_stubs import (
     StubRoot,
     installed_stub_root,
 )
+from functools import singledispatch
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import is_ast
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -2747,7 +2750,7 @@ TYPED_DECODE_METHODS = frozenset(
 )
 
 
-class _FunctionScopeFactsCollector(ShallowAstNodeProbe):
+class _FunctionScopeFactsCollector(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     """Index function-local bound names, binding nodes, and global/nonlocal names in one pass."""
 
     def __init__(self) -> None:
@@ -2772,9 +2775,7 @@ class _FunctionScopeFactsCollector(ShallowAstNodeProbe):
             self._index(name, node)
 
     def visit_Name(self, node: ast.Name) -> None:
-        probe = _StoreOrDelContextProbe()
-        probe.visit(node.ctx)
-        if probe.is_binding:
+        if _store_or_del_context_probe(node.ctx):
             self.bound.add(node.id)
 
     def visit_Assign(self, node: ast.Assign) -> None:
@@ -2816,9 +2817,6 @@ class _FunctionScopeFactsCollector(ShallowAstNodeProbe):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._record_named(node.name, node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._record_named(node.name, node)
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._record_named(node.name, node)
 
@@ -2841,19 +2839,8 @@ class _FunctionScopeFactsCollector(ShallowAstNodeProbe):
         self.globals_nonlocals.update(node.names)
 
 
-class _StoreOrDelContextProbe(ShallowAstNodeProbe):
-    """True when an expression context is `ast.Store` or `ast.Del`."""
-
-    def __init__(self) -> None:
-        self.is_binding = False
-
-    def visit_Store(self, node: ast.Store) -> None:
-        del node
-        self.is_binding = True
-
-    def visit_Del(self, node: ast.Del) -> None:
-        del node
-        self.is_binding = True
+def _store_or_del_context_probe(node: ast.AST) -> bool:
+    return is_ast(node, (ast.Store, ast.Del))
 
 
 class AssignmentScopeReference(ForeignAdapter):

@@ -212,14 +212,9 @@ class ScopeBranchFindingRecipeSynthesizer(
         operation = self.operation_type(
             target=SourceRewriteTarget(target_id=target_ids[0]), line=evidence.line
         )
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=self.recipe_reason,
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(
+            finding, context, operation, self.recipe_reason, recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 

@@ -49,6 +49,7 @@ from nominal_refactor_advisor.refactors.module_move_registration_wiring import _
 from nominal_refactor_advisor.refactors.sibling_override_block import _method_binding_kind
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.source_geometry import SourceByteSpan
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _DC_FIELD_FN_NAME: str = dataclasses.field.__name__
 _DC_DEFAULT_KW: str = dataclasses.Field.default.__name__  # type: ignore[misc,union-attr]
@@ -526,7 +527,7 @@ class _ComprehensionBodyFacts(_ComprehensionVisitor, _CallsProbe):
         return generator
 
 
-class _LocalBindingCollector(ForLoopVisitor, _ComprehensionVisitor):
+class _LocalBindingCollector(FunctionDefVisitorMixin, ForLoopVisitor, _ComprehensionVisitor):
     """Collect local variable annotations, constructor bindings, and `for` loop element types."""
 
     def __init__(
@@ -551,9 +552,6 @@ class _LocalBindingCollector(ForLoopVisitor, _ComprehensionVisitor):
         self.comprehension_bindings: dict[ast.Call, dict[str, tuple[str, ...]]] = {}
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.assigned_names.add(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.assigned_names.add(node.name)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -1255,7 +1253,7 @@ def resolve_omitted_dataclass_field_defaults(
     return tuple(resolved), ""
 
 
-class _FunctionTargetLocator(ast.NodeVisitor):
+class _FunctionTargetLocator(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Locate function/method node(s) by qualname, enclosing call line (`>0`), or whole file."""
 
     def __init__(self, target_qualname: str, target_line: int) -> None:
@@ -1295,9 +1293,6 @@ class _FunctionTargetLocator(ast.NodeVisitor):
         self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_fn(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_fn(node)
 
     @classmethod

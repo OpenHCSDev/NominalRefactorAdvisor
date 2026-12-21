@@ -34,6 +34,7 @@ from nominal_refactor_advisor.product_flow_authority import (
     CompactResolvedProductConstruction,
 )
 from nominal_refactor_advisor.value_expression import LexicalValueReference
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 class ParameterConveyorCallEdge(CarrierCollapseCallEdge, ABC):
     """Carrier-collapse edge descending from an explicit product construction."""
@@ -75,9 +76,7 @@ class ConstructedProductCallEdge(ResolvedFieldBindingCall, ParameterConveyorCall
     carrier_binding_dominates_call: bool
     intervening_mutation_roots: tuple[str, ...]
 
-    @property
-    def authority(self) -> CompactProductAuthority:
-        return self.construction.authority
+    authority = AliasProperty[CompactProductAuthority]('construction.authority')
 
     def carrier_value_reference(
         self,
@@ -108,9 +107,7 @@ class ForwardedProductCallEdge(ParameterConveyorCallEdge):
     resolved_call: CompactResolvedFunctionCall
     field_bindings: tuple[CarrierCollapseFieldBinding, ...]
 
-    @property
-    def authority(self) -> CompactProductAuthority:
-        return self.product_authority
+    authority = AliasProperty[CompactProductAuthority]('product_authority')
 
     @property
     def carrier_source_participant_symbols(self) -> tuple[str, ...]:

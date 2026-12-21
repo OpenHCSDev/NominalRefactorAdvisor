@@ -54,6 +54,7 @@ from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from nominal_refactor_advisor.value_expression import LexicalValueReference
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -841,9 +842,7 @@ class RelocationNameRedirect(ModuleNameRedirect):
     """The module the source becomes, whole, as the operation answers it
     (`ModuleSymbolMoveOperation.whole_module_home`)."""
 
-    @property
-    def whole_module_home(self) -> str | None:
-        return self.home
+    whole_module_home = AliasProperty[str | None]('home')
 
     def name_reader_paths(self, name: str) -> frozenset[str]:
         del name
@@ -1297,9 +1296,7 @@ class _RedirectOwners(_AliasOwners):
             return frozenset()
         return self._modules((self.redirect.destinations[name],))
 
-    @property
-    def whole_module_home(self) -> str | None:
-        return self.redirect.whole_module_home
+    whole_module_home = AliasProperty[str | None]('redirect.whole_module_home')
 
     def attribute_readers(self, name: str) -> frozenset[str]:
         """Its owner, and the module a whole moved module's code carries it into."""

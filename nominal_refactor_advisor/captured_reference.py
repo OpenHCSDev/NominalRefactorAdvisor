@@ -1674,9 +1674,7 @@ class SequentialExecutionPrefix(AdmittedExecutionPrefixABC):
         if not self.parts:
             raise ValueError("An execution prefix requires at least one part")
 
-    @property
-    def execution_parts(self) -> tuple[AdmittedExecutionPrefixABC, ...]:
-        return self.parts
+    execution_parts = AliasProperty[tuple[AdmittedExecutionPrefixABC, ...]]('parts')
 
 
 @dataclass(frozen=True, eq=False)

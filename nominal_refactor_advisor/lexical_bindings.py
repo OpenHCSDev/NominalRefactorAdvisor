@@ -32,6 +32,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     vararg_parameters,
 )
 from nominal_refactor_advisor.python_module_identity import PythonImportNamespace, PythonModulePathIdentity
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 class CompactParameterKind(StrEnum):
@@ -280,9 +281,7 @@ class ImportAlias:
             return RenamedImportAlias(alias.name, import_alias)
         return ImportAlias(alias.name)
 
-    @property
-    def source(self) -> str:
-        return self.name
+    source = AliasProperty[str]('name')
 
     @property
     def ast_alias(self) -> ast.alias:
@@ -295,11 +294,7 @@ class ImportAlias:
 
         return (*_member_order(self.name), "")
 
-    @property
-    def declares_reexport(self) -> bool:
-        """`X as X` is the explicit public re-export spelling."""
-
-        return False
+    declares_reexport = ConstantProperty[bool](False)
 
     def legacy_marker_spellings(self) -> tuple[str, ...]:
         """Spellings this alias authors for an imported name: none without `as`."""

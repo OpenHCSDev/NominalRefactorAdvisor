@@ -34,6 +34,7 @@ from nominal_refactor_advisor.refactors.converter_chain import (
     extract_annotation_base,
     extract_pure_attr_chain,
 )
+from nominal_refactor_advisor.semantic_match import is_ast
 
 _PLUMBING_OPS: frozenset[str] = frozenset(
     {
@@ -107,31 +108,12 @@ _NON_LITERAL_SENTINEL = ast.Pass()
 # ---------------------------------------------------------------------------
 
 
-@singledispatch
 def _is_literal_unary_op(op: ast.AST) -> bool:
-    del op
-    return False
+    return is_ast(op, (ast.UAdd, ast.USub, ast.Invert))
 
 
-@_is_literal_unary_op.register(ast.UAdd)
-@_is_literal_unary_op.register(ast.USub)
-@_is_literal_unary_op.register(ast.Invert)
-def _literal_unary_true(op: ast.AST) -> bool:
-    del op
-    return True
-
-
-@singledispatch
 def _is_literal_bin_op(op: ast.AST) -> bool:
-    del op
-    return False
-
-
-@_is_literal_bin_op.register(ast.Add)
-@_is_literal_bin_op.register(ast.Sub)
-def _literal_bin_true(op: ast.AST) -> bool:
-    del op
-    return True
+    return is_ast(op, (ast.Add, ast.Sub))
 
 
 @singledispatch

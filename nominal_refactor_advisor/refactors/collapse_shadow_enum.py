@@ -38,6 +38,7 @@ from nominal_refactor_advisor.ast_field_decoders import (
     statement_start_line,
     vararg_parameters,
 )
+from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 from nominal_refactor_advisor.ast_projection import CallKeywords, ShallowAstNodeProbe
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -64,6 +65,8 @@ from nominal_refactor_advisor.refactors.sibling_override_block import (
     _DECORATOR_BINDINGS,
 )
 from nominal_refactor_advisor.registration_facets import _string_constant
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _ENUM_BASE_NAMES: frozenset[str] = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"})
 _ALLOWED_ROOT_BASES: frozenset[str] = frozenset(
@@ -100,297 +103,50 @@ _COLLAPSE_PROBE = _CollapseAstProbe()
 _NAMESPACE_PROBE = _NamespaceAstProbe()
 
 
-class _ShadowEnumAstProbe(ShallowAstNodeProbe):
-    """Single-level AST dispatch probe for shadow-enum strategy inspection (zero isinstance/match)."""
+def _as_function_def(node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    return as_ast(node, ast.FunctionDef) or as_ast(node, ast.AsyncFunctionDef)
 
-    def __init__(self) -> None:
-        self._assign: ast.Assign | None = None
-        self._ann_assign: ast.AnnAssign | None = None
-        self._attr: ast.Attribute | None = None
-        self._call: ast.Call | None = None
-        self._cls: ast.ClassDef | None = None
-        self._compare: ast.Compare | None = None
-        self._constant: ast.Constant | None = None
-        self._dict: ast.Dict | None = None
-        self._dict_comp: ast.DictComp | None = None
-        self._expr: ast.Expr | None = None
-        self._fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
-        self._if: ast.If | None = None
-        self._name: ast.Name | None = None
-        self._return: ast.Return | None = None
-        self._subscript: ast.Subscript | None = None
-        self._async_fn: bool = False
-        self._pass_stmt: bool = False
-        self._raise_stmt: bool = False
-        self._not_eq_op: bool = False
-        self._is_op: bool = False
-        self._precedence_safe: bool = False
-        self._needs_parens: bool = False
-        self._impure_expr: bool = False
-        self._yield_node: bool = False
-        self._nested_scope: bool = False
-        self._lineno: int | None = None
 
-    def visit_Assign(self, node: ast.Assign) -> None:
-        self._assign = node
-        self._lineno = node.lineno
+def _is_impure_expr_node(node: ast.AST) -> bool:
+    return is_ast(
+        node,
+        (
+            ast.Call,
+            ast.DictComp,
+            ast.Await,
+            ast.GeneratorExp,
+            ast.Lambda,
+            ast.ListComp,
+            ast.NamedExpr,
+            ast.SetComp,
+            ast.Yield,
+            ast.YieldFrom,
+        ),
+    )
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self._ann_assign = node
-        self._lineno = node.lineno
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self._attr = node
-        self._precedence_safe = True
-        self._needs_parens = True
-        self._lineno = node.lineno
+def _is_yield_node(node: ast.AST) -> bool:
+    return is_ast(node, (ast.Yield, ast.YieldFrom))
 
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        self._needs_parens = True
-        self._lineno = node.lineno
 
-    def visit_Call(self, node: ast.Call) -> None:
-        self._call = node
-        self._precedence_safe = True
-        self._needs_parens = True
-        self._impure_expr = True
-        self._lineno = node.lineno
+def _is_nested_scope(node: ast.AST) -> bool:
+    return is_ast(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        self._cls = node
-        self._nested_scope = True
-        self._lineno = node.lineno
 
-    def visit_Compare(self, node: ast.Compare) -> None:
-        self._compare = node
-        self._lineno = node.lineno
+def _is_precedence_safe(node: ast.AST) -> bool:
+    return is_ast(
+        node,
+        (ast.Attribute, ast.Call, ast.Constant, ast.Dict, ast.DictComp, ast.List, ast.Name, ast.Set, ast.Subscript, ast.Tuple),
+    )
 
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self._constant = node
-        self._precedence_safe = True
-        self._lineno = node.lineno
 
-    def visit_Dict(self, node: ast.Dict) -> None:
-        self._dict = node
-        self._precedence_safe = True
-        self._lineno = node.lineno
+def _needs_parent_parens(node: ast.AST) -> bool:
+    return is_ast(node, (ast.Attribute, ast.BinOp, ast.Call, ast.Subscript, ast.UnaryOp))
 
-    def visit_DictComp(self, node: ast.DictComp) -> None:
-        self._dict_comp = node
-        self._precedence_safe = True
-        self._impure_expr = True
-        self._lineno = node.lineno
 
-    def visit_Await(self, node: ast.Await) -> None:
-        self._impure_expr = True
-        self._lineno = node.lineno
-
-    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
-        self._impure_expr = True
-        self._lineno = node.lineno
-
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self._impure_expr = True
-        self._nested_scope = True
-        self._lineno = node.lineno
-
-    def visit_ListComp(self, node: ast.ListComp) -> None:
-        self._impure_expr = True
-        self._lineno = node.lineno
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
-        self._impure_expr = True
-        self._lineno = node.lineno
-
-    def visit_SetComp(self, node: ast.SetComp) -> None:
-        self._impure_expr = True
-        self._lineno = node.lineno
-
-    def visit_Yield(self, node: ast.Yield) -> None:
-        self._impure_expr = True
-        self._yield_node = True
-        self._lineno = node.lineno
-
-    def visit_YieldFrom(self, node: ast.YieldFrom) -> None:
-        self._impure_expr = True
-        self._yield_node = True
-        self._lineno = node.lineno
-
-    def visit_Expr(self, node: ast.Expr) -> None:
-        self._expr = node
-        self._lineno = node.lineno
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._fn = node
-        self._nested_scope = True
-        self._lineno = node.lineno
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._fn = node
-        self._async_fn = True
-        self._nested_scope = True
-        self._lineno = node.lineno
-
-    def visit_If(self, node: ast.If) -> None:
-        self._if = node
-        self._lineno = node.lineno
-
-    def visit_Is(self, node: ast.Is) -> None:
-        del node
-        self._is_op = True
-
-    def visit_List(self, node: ast.List) -> None:
-        self._precedence_safe = True
-        self._lineno = node.lineno
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self._name = node
-        self._precedence_safe = True
-        self._lineno = node.lineno
-
-    def visit_NotEq(self, node: ast.NotEq) -> None:
-        del node
-        self._not_eq_op = True
-
-    def visit_Pass(self, node: ast.Pass) -> None:
-        self._pass_stmt = True
-        self._lineno = node.lineno
-
-    def visit_Raise(self, node: ast.Raise) -> None:
-        self._raise_stmt = True
-        self._lineno = node.lineno
-
-    def visit_Return(self, node: ast.Return) -> None:
-        self._return = node
-        self._lineno = node.lineno
-
-    def visit_Set(self, node: ast.Set) -> None:
-        self._precedence_safe = True
-        self._lineno = node.lineno
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        self._subscript = node
-        self._precedence_safe = True
-        self._needs_parens = True
-        self._lineno = node.lineno
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self._precedence_safe = True
-        self._lineno = node.lineno
-
-    def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
-        self._needs_parens = True
-        self._lineno = node.lineno
-
-    @classmethod
-    def _scan(cls, node: ast.AST) -> _ShadowEnumAstProbe:
-        p = cls()
-        p.visit(node)
-        return p
-
-    @classmethod
-    def as_assign(cls, node: ast.AST) -> ast.Assign | None:
-        return cls._scan(node)._assign
-
-    @classmethod
-    def as_ann_assign(cls, node: ast.AST) -> ast.AnnAssign | None:
-        return cls._scan(node)._ann_assign
-
-    @classmethod
-    def as_attr(cls, node: ast.AST) -> ast.Attribute | None:
-        return cls._scan(node)._attr
-
-    @classmethod
-    def as_call(cls, node: ast.AST) -> ast.Call | None:
-        return cls._scan(node)._call
-
-    @classmethod
-    def as_class(cls, node: ast.AST) -> ast.ClassDef | None:
-        return cls._scan(node)._cls
-
-    @classmethod
-    def as_compare(cls, node: ast.AST) -> ast.Compare | None:
-        return cls._scan(node)._compare
-
-    @classmethod
-    def as_constant(cls, node: ast.AST) -> ast.Constant | None:
-        return cls._scan(node)._constant
-
-    @classmethod
-    def as_dict(cls, node: ast.AST) -> ast.Dict | None:
-        return cls._scan(node)._dict
-
-    @classmethod
-    def as_dict_comp(cls, node: ast.AST) -> ast.DictComp | None:
-        return cls._scan(node)._dict_comp
-
-    @classmethod
-    def as_expr(cls, node: ast.AST) -> ast.Expr | None:
-        return cls._scan(node)._expr
-
-    @classmethod
-    def as_function(cls, node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        return cls._scan(node)._fn
-
-    @classmethod
-    def is_impure_expr_node(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._impure_expr
-
-    @classmethod
-    def is_yield_node(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._yield_node
-
-    @classmethod
-    def is_nested_scope(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._nested_scope
-
-    @classmethod
-    def as_if(cls, node: ast.AST) -> ast.If | None:
-        return cls._scan(node)._if
-
-    @classmethod
-    def as_name(cls, node: ast.AST) -> ast.Name | None:
-        return cls._scan(node)._name
-
-    @classmethod
-    def as_return(cls, node: ast.AST) -> ast.Return | None:
-        return cls._scan(node)._return
-
-    @classmethod
-    def as_subscript(cls, node: ast.AST) -> ast.Subscript | None:
-        return cls._scan(node)._subscript
-
-    @classmethod
-    def is_async_fn(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._async_fn
-
-    @classmethod
-    def is_pass(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._pass_stmt
-
-    @classmethod
-    def is_raise(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._raise_stmt
-
-    @classmethod
-    def is_not_eq(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._not_eq_op
-
-    @classmethod
-    def is_is_op(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._is_op
-
-    @classmethod
-    def is_precedence_safe(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._precedence_safe
-
-    @classmethod
-    def needs_parent_parens(cls, node: ast.AST) -> bool:
-        return cls._scan(node)._needs_parens
-
-    @classmethod
-    def lineno_of(cls, node: ast.AST) -> int | None:
-        return cls._scan(node)._lineno
+def _lineno_of(node: ast.AST) -> int | None:
+    s = as_ast(node, ast.stmt) or as_ast(node, ast.expr)
+    return None if s is None else s.lineno
 
 
 def _has_exact_pos_args(call: ast.Call, count: int) -> bool:
@@ -451,9 +207,7 @@ class _ClassRecord:
     first_line: int
     indent_prefix: str
 
-    @property
-    def simple_name(self) -> str:
-        return self.cls_node.name
+    simple_name = AliasProperty[str]('cls_node.name')
 
     @property
     def last_line(self) -> int:
@@ -537,13 +291,13 @@ def _apply_char_edits(source: str, edits: Sequence[_CharSpanEdit]) -> str:
 
 
 def _node_dotted_tail(node: ast.expr) -> str | None:
-    name_node = _ShadowEnumAstProbe.as_name(node)
+    name_node = as_ast(node, ast.Name)
     if name_node is not None:
         return name_node.id
-    attr_node = _ShadowEnumAstProbe.as_attr(node)
+    attr_node = as_ast(node, ast.Attribute)
     if attr_node is not None:
         return attr_node.attr
-    sub_node = _ShadowEnumAstProbe.as_subscript(node)
+    sub_node = as_ast(node, ast.Subscript)
     if sub_node is not None:
         return _node_dotted_tail(sub_node.value)
     return None
@@ -553,12 +307,12 @@ def _node_qual_chain(node: ast.expr) -> tuple[str, ...] | None:
     parts: list[str] = []
     cur: ast.expr | None = node
     while cur is not None:
-        name_node = _ShadowEnumAstProbe.as_name(cur)
+        name_node = as_ast(cur, ast.Name)
         if name_node is not None:
             parts.append(name_node.id)
             cur = None
             continue
-        attr_node = _ShadowEnumAstProbe.as_attr(cur)
+        attr_node = as_ast(cur, ast.Attribute)
         if attr_node is not None:
             parts.append(attr_node.attr)
             cur = attr_node.value
@@ -573,17 +327,17 @@ def _is_enum_class_def(cls_node: ast.ClassDef) -> bool:
 
 
 def _is_docstring_stmt(stmt: ast.stmt) -> str | None:
-    expr_stmt = _ShadowEnumAstProbe.as_expr(stmt)
+    expr_stmt = as_ast(stmt, ast.Expr)
     if expr_stmt is None:
         return None
     return _string_constant(expr_stmt.value)
 
 
 def _is_ellipsis_stmt(stmt: ast.stmt) -> bool:
-    expr_stmt = _ShadowEnumAstProbe.as_expr(stmt)
+    expr_stmt = as_ast(stmt, ast.Expr)
     if expr_stmt is None:
         return False
-    const_node = _ShadowEnumAstProbe.as_constant(expr_stmt.value)
+    const_node = as_ast(expr_stmt.value, ast.Constant)
     if const_node is None:
         return False
     return const_node.value is Ellipsis
@@ -610,11 +364,11 @@ def _is_placeholder_body(body: Sequence[ast.stmt]) -> bool:
     if len(stmts) != 1:
         return False
     first = stmts[0]
-    if _ShadowEnumAstProbe.is_pass(first):
+    if is_ast(first, ast.Pass):
         return True
     if _is_ellipsis_stmt(first):
         return True
-    return _ShadowEnumAstProbe.is_raise(first)
+    return is_ast(first, ast.Raise)
 
 
 def _method_binding_kind(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> MethodBindingKind | None:
@@ -645,13 +399,13 @@ def _enum_member_names_ordered(cls_node: ast.ClassDef) -> tuple[str, ...]:
 
 
 def _single_target_assign_name(stmt: ast.stmt) -> str | None:
-    assign_node = _ShadowEnumAstProbe.as_assign(stmt)
+    assign_node = as_ast(stmt, ast.Assign)
     if assign_node is not None:
         targets = assign_node.targets
         if len(targets) != 1:
             return None
         return _COLLAPSE_PROBE.name_id(targets[0])
-    ann_node = _ShadowEnumAstProbe.as_ann_assign(stmt)
+    ann_node = as_ast(stmt, ast.AnnAssign)
     if ann_node is not None:
         if not optional_values(ann_node):
             return None
@@ -660,7 +414,7 @@ def _single_target_assign_name(stmt: ast.stmt) -> str | None:
 
 
 def _single_target_assign_pair(stmt: ast.stmt) -> tuple[str, ast.expr] | None:
-    assign_node = _ShadowEnumAstProbe.as_assign(stmt)
+    assign_node = as_ast(stmt, ast.Assign)
     if assign_node is not None:
         targets = assign_node.targets
         if len(targets) != 1:
@@ -669,7 +423,7 @@ def _single_target_assign_pair(stmt: ast.stmt) -> tuple[str, ast.expr] | None:
         if name is None:
             return None
         return name, assign_node.value
-    ann_node = _ShadowEnumAstProbe.as_ann_assign(stmt)
+    ann_node = as_ast(stmt, ast.AnnAssign)
     if ann_node is not None:
         vals = optional_values(ann_node)
         if not vals:
@@ -725,7 +479,7 @@ def _collect_module_classes(
 
     def _walk(body: Sequence[ast.stmt], prefix: str) -> None:
         for stmt in body:
-            cls_node = _ShadowEnumAstProbe.as_class(stmt)
+            cls_node = as_ast(stmt, ast.ClassDef)
             if cls_node is None:
                 continue
             qual = f"{prefix}.{cls_node.name}" if prefix else cls_node.name
@@ -761,7 +515,7 @@ def _module_all_exported_names(tree: ast.Module) -> frozenset[str]:
         pair = _single_target_assign_pair(stmt)
         if pair is None or pair[0] != "__all__":
             continue
-        call = _ShadowEnumAstProbe.as_call(pair[1])
+        call = as_ast(pair[1], ast.Call)
         if call is None:
             continue
         for arg in call.args:
@@ -804,7 +558,7 @@ def _is_single_positional_lookup_param(
 
 
 def _extract_attr_of_name(expr: ast.expr) -> tuple[str, str] | None:
-    attr = _ShadowEnumAstProbe.as_attr(expr)
+    attr = as_ast(expr, ast.Attribute)
     if attr is None:
         return None
     recv = _COLLAPSE_PROBE.name_id(attr.value)
@@ -822,7 +576,7 @@ def _is_registry_lookup_expr(
     aux_class_map_names: frozenset[str] = frozenset(),
 ) -> bool:
     """True when `expr` resolves a strategy instance directly from `param_name`."""
-    call = _ShadowEnumAstProbe.as_call(expr)
+    call = as_ast(expr, ast.Call)
     if call is not None:
         if call.keywords:
             return False
@@ -831,7 +585,7 @@ def _is_registry_lookup_expr(
             recv, attr_name = fn_attr
             if recv in ("cls", base_name) and attr_name in _ENUM_LOOKUP_ATTR_NAMES:
                 return _COLLAPSE_PROBE.name_id(call.args[0]) == param_name
-        sub = _ShadowEnumAstProbe.as_subscript(call.func)
+        sub = as_ast(call.func, ast.Subscript)
         if sub is not None and not call.args:
             reg_attr = _extract_attr_of_name(sub.value)
             if reg_attr is not None:
@@ -842,7 +596,7 @@ def _is_registry_lookup_expr(
             if map_name is not None and map_name in aux_class_map_names:
                 return _is_param_or_param_value(sub.slice, param_name)
         return False
-    sub = _ShadowEnumAstProbe.as_subscript(expr)
+    sub = as_ast(expr, ast.Subscript)
     if sub is not None:
         map_name = _COLLAPSE_PROBE.name_id(sub.value)
         if map_name is not None and map_name in aux_map_names:
@@ -862,10 +616,10 @@ def _matches_three_stmt_registry_get(
     if assign_pair is None:
         return False
     var_name, call_expr = assign_pair
-    call = _ShadowEnumAstProbe.as_call(call_expr)
+    call = as_ast(call_expr, ast.Call)
     if call is None or not _has_exact_pos_args(call, 1):
         return False
-    fn_attr = _ShadowEnumAstProbe.as_attr(call.func)
+    fn_attr = as_ast(call.func, ast.Attribute)
     if fn_attr is None or fn_attr.attr != "get":
         return False
     reg_attr = _extract_attr_of_name(fn_attr.value)
@@ -877,29 +631,29 @@ def _matches_three_stmt_registry_get(
     if not _is_param_or_param_value(call.args[0], param_name):
         return False
 
-    if_node = _ShadowEnumAstProbe.as_if(stmts[1])
+    if_node = as_ast(stmts[1], ast.If)
     if if_node is None or if_node.orelse:
         return False
-    if len(if_node.body) != 1 or not _ShadowEnumAstProbe.is_raise(if_node.body[0]):
+    if len(if_node.body) != 1 or not is_ast(if_node.body[0], ast.Raise):
         return False
-    cmp_node = _ShadowEnumAstProbe.as_compare(if_node.test)
+    cmp_node = as_ast(if_node.test, ast.Compare)
     if cmp_node is None or not _is_single_op_compare(cmp_node):
         return False
     if _COLLAPSE_PROBE.name_id(cmp_node.left) != var_name:
         return False
-    if not _ShadowEnumAstProbe.is_is_op(cmp_node.ops[0]):
+    if not is_ast(cmp_node.ops[0], ast.Is):
         return False
-    right_const = _ShadowEnumAstProbe.as_constant(cmp_node.comparators[0])
+    right_const = as_ast(cmp_node.comparators[0], ast.Constant)
     if right_const is None or right_const.value is not None:
         return False
 
-    ret_node = _ShadowEnumAstProbe.as_return(stmts[2])
+    ret_node = as_ast(stmts[2], ast.Return)
     if ret_node is None:
         return False
     ret_vals = optional_values(ret_node)
     if not ret_vals:
         return False
-    ret_call = _ShadowEnumAstProbe.as_call(ret_vals[0])
+    ret_call = as_ast(ret_vals[0], ast.Call)
     if ret_call is None or not _has_exact_pos_args(ret_call, 0):
         return False
     return _COLLAPSE_PROBE.name_id(ret_call.func) == var_name
@@ -914,7 +668,7 @@ def _detect_lookup_method(
     aux_class_map_names: frozenset[str] = frozenset(),
 ) -> tuple[str, _LookupMethodSpec] | None:
     """Return `(method_name, spec)` if `fn` is a pure enum->strategy lookup factory."""
-    if _ShadowEnumAstProbe.is_async_fn(fn):
+    if is_ast(fn, ast.AsyncFunctionDef):
         return None
     binding = _method_binding_kind(fn)
     if binding is None:
@@ -929,7 +683,7 @@ def _detect_lookup_method(
             return None
     real_body = _statements_without_docstring(fn.body)
     if len(real_body) == 1:
-        ret_node = _ShadowEnumAstProbe.as_return(real_body[0])
+        ret_node = as_ast(real_body[0], ast.Return)
         if ret_node is None:
             return None
         for ret_expr in optional_values(ret_node):
@@ -954,7 +708,7 @@ def _detect_projected_lookup_method(
     known_lookup_names: frozenset[str],
 ) -> tuple[str, _LookupMethodSpec] | None:
     """Return `(method_name, spec)` if `fn` is `return cls.<lookup>(param.<attr_chain>)`."""
-    if _ShadowEnumAstProbe.is_async_fn(fn):
+    if is_ast(fn, ast.AsyncFunctionDef):
         return None
     binding = _method_binding_kind(fn)
     if binding is None:
@@ -965,13 +719,13 @@ def _detect_projected_lookup_method(
     real_body = _statements_without_docstring(fn.body)
     if len(real_body) != 1:
         return None
-    ret_node = _ShadowEnumAstProbe.as_return(real_body[0])
+    ret_node = as_ast(real_body[0], ast.Return)
     if ret_node is None:
         return None
     ret_vals = optional_values(ret_node)
     if not ret_vals:
         return None
-    call = _ShadowEnumAstProbe.as_call(ret_vals[0])
+    call = as_ast(ret_vals[0], ast.Call)
     if call is None or not _has_exact_pos_args(call, 1):
         return None
     fn_attr = _extract_attr_of_name(call.func)
@@ -990,7 +744,7 @@ def _detect_projected_lookup_method(
 
 
 def _unwrap_mapping_proxy(expr: ast.expr) -> ast.expr:
-    call = _ShadowEnumAstProbe.as_call(expr)
+    call = as_ast(expr, ast.Call)
     if call is None or not _has_exact_pos_args(call, 1):
         return expr
     if _COLLAPSE_PROBE.name_id(call.func) == "MappingProxyType":
@@ -1019,7 +773,7 @@ def _classify_dict_literal_map(
             return None
         if resolved[0] != enum_qualname or resolved[1] not in member_set:
             return None
-        v_call = _ShadowEnumAstProbe.as_call(v_expr)
+        v_call = as_ast(v_expr, ast.Call)
         if v_call is not None:
             if not _has_exact_pos_args(v_call, 0):
                 return None
@@ -1027,7 +781,7 @@ def _classify_dict_literal_map(
                 return None
             seen_call = True
             continue
-        v_name = _ShadowEnumAstProbe.as_name(v_expr)
+        v_name = as_ast(v_expr, ast.Name)
         if v_name is not None:
             if v_name.id not in hierarchy_names:
                 return None
@@ -1056,22 +810,22 @@ def _is_aux_registry_map_stmt(
         return None
     var_name, inner = pair
     dict_expr = _unwrap_mapping_proxy(inner)
-    comp = _ShadowEnumAstProbe.as_dict_comp(dict_expr)
+    comp = as_ast(dict_expr, ast.DictComp)
     if comp is not None:
         if len(comp.generators) != 1:
             return None
-        iter_call = _ShadowEnumAstProbe.as_call(comp.generators[0].iter)
+        iter_call = as_ast(comp.generators[0].iter, ast.Call)
         if iter_call is None or not _has_exact_pos_args(iter_call, 0):
             return None
-        iter_attr = _ShadowEnumAstProbe.as_attr(iter_call.func)
+        iter_attr = as_ast(iter_call.func, ast.Attribute)
         if iter_attr is None or iter_attr.attr not in _REGISTRY_ITER_METHODS:
             return None
         reg_pair = _extract_attr_of_name(iter_attr.value)
         if reg_pair is None or reg_pair != (base_name, "__registry__"):
             return None
-        val_call = _ShadowEnumAstProbe.as_call(comp.value)
+        val_call = as_ast(comp.value, ast.Call)
         return var_name, val_call is None
-    dict_lit = _ShadowEnumAstProbe.as_dict(dict_expr)
+    dict_lit = as_ast(dict_expr, ast.Dict)
     if dict_lit is not None:
         is_class = _classify_dict_literal_map(
             dict_lit,
@@ -1086,7 +840,7 @@ def _is_aux_registry_map_stmt(
 
 
 def _extract_set_call_arg(expr: ast.expr) -> ast.expr | None:
-    call = _ShadowEnumAstProbe.as_call(expr)
+    call = as_ast(expr, ast.Call)
     if call is None or not _has_exact_pos_args(call, 1):
         return None
     if _COLLAPSE_PROBE.name_id(call.func) not in _EXHAUSTIVE_CMP_NAMES:
@@ -1101,15 +855,15 @@ def _is_aux_map_exhaustiveness_guard(
     enum_names: frozenset[str],
 ) -> bool:
     """True when `stmt` is `if set(_MAP) != set(Enum): ... raise ...`."""
-    if_node = _ShadowEnumAstProbe.as_if(stmt)
+    if_node = as_ast(stmt, ast.If)
     if if_node is None or if_node.orelse:
         return False
-    if not if_node.body or not _ShadowEnumAstProbe.is_raise(if_node.body[-1]):
+    if not if_node.body or not is_ast(if_node.body[-1], ast.Raise):
         return False
-    cmp_node = _ShadowEnumAstProbe.as_compare(if_node.test)
+    cmp_node = as_ast(if_node.test, ast.Compare)
     if cmp_node is None or not _is_single_op_compare(cmp_node):
         return False
-    if not _ShadowEnumAstProbe.is_not_eq(cmp_node.ops[0]):
+    if not is_ast(cmp_node.ops[0], ast.NotEq):
         return False
     left_arg = _extract_set_call_arg(cmp_node.left)
     right_arg = _extract_set_call_arg(cmp_node.comparators[0])
@@ -1321,7 +1075,7 @@ def _extract_helper_header_source(
     else:
         raw_lines = list(source_lines[fn_node.lineno - 1 : first_body_line - 1])
     header = textwrap.dedent("".join(raw_lines)).rstrip("\n")
-    prefix = "async def " if _ShadowEnumAstProbe.is_async_fn(fn_node) else "def "
+    prefix = "async def " if is_ast(fn_node, ast.AsyncFunctionDef) else "def "
     if header.startswith(f"{prefix}{fn_node.name}"):
         return f"{prefix}{helper_name}{header[len(prefix) + len(fn_node.name) :]}"
     return header.replace(f"def {fn_node.name}", f"def {helper_name}", 1)
@@ -1357,21 +1111,21 @@ def _returns_none_annotation(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) ->
     rets = declared_annotations(fn_node)
     if not rets:
         return False
-    const = _ShadowEnumAstProbe.as_constant(rets[0])
+    const = as_ast(rets[0], ast.Constant)
     return const is not None and const.value is None
 
 
 def _expr_is_pure(expr: ast.expr) -> bool:
-    return not any(_ShadowEnumAstProbe.is_impure_expr_node(node) for node in ast.walk(expr))
+    return not any(_is_impure_expr_node(node) for node in ast.walk(expr))
 
 
 def _fn_has_direct_yield(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     stack: list[ast.AST] = list(fn_node.body)
     while stack:
         cur = stack.pop()
-        if _ShadowEnumAstProbe.is_yield_node(cur):
+        if _is_yield_node(cur):
             return True
-        if _ShadowEnumAstProbe.is_nested_scope(cur):
+        if _is_nested_scope(cur):
             continue
         stack.extend(ast.iter_child_nodes(cur))
     return False
@@ -1392,7 +1146,7 @@ def _signature_shape(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[object
     varargs = vararg_parameters(args)
     kwargs = kwarg_parameters(args)
     return (
-        _ShadowEnumAstProbe.is_async_fn(fn),
+        is_ast(fn, ast.AsyncFunctionDef),
         _method_binding_kind(fn),
         tuple(arg.arg for arg in args.posonlyargs[1:]),
         tuple(arg.arg for arg in args.args[1:])
@@ -1410,12 +1164,12 @@ def _normalized_body_key(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
 
 
 def _wrap_for_attr_precedence(arg_node: ast.expr, arg_text: str, *, needs_parens: bool) -> str:
-    if not needs_parens or _ShadowEnumAstProbe.is_precedence_safe(arg_node):
+    if not needs_parens or _is_precedence_safe(arg_node):
         return arg_text
     return f"({arg_text})"
 
 
-class _CallerReferenceChecker(ast.NodeVisitor):
+class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Verify every reference to deleted strategy symbols in one module is a supported rewrite."""
 
     def __init__(
@@ -1453,20 +1207,20 @@ class _CallerReferenceChecker(ast.NodeVisitor):
             raise ValueError(self._failure)
 
     def _in_ignored_range(self, node: ast.AST) -> bool:
-        lineno = _ShadowEnumAstProbe.lineno_of(node)
+        lineno = _lineno_of(node)
         if lineno is None:
             return False
         return any(start <= lineno <= end for start, end in self.ignored_line_ranges)
 
     def _fail(self, node: ast.AST, detail: str) -> None:
         if self._failure is None:
-            lineno = _ShadowEnumAstProbe.lineno_of(node) or 0
+            lineno = _lineno_of(node) or 0
             self._failure = f"{self.file_path}:{lineno}: {detail}"
 
     def _parent_needs_parens(self) -> bool:
         if not self._parent_stack:
             return False
-        return _ShadowEnumAstProbe.needs_parent_parens(self._parent_stack[-1])
+        return _needs_parent_parens(self._parent_stack[-1])
 
     def _record_expr_rewrite(
         self,
@@ -1526,10 +1280,10 @@ class _CallerReferenceChecker(ast.NodeVisitor):
         del node
 
     def _try_rewrite_method_lookup_call(self, node: ast.Call) -> bool:
-        fn_attr = _ShadowEnumAstProbe.as_attr(node.func)
+        fn_attr = as_ast(node.func, ast.Attribute)
         if fn_attr is None:
             return False
-        recv_node = _ShadowEnumAstProbe.as_name(fn_attr.value)
+        recv_node = as_ast(fn_attr.value, ast.Name)
         if recv_node is None or recv_node.id not in self.base_local_names:
             return False
         spec = self.lookup_methods.get(fn_attr.attr)
@@ -1548,12 +1302,12 @@ class _CallerReferenceChecker(ast.NodeVisitor):
     def _try_rewrite_subscript_lookup_call(self, node: ast.Call) -> bool:
         if node.args or node.keywords:
             return False
-        sub_node = _ShadowEnumAstProbe.as_subscript(node.func)
+        sub_node = as_ast(node.func, ast.Subscript)
         if sub_node is None:
             return False
-        reg_attr = _ShadowEnumAstProbe.as_attr(sub_node.value)
+        reg_attr = as_ast(sub_node.value, ast.Attribute)
         if reg_attr is not None and reg_attr.attr == "__registry__":
-            recv_node = _ShadowEnumAstProbe.as_name(reg_attr.value)
+            recv_node = as_ast(reg_attr.value, ast.Name)
             if recv_node is not None and recv_node.id in self.base_local_names:
                 if self._record_expr_rewrite(node, sub_node.slice):
                     self._handled_ids.add(id(sub_node))
@@ -1561,7 +1315,7 @@ class _CallerReferenceChecker(ast.NodeVisitor):
                     self._handled_ids.add(id(recv_node))
                     self.visit(sub_node.slice)
                 return True
-        map_node = _ShadowEnumAstProbe.as_name(sub_node.value)
+        map_node = as_ast(sub_node.value, ast.Name)
         if map_node is not None and map_node.id in self.aux_class_map_names:
             if self._record_expr_rewrite(node, sub_node.slice):
                 self._handled_ids.add(id(sub_node))
@@ -1578,7 +1332,7 @@ class _CallerReferenceChecker(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        map_node = _ShadowEnumAstProbe.as_name(node.value)
+        map_node = as_ast(node.value, ast.Name)
         if map_node is not None and map_node.id in self.aux_map_names:
             if self._record_expr_rewrite(node, node.slice):
                 self._handled_ids.add(id(map_node))
@@ -1615,10 +1369,6 @@ class _CallerReferenceChecker(ast.NodeVisitor):
         self._visit_function_annotations(node)
         self.generic_visit(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._visit_function_annotations(node)
-        self.generic_visit(node)
-
     def _visit_function_annotations(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         all_params = (
             *node.args.posonlyargs,
@@ -1643,22 +1393,22 @@ class _CallerReferenceChecker(ast.NodeVisitor):
 def _class_body_existing_names(cls_node: ast.ClassDef) -> set[str]:
     names: set[str] = set()
     for stmt in cls_node.body:
-        fn_node = _ShadowEnumAstProbe.as_function(stmt)
+        fn_node = _as_function_def(stmt)
         if fn_node is not None:
             names.add(fn_node.name)
             continue
-        inner_cls = _ShadowEnumAstProbe.as_class(stmt)
+        inner_cls = as_ast(stmt, ast.ClassDef)
         if inner_cls is not None:
             names.add(inner_cls.name)
             continue
-        assign_node = _ShadowEnumAstProbe.as_assign(stmt)
+        assign_node = as_ast(stmt, ast.Assign)
         if assign_node is not None:
             for tgt in assign_node.targets:
                 ident = _COLLAPSE_PROBE.name_id(tgt)
                 if ident is not None:
                     names.add(ident)
             continue
-        ann_node = _ShadowEnumAstProbe.as_ann_assign(stmt)
+        ann_node = as_ast(stmt, ast.AnnAssign)
         if ann_node is not None:
             ident = _COLLAPSE_PROBE.name_id(ann_node.target)
             if ident is not None:
@@ -1674,7 +1424,7 @@ def _is_key_attr_value_alias(expr: ast.expr, key_attribute: str) -> bool:
 
 
 def _extract_classvar_inner_annotation(ann_expr: ast.expr) -> str | None:
-    sub = _ShadowEnumAstProbe.as_subscript(ann_expr)
+    sub = as_ast(ann_expr, ast.Subscript)
     if sub is None:
         return None
     if _COLLAPSE_PROBE.name_id(sub.value) != "ClassVar":
@@ -1685,7 +1435,7 @@ def _extract_classvar_inner_annotation(ann_expr: ast.expr) -> str | None:
 def _methods_of(cls_node: ast.ClassDef) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
     found: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
     for stmt in cls_node.body:
-        fn = _ShadowEnumAstProbe.as_function(stmt)
+        fn = _as_function_def(stmt)
         if fn is not None:
             found[fn.name] = fn
     return found
@@ -1702,11 +1452,11 @@ def _collect_extra_class_attrs(
     extra_attr_ann: dict[str, str] = {}
     for cls_rec in all_records:
         for stmt in cls_rec.cls_node.body:
-            if _ShadowEnumAstProbe.as_function(stmt) is not None or _ShadowEnumAstProbe.is_pass(stmt):
+            if _as_function_def(stmt) is not None or is_ast(stmt, ast.Pass):
                 continue
             if _is_docstring_stmt(stmt) is not None:
                 continue
-            assign_node = _ShadowEnumAstProbe.as_assign(stmt)
+            assign_node = as_ast(stmt, ast.Assign)
             if assign_node is not None:
                 pair = _single_target_assign_pair(stmt)
                 if pair is None:
@@ -1720,7 +1470,7 @@ def _collect_extra_class_attrs(
                     extra_attr_order.append(attr_name)
                 extra_attr_values[attr_name][cls_rec.simple_name] = val_expr
                 continue
-            ann_node = _ShadowEnumAstProbe.as_ann_assign(stmt)
+            ann_node = as_ast(stmt, ast.AnnAssign)
             if ann_node is not None:
                 attr_name_opt = _COLLAPSE_PROBE.name_id(ann_node.target)
                 if attr_name_opt is None:
@@ -2062,7 +1812,7 @@ def _build_folded_methods(
 
         header = _extract_method_header_source(sig_fn, source_lines)
         doc = _extract_docstring(sig_fn)
-        is_async = _ShadowEnumAstProbe.is_async_fn(sig_fn)
+        is_async = is_ast(sig_fn, ast.AsyncFunctionDef)
         returns_none = _returns_none_annotation(sig_fn)
         forward_args = _forward_call_args(sig_fn)
         param_names = _param_names_of(sig_fn)
@@ -2176,7 +1926,7 @@ def _build_folded_methods(
 
 def _check_stateless_class_record(rec: _ClassRecord) -> None:
     for stmt in rec.cls_node.body:
-        fn_node = _ShadowEnumAstProbe.as_function(stmt)
+        fn_node = _as_function_def(stmt)
         if fn_node is not None:
             fn_name = fn_node.name
             if fn_name in _FORBIDDEN_STATE_DUNDERS:
@@ -2392,7 +2142,7 @@ def _analyze_shadow_enum_plan(
     base_fns = tuple(
         fn
         for stmt in base_record.cls_node.body
-        if (fn := _ShadowEnumAstProbe.as_function(stmt)) is not None
+        if (fn := _as_function_def(stmt)) is not None
     )
     for fn in base_fns:
         detected = _detect_lookup_method(

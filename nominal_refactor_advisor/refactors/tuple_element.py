@@ -39,6 +39,7 @@ from nominal_refactor_advisor.refactors.function_projection_targets import (
     ResolvedFunctionProjectionTarget,
 )
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -52,9 +53,7 @@ class ReturnedTupleSourceAuthority:
     def geometry(self) -> SourceTextGeometry:
         return SourceTextGeometry(self.source_text)
 
-    @property
-    def binding_frame(self) -> ast.FunctionDef | ast.AsyncFunctionDef:
-        return self.source.node
+    binding_frame = AliasProperty[ast.FunctionDef | ast.AsyncFunctionDef]('source.node')
 
     @cached_property
     def source_globals(self) -> frozenset[ast.Name]:

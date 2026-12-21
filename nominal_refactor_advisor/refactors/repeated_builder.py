@@ -172,6 +172,7 @@ from nominal_refactor_advisor.source_index import (
     AstTargetNodeKind,
 )
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 @dataclass(frozen=True)
@@ -261,11 +262,7 @@ class RepeatedBuilderAuthorityMethod(ConstructorKwargCollapseConcept):
     parameters: tuple[RepeatedBuilderAuthorityParameter, ...]
     constructor_arguments: tuple[RepeatedBuilderConstructorArgument, ...]
 
-    @property
-    def minimum_call_site_count(self) -> int:
-        """Minimum repeated construction sites that prove this authority."""
-
-        return 3
+    minimum_call_site_count = ConstantProperty[int](3)
 
 
 @dataclass(frozen=True)
@@ -275,11 +272,7 @@ class RepeatedBuilderSourceProjectionAuthorityMethod(
 ):
     """Builder method that derives constructor fields from one source object."""
 
-    @property
-    def minimum_call_site_count(self) -> int:
-        """Two peer projections are sufficient to prove a shared mapping."""
-
-        return 2
+    minimum_call_site_count = ConstantProperty[int](2)
 
 
 @dataclass(frozen=True)
@@ -1022,12 +1015,7 @@ class InheritedConsumerBuilderAuthorityDescent(
     def rewrite_call_sites(self) -> tuple[RepeatedBuilderCallSite, ...]:
         return tuple(projection.call_site for projection in self.projections)
 
-    @property
-    def call_rewrite_rationale(self) -> str:
-        return (
-            "Route repeated construction through its inherited consumer-family "
-            "authority."
-        )
+    call_rewrite_rationale = ConstantProperty[str]('Route repeated construction through its inherited consumer-family authority.')
 
     def required_call_replacement(
         self,
@@ -1533,13 +1521,9 @@ class RepeatedBuilderAuthorityDerivation(CallReplacementBuilderDerivation):
         del context
         return self.authority
 
-    @property
-    def rewrite_call_sites(self) -> tuple[RepeatedBuilderCallSite, ...]:
-        return self.call_sites
+    rewrite_call_sites = AliasProperty[tuple[RepeatedBuilderCallSite, ...]]('call_sites')
 
-    @property
-    def call_rewrite_rationale(self) -> str:
-        return "Rewrite repeated construction through its owned authority."
+    call_rewrite_rationale = ConstantProperty[str]('Rewrite repeated construction through its owned authority.')
 
     @classmethod
     def proven_derivations(
@@ -2642,9 +2626,7 @@ class ReplacingDeclaringReceiptMethod(DeclaringReceiptPlacement):
 
     declaring_method: FunctionNode
 
-    @property
-    def signature_method(self) -> FunctionNode:
-        return self.declaring_method
+    signature_method = AliasProperty[FunctionNode]('declaring_method')
 
     def signature_lines(self, declaring_source: str) -> list[str]:
         return declaring_source.splitlines(keepends=True)
@@ -2732,9 +2714,7 @@ class AppendingDeclaringReceiptMethod(DeclaringReceiptPlacement):
     exemplar_method: FunctionNode
     exemplar_source: str
 
-    @property
-    def signature_method(self) -> FunctionNode:
-        return self.exemplar_method
+    signature_method = AliasProperty[FunctionNode]('exemplar_method')
 
     def signature_lines(self, declaring_source: str) -> list[str]:
         del declaring_source

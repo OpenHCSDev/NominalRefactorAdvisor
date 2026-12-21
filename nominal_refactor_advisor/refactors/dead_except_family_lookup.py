@@ -35,6 +35,8 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.source_insertion import DeclaredNameImport
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 LOOKUP_NAME = "member_named"
 DEAD_CATCH_NAME = "KeyError"
@@ -49,17 +51,12 @@ class DefiningDef(DefinedOrAbsent[tuple[CompactIndexedClass, int]]):
         return ((owner, declaration.line),)
 
 
-class _LookupDefinition(ast.NodeVisitor):
-    """The `def member_named` at one line of a module."""
-
-    def __init__(self, line: int) -> None:
-        self.line = line
-        self.found: list[ast.FunctionDef] = []
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        if node.name == LOOKUP_NAME and node.lineno == self.line:
-            self.found.append(node)
-        self.generic_visit(node)
+def _lookup_definition(root: ast.AST, line: int) -> list[ast.FunctionDef]:
+    _result: list[ast.FunctionDef] = []
+    for node in iter_ast_nodes(root, ast.FunctionDef):
+        if node.name == LOOKUP_NAME and node.lineno == line:
+            _result.append(node)
+    return _result
 
 
 class _RaisedClassNames(ast.NodeVisitor):
@@ -111,10 +108,9 @@ class _GuardedLookups(ast.NodeVisitor):
         self.other_sources = False
 
     def visit_Call(self, node: ast.Call) -> None:
-        probe = _LookupReceiver()
-        probe.visit(node.func)
-        self.receivers.extend(probe.receiver)
-        self.other_sources = self.other_sources or not probe.receiver
+        probe = _lookup_receiver_probe(node.func)
+        self.receivers.extend(probe)
+        self.other_sources = self.other_sources or not probe
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
@@ -122,29 +118,21 @@ class _GuardedLookups(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _LookupReceiver(ShallowAstNodeProbe):
-    """The receiver of a `.member_named` attribute; none for any other callee."""
+def _lookup_receiver_probe(node: ast.AST) -> tuple[ast.expr, ...]:
+    node = as_ast(node, ast.Attribute)
+    if node is None:
+        return ()
+    _result: tuple[ast.expr, ...] = ()
+    if node.attr == LOOKUP_NAME:
+        _result = (node.value,)
+    return _result
 
-    def __init__(self) -> None:
-        self.receiver: tuple[ast.expr, ...] = ()
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr == LOOKUP_NAME:
-            self.receiver = (node.value,)
-
-
-class _HandlerAtLine(ast.NodeVisitor):
-    """Every `except` clause at one line, with its `try`."""
-
-    def __init__(self, line: int) -> None:
-        self.line = line
-        self.found: list[tuple[ast.Try, ast.ExceptHandler]] = []
-
-    def visit_Try(self, node: ast.Try) -> None:
-        self.found.extend(
-            (node, handler) for handler in node.handlers if handler.lineno == self.line
-        )
-        self.generic_visit(node)
+def _handler_at_line(root: ast.AST, line: int) -> list[tuple[ast.Try, ast.ExceptHandler]]:
+    _result: list[tuple[ast.Try, ast.ExceptHandler]] = []
+    for node in iter_ast_nodes(root, ast.Try):
+        _result.extend(((node, handler) for handler in node.handlers if handler.lineno == line))
+    return _result
 
 
 class _CaughtClasses(ShallowAstNodeProbe):
@@ -182,15 +170,14 @@ class RaisedLookupError:
             )
         ((owner, line),) = reached
         module = cls.module_source(snapshot, owner)
-        definitions = _LookupDefinition(line)
-        definitions.visit(module)
-        if len(definitions.found) != 1:
+        definitions = _lookup_definition(module, line)
+        if len(definitions) != 1:
             raise NeedsInput(
                 f"`{owner.qualname}.{LOOKUP_NAME}` is not at line {line} of {owner.module_name}",
                 NeededInput.PROOF,
             )
         raised = _RaisedClassNames()
-        raised.visit(definitions.found[0])
+        raised.visit(definitions[0])
         name = raised.sole_live_name()
         if name is None:
             raise NeedsInput(
@@ -310,14 +297,13 @@ class CatchRaisedFamilyErrorOperation(SourceReprovedOperation, DeclaredNameImpor
         return (*import_edits, header_edit)
 
     def guarded_handler(self, function: ast.AST) -> tuple[ast.Try, ast.ExceptHandler]:
-        handlers = _HandlerAtLine(self.handler_line)
-        handlers.visit(function)
-        if len(handlers.found) != 1:
+        handlers = _handler_at_line(function, self.handler_line)
+        if len(handlers) != 1:
             raise NeedsInput(
                 f"no single `except` clause at line {self.handler_line}",
                 NeededInput.PROOF,
             )
-        return handlers.found[0]
+        return handlers[0]
 
     def dead_catch(self, handler: ast.ExceptHandler) -> tuple[ast.AST, bool]:
         """The `KeyError` the handler names, and whether it is the handler's only class."""

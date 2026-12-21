@@ -18,6 +18,7 @@ from typing import (
 )
 
 from nominal_refactor_advisor.ast_projection import (
+    FunctionDefVisitorMixin,
     StatementValues,
     single_name_targets,
 )
@@ -26,6 +27,7 @@ from nominal_refactor_advisor.collection_algebra import sorted_tuple
 from nominal_refactor_advisor.export_tools import PYTHON_PUBLIC_EXPORT_ASSIGNMENT
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.resident_store import SingletonValue
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 class CompactPublicNameExposure(StrEnum):
@@ -210,7 +212,7 @@ class _SingleNameIdReader(_ShallowNodeVisitor):
         return reader.name_id
 
 
-class _PublicNamesModuleBindingCollector(_ShallowNodeVisitor):
+class _PublicNamesModuleBindingCollector(FunctionDefVisitorMixin, _ShallowNodeVisitor):
     """Collect module-scope bindings relevant to `public_names_from_objects(...)`."""
 
     def __init__(self) -> None:
@@ -226,10 +228,7 @@ class _PublicNamesModuleBindingCollector(_ShallowNodeVisitor):
                 self.binding_counts[bound_name] = self.binding_counts.get(bound_name, 0) + 1
             self.visit(statement)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.direct_object_names[node.name] = node.name
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self.direct_object_names[node.name] = node.name
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -927,9 +926,7 @@ class _LazyExportsDictCollector(ast.NodeVisitor):
     def __init__(self) -> None:
         self._collector = _DictLiteralCollector()
 
-    @property
-    def dicts(self) -> list[ast.Dict]:
-        return self._collector.dicts
+    dicts = AliasProperty[list[ast.Dict]]('_collector.dicts')
 
     def visit_Call(self, node: ast.Call) -> None:
         if _LazyExportsCalleeProbe.matches(node.func):

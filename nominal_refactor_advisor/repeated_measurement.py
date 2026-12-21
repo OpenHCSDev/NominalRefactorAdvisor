@@ -46,6 +46,8 @@ from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.dispatch_receiver import DispatchReceiver
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 MUTATING_CALLS = frozenset(
     {
@@ -258,7 +260,7 @@ class _Arguments(ShallowAstNodeProbe):
         return tuple(dict.fromkeys(probe.texts)), receiver is not None
 
 
-class _FunctionCollector(ast.NodeVisitor):
+class _FunctionCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Every function's facts in one module, nested functions and methods included."""
 
     def __init__(self, file: str, module_name: str) -> None:
@@ -308,15 +310,12 @@ class _FunctionCollector(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._function(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._function(node)
-
     def visit_Lambda(self, node: ast.Lambda) -> None:
         del node
 
     def visit_Return(self, node: ast.Return) -> None:
         self.generic_visit(node)
-        if self._current and _ReturnsValue.of(node):
+        if self._current and _returns_value_probe(node):
             self._current[-1].returns_value = True
 
     def _block(
@@ -449,24 +448,17 @@ def _root(expression: str) -> str:
     return expression.split(".", 1)[0].split("[", 1)[0]
 
 
-class _ReturnsValue(ShallowAstNodeProbe):
-    """Whether a `return` returns something other than `None`."""
-
-    def __init__(self) -> None:
-        self.value = False
-
-    def visit_Return(self, node: ast.Return) -> None:
-        match node.value:
-            case None | ast.Constant(value=None):
-                self.value = False
-            case _:
-                self.value = True
-
-    @classmethod
-    def of(cls, node: ast.Return) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.value
+def _returns_value_probe(node: ast.AST):
+    node = as_ast(node, ast.Return)
+    if node is None:
+        return False
+    _result = False
+    match node.value:
+        case None | ast.Constant(value=None):
+            _result = False
+        case _:
+            _result = True
+    return _result
 
 
 class _WrittenThrough(ShallowAstNodeProbe):

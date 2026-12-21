@@ -55,6 +55,7 @@ from nominal_refactor_advisor.refactors.latent_roster import (
 )
 from nominal_refactor_advisor.restated_fact_observations import is_dunder
 from nominal_refactor_advisor.type_checker_session import InferredReceiverType
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 _ATTRIBUTE_BUILTINS = frozenset({"getattr", "hasattr", "setattr", "delattr"})
 _LOOKUP_HOOKS = ("__getattr__", "__getattribute__")
@@ -443,13 +444,9 @@ class _ResolvedAttributeCall(ABC):
     receiver_node: ast.expr
     attr_name: str
 
-    @property
-    def require_instance_dict(self) -> bool:
-        return False
+    require_instance_dict = ConstantProperty[bool](False)
 
-    @property
-    def shadow_checked_builtin(self) -> str | None:
-        return None
+    shadow_checked_builtin = ConstantProperty[str | None](None)
 
     def non_direct_builtin_names(self) -> tuple[str, ...]:
         """Return the builtin name when this call cannot be rewritten to direct attribute access."""
@@ -466,9 +463,7 @@ class _ResolvedAttributeCall(ABC):
 class _BuiltinAttributeCall(_ResolvedAttributeCall):
     """`hasattr`/`setattr`/`delattr(receiver, 'attr'[, ...])`."""
 
-    @property
-    def shadow_checked_builtin(self) -> str | None:
-        return self.builtin_name
+    shadow_checked_builtin = AliasProperty[str | None]('builtin_name')
 
     def non_direct_builtin_names(self) -> tuple[str, ...]:
         return (self.builtin_name,)
@@ -509,9 +504,7 @@ class _NamespaceGetAttributeCall(_ResolvedAttributeCall):
 
     uses_vars_builtin: bool = False
 
-    @property
-    def require_instance_dict(self) -> bool:
-        return True
+    require_instance_dict = ConstantProperty[bool](True)
 
     @property
     def shadow_checked_builtin(self) -> str | None:

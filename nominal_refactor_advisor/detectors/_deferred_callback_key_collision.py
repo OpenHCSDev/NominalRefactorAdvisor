@@ -25,6 +25,7 @@ from nominal_refactor_advisor.detectors._base import (
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.semantic_match import attribute_name, name_id
 
 # (method_name, dict_attr, key_arg_idx, key_param_name, cb_arg_idx, cb_param_name)
 _StoreSpec = tuple[str, str, int, str, int, str]
@@ -54,14 +55,8 @@ def _extract_str_value_str(value: str) -> str | None:
     return value
 
 
-@singledispatch
 def _name_id(_node: ast.AST) -> str | None:
-    return None
-
-
-@_name_id.register(ast.Name)
-def _name_id_ident(node: ast.Name) -> str | None:
-    return node.id
+    return name_id(_node)
 
 
 @singledispatch
@@ -76,14 +71,8 @@ def _self_attr_name_attr(node: ast.Attribute) -> str | None:
     return None
 
 
-@singledispatch
 def _attr_name(_node: ast.AST) -> str | None:
-    return None
-
-
-@_attr_name.register(ast.Attribute)
-def _attr_name_attr(node: ast.Attribute) -> str | None:
-    return node.attr
+    return attribute_name(_node)
 
 
 @singledispatch

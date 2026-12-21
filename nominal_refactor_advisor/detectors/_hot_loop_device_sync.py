@@ -12,10 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
@@ -43,6 +40,8 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     ScanSiteFamily,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _DIRECT_SYNC_ATTRS = frozenset({"item", "tolist", "cpu", "numpy"})
 _DEFERRED_SUFFIXES = ("_tensor", "_tensors", "_deferred")
@@ -55,29 +54,26 @@ class SyncSiblingFacts:
     sibling_map: tuple[tuple[str, str], ...]
 
 
-class _AttrReceiverProbe(ShallowAstNodeProbe):
-    """Capture `attr` and receiver terminal name on an `ast.Attribute`."""
+def _attr_receiver_probe(node: ast.AST):
+    node = as_ast(node, ast.Attribute)
+    if node is None:
+        return ('', '')
+    _r_attr = ''
+    _r_receiver_terminal = ''
+    _r_attr = node.attr
+    _r_receiver_terminal = ExpressionReference.decoded(node.value).terminal_name or ''
+    return (_r_attr, _r_receiver_terminal)
 
-    def __init__(self) -> None:
-        self.attr = ""
-        self.receiver_terminal = ""
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        self.attr = node.attr
-        self.receiver_terminal = ExpressionReference.decoded(node.value).terminal_name or ""
-
-
-class _AttributeCallProbe(ShallowAstNodeProbe):
-    """Collect public attribute calls `recv.attr(...)` at the root of an expression."""
-
-    def __init__(self) -> None:
-        self.public_calls: list[tuple[ast.Call, str]] = []
-
-    def visit_Call(self, node: ast.Call) -> None:
-        attr_probe = _AttrReceiverProbe()
-        attr_probe.visit(node.func)
-        if attr_probe.attr and not attr_probe.attr.startswith("_"):
-            self.public_calls.append((node, attr_probe.attr))
+def _attribute_call_probe(node: ast.AST) -> list[tuple[ast.Call, str]]:
+    node = as_ast(node, ast.Call)
+    if node is None:
+        return []
+    _result: list[tuple[ast.Call, str]] = []
+    _attr_probe_attr, _ = _attr_receiver_probe(node.func)
+    if _attr_probe_attr and (not _attr_probe_attr.startswith('_')):
+        _result.append((node, _attr_probe_attr))
+    return _result
 
 
 class _BackwardCallDetector(NonNestedScopeVisitor):
@@ -98,32 +94,23 @@ class _BackwardCallDetector(NonNestedScopeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         if self.found:
             return
-        probe = _AttrReceiverProbe()
-        probe.visit(node.func)
-        if probe.attr == "backward":
+        _probe_attr, _ = _attr_receiver_probe(node.func)
+        if _probe_attr == "backward":
             self.found = True
             return
         self.generic_visit(node)
 
 
-class _SyncSiblingCollector(ast.NodeVisitor):
-    """Collect `(method, 'Class.method_tensor')` pairs across class definitions."""
-
-    def __init__(self) -> None:
-        self.pairs: set[tuple[str, str]] = set()
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        methods = {
-            fn.name
-            for fn in FunctionDefinition.within(node.body)
-            if not fn.name.startswith("_")
-        }
+def _sync_sibling_collector(root: ast.AST) -> set[tuple[str, str]]:
+    _result: set[tuple[str, str]] = set()
+    for node in iter_ast_nodes(root, ast.ClassDef):
+        methods = {fn.name for fn in FunctionDefinition.within(node.body) if not fn.name.startswith('_')}
         for name in methods:
             for suffix in _DEFERRED_SUFFIXES:
-                sibling = f"{name}{suffix}"
+                sibling = f'{name}{suffix}'
                 if sibling in methods:
-                    self.pairs.add((name, f"{node.name}.{sibling}"))
-        self.generic_visit(node)
+                    _result.add((name, f'{node.name}.{sibling}'))
+    return _result
 
 
 class _UnconditionalCallCollector(NonNestedScopeVisitor):
@@ -148,18 +135,15 @@ class _UnconditionalCallCollector(NonNestedScopeVisitor):
 
     def visit_Expr(self, node: ast.Expr) -> None:
         if self._has_backward:
-            probe = _AttributeCallProbe()
-            probe.visit(node.value)
-            self.discarded_calls.extend(probe.public_calls)
+            self.discarded_calls.extend(_attribute_call_probe(node.value))
         self.visit(node.value)
 
     def visit_Call(self, node: ast.Call) -> None:
-        probe = _AttrReceiverProbe()
-        probe.visit(node.func)
-        if probe.attr == "synchronize" and probe.receiver_terminal == "cuda":
+        _probe_attr, _probe_receiver_terminal = _attr_receiver_probe(node.func)
+        if _probe_attr == "synchronize" and _probe_receiver_terminal == "cuda":
             self.direct_syncs.append((node, "cuda.synchronize"))
-        elif self._has_backward and probe.attr in _DIRECT_SYNC_ATTRS:
-            self.direct_syncs.append((node, probe.attr))
+        elif self._has_backward and _probe_attr in _DIRECT_SYNC_ATTRS:
+            self.direct_syncs.append((node, _probe_attr))
         self.generic_visit(node)
 
 
@@ -231,9 +215,7 @@ class HotLoopDeviceSyncSiteFamily(ScanSiteFamily[RestatingSite, SyncSiblingFacts
             suffix in source for suffix in _DEFERRED_SUFFIXES
         ):
             return SyncSiblingFacts(())
-        collector = _SyncSiblingCollector()
-        collector.visit(parsed_module.module)
-        return SyncSiblingFacts(tuple(sorted(collector.pairs)))
+        return SyncSiblingFacts(tuple(sorted(_sync_sibling_collector(parsed_module.module))))
 
     @classmethod
     def sites(cls, parsed_module: ParsedModule) -> Iterator[RestatingSite]:

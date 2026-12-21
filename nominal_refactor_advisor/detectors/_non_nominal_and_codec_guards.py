@@ -50,6 +50,10 @@ from nominal_refactor_advisor.detectors._relocation_escapes import is_test_modul
 from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
 
 _CODEC_INTERCEPTED_CONTAINER_BASES: frozenset[str] = frozenset(
     {"Mapping", "MutableMapping", "dict", "list", "tuple", "frozenset"}
@@ -178,18 +182,17 @@ class NonNominalAndCodecModuleProjection:
     receiver_free_funcs: tuple[ReceiverFreeFuncItem, ...]
 
 
-class _StringConstantNameProbe(ShallowAstNodeProbe):
-    """Extract a leaf identifier from a quoted forward-reference string literal."""
-
-    def __init__(self) -> None:
-        self.name = ""
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        unparsed = ast.unparse(node)
-        if unparsed[:1] in _QUOTE_PREFIXES:
-            raw = ast.literal_eval(unparsed)
-            cleaned = raw.strip().split("[", 1)[0]
-            self.name = cleaned.rsplit(".", 1)[-1]
+def _string_constant_name_probe(node: ast.AST):
+    node = as_ast(node, ast.Constant)
+    if node is None:
+        return ''
+    _result = ''
+    unparsed = ast.unparse(node)
+    if unparsed[:1] in _QUOTE_PREFIXES:
+        raw = ast.literal_eval(unparsed)
+        cleaned = raw.strip().split('[', 1)[0]
+        _result = cleaned.rsplit('.', 1)[-1]
+    return _result
 
 
 class _AnnotationNamesCollector(ast.NodeVisitor):
@@ -209,9 +212,7 @@ class _AnnotationNamesCollector(ast.NodeVisitor):
         if base in _SKIPPED_ANNOTATION_SUBSCRIPTS:
             return
         if base in _FIRST_ARG_ANNOTATION_SUBSCRIPTS:
-            first_probe = _FirstTupleElementProbe()
-            first_probe.visit(node.slice)
-            self.visit(first_probe.element or node.slice)
+            self.visit(_first_tuple_element_probe(node.slice) or node.slice)
             return
         self.visit(node.value)
         self.visit(node.slice)
@@ -228,41 +229,42 @@ class _AnnotationNamesCollector(ast.NodeVisitor):
         self.visit(parsed)
 
 
-class _FirstTupleElementProbe(ShallowAstNodeProbe):
-    """Return the first element when a node is a non-empty `ast.Tuple`."""
-
-    def __init__(self) -> None:
-        self.element: ast.expr | None = None
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        if node.elts:
-            self.element = node.elts[0]
-
-
-class _ConstantFalseProbe(ShallowAstNodeProbe):
-    """Detect literal `False` in `TypedDict(..., total=False)`."""
-
-    def __init__(self) -> None:
-        self.is_false = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value is False:
-            self.is_false = True
+def _first_tuple_element_probe(node: ast.AST) -> ast.expr | None:
+    node = as_ast(node, ast.Tuple)
+    if node is None:
+        return None
+    _result: ast.expr | None = None
+    if node.elts:
+        _result = node.elts[0]
+    return _result
 
 
-class _ExcludedReceiverAnnotationProbe(ShallowAstNodeProbe):
-    """Detect union or container-wrapped first-parameter annotations."""
+def _constant_false_probe(node: ast.AST):
+    node = as_ast(node, ast.Constant)
+    if node is None:
+        return False
+    _result = False
+    if node.value is False:
+        _result = True
+    return _result
 
-    def __init__(self) -> None:
-        self.excluded = False
 
-    def visit_BinOp(self, node: ast.BinOp) -> None:
-        del node
-        self.excluded = True
+@singledispatch
+def _excluded_receiver_annotation_probe(node: ast.AST):
+    del node
+    return False
 
-    def visit_Subscript(self, node: ast.Subscript) -> None:
-        if _leaf_name(node.value) in _EXCLUDED_RECEIVER_CONTAINERS:
-            self.excluded = True
+@_excluded_receiver_annotation_probe.register(ast.BinOp)
+def _excluded_receiver_annotation_probe_binop(node: ast.BinOp):
+    del node
+    return True
+
+@_excluded_receiver_annotation_probe.register(ast.Subscript)
+def _excluded_receiver_annotation_probe_subscript(node: ast.Subscript):
+    _result = False
+    if _leaf_name(node.value) in _EXCLUDED_RECEIVER_CONTAINERS:
+        _result = True
+    return _result
 
 
 class _NameLoadProbe(AstNodeVisitor):
@@ -316,21 +318,25 @@ class _KwargsUnpackExprProbe(ShallowAstNodeProbe):
             self._out.add(callee)
 
 
-class _CodecValueArgProbe(ShallowAstNodeProbe):
-    """Extract the target class name from `FieldCodec.encode(Cls(...))` / `encode(var)`."""
+@singledispatch
+def _codec_value_arg_probe(node: ast.AST, local_var_types: dict[str, str]):
+    del node, local_var_types
+    return ''
 
-    def __init__(self, local_var_types: dict[str, str]) -> None:
-        self._local_var_types = local_var_types
-        self.class_name = ""
+@_codec_value_arg_probe.register(ast.Call)
+def _codec_value_arg_probe_call(node: ast.Call, local_var_types: dict[str, str]):
+    _result = ''
+    ctor_name = _leaf_name(node.func)
+    if ctor_name and ctor_name[0].isupper():
+        _result = ctor_name
+    return _result
 
-    def visit_Call(self, node: ast.Call) -> None:
-        ctor_name = _leaf_name(node.func)
-        if ctor_name and ctor_name[0].isupper():
-            self.class_name = ctor_name
-
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id in self._local_var_types:
-            self.class_name = self._local_var_types[node.id]
+@_codec_value_arg_probe.register(ast.Name)
+def _codec_value_arg_probe_name(node: ast.Name, local_var_types: dict[str, str]):
+    _result = ''
+    if node.id in local_var_types:
+        _result = local_var_types[node.id]
+    return _result
 
 
 class _CodecCallFuncProbe(ShallowAstNodeProbe):
@@ -393,9 +399,7 @@ def _leaf_name(expr: ast.expr) -> str:
     terminal = ExpressionReference.decoded(expr).terminal_name
     if terminal:
         return terminal
-    probe = _StringConstantNameProbe()
-    probe.visit(expr)
-    return probe.name
+    return _string_constant_name_probe(expr)
 
 
 def _decorator_name(expr: ast.expr) -> str:
@@ -412,10 +416,6 @@ def _is_dataclass_classdef(node: ast.ClassDef) -> bool:
     return any(_decorator_name(dec) == "dataclass" for dec in node.decorator_list)
 
 
-def _is_classvar_annotation(annotation: ast.expr) -> bool:
-    return _leaf_name(annotation) == "ClassVar"
-
-
 def _class_base_names(node: ast.ClassDef) -> tuple[str, ...]:
     return tuple(name for base in node.bases if (name := _leaf_name(base)))
 
@@ -423,9 +423,7 @@ def _class_base_names(node: ast.ClassDef) -> tuple[str, ...]:
 def _is_total_false_typeddict(node: ast.ClassDef) -> bool:
     for kw in node.keywords:
         if kw.arg in _TOTAL_KEYWORD_NAMES:
-            probe = _ConstantFalseProbe()
-            probe.visit(kw.value)
-            if probe.is_false:
+            if _constant_false_probe(kw.value):
                 return True
     return False
 
@@ -440,7 +438,7 @@ def _annotation_contains_mutable_container(annotation: ast.expr) -> bool:
     return any(name in _MUTABLE_CONTAINER_TYPES for name in _collect_annotation_type_names(annotation))
 
 
-class _ModuleNonNominalCodecCollector(AstNodeVisitor):
+class _ModuleNonNominalCodecCollector(FunctionDefVisitorMixin, AstNodeVisitor):
     """Single-pass AST collector for P168, P169, and P170 module facts."""
 
     def __init__(self, module: ast.Module) -> None:
@@ -528,9 +526,7 @@ class _ModuleNonNominalCodecCollector(AstNodeVisitor):
         first_ann = first.annotation
         if not first_ann:
             return
-        excl_probe = _ExcludedReceiverAnnotationProbe()
-        excl_probe.visit(first_ann)
-        if excl_probe.excluded:
+        if _excluded_receiver_annotation_probe(first_ann):
             return
         ann_name = _leaf_name(first_ann)
         if ann_name not in self._same_module_nominal_classes:
@@ -587,10 +583,6 @@ class _ModuleNonNominalCodecCollector(AstNodeVisitor):
         self._record_arg_types(node.args)
         self.generic_visit(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._record_arg_types(node.args)
-        self.generic_visit(node)
-
     def _record_arg_types(self, args: ast.arguments) -> None:
         for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
             ann = arg.annotation
@@ -623,12 +615,11 @@ class _ModuleNonNominalCodecCollector(AstNodeVisitor):
                         CodecTargetReference(type_name, node.lineno, f"FieldCodec.{method_name}")
                     )
             elif method_name in _CODEC_VALUE_METHODS and node.args:
-                arg_probe = _CodecValueArgProbe(self._local_var_types)
-                arg_probe.visit(node.args[0])
-                if arg_probe.class_name:
+                arg_probe = _codec_value_arg_probe(node.args[0], self._local_var_types)
+                if arg_probe:
                     self.codec_targets.append(
                         CodecTargetReference(
-                            arg_probe.class_name, node.lineno, f"FieldCodec.{method_name}"
+                            arg_probe, node.lineno, f"FieldCodec.{method_name}"
                         )
                     )
             return

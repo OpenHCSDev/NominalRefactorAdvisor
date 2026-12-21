@@ -34,6 +34,7 @@ from nominal_refactor_advisor.source_index import (
     SourceFileDigest,
     SourceIndex,
 )
+from functools import singledispatch
 
 
 def _strict_ancestor_packages(module_name: str) -> frozenset[str]:
@@ -88,32 +89,28 @@ class _TopLevelRuntimeImportSpec:
     submodule_candidate: str
 
 
-class _RuntimeImportSpecsVisitor(ShallowAstNodeProbe):
-    """Collect per-module top-level runtime import specs for one statement."""
+@singledispatch
+def _runtime_import_specs_visitor_probe(node: ast.AST, identity: PythonModulePathIdentity, lineno: int) -> list[_TopLevelRuntimeImportSpec]:
+    del node, identity, lineno
+    return []
 
-    def __init__(self, identity: PythonModulePathIdentity, lineno: int) -> None:
-        self._identity = identity
-        self._lineno = lineno
-        self.specs: list[_TopLevelRuntimeImportSpec] = []
+@_runtime_import_specs_visitor_probe.register(ast.Import)
+def _runtime_import_specs_visitor_probe_import(node: ast.Import, identity: PythonModulePathIdentity, lineno: int) -> list[_TopLevelRuntimeImportSpec]:
+    _result: list[_TopLevelRuntimeImportSpec] = []
+    for alias in node.names:
+        _result.append(_TopLevelRuntimeImportSpec(lineno, alias.name, ''))
+    return _result
 
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            self.specs.append(_TopLevelRuntimeImportSpec(self._lineno, alias.name, ""))
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        resolved_module = self._identity.resolve_import_from_module(
-            imported_module=node.module,
-            level=node.level,
-        )
-        if resolved_module is None:
-            return
-        for alias in node.names:
-            submodule_candidate = (
-                f"{resolved_module}.{alias.name}" if alias.name != "*" else ""
-            )
-            self.specs.append(
-                _TopLevelRuntimeImportSpec(self._lineno, resolved_module, submodule_candidate)
-            )
+@_runtime_import_specs_visitor_probe.register(ast.ImportFrom)
+def _runtime_import_specs_visitor_probe_importfrom(node: ast.ImportFrom, identity: PythonModulePathIdentity, lineno: int) -> list[_TopLevelRuntimeImportSpec]:
+    _result: list[_TopLevelRuntimeImportSpec] = []
+    resolved_module = identity.resolve_import_from_module(imported_module=node.module, level=node.level)
+    if resolved_module is None:
+        return _result
+    for alias in node.names:
+        submodule_candidate = f'{resolved_module}.{alias.name}' if alias.name != '*' else ''
+        _result.append(_TopLevelRuntimeImportSpec(lineno, resolved_module, submodule_candidate))
+    return _result
 
 
 class TopLevelRuntimeImportSpecsFamily(AstFreeCollectedFamily[_TopLevelRuntimeImportSpec]):
@@ -126,9 +123,7 @@ class TopLevelRuntimeImportSpecsFamily(AstFreeCollectedFamily[_TopLevelRuntimeIm
         identity = parsed_module.module_path_identity
         specs: list[_TopLevelRuntimeImportSpec] = []
         for statement in parsed_module.module.body:
-            visitor = _RuntimeImportSpecsVisitor(identity, statement.lineno)
-            visitor.visit(statement)
-            specs.extend(visitor.specs)
+            specs.extend(_runtime_import_specs_visitor_probe(statement, identity, statement.lineno))
         return specs
 
 

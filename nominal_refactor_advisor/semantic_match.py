@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import inspect
 from abc import ABC, abstractmethod
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from functools import singledispatch
 from typing import Any, Callable, ClassVar, Generic, Sequence, TypeVar, cast, overload
@@ -930,6 +930,20 @@ def collect_ast_nodes(root: ast.AST, node_type: type[AstT]) -> tuple[AstT, ...]:
     )
 
 
+def iter_ast_nodes(root: ast.AST, node_type: type[AstT]) -> Iterator[AstT]:
+    """Yield every descendant of `root` matching `node_type` in exact DFS preorder."""
+
+    stack: list[ast.AST] = [root]
+    while stack:
+        current = stack.pop()
+        matched = as_ast(current, node_type)
+        if matched is not None:
+            yield matched
+        children = list(ast.iter_child_nodes(current))
+        if children:
+            stack.extend(reversed(children))
+
+
 @singledispatch
 def tuple_or_list_elts(node: object) -> tuple[ast.expr, ...] | None:
     """Return `.elts` of an `ast.Tuple` or `ast.List`, else `None`."""
@@ -990,3 +1004,37 @@ def call_callee_name(node: ast.AST | None) -> str | None:
     if call is None:
         return None
     return name_id(call.func) or attribute_name(call.func)
+
+
+def base_simple_name(expr: ast.expr) -> str:
+    """Return the simple leaf name of a base/annotation expression (unwrapping one `Subscript`)."""
+
+    sub = as_ast(expr, ast.Subscript)
+    current: ast.expr = expr if sub is None else sub.value
+    bare = name_id(current)
+    if bare is not None:
+        return bare
+    attr = as_ast(current, ast.Attribute)
+    return "" if attr is None else attr.attr
+
+
+def is_classvar_annotation(annotation: ast.expr | None) -> bool:
+    """Return True when `annotation` spells `ClassVar` or `ClassVar[...]`."""
+
+    return annotation is not None and base_simple_name(annotation) == "ClassVar"
+
+
+def is_dataclass_class(node: ast.ClassDef) -> bool:
+    """Return True when `node` carries a `@dataclass` / `@dataclasses.dataclass` decorator."""
+
+    return any(decorator_leaf_name(dec) == "dataclass" for dec in node.decorator_list)
+
+
+def has_future_annotations(module: ast.Module) -> bool:
+    """Return True when `module` enables `from __future__ import annotations`."""
+
+    return any(
+        imp.module == "__future__" and any(alias.name == "annotations" for alias in imp.names)
+        for stmt in module.body
+        if (imp := as_ast(stmt, ast.ImportFrom)) is not None
+    )

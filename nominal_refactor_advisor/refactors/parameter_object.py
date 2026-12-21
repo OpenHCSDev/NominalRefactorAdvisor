@@ -57,23 +57,9 @@ from nominal_refactor_advisor.refactors.parameter_rename import (
     overriding_declarations,
     parameter_body_names,
 )
+from nominal_refactor_advisor.semantic_match import is_ast
 
 
-class _AsyncFunctionProbe(ShallowAstNodeProbe):
-    """Whether a function definition is `async def`."""
-
-    def __init__(self) -> None:
-        self.found = False
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
-        self.found = True
-
-    @classmethod
-    def is_async(cls, fn: FunctionNode) -> bool:
-        probe = cls()
-        probe.visit(fn)
-        return probe.found
 
 
 class _StarredExprProbe(ShallowAstNodeProbe):
@@ -492,7 +478,7 @@ def _render_dataclass_source(
         method_name,
         remaining,
         return_suffix,
-        _AsyncFunctionProbe.is_async(fn),
+        is_ast(fn, ast.AsyncFunctionDef),
     )
 
     fn_start_line = fn.lineno

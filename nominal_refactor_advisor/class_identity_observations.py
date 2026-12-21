@@ -64,6 +64,8 @@ from nominal_refactor_advisor.restated_fact_observations import (
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import is_ast
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +115,7 @@ class DeclaredClass:
     stored_keywords: tuple[str, ...] = ()
 
 
-class _NameBindingsNodeProbe(ShallowAstNodeProbe):
+class _NameBindingsNodeProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     """Single-pass AST collector for `NameBindings.derive` without type switches."""
 
     def __init__(self, qualified_names: QualifiedNames) -> None:
@@ -173,10 +175,6 @@ class _NameBindingsNodeProbe(ShallowAstNodeProbe):
         self._record_non_from_bound(node.name)
         self._record_annotation(node.returns)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._record_non_from_bound(node.name)
-        self._record_annotation(node.returns)
-
     def visit_arg(self, node: ast.arg) -> None:
         self._record_non_from_bound(node.arg)
         self._record_annotation(node.annotation)
@@ -185,52 +183,34 @@ class _NameBindingsNodeProbe(ShallowAstNodeProbe):
         self._record_annotation(node.annotation)
 
 
-class _TopLevelUniformImportProbe(ShallowAstNodeProbe):
-    """Classify one top-level statement for `NameBindings` uniform-from-import tracking."""
+@singledispatch
+def _top_level_uniform_import_probe(node: ast.AST, index: int, uniform_map: dict[str, str], uniform_names: frozenset[str], top_from: dict[str, tuple[int, str]], bound_in_stmt: list[tuple[int, frozenset[str]]]):
+    del node, index, uniform_map, uniform_names, top_from, bound_in_stmt
+    return False
 
-    def __init__(
-        self,
-        index: int,
-        uniform_map: dict[str, str],
-        uniform_names: frozenset[str],
-        top_from: dict[str, tuple[int, str]],
-        bound_in_stmt: list[tuple[int, frozenset[str]]],
-    ) -> None:
-        self._index = index
-        self._uniform_map = uniform_map
-        self._uniform_names = uniform_names
-        self._top_from = top_from
-        self._bound_in_stmt = bound_in_stmt
-        self.handled = False
+@_top_level_uniform_import_probe.register(ast.ImportFrom)
+def _top_level_uniform_import_probe_importfrom(node: ast.ImportFrom, index: int, uniform_map: dict[str, str], uniform_names: frozenset[str], top_from: dict[str, tuple[int, str]], bound_in_stmt: list[tuple[int, frozenset[str]]]):
+    _result = False
+    _result = True
+    if node.level == 0 and node.module:
+        for alias in node.names:
+            if alias.asname:
+                continue
+            if alias.name in uniform_map and alias.name not in top_from:
+                top_from[alias.name] = (index, f'{node.module}.{alias.name}')
+    stmt_bound = frozenset((b for b in ImportBoundNameProjection(node).names() if b in uniform_names))
+    if stmt_bound:
+        bound_in_stmt.append((index, stmt_bound))
+    return _result
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.handled = True
-        if node.level == 0 and node.module:
-            for alias in node.names:
-                if alias.asname:
-                    continue
-                if alias.name in self._uniform_map and alias.name not in self._top_from:
-                    self._top_from[alias.name] = (
-                        self._index,
-                        f"{node.module}.{alias.name}",
-                    )
-        stmt_bound = frozenset(
-            b
-            for b in ImportBoundNameProjection(node).names()
-            if b in self._uniform_names
-        )
-        if stmt_bound:
-            self._bound_in_stmt.append((self._index, stmt_bound))
-
-    def visit_Import(self, node: ast.Import) -> None:
-        self.handled = True
-        stmt_bound = frozenset(
-            b
-            for b in ModuleReferenceScope.bound_names(node)
-            if b in self._uniform_names
-        )
-        if stmt_bound:
-            self._bound_in_stmt.append((self._index, stmt_bound))
+@_top_level_uniform_import_probe.register(ast.Import)
+def _top_level_uniform_import_probe_import(node: ast.Import, index: int, uniform_map: dict[str, str], uniform_names: frozenset[str], top_from: dict[str, tuple[int, str]], bound_in_stmt: list[tuple[int, frozenset[str]]]):
+    _result = False
+    _result = True
+    stmt_bound = frozenset((b for b in ModuleReferenceScope.bound_names(node) if b in uniform_names))
+    if stmt_bound:
+        bound_in_stmt.append((index, stmt_bound))
+    return _result
 
 
 class _InstalledTopLevelClassCollector(ShallowAstNodeProbe):
@@ -348,11 +328,7 @@ class NameBindings(ParsedModuleFact):
         if uniform_map:
             uniform_names = frozenset(uniform_map)
             for index, statement in enumerate(parsed_module.module.body):
-                stmt_probe = _TopLevelUniformImportProbe(
-                    index, uniform_map, uniform_names, top_from, bound_in_stmt
-                )
-                stmt_probe.visit(statement)
-                if stmt_probe.handled:
+                if _top_level_uniform_import_probe(statement, index, uniform_map, uniform_names, top_from, bound_in_stmt):
                     continue
                 raw_stmt_counts = probe.stmt_from_counts.get(index)
                 stmt_counts = (
@@ -510,14 +486,8 @@ class ModuleDeclarations:
 
 
 
-@singledispatch
 def _is_ast_store(_ctx: ast.expr_context) -> bool:
-    return False
-
-
-@_is_ast_store.register(ast.Store)
-def _is_ast_store_true(_ctx: ast.Store) -> bool:
-    return True
+    return is_ast(_ctx, ast.Store)
 
 
 @singledispatch

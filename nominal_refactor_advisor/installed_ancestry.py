@@ -25,6 +25,7 @@ from nominal_refactor_advisor.class_index import (
 )
 from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.role_suffixes import NameDispatchConvention
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _TRIVIAL_EXTERNAL_BASES = frozenset(
     f"{module.__name__}.{name}"
@@ -90,24 +91,13 @@ class InstalledClassSelfAttributes:
     names: frozenset[str]
 
 
-class _ModuleClassSelfAttributes(ast.NodeVisitor):
-    """Collect `self.<name>` writes for every class in one module in a single pass."""
-
-    def __init__(self) -> None:
-        self.items: list[InstalledClassSelfAttributes] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+def _module_class_self_attributes(root: ast.AST) -> list[InstalledClassSelfAttributes]:
+    _result: list[InstalledClassSelfAttributes] = []
+    for node in iter_ast_nodes(root, ast.ClassDef):
         writes = _SelfAttributeWrites()
         writes.visit(node)
-        self.items.append(
-            InstalledClassSelfAttributes(
-                simple_name=node.name,
-                line=node.lineno,
-                end_line=node.end_lineno or node.lineno,
-                names=frozenset(writes.names),
-            )
-        )
-        self.generic_visit(node)
+        _result.append(InstalledClassSelfAttributes(simple_name=node.name, line=node.lineno, end_line=node.end_lineno or node.lineno, names=frozenset(writes.names)))
+    return _result
 
 
 class InstalledClassSelfAttributesFamily(CollectedFamily[InstalledClassSelfAttributes]):
@@ -117,9 +107,7 @@ class InstalledClassSelfAttributesFamily(CollectedFamily[InstalledClassSelfAttri
 
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[InstalledClassSelfAttributes]:
-        collector = _ModuleClassSelfAttributes()
-        collector.visit(parsed_module.module)
-        return collector.items
+        return _module_class_self_attributes(parsed_module.module)
 
 
 def instance_attribute_names(declaration: CompactIndexedClass) -> frozenset[str]:

@@ -25,13 +25,16 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe, ShallowAstNodeProbe
+from nominal_refactor_advisor.ast_projection import ExpressionReference, LoadContextProbe
 from nominal_refactor_advisor.ast_field_decoders import optional_values
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _ConstantValueAdapter
 from nominal_refactor_advisor.string_identity import TextSite, TextSiteFinding
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import as_ast
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 REVISION_NAME = re.compile(r"^_?([A-Z0-9_]*_)?(VERSION|REVISION)$")
 """A constant or ClassVar named for the revision of something: `FORMAT_VERSION`, `REVISION`,
@@ -47,29 +50,17 @@ DIAGNOSTIC_CALL = re.compile(
 """Calls that serialize or emit diagnostic/provenance output rather than keys."""
 
 
-class _LiteralValue(ShallowAstNodeProbe):
-    """Whether an expression is itself a literal written by hand, a number or a string;
-    `PATCH_FILE.stem.removeprefix("unsloth-")` derives its value and is not one."""
-
-    def __init__(self) -> None:
-        self.literal = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        self.literal = _ConstantValueAdapter.decode(node.value).is_revision_literal()
-
-    @classmethod
-    def of(cls, node: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(node)
-        return probe.literal
+def _literal_value_probe(node: ast.AST):
+    node = as_ast(node, ast.Constant)
+    return False if node is None else (_ConstantValueAdapter.decode(node.value).is_revision_literal())
 
 
 def _hand_written_revision(name: str, value: ast.expr) -> bool:
     """Whether `name = value` writes a revision by hand: a revision's name bound to a literal."""
-    return bool(REVISION_NAME.match(name)) and _LiteralValue.of(value)
+    return bool(REVISION_NAME.match(name)) and _literal_value_probe(value)
 
 
-class RememberedFactSites(ast.NodeVisitor):
+class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
     """The two shapes in one module: revisions assigned a literal at module or class level, and
     `<module>.__version__` read where it becomes part of a value rather than a message."""
 
@@ -79,7 +70,7 @@ class RememberedFactSites(ast.NodeVisitor):
         self.imported = {
             alias.asname or alias.name.partition(".")[0]
             for node in ast.walk(module.module)
-            for alias in _ImportAliases.of(node)
+            for alias in _import_aliases_probe(node)
         }
         self.revisions: list[tuple[TextSite, str]] = []
         self.versions: list[tuple[TextSite, str]] = []
@@ -134,9 +125,6 @@ class RememberedFactSites(ast.NodeVisitor):
                 self.versions.append((site, library))
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._scope(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._scope(node)
 
     def _stored(self, node: ast.AST) -> None:
@@ -218,23 +206,22 @@ class RememberedFactSites(ast.NodeVisitor):
         return owner if node.attr == "__version__" and owner in self.imported else ""
 
 
-class _ImportAliases(ShallowAstNodeProbe):
-    """The names one import statement binds; any other statement binds none here."""
+@singledispatch
+def _import_aliases_probe(node: ast.AST) -> list[ast.alias]:
+    del node
+    return []
 
-    def __init__(self) -> None:
-        self.aliases: list[ast.alias] = []
+@_import_aliases_probe.register(ast.Import)
+def _import_aliases_probe_import(node: ast.Import) -> list[ast.alias]:
+    _result: list[ast.alias] = []
+    _result.extend(node.names)
+    return _result
 
-    def visit_Import(self, node: ast.Import) -> None:
-        self.aliases.extend(node.names)
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        self.aliases.extend(node.names)
-
-    @classmethod
-    def of(cls, node: ast.AST) -> list[ast.alias]:
-        probe = cls()
-        probe.visit(node)
-        return probe.aliases
+@_import_aliases_probe.register(ast.ImportFrom)
+def _import_aliases_probe_importfrom(node: ast.ImportFrom) -> list[ast.alias]:
+    _result: list[ast.alias] = []
+    _result.extend(node.names)
+    return _result
 
 
 @dataclass(frozen=True)

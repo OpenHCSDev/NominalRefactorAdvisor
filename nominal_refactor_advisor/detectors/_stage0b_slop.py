@@ -32,6 +32,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.semantic_match import is_dataclass_class as _is_dataclass_class
 
 _FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -278,10 +279,6 @@ class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
 # ---------------------------------------------------------------------------
 # 2. Silent field-stripping in same-type dataclass factories/transforms
 # ---------------------------------------------------------------------------
-
-
-def _is_dataclass_class(cls_node: ast.ClassDef) -> bool:
-    return any(_leaf_name(dec) == "dataclass" for dec in cls_node.decorator_list)
 
 
 @singledispatch

@@ -61,25 +61,6 @@ class IdenticalArmsDetector(
     operation_type = CollapseIdenticalArmsOperation
     recipe_reason = "Every arm runs the same code; the branch becomes that code."
     module_projection_family = IdenticalArmsSiteFamily
-    supports_focused_report_scope = True
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        local_sites = [
-            site
-            for module in modules
-            if includes_path(module.path)
-            for item in collect_family_items(module, IdenticalArmsSiteFamily)
-            for site in item.sites
-        ]
-        if not local_sites:
-            return []
-        return self.findings_from_sites(local_sites, None)
     restated = RestatedFact(
         fact="Every arm of the branch runs the same code, so its tests distinguish cases that the code then treats identically; the distinction exists in the tests alone.",
         owner="The owner is the one arm: it runs whatever the tests say.",
@@ -115,25 +96,6 @@ class UndistinguishedTypeTestDetector(
         "rungs that run the else body are deleted."
     )
     module_projection_family = UndistinguishedTypeArmsSiteFamily
-    supports_focused_report_scope = True
-
-    def detect_focused_report_scope(
-        self,
-        modules: ParsedModuleSet,
-        config: DetectorConfig,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
-        del config
-        local_sites = [
-            site
-            for module in modules
-            if includes_path(module.path)
-            for item in collect_family_items(module, UndistinguishedTypeArmsSiteFamily)
-            for site in item.sites
-        ]
-        if not local_sites:
-            return []
-        return self.findings_from_sites(local_sites, None)
     restated = RestatedFact(
         fact="The type tests tell these classes apart, then run the same code for each, so the ladder spells a distinction between them that nothing uses.",
         owner="The owner is one test: a single `isinstance` with every class whose arm is the same, or the else that already runs that code.",

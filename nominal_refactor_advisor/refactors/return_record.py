@@ -31,50 +31,23 @@ from nominal_refactor_advisor.codemod_source_edits import (
 from nominal_refactor_advisor.fresh_names import require_fresh_declaration_name
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.semantic_match import is_ast, name_id
 
 
-@singledispatch
 def _is_store_ctx(_ctx: ast.expr_context) -> bool:
-    return False
+    return is_ast(_ctx, (ast.Store, ast.Del))
 
 
-@_is_store_ctx.register(ast.Store)
-@_is_store_ctx.register(ast.Del)
-def _is_store_ctx_mut(_ctx: ast.expr_context) -> bool:
-    return True
-
-
-@singledispatch
 def _is_load_ctx(_ctx: ast.expr_context) -> bool:
-    return False
+    return is_ast(_ctx, ast.Load)
 
 
-@_is_load_ctx.register(ast.Load)
-def _is_load_ctx_load(_ctx: ast.expr_context) -> bool:
-    return True
-
-
-@singledispatch
 def _is_nested_scope(_node: ast.AST) -> bool:
-    return False
+    return is_ast(_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
 
 
-@_is_nested_scope.register(ast.FunctionDef)
-@_is_nested_scope.register(ast.AsyncFunctionDef)
-@_is_nested_scope.register(ast.ClassDef)
-@_is_nested_scope.register(ast.Lambda)
-def _is_nested_scope_yes(_node: ast.AST) -> bool:
-    return True
-
-
-@singledispatch
 def _name_id(_node: ast.AST) -> str | None:
-    return None
-
-
-@_name_id.register(ast.Name)
-def _name_id_ident(node: ast.Name) -> str | None:
-    return node.id
+    return name_id(_node)
 
 
 @singledispatch
@@ -192,15 +165,8 @@ def _collect_func_defs_fn(
     out.append((qual, node, enclosing_cls))
 
 
-@singledispatch
 def _is_import_stmt(_stmt: ast.AST) -> bool:
-    return False
-
-
-@_is_import_stmt.register(ast.Import)
-@_is_import_stmt.register(ast.ImportFrom)
-def _is_import_stmt_yes(_stmt: ast.AST) -> bool:
-    return True
+    return is_ast(_stmt, (ast.Import, ast.ImportFrom))
 
 
 def _import_insert_offset(module: ast.Module, geometry: SourceTextGeometry) -> int:

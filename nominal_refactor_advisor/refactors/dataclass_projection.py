@@ -74,6 +74,7 @@ from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.semantic_match import Maybe
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.refactors.semantic_mirror import MappingSemanticMirrorRecipeBuilder
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -287,13 +288,9 @@ class DataclassAuthorityReferenceProof:
     generated_import_source: str | None
     top_level_target_binding_is_nominal: bool
 
-    @property
-    def target_name(self) -> str:
-        return self.reference.authority.name
+    target_name = AliasProperty[str]('reference.authority.name')
 
-    @property
-    def resolver(self) -> ModuleClassReferenceResolver:
-        return self.reference.resolver
+    resolver = AliasProperty[ModuleClassReferenceResolver]('reference.resolver')
 
     @classmethod
     def from_target(

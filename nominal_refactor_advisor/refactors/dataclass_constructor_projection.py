@@ -48,6 +48,7 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.refactor_concepts import (
     ConstructorKwargCarrierProjectionConcept,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -63,9 +64,7 @@ class DataclassConstructorProjectionTarget(ResolvedFunctionProjectionTarget):
     field_arguments: tuple[DataclassConstructorFieldArgument, ...]
     remaining_keywords: tuple[ast.keyword, ...]
 
-    @property
-    def call_node(self) -> ast.Call:
-        return self.constructor.call_node
+    call_node = AliasProperty[ast.Call]('constructor.call_node')
 
 
 @dataclass(frozen=True)
@@ -77,9 +76,7 @@ class DataclassConstructorProjectionMethod:
     receiver_name: str
     parameter_names: tuple[str, ...]
 
-    @property
-    def method_name(self) -> str:
-        return self.node.name
+    method_name = AliasProperty[str]('node.name')
 
     @classmethod
     def candidates_from_authority(

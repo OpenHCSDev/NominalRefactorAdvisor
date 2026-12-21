@@ -64,6 +64,7 @@ from nominal_refactor_advisor.semantic_descent import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -90,9 +91,7 @@ class FindingRecipeClassPlan(DataclassJsonReport):
     def document(self) -> CodemodPlanDocument:
         return self.document_from_records(self.synthesis_records)
 
-    @property
-    def finding_ids(self) -> tuple[str, ...]:
-        return self.execution_class.finding_ids
+    finding_ids = AliasProperty[tuple[str, ...]]('execution_class.finding_ids')
 
     @property
     def expected_removed_finding_ids(self) -> tuple[str, ...]:

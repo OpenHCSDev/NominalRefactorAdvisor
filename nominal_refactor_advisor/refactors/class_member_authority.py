@@ -100,6 +100,8 @@ from nominal_refactor_advisor.class_mro import DeclarationMroType
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference, LoadContextProbe
 from nominal_refactor_advisor.codemod_imports import ModuleImportInsertionPoint
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1066,9 +1068,7 @@ class ExistingDataclassFieldAuthorityTargets:
         targets.require_safe_relocation(snapshot)
         return targets
 
-    @property
-    def authority_name(self) -> str:
-        return self.authority.node.name
+    authority_name = AliasProperty[str]('authority.node.name')
 
     @cached_property
     def relocation(self) -> ModuleDeclarationRelocation:
@@ -1119,9 +1119,7 @@ class ModuleDeclarationRelocation:
             insertion_line=statement_start_line(user.node),
         )
 
-    @property
-    def name(self) -> str:
-        return self.declaration.name
+    name = AliasProperty[str]('declaration.name')
 
     @cached_property
     def span(self) -> SourceLineSpan:
@@ -1703,9 +1701,7 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
         """Names that can capture a header at either move owner."""
         return self.source_class.bound_names | self.destination_class.bound_names
 
-    @property
-    def source_lines(self) -> tuple[str, ...]:
-        return self.lines
+    source_lines = AliasProperty[tuple[str, ...]]('lines')
 
     def require_no_attached_leading_comment(
         self,
@@ -1716,7 +1712,7 @@ class ClassMemberMoveProofContext(SourceTextGeometry):
 
 
 
-class _PromotedMemberFreeNameCollector(AstNodeVisitor):
+class _PromotedMemberFreeNameCollector(FunctionDefVisitorMixin, AstNodeVisitor):
     """Nominal AST visitor collecting free loaded names in a promoted member."""
 
     def __init__(self) -> None:
@@ -1730,11 +1726,6 @@ class _PromotedMemberFreeNameCollector(AstNodeVisitor):
             self.bound.add(node.id)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.bound.add(node.name)
-        self._bind_arguments(node.args)
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.bound.add(node.name)
         self._bind_arguments(node.args)
         self.generic_visit(node)

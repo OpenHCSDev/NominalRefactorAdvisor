@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import Counter, deque
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -26,6 +26,7 @@ from nominal_refactor_advisor.analysis_scope import AnalysisPathScope
 from nominal_refactor_advisor.ast_tools import ParsedModuleSet
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.worker_plan import DetectorAnalysisWorkerPlan
+from nominal_refactor_advisor.worker_plan import fork_run_tasks
 from nominal_refactor_advisor.cache_paths import default_parse_cache_dir
 from nominal_refactor_advisor.analysis import (
     EvidenceLocalFindingReuseAuthority,
@@ -104,6 +105,7 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.stage_proof import TrajectoryScans
 from nominal_refactor_advisor.type_checker_session import SourceTexts, TypeCheckerSession
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 IdentityT = TypeVar("IdentityT", bound=Hashable)
@@ -796,13 +798,9 @@ class CodemodRefactorGoalStage(DataclassJsonReport):
             expected_removed_finding_ids=self.expected_removed_finding_ids,
         )
 
-    @property
-    def expected_removed_finding_ids(self) -> tuple[str, ...]:
-        return self.class_plan_report.finding_plan.expected_removed_finding_ids
+    expected_removed_finding_ids = AliasProperty[tuple[str, ...]]('class_plan_report.finding_plan.expected_removed_finding_ids')
 
-    @property
-    def rewrite_count(self) -> int:
-        return self.simulation.simulation.applied_rewrite_count
+    rewrite_count = AliasProperty[int]('simulation.simulation.applied_rewrite_count')
 
     def with_applied_target_findings(
         self,
@@ -863,9 +861,7 @@ class CodemodRefactorRecipeFrontierObstacle(CodemodRefactorTrajectoryObstacle):
     kind = CodemodRefactorTrajectoryObstacleKind.RECIPE_FRONTIER
     recipe_obstacles: tuple[FindingRecipeTrajectoryObstacle, ...]
 
-    @property
-    def reason(self) -> str:
-        return "the current-state recipe frontier is incomplete"
+    reason = ConstantProperty[str]('the current-state recipe frontier is incomplete')
 
     @property
     def causes(self) -> tuple[str, ...]:
@@ -918,9 +914,7 @@ class CodemodRefactorTrajectoryState:
     scan: CodemodWorkflowScan = field(compare=False, repr=False)
     stages: tuple[CodemodRefactorGoalStage, ...] = ()
 
-    @property
-    def source_state_id(self) -> str:
-        return self.scan.source_state_id
+    source_state_id = AliasProperty[str]('scan.source_state_id')
 
     @property
     def depth(self) -> int:
@@ -947,9 +941,7 @@ class CodemodRefactorGuardEvaluatedTerminal(DataclassJsonReport):
     def source_state_id(self) -> str:
         return self.state.source_state_id
 
-    @property
-    def stages(self) -> tuple[CodemodRefactorGoalStage, ...]:
-        return self.state.stages
+    stages = AliasProperty[tuple[CodemodRefactorGoalStage, ...]]('state.stages')
 
     @json_report_property()
     def stage_count(self) -> int:
@@ -1601,9 +1593,7 @@ class CodemodClassPlanProjectedDeltaReport(DataclassJsonReport):
         included=False
     )
 
-    @property
-    def finding_class_delta(self) -> CodemodFindingClassDelta:
-        return self.projected_finding_report.finding_class_delta
+    finding_class_delta = AliasProperty[CodemodFindingClassDelta]('projected_finding_report.finding_class_delta')
 
     @json_report_property(field_name="classes")
     def class_deltas(self) -> tuple[CodemodClassPlanProjectedDelta, ...]:
@@ -1749,9 +1739,7 @@ class CodemodWorkflowScan:
     coverage: FindingCoverage = EveryDetectorCoverage()
     """What this scan's findings are current for; a scan of every detector by default."""
 
-    @property
-    def scan_mode(self) -> CodemodProjectedScanMode:
-        return self.coverage.mode
+    scan_mode = AliasProperty[CodemodProjectedScanMode]('coverage.mode')
 
     def covered_findings(
         self, findings: Iterable[RefactorFinding]
@@ -1760,9 +1748,7 @@ class CodemodWorkflowScan:
 
         return tuple(finding for finding in findings if self.coverage.covers(finding))
 
-    @property
-    def source_index(self) -> SourceIndex:
-        return self.source_snapshot.source_index
+    source_index = AliasProperty[SourceIndex]('source_snapshot.source_index')
 
     @property
     def sources_by_file_path(self) -> dict[str, str]:
@@ -1774,9 +1760,7 @@ class CodemodWorkflowScan:
             self.text_files
         )
 
-    @property
-    def source_state_id(self) -> str:
-        return self.source_snapshot.source_state_id
+    source_state_id = AliasProperty[str]('source_snapshot.source_state_id')
 
     def warm_compact_class_index(self) -> CompactClassFamilyIndex:
         return self.source_snapshot.compact_class_index
@@ -1933,9 +1917,7 @@ class LazyProvedWorkflowScan(ProvedWorkflowScanABC):
                     )
         return after_snapshot
 
-    @property
-    def source_state_id(self) -> str:
-        return self.projection.source_state_id
+    source_state_id = AliasProperty[str]('projection.source_state_id')
 
 
 @dataclass(frozen=True)
@@ -2299,70 +2281,35 @@ class _Stage0Prewarm:
                             bins[lightest].append((module, fam_subset, run_local))
                             loads[lightest] += weight
                         packed = [tuple(b) for b in bins if b]
-                        sub_children: dict[int, tuple[int, bytearray]] = {}
-                        for bucket in packed[1:]:
-                            sr, sw = os.pipe()
-                            _enlarge_pipe(sw)
-                            spid = os.fork()
-                            if spid == 0:
-                                os.close(sr)
-                                os.close(done_w)
-                                os.close(mem_fd)
-                                for ofd in list(sub_children):
-                                    os.close(ofd)
-                                gc.disable()
-                                try:
-                                    try:
-                                        sub_payload = pickle.dumps(
-                                            (True, _prewarm_tasks(bucket))
-                                        )
-                                    except BaseException:  # noqa: BLE001
-                                        sub_payload = pickle.dumps(
-                                            (False, traceback.format_exc())
-                                        )
-                                    with os.fdopen(sw, "wb") as out:
-                                        out.write(sub_payload)
-                                finally:
-                                    os._exit(0)
-                            os.close(sw)
-                            sub_children[sr] = (spid, bytearray())
-                        entries = _prewarm_tasks(packed[0])
-                        with selectors.DefaultSelector() as sel:
-                            for sfd in sub_children:
-                                sel.register(sfd, selectors.EVENT_READ)
-                            while sub_children:
-                                for skey, _ in sel.select():
-                                    sfd = skey.fd
-                                    spid, sbuf = sub_children[sfd]
-                                    schunk = os.read(sfd, 1 << 20)
-                                    if schunk:
-                                        sbuf += schunk
-                                        continue
-                                    sel.unregister(sfd)
-                                    os.close(sfd)
-                                    del sub_children[sfd]
-                                    os.waitpid(spid, 0)
-                                    if sbuf:
-                                        sok, sval = pickle.loads(bytes(sbuf))
-                                        if sok:
-                                            for path, (
-                                                src_text,
-                                                sub_batches,
-                                                sub_findings,
-                                            ) in sval.items():
-                                                existing = entries.get(path)
-                                                if existing is None:
-                                                    entries[path] = (
-                                                        src_text,
-                                                        sub_batches,
-                                                        sub_findings,
-                                                    )
-                                                else:
-                                                    existing[1].update(sub_batches)
-                                                    if sub_findings:
-                                                        existing[2].extend(
-                                                            sub_findings
-                                                        )
+                        entries: dict[
+                            str,
+                            tuple[
+                                str,
+                                dict[type[CollectedFamily], tuple[tuple[object, ...], str]],
+                                list[RefactorFinding],
+                            ],
+                        ] = {}
+
+                        def _run_parent_bucket() -> None:
+                            entries.update(_prewarm_tasks(packed[0]))
+
+                        sub_results = fork_run_tasks(
+                            [lambda b=bucket: _prewarm_tasks(b) for bucket in packed[1:]],
+                            parent_task=_run_parent_bucket,
+                            close_fds=(done_w, mem_fd),
+                            flush_sqlite=False,
+                            initialize_scan_cache=False,
+                            worker_label="prewarm sub-worker",
+                        )
+                        for sval in sub_results:
+                            for path, (src_text, sub_batches, sub_findings) in sval.items():
+                                existing = entries.get(path)
+                                if existing is None:
+                                    entries[path] = (src_text, sub_batches, sub_findings)
+                                else:
+                                    existing[1].update(sub_batches)
+                                    if sub_findings:
+                                        existing[2].extend(sub_findings)
                     else:
                         entries = _prewarm_tasks(
                             tuple(
@@ -2497,13 +2444,9 @@ class _PendingTrajectoryEntry(ABC):
 class _ReadyTrajectoryEntry(_PendingTrajectoryEntry):
     state: CodemodRefactorTrajectoryState
 
-    @property
-    def depth(self) -> int:
-        return self.state.depth
+    depth = AliasProperty[int]('state.depth')
 
-    @property
-    def source_state_id(self) -> str:
-        return self.state.source_state_id
+    source_state_id = AliasProperty[str]('state.source_state_id')
 
     def open_fds(self) -> tuple[int, ...]:
         return ()
@@ -2535,13 +2478,9 @@ class _DeferredBranchEntry(_PendingTrajectoryEntry):
     reproof_pid: int
     preplan_reader: int | None
 
-    @property
-    def depth(self) -> int:
-        return self.depth_value
+    depth = AliasProperty[int]('depth_value')
 
-    @property
-    def source_state_id(self) -> str:
-        return self.source_state_id_value
+    source_state_id = AliasProperty[str]('source_state_id_value')
 
     def open_fds(self) -> tuple[int, ...]:
         return (
@@ -3164,41 +3103,9 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                             three_way=False,
                         )
                         scan.warm_compact_class_index()
-                        direct_children: dict[int, tuple[int, bytearray]] = {}
-                        reap_pids: list[int] = []
-                        sys.stdout.flush()
-                        sys.stderr.flush()
-                        try:
-                            for group in groups:
-                                sub_r, sub_w = os.pipe()
-                                _enlarge_pipe(sub_w)
-                                sub_pid = os.fork()
-                                if sub_pid == 0:
-                                    os.close(sub_r)
-                                    for open_fd in list(direct_children):
-                                        os.close(open_fd)
-                                    gc.disable()
-                                    try:
-                                        try:
-                                            sub_findings = analyze_detector_types(
-                                                scan.modules,
-                                                self.config,
-                                                detector_types=group,
-                                                analysis_workers=1,
-                                            )
-                                            sub_payload = pickle.dumps(
-                                                (True, sub_findings)
-                                            )
-                                        except BaseException:  # noqa: BLE001
-                                            sub_payload = pickle.dumps(
-                                                (False, traceback.format_exc())
-                                            )
-                                        with os.fdopen(sub_w, "wb") as out:
-                                            out.write(sub_payload)
-                                    finally:
-                                        os._exit(0)
-                                os.close(sub_w)
-                                direct_children[sub_r] = (sub_pid, bytearray())
+                        in_process_findings: list[RefactorFinding] = []
+
+                        def _run_in_process_cross() -> None:
                             if (
                                 TypeCheckerSession.has_active_incremental()
                                 and any(
@@ -3209,47 +3116,35 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                                 TypeCheckerSession.started(
                                     SourceTexts(tuple(scan.modules))
                                 )
-                            in_process_findings = analyze_detector_types(
-                                scan.modules,
-                                self.config,
-                                detector_types=in_process_cross,
-                                analysis_workers=1,
+                            in_process_findings.extend(
+                                analyze_detector_types(
+                                    scan.modules,
+                                    self.config,
+                                    detector_types=in_process_cross,
+                                    analysis_workers=1,
+                                )
                             )
-                            pooled_findings: list[RefactorFinding] = []
-                            raw_payloads: list[bytes] = []
-                            with selectors.DefaultSelector() as sub_sel:
-                                for sfd in direct_children:
-                                    sub_sel.register(sfd, selectors.EVENT_READ)
-                                while direct_children:
-                                    for skey, _ in sub_sel.select():
-                                        sfd = skey.fd
-                                        spid, sbuf = direct_children[sfd]
-                                        schunk = os.read(sfd, 1 << 20)
-                                        if schunk:
-                                            sbuf += schunk
-                                            continue
-                                        sub_sel.unregister(sfd)
-                                        os.close(sfd)
-                                        del direct_children[sfd]
-                                        reap_pids.append(spid)
-                                        raw_payloads.append(bytes(sbuf))
-                            for raw_sub in raw_payloads:
-                                sub_ok, sub_val = pickle.loads(raw_sub)
-                                if not sub_ok:
-                                    raise RuntimeError(
-                                        f"direct exact reproof worker failed:\n{sub_val}"
+
+                        try:
+                            group_results = fork_run_tasks(
+                                [
+                                    lambda grp=group: analyze_detector_types(
+                                        scan.modules,
+                                        self.config,
+                                        detector_types=grp,
+                                        analysis_workers=1,
                                     )
-                                pooled_findings.extend(sub_val)
+                                    for group in groups
+                                ],
+                                parent_task=_run_in_process_cross,
+                                flush_sqlite=False,
+                                initialize_scan_cache=False,
+                                worker_label="direct exact reproof worker",
+                            )
+                            pooled_findings = [
+                                finding for chunk in group_results for finding in chunk
+                            ]
                         finally:
-                            for sfd, (spid, _sbuf) in direct_children.items():
-                                os.close(sfd)
-                                try:
-                                    os.kill(spid, signal.SIGTERM)
-                                except ProcessLookupError:
-                                    pass
-                                os.waitpid(spid, 0)
-                            for spid in reap_pids:
-                                ScanCache.defer_child_reap(spid)
                             if gc_was_enabled:
                                 gc.enable()
                         return (
@@ -3380,80 +3275,36 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
                             scan.warm_compact_class_index()
                             sub_groups = groups[:-1]
                             local_group = groups[-1]
-                            sub_workers: dict[int, tuple[int, bytearray]] = {}
-                            sub_reap_pids: list[int] = []
-                            for group in sub_groups:
-                                sub_r, sub_w = os.pipe()
-                                _enlarge_pipe(sub_w)
-                                sub_pid = os.fork()
-                                if sub_pid == 0:
-                                    os.close(sub_r)
-                                    os.close(writer)
-                                    for open_fd in list(sub_workers):
-                                        os.close(open_fd)
-                                    gc.disable()
-                                    try:
-                                        try:
-                                            sub_findings = analyze_detector_types(
-                                                scan.modules,
-                                                self.config,
-                                                detector_types=group,
-                                                analysis_workers=1,
-                                            )
-                                            sub_payload = pickle.dumps((True, sub_findings))
-                                        except BaseException:  # noqa: BLE001
-                                            sub_payload = pickle.dumps(
-                                                (False, traceback.format_exc())
-                                            )
-                                        with os.fdopen(sub_w, "wb") as out:
-                                            out.write(sub_payload)
-                                    finally:
-                                        os._exit(0)
-                                os.close(sub_w)
-                                sub_workers[sub_r] = (sub_pid, bytearray())
-                            pooled = list(
-                                analyze_detector_types(
-                                    scan.modules,
-                                    self.config,
-                                    detector_types=local_group,
-                                    analysis_workers=1,
+                            pooled: list[RefactorFinding] = []
+
+                            def _run_local_group() -> None:
+                                pooled.extend(
+                                    analyze_detector_types(
+                                        scan.modules,
+                                        self.config,
+                                        detector_types=local_group,
+                                        analysis_workers=1,
+                                    )
                                 )
+
+                            sub_results = fork_run_tasks(
+                                [
+                                    lambda grp=group: analyze_detector_types(
+                                        scan.modules,
+                                        self.config,
+                                        detector_types=grp,
+                                        analysis_workers=1,
+                                    )
+                                    for group in sub_groups
+                                ],
+                                parent_task=_run_local_group,
+                                close_fds=(writer,),
+                                flush_sqlite=False,
+                                initialize_scan_cache=False,
+                                worker_label="split exact reproof worker",
                             )
-                            try:
-                                sub_raw_payloads: list[bytes] = []
-                                with selectors.DefaultSelector() as sub_sel:
-                                    for sfd in sub_workers:
-                                        sub_sel.register(sfd, selectors.EVENT_READ)
-                                    while sub_workers:
-                                        for skey, _ in sub_sel.select():
-                                            sfd = skey.fd
-                                            spid, sbuf = sub_workers[sfd]
-                                            schunk = os.read(sfd, 1 << 20)
-                                            if schunk:
-                                                sbuf += schunk
-                                                continue
-                                            sub_sel.unregister(sfd)
-                                            os.close(sfd)
-                                            del sub_workers[sfd]
-                                            sub_reap_pids.append(spid)
-                                            sub_raw_payloads.append(bytes(sbuf))
-                                for sub_raw in sub_raw_payloads:
-                                    sub_ok, sub_val = pickle.loads(sub_raw)
-                                    if not sub_ok:
-                                        raise RuntimeError(
-                                            f"split exact reproof worker failed:\n{sub_val}"
-                                        )
-                                    pooled.extend(sub_val)
-                            finally:
-                                for sfd, (spid, _sbuf) in sub_workers.items():
-                                    os.close(sfd)
-                                    try:
-                                        os.kill(spid, signal.SIGTERM)
-                                    except ProcessLookupError:
-                                        pass
-                                    os.waitpid(spid, 0)
-                                for spid in sub_reap_pids:
-                                    ScanCache.defer_child_reap(spid)
+                            for sub_val in sub_results:
+                                pooled.extend(sub_val)
                         else:
                             pooled = analyze_detector_types(
                                 scan.modules,

@@ -26,6 +26,7 @@ from nominal_refactor_advisor.query_syntax import (
     QuerySourceText,
     QuerySyntaxInput,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @cache
@@ -88,9 +89,7 @@ class SummaryInput(PythonImportNamespace, ModuleCompilationStamp, QuerySyntaxInp
         if syntax:
             raise ValueError("Source summary must not carry a syntax certificate")
 
-    @property
-    def package_name(self) -> str:
-        return self.relative_import_package
+    package_name = AliasProperty[str]('relative_import_package')
 
     @property
     def repo_roots(self) -> frozenset[str]:
@@ -286,9 +285,7 @@ class PositionedModuleSummary(ModuleSummaryPreparation, QuerySourceSnapshot):
     inputs: SummaryInput
     source_text: QuerySourceText
 
-    @property
-    def syntax_input(self) -> QuerySyntaxInput:
-        return self.inputs
+    syntax_input = AliasProperty[QuerySyntaxInput]('inputs')
 
 
 @dataclass(frozen=True)
@@ -325,9 +322,7 @@ class ModuleSummaryRequest(PendingModuleSummary):
     inputs: ModuleSummaryInput
     syntax: bytes
 
-    @property
-    def display_source_path(self) -> str:
-        return self.inputs.import_name
+    display_source_path = AliasProperty[str]('inputs.import_name')
 
     def prepare(self) -> tuple[ModuleSummaryInput, QuerySourceText, bytes, ast.Module]:
         return self.inputs, self.source_text, self.syntax, self.inputs.decode_tree(self.syntax)
@@ -342,9 +337,7 @@ class SourceModuleSummaryRequest(PendingModuleSummary):
     inputs: SourceSummaryInput
     source_path: str
 
-    @property
-    def display_source_path(self) -> str:
-        return self.source_path
+    display_source_path = AliasProperty[str]('source_path')
 
     def prepare(self) -> tuple[SourceSummaryInput, QuerySourceText, bytes, ast.Module]:
         if query_runtime_identity() != self.inputs.interpreter:

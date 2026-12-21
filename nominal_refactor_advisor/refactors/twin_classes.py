@@ -59,6 +59,7 @@ from nominal_refactor_advisor.refactors.class_overlap import (
 )
 from nominal_refactor_advisor.refactors.false_distinctions import ClassRedirectOperationABC
 from nominal_refactor_advisor.stored_records import StoredRecords
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 IDENTITY_FREE_DECORATORS = frozenset(
     (
@@ -164,9 +165,7 @@ class TwinIdentityUses:
     dropped_symbol: str
     proof: DeclarationAuthorityRenameProof
 
-    @property
-    def index(self) -> CompactClassFamilyIndex:
-        return self.snapshot.compact_class_index
+    index = AliasProperty[CompactClassFamilyIndex]('snapshot.compact_class_index')
 
     @property
     def symbols(self) -> frozenset[str]:

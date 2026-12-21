@@ -29,6 +29,7 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.lexical_scopes import ModuleNamespaceScope
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.declared_root import DeclaredRoot
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -478,9 +479,7 @@ class SpelledModule:
     replaced: ast.expr | None
     suffix: str = ""
 
-    @property
-    def name(self) -> str:
-        return self.literal.value
+    name = AliasProperty[str]('literal.value')
 
     def module_reference(self, owner):
         """The expression that stands where the spelled module is, or None.

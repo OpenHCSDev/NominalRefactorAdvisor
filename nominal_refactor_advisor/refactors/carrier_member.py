@@ -182,21 +182,7 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
         PayloadRecordValueCodec(SourceRewriteTarget)
     )
 
-    def preflight_reports(
-        self, context: CodemodSelectorContext
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        try:
-            self.source_edits(context)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
-        return (
-            CodemodOperationPreflightReport(
-                operation=self.operation_key(),
-                status=CodemodPreflightStatus.PASSED,
-                message="Every write carries a family member and every read is rewritten",
-                detail=SourceReproofDiagnostic(self.target, ()),
-            ),
-        )
+    preflight_passed_message = 'Every write carries a family member and every read is rewritten'
 
     def carrier(self, snapshot: CodemodSourceSnapshot) -> CarrierField:
         source_path = self.required_source_path(snapshot, self.operation_key())

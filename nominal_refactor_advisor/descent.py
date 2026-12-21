@@ -78,6 +78,7 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 class Question(ABC):
@@ -103,21 +104,15 @@ class GroupName(Question):
 
 
 class MethodName(Question):
-    @property
-    def prompt(self) -> str:
-        return "name of the method this branch becomes on the family"
+    prompt = ConstantProperty[str]('name of the method this branch becomes on the family')
 
 
 class ReceiverName(Question):
-    @property
-    def prompt(self) -> str:
-        return "parameter name for the object the branch was read from"
+    prompt = ConstantProperty[str]('parameter name for the object the branch was read from')
 
 
 class TailName(Question):
-    @property
-    def prompt(self) -> str:
-        return "name of the method holding the branch's fall-through"
+    prompt = ConstantProperty[str]("name of the method holding the branch's fall-through")
 
 
 @dataclass
@@ -286,9 +281,7 @@ class EnumDeclaration:
             (argument.arg, default) for argument, default in zip(positional, defaults)
         )
 
-    @property
-    def name(self) -> str:
-        return self.node.name
+    name = AliasProperty[str]('node.name')
 
     @property
     def symbol(self) -> str:
@@ -1256,13 +1249,9 @@ class Holder:
     node: ast.ClassDef
     field: ast.AnnAssign
 
-    @property
-    def name(self) -> str:
-        return self.node.name
+    name = AliasProperty[str]('node.name')
 
-    @property
-    def field_name(self) -> str:
-        return self.field.target.id
+    field_name = AliasProperty[str]('field.target.id')
 
 
 class Outcome(ABC):
@@ -1333,9 +1322,7 @@ class Branch(ABC):
             member for member in members if self.outcome(family, member) is arm
         )
 
-    @property
-    def method_name(self) -> str:
-        return self.function.name
+    method_name = AliasProperty[str]('function.name')
 
     @property
     def parameters(self) -> list[str]:
@@ -1421,9 +1408,7 @@ class External(Branch):
     receiver: str = field(kw_only=True)
     tail_method: str = field(kw_only=True)
 
-    @property
-    def method_name(self) -> str:
-        return self.method
+    method_name = AliasProperty[str]('method')
 
     def receiver_arguments(self) -> list[str]:
         return [f"{self.receiver}: {self.owner.name}"]

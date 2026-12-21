@@ -49,6 +49,8 @@ from nominal_refactor_advisor.registry_identity import (
 )
 from nominal_refactor_advisor.source_index import AstTargetNodeKind
 from nominal_refactor_advisor.value_expression import CompactValueExpression
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -322,23 +324,17 @@ class _SameModuleSymbolRefVisitor(ast.NodeVisitor):
             _expr_tail_name(target) == "__all__" for target in node.targets
         )
         if is_dunder_all:
-            collector = _DunderAllExportCollector(self._symbol_name)
-            collector.visit(node.value)
-            if collector.matched:
+            if _dunder_all_export_collector(node.value, self._symbol_name):
                 self.lines.append(node.lineno)
         self.generic_visit(node)
 
 
-class _DunderAllExportCollector(ast.NodeVisitor):
-    """Check whether an `__all__` value expression exports `symbol_name`."""
-
-    def __init__(self, symbol_name: str) -> None:
-        self._symbol_name = symbol_name
-        self.matched = False
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        if node.value == self._symbol_name:
-            self.matched = True
+def _dunder_all_export_collector(root: ast.AST, symbol_name: str):
+    _result = False
+    for node in iter_ast_nodes(root, ast.Constant):
+        if node.value == symbol_name:
+            _result = True
+    return _result
 
 
 class _CrossModuleSymbolRefVisitor(ast.NodeVisitor):
@@ -377,7 +373,7 @@ class _CrossModuleSymbolRefVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-class _DeclarationHeaderInspector(ast.NodeVisitor):
+class _DeclarationHeaderInspector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect decorators and custom metaclasses on one declaration node without descending."""
 
     def __init__(self) -> None:
@@ -399,9 +395,6 @@ class _DeclarationHeaderInspector(ast.NodeVisitor):
                     self.unsafe_metaclasses.append(meta_name or ast.unparse(kw.value))
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_decorators(node.decorator_list)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record_decorators(node.decorator_list)
 
 

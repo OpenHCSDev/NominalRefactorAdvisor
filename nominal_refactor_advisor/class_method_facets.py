@@ -36,6 +36,8 @@ from nominal_refactor_advisor.class_syntax_facets import _trim_leading_docstring
 from nominal_refactor_advisor.declaration_dependencies import ClassScopeDependency
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 class DecoratorBindings(ABC):
     """What the bindings at a class statement's line say each decorator names. The
@@ -61,7 +63,7 @@ class MethodFamilyResidueRole(StrEnum):
 MethodFamilyResidueNameBuilder: TypeAlias = Callable[[str, int], str]
 
 
-class CompactMethodSemanticCoordinateKind(StrEnum):
+class CompactMethodSemanticCoordinateKind(AttributedStrEnum):
     """Closed coordinate grammar with declaration-owned residue semantics."""
 
     CONSTANT = (
@@ -92,18 +94,6 @@ class CompactMethodSemanticCoordinateKind(StrEnum):
 
     residue_role: MethodFamilyResidueRole
     _residue_name_builder: MethodFamilyResidueNameBuilder
-
-    def __new__(
-        cls,
-        value: str,
-        residue_role: MethodFamilyResidueRole,
-        residue_name_builder: MethodFamilyResidueNameBuilder,
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.residue_role = residue_role
-        member._residue_name_builder = residue_name_builder
-        return member
 
     def residue_name(self, method_name: str, index: int) -> str:
         return self._residue_name_builder(method_name, index)
@@ -426,7 +416,7 @@ def _has_attached_leading_comment(inspection: MethodPromotionInspection) -> bool
     return preceding_indent == method_indent and preceding_line.lstrip().startswith("#")
 
 
-class MethodPromotionHazard(StrEnum):
+class MethodPromotionHazard(AttributedStrEnum):
     """One promotion hazard carrying its own syntax recognition behavior."""
 
     CUSTOM_METHOD_DECORATOR = (
@@ -460,18 +450,6 @@ class MethodPromotionHazard(StrEnum):
 
     predicate: MethodPromotionHazardPredicate
     promotion_requirement: str
-
-    def __new__(
-        cls,
-        value: str,
-        predicate: MethodPromotionHazardPredicate,
-        promotion_requirement: str,
-    ) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.predicate = predicate
-        member.promotion_requirement = promotion_requirement
-        return member
 
     def is_present(self, inspection: MethodPromotionInspection) -> bool:
         return self.predicate(inspection)
@@ -540,9 +518,7 @@ class CompactClassMethod:
     """The members read and the calls made through the receiver, for a method of any size
     (`receiver_member_names` is exact promotion's and is kept for a tiny method only)."""
 
-    @property
-    def statement_count(self) -> int:
-        return self.body_statement_count
+    statement_count = AliasProperty[int]('body_statement_count')
 
     @property
     def exact_promotion_source_digest(self) -> str | None:

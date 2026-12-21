@@ -35,6 +35,7 @@ from nominal_refactor_advisor.resident_store import (
     ResidentRepoStore,
 )
 from nominal_refactor_advisor.scan_cache import ScanCache
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 WorkItemT = TypeVar("WorkItemT")
 WorkResultT = TypeVar("WorkResultT")
@@ -64,9 +65,7 @@ def _analysis_process_pool_mp_context() -> multiprocessing.context.BaseContext |
 class ParentBatchAllocation:
     """Compute batches retained by the process that receives worker results."""
 
-    @property
-    def parent_batch_count(self) -> int:
-        return 1
+    parent_batch_count = ConstantProperty[int](1)
 
 
 def _claim_work_chunk(work_r: int) -> int | None:
@@ -162,6 +161,7 @@ def fork_run_tasks(
     tasks: Sequence[Callable[[], WorkResultT]],
     *,
     parent_task: Callable[[], None] | None = None,
+    close_fds: Sequence[int] = (),
     memory_cost: WorkerMemoryCost | None = None,
     flush_sqlite: bool = True,
     initialize_scan_cache: bool = True,
@@ -202,6 +202,11 @@ def fork_run_tasks(
             pid = os.fork()
             if pid == 0:
                 os.close(reader)
+                for open_fd in close_fds:
+                    try:
+                        os.close(open_fd)
+                    except OSError:
+                        pass
                 for open_fd in children:
                     os.close(open_fd)
                 gc.disable()
@@ -294,6 +299,7 @@ def _fork_map_batches(
     parent_batch_count: int = ParentBatchAllocation().parent_batch_count,
     memory_cost: WorkerMemoryCost | None = None,
     parent_task: Callable[[], None] | None = None,
+    close_fds: Sequence[int] = (),
     progress_label: str | None = None,
     item_label: Callable[[WorkItemT], str] | None = None,
 ) -> list[WorkResultT]:
@@ -393,6 +399,11 @@ def _fork_map_batches(
             pid = os.fork()
             if pid == 0:
                 os.close(reader)
+                for open_fd in close_fds:
+                    try:
+                        os.close(open_fd)
+                    except OSError:
+                        pass
                 for open_fd in children:
                     os.close(open_fd)
                 gc.disable()
@@ -899,9 +910,7 @@ class ReceivingAnalysisWorkerPlan(DetectorAnalysisWorkerPlan):
 
     memory_cost_type = QueryWorkerMemoryCost
 
-    @property
-    def _worker_capacity(self) -> int:
-        return self.memory_worker_ceiling
+    _worker_capacity = AliasProperty[int]('memory_worker_ceiling')
 
     @property
     def parent_batch_count(self) -> int:

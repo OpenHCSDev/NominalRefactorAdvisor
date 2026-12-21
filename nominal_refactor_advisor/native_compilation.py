@@ -96,6 +96,7 @@ from nominal_refactor_advisor.value_graph import (
     DataclassGraphValue,
     StoredDataclassState,
 )
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 if TYPE_CHECKING:
     from nominal_refactor_advisor.native_subscription import InertNativeArgumentWitness
@@ -177,9 +178,7 @@ class NativeFunctionExecution(ABC):
     def mode(self) -> NativeFunctionExecutionMode | None:
         raise NotImplementedError
 
-    @property
-    def violation(self) -> NativeExecutionUnavailable | None:
-        return None
+    violation = ConstantProperty[NativeExecutionUnavailable | None](None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,13 +241,9 @@ class OpenNativeFunctionExecution(NativeFunctionExecution):
 
     reason: NativeExecutionUnavailable
 
-    @property
-    def mode(self) -> None:
-        return None
+    mode = ConstantProperty[None](None)
 
-    @property
-    def violation(self) -> NativeExecutionUnavailable:
-        return self.reason
+    violation = AliasProperty[NativeExecutionUnavailable]('reason')
 
 
 NativeResolutionT = TypeVar("NativeResolutionT")
@@ -332,9 +327,7 @@ class SourceNativeFrameOrigin(NativeFrameOrigin):
     def is_body_of(self, execution: NativeFunctionExecution) -> bool:
         return self.execution is execution
 
-    @property
-    def compilation(self) -> NativeCompilationIdentity:
-        return self.execution.compilation
+    compilation = AliasProperty[NativeCompilationIdentity]('execution.compilation')
 
     def resolve(
         self, resolver: NativeFrameOriginResolverABC[NativeResolutionT]
@@ -355,9 +348,7 @@ class GeneratedClassNativeFrameOrigin(NativeFrameOrigin):
     activation: NativeCaptureSite
     bindings: tuple[NativeGeneratedFrameBinding, ...]
 
-    @property
-    def compilation(self) -> NativeCompilationIdentity:
-        return self.execution.compilation
+    compilation = AliasProperty[NativeCompilationIdentity]('execution.compilation')
 
     def resolve(
         self, resolver: NativeFrameOriginResolverABC[NativeResolutionT]
@@ -733,9 +724,7 @@ class NativeCallValue(DataclassGraphValue, NativeProducedValue):
     def arguments(self) -> tuple[NativeProducedValue, ...]:
         return self.inputs[1:]
 
-    @property
-    def positional_arguments(self) -> tuple[NativeProducedValue, ...]:
-        return self.arguments
+    positional_arguments = AliasProperty[tuple[NativeProducedValue, ...]]('arguments')
 
     @property
     def keyword_arguments(
@@ -5968,9 +5957,7 @@ class NativePythonCompilation(SourceLineSegmentAuthority):
             raise ValueError("Python implementation has ambiguous physical source")
         return matches[0]
 
-    @property
-    def module_annotation_setup(self) -> NativeValueStore | None:
-        return self.execution_outcome.module_annotation_setup
+    module_annotation_setup = AliasProperty[NativeValueStore | None]('execution_outcome.module_annotation_setup')
 
     def return_after_binding(self, span: SourceByteSpan, name: str) -> NativeReturn:
         return self.execution_outcome.return_after_binding(span, name)

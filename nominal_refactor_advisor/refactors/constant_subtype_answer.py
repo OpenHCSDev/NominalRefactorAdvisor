@@ -17,7 +17,7 @@ from collections.abc import Mapping
 import keyword as keyword_module
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Final
 

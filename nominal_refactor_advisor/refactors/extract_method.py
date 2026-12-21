@@ -27,6 +27,7 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -414,7 +415,7 @@ def _scan_scope_binding_dict_comp(
 ) -> None:
     collector.scan_comprehension(node.generators, (node.key, node.value))
 
-class _ControlFlowProbe(ast.NodeVisitor):
+class _ControlFlowProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect returns, yields, scope escapes, and loop breaks within an extracted span."""
 
     def __init__(self) -> None:
@@ -463,9 +464,6 @@ class _ControlFlowProbe(ast.NodeVisitor):
         self._loop_depth -= 1
 
     def visit_FunctionDef(self, _node: ast.FunctionDef) -> None:
-        return
-
-    def visit_AsyncFunctionDef(self, _node: ast.AsyncFunctionDef) -> None:
         return
 
     def visit_ClassDef(self, _node: ast.ClassDef) -> None:

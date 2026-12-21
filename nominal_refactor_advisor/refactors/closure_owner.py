@@ -45,6 +45,7 @@ from nominal_refactor_advisor.lexical_scopes import FunctionBindingProjection, S
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.refactors.function_operations import method_deletion_offsets
 from nominal_refactor_advisor.ast_field_decoders import statement_start_line
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _INDENT = "    "
@@ -211,9 +212,7 @@ class _Closure:
     rebinds: frozenset[str]
     references: tuple[ast.Name, ...]
 
-    @property
-    def name(self) -> str:
-        return self.node.name
+    name = AliasProperty[str]('node.name')
 
     @classmethod
     def of(cls, node: _Function, enclosing_locals: frozenset[str], where: str) -> _Closure:

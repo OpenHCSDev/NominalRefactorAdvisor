@@ -203,6 +203,7 @@ from nominal_refactor_advisor.detectors._substrate_support import (
     CLASS_INDEX_PROJECTION,
     CLASS_NODE_AUTHORITY,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 @dataclass(frozen=True)
 class PositionalForwardingCall:
@@ -391,9 +392,7 @@ class FindingSpecFactory(Generic[FindingSpecT]):
             observation_tags=observation_tags,
         )
 
-    @property
-    def constructor_name(self) -> str:
-        return self.spec_type.__name__
+    constructor_name = AliasProperty[str]('spec_type.__name__')
 
     @property
     def semantic_defaults(self) -> FindingSpecSemanticDefaults:
@@ -6925,9 +6924,7 @@ class ManualConcreteSubclassRosterCandidate(ClassLineWitnessCandidate):
     consumer_locations: tuple[SourceLocation, ...]
     concrete_class_names: tuple[str, ...]
 
-    @property
-    def registry_name(self) -> str:
-        return self.registration_site.registry_name
+    registry_name = AliasProperty[str]('registration_site.registry_name')
 
     @property
     def consumer_names(self) -> tuple[str, ...]:
@@ -7270,9 +7267,7 @@ class ModuleKeyedSelectionHelperCandidate(
             f"{', '.join(self.index_table_names[:4])}."
         )
 
-    @property
-    def finding_evidence(self) -> tuple[SourceLocation, ...]:
-        return self.evidence
+    finding_evidence = AliasProperty[tuple[SourceLocation, ...]]('evidence')
 
     @property
     def finding_metrics(self) -> MappingMetrics:
@@ -7977,9 +7972,7 @@ class CandidateCollectorBoilerplateCandidate(
             CandidateCollectorBaseShape(self.collector_scope, self.uses_config)
         ]
 
-    @property
-    def recommended_base_name(self) -> str:
-        return self.recommended_base_type.__name__
+    recommended_base_name = AliasProperty[str]('recommended_base_type.__name__')
 
 
 @dataclass(frozen=True)
@@ -8495,7 +8488,7 @@ class WitnessCarrierFamilyCandidate(ClassLineNumbersGroup):
         )
 
 
-class ShallowMethodVisitor(ast.NodeVisitor):
+class ShallowMethodVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Walk top-level statements and route sync/async function definitions through `_visit_function`."""
 
     def generic_visit(self, node: ast.AST) -> None:
@@ -8511,9 +8504,6 @@ class ShallowMethodVisitor(ast.NodeVisitor):
         return
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_function(node)
 
 

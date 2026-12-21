@@ -10,6 +10,8 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.cache_checkout import relative_posix_path
 from nominal_refactor_advisor.relocation_hints import MemberReaderIndex
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _ERASED_TYPE_ATOMS: frozenset[str] = frozenset({
     "Any",
@@ -48,17 +50,14 @@ class TypeWideningRecord:
     relocation_hint: str = ""
 
 
-class _SimpleNameTargetExtractor(ast.NodeVisitor):
-    """Extracts the identifier of an `ast.Name` assignment target via AST dispatch."""
-
-    def __init__(self) -> None:
-        self.name: str = ""
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.name = node.id
+def _simple_name_target_extractor(root: ast.AST) -> str:
+    _result: str = ''
+    for node in iter_ast_nodes(root, ast.Name):
+        _result = node.id
+    return _result
 
 
-class _AnnotationMapCollector(ast.NodeVisitor):
+class _AnnotationMapCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collects `(symbol_key, slot_label) -> (unparsed_annotation, lineno)` for a module."""
 
     def __init__(self, module_name: str) -> None:
@@ -97,17 +96,13 @@ class _AnnotationMapCollector(ast.NodeVisitor):
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._record_function(node)
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self._record_function(node)
-
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if not (self._class_stack and node.simple):
             return
-        extractor = _SimpleNameTargetExtractor()
-        extractor.visit(node.target)
-        if not extractor.name:
+        extractor = _simple_name_target_extractor(node.target)
+        if not extractor:
             return
-        sym = f"{self._prefix()}.{extractor.name}"
+        sym = f"{self._prefix()}.{extractor}"
         self.slots[(sym, "field")] = (ast.unparse(node.annotation), node.lineno)
 
 

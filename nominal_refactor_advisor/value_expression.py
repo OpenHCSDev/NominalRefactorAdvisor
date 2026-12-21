@@ -24,6 +24,7 @@ from typing import (
 )
 
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 ValueExpressionNode: TypeAlias = ast.expr | ast.Slice
 WriteT = TypeVar("WriteT")
@@ -116,14 +117,9 @@ class ValueExpressionShapeABC(ABC):
     def lexical_reference(self) -> LexicalValueReference | None:
         return None
 
-    @property
-    def constant_string(self) -> str | None:
-        return None
+    constant_string = ConstantProperty[str | None](None)
 
-    @property
-    def pair_key(self) -> str | None:
-        """A declared key in a two-element key/value pair, when known."""
-        return None
+    pair_key = ConstantProperty[str | None](None)
 
     def pair_key_from(self, first: ValueExpressionShapeABC) -> str | None:
         """Use the first literal unless this second member is a string literal."""
@@ -171,9 +167,7 @@ class CompactValueExpression(FastSlottedState, ValueExpressionShapeABC):
 
         return tuple(string for string in (self.constant_string,) if string is not None)
 
-    @property
-    def value_is_none_literal(self) -> bool:
-        return False
+    value_is_none_literal = ConstantProperty[bool](False)
 
     @abstractmethod
     def resolve_value(

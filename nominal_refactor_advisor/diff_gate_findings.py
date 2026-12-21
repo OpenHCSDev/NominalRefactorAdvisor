@@ -19,6 +19,7 @@ from nominal_refactor_advisor.taxonomy import (
     CapabilityTag,
     ObservationTag,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 class DiffGateFinding(ABC):
@@ -33,9 +34,7 @@ class DiffGateFinding(ABC):
     capability_tags: ClassVar[tuple[CapabilityTag, ...]]
     observation_tags: ClassVar[tuple[ObservationTag, ...]]
 
-    @property
-    def relation(self) -> str:
-        return self.relation_context
+    relation = AliasProperty[str]('relation_context')
 
     @property
     @abstractmethod

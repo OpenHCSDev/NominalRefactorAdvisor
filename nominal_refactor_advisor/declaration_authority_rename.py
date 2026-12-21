@@ -51,6 +51,7 @@ from nominal_refactor_advisor.public_exports import (
     module_public_export_contract,
 )
 from nominal_refactor_advisor.source_index import AstTargetDigest
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 _QUALIFIED_ENTRY_POINT_RE = re.compile(r"^[A-Za-z_][\w.]*:[A-Za-z_][\w.]*$")
@@ -1092,9 +1093,7 @@ class DeclarationAuthorityRenameProof:
     binding_closure: DeclarationAuthorityRenameBindingClosure
     modules: tuple[DeclarationAuthorityModuleRenameProof, ...]
 
-    @property
-    def target(self) -> TopLevelBindingRenameTarget:
-        return self.binding_closure.target
+    target = AliasProperty[TopLevelBindingRenameTarget]('binding_closure.target')
 
     @classmethod
     def require(

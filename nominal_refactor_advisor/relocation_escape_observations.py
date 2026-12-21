@@ -34,6 +34,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
     SiteModuleFamily,
 )
+from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 
 MODULE_SYMBOL = "<module>"
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
@@ -582,37 +583,21 @@ class _RegistryDeclProbe(ast.NodeVisitor):
             self.declares_registry = True
 
 
-class _ConstantKeyAssignProbe(ast.NodeVisitor):
-    """Extract target name when a statement is `name = <constant literal>`."""
-
-    def __init__(self) -> None:
-        self.key_name = ""
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) != 1:
-            return
-        name = ExpressionReference.decoded(node.targets[0]).identifier
-        if not name:
-            return
-        const_probe = _IsConstantProbe()
-        const_probe.visit(node.value)
-        if const_probe.is_constant:
-            self.key_name = name
+def _constant_key_assign_probe(node: ast.AST):
+    node = as_ast(node, ast.Assign)
+    if node is None:
+        return ''
+    _result = ''
+    if len(node.targets) != 1:
+        return _result
+    name = ExpressionReference.decoded(node.targets[0]).identifier
+    if not name:
+        return _result
+    if is_ast(node.value, ast.Constant):
+        _result = name
+    return _result
 
 
-class _IsConstantProbe(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.is_constant = False
-
-    def generic_visit(self, node: ast.AST) -> None:
-        return
-
-    def visit_Constant(self, node: ast.Constant) -> None:
-        del node
-        self.is_constant = True
 
 
 def _sole_constant_assignment_name(node: ast.ClassDef) -> str:
@@ -623,9 +608,7 @@ def _sole_constant_assignment_name(node: ast.ClassDef) -> str:
     stmts = statements_after_docstring(node.body)
     if len(stmts) != 1:
         return ""
-    probe = _ConstantKeyAssignProbe()
-    probe.visit(stmts[0])
-    return probe.key_name
+    return _constant_key_assign_probe(stmts[0])
 
 
 def _has_method_and_constant_key(node: ast.ClassDef, key_name: str) -> bool:
@@ -634,9 +617,7 @@ def _has_method_and_constant_key(node: ast.ClassDef, key_name: str) -> bool:
     if not any(FunctionDefinition.within(node.body)):
         return False
     for stmt in statements_after_docstring(node.body):
-        probe = _ConstantKeyAssignProbe()
-        probe.visit(stmt)
-        if probe.key_name == key_name:
+        if _constant_key_assign_probe(stmt) == key_name:
             return True
     return False
 

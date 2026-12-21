@@ -80,6 +80,7 @@ from nominal_refactor_advisor.refactors.answered_method import (
 from nominal_refactor_advisor.read_sources import ModuleSource, ReadSource
 from nominal_refactor_advisor.refactors.class_overlap import ClassReferenceSites
 from nominal_refactor_advisor.stored_records import StoredRecords
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 _Declaration = ast.FunctionDef | ast.AsyncFunctionDef | ast.AnnAssign | ast.Assign
 _CLASS_SCOPES = NestedScope.members
@@ -101,11 +102,7 @@ class FieldPassingCall:
 
         return SourceTextGeometry(self.source.parsed_module.source)
 
-    @property
-    def positional_fields(self) -> list[ast.expr]:
-        """The positional arguments that bind fields."""
-
-        return self.call.args
+    positional_fields = AliasProperty[list[ast.expr]]('call.args')
 
 
 class FieldReplacingCall(FieldPassingCall):
@@ -772,9 +769,7 @@ class RenamedInstanceAttribute(RenamedMember):
     def is_enum(self) -> bool:
         return False
 
-    @property
-    def _annotated_dataclass_field(self) -> None:
-        return None
+    _annotated_dataclass_field = ConstantProperty[None](None)
 
     def annotation_replacements(
         self, annotation_source: str,

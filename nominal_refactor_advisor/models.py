@@ -12,6 +12,7 @@ import keyword
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import (
     dataclass,
     field,
@@ -381,8 +382,6 @@ class FindingMetrics(SemanticRecord):
 
     @property
     def picked_base(self) -> DeclaredBasePick | None:
-        """The picker's intermediate base choice, when these metrics accept one."""
-
         return None
 
     def estimated_removable_loc(self) -> int:
@@ -841,9 +840,7 @@ class CarriedReferenceRewrites(DeclarationReferenceMetrics):
 
     rewrites: tuple[tuple[str, tuple[str, ...]], ...]
 
-    @property
-    def carried_rewrites(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
-        return self.rewrites
+    carried_rewrites = AliasProperty[tuple[tuple[str, tuple[str, ...]], ...]]('rewrites')
 
 
 @dataclass(frozen=True)
@@ -1264,9 +1261,7 @@ class DeclaredBasePickMetrics(FindingMetrics):
 
     base_pick: DeclaredBasePick | None = field(default=None, kw_only=True)
 
-    @property
-    def picked_base(self) -> DeclaredBasePick | None:
-        return self.base_pick
+    picked_base = AliasProperty[DeclaredBasePick | None]('base_pick')
 
     def with_base_pick(self, pick: DeclaredBasePick) -> Self:
         return replace(self, base_pick=pick)

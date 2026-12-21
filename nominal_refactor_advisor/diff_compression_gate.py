@@ -23,6 +23,8 @@ from nominal_refactor_advisor.class_index import CompactClassFamilyIndex
 from nominal_refactor_advisor.semantic_description_length import (
     CompressionCertificate,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
 _ADDITIVE_SPLIT_GAMING_PATTERNS: frozenset[PatternId] = frozenset({
     PatternId.BASE_CLASSVAR_DISCRIMINANT_OR_NOOP_OPTOUT,
@@ -1079,21 +1081,16 @@ def _classify_added_abstraction(cls_node: ast.ClassDef) -> str:
     return ""
 
 
-class _AddedAbstractionCollector(ast.NodeVisitor):
-    """Collect newly added Protocol/ABC/Generic bases or adapter wrappers in a module."""
-
-    def __init__(self, target_names: frozenset[str]) -> None:
-        self._targets = target_names
-        self.found: list[tuple[str, int, str, int]] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if node.name in self._targets:
+def _added_abstraction_collector(root: ast.AST, target_names: frozenset[str]) -> list[tuple[str, int, str, int]]:
+    _result: list[tuple[str, int, str, int]] = []
+    for node in iter_ast_nodes(root, ast.ClassDef):
+        if node.name in target_names:
             kind = _classify_added_abstraction(node)
             if kind:
                 end_line = node.end_lineno or node.lineno
                 cls_loc = max(1, end_line - node.lineno + 1)
-                self.found.append((node.name, node.lineno, kind, cls_loc))
-        self.generic_visit(node)
+                _result.append((node.name, node.lineno, kind, cls_loc))
+    return _result
 
 
 class _ConsumerCounterVisitor(ast.NodeVisitor):
@@ -1173,9 +1170,8 @@ def detect_generalization_tax(
         rel = relative_posix_path(mod.resolved_file_path, repo_root)
         if rel not in changed_set or rel not in added_by_rel:
             continue
-        collector = _AddedAbstractionCollector(frozenset(added_by_rel[rel]))
-        collector.visit(mod.module)
-        for cls_name, lineno, kind, cls_loc in collector.found:
+        collector = _added_abstraction_collector(mod.module, frozenset(added_by_rel[rel]))
+        for cls_name, lineno, kind, cls_loc in collector:
             candidates.append((rel, cls_name, lineno, kind, cls_loc))
 
     if not candidates:
@@ -1357,7 +1353,7 @@ def _is_trivial_method_body(body: Sequence[ast.stmt]) -> bool:
     return only.trivial
 
 
-class _ClassBodyShapeVisitor(ast.NodeVisitor):
+class _ClassBodyShapeVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect direct body statements of one class without descending into nested classes."""
 
     def __init__(self) -> None:
@@ -1377,15 +1373,11 @@ class _ClassBodyShapeVisitor(ast.NodeVisitor):
         if not _is_trivial_method_body(node.body):
             self.non_trivial_method_count += 1
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        if not _is_trivial_method_body(node.body):
-            self.non_trivial_method_count += 1
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         return
 
 
-class StatementBlockWalker(ShallowAstNodeProbe):
+class StatementBlockWalker(FunctionDefVisitorMixin, ShallowAstNodeProbe):
     """Walk statement blocks of a module while tracking nested class/function scopes."""
 
     def __init__(self) -> None:
@@ -1403,9 +1395,6 @@ class StatementBlockWalker(ShallowAstNodeProbe):
         self._enter_class_scope(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._on_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._on_function(node)
 
     def _walk_body_and_orelse(

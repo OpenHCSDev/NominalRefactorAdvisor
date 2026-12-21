@@ -10,6 +10,7 @@ from nominal_refactor_advisor.json_reports import (
     json_report_property,
 )
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -53,11 +54,7 @@ class CodemodOperationPreflightError(NeedsInput):
 
         return (self.report,)
 
-    @property
-    def presented(self) -> JsonReport:
-        """What a failed run shows: the one operation's report."""
-
-        return self.report
+    presented = AliasProperty[JsonReport]('report')
 
 
 class CodemodPlanPreflightError(CodemodOperationPreflightError):
@@ -81,15 +78,9 @@ class CodemodPlanPreflightError(CodemodOperationPreflightError):
     ) -> tuple[type[CodemodPlanPreflightError], tuple[CodemodPlanPreflightReport]]:
         return (type(self), (self.plan,))
 
-    @property
-    def reports(self) -> tuple[CodemodOperationPreflightReport, ...]:
-        return self.plan.failed_reports
+    reports = AliasProperty[tuple[CodemodOperationPreflightReport, ...]]('plan.failed_reports')
 
-    @property
-    def presented(self) -> JsonReport:
-        """The whole plan's preflight: every recipe's report, stopped or not."""
-
-        return self.plan
+    presented = AliasProperty[JsonReport]('plan')
 
 
 @dataclass(frozen=True)

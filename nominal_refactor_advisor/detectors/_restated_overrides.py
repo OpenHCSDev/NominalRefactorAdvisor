@@ -402,14 +402,9 @@ class RestatedOverrideDetector(
                 (NeededInput.PROOF,),
             )
         operation = DeleteRestatedOverridesOperation(target=source_rewrite_target(indexed))
-        try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason="The class inherits the same declaration: every lookup reaches an identical copy.",
-            ).with_proved_operation(operation, context)
-        except ValueError as error:
-            return self.stopped_evaluation(error)
-        return self.executable_evaluation(recipe)
+        return self.prove_operation_for_finding(
+            finding, context, operation, "The class inherits the same declaration: every lookup reaches an identical copy.", recipe_id=f"{finding.stable_id}-{operation.operation_key()}"
+        )
 
 
 __all__ = (

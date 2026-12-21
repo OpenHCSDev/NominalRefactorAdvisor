@@ -29,6 +29,7 @@ from nominal_refactor_advisor.ast_tools import ParsedModule
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _bare_name_id, _is_property_decorator
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _SEAM_BASE_NAMES = frozenset({"Protocol", "ABC", "ABCMeta"})
 _SEAM_SUFFIXES = ("Adapter", "Hook", "Bridge", "Port", "Protocol", "Proxy", "Shim", "Wrapper")
@@ -452,7 +453,7 @@ def _is_owner_state_projection(
     return probe.reads_receiver_attr
 
 
-class _SeamCollector(ast.NodeVisitor):
+class _SeamCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect Protocol/ABC/Adapter classes and genuine passthrough forwarding methods/functions."""
 
     def __init__(self) -> None:
@@ -472,9 +473,6 @@ class _SeamCollector(ast.NodeVisitor):
         self._class_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._record_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._record_func(node)
 
     def _record_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:

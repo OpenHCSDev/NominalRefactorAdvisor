@@ -49,6 +49,7 @@ from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.refactor_concepts import DerivedProjectionConcept
 from nominal_refactor_advisor.semantic_descent import SemanticAuthorityKind
 from nominal_refactor_advisor.source_index import AstTargetDigest
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -257,9 +258,7 @@ class EnumSubsetDerivation:
             import_source=projection_reference_proof.required_import_source(context),
         )
 
-    @property
-    def projection_path(self) -> str:
-        return self.projection_module.file_path
+    projection_path = AliasProperty[str]('projection_module.file_path')
 
     def method_source(self, indentation: str) -> str:
         member_lines = "".join(

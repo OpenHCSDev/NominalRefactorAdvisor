@@ -82,6 +82,7 @@ from nominal_refactor_advisor.source_index import (
     SourceIndex,
     SourceTargetSpan,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 @dataclass
@@ -753,13 +754,9 @@ class SourceSpanEdit(PhysicalSourceEdit):
 
     span: SourceLineSpan
 
-    @property
-    def start_line(self) -> int:
-        return self.span.start_line
+    start_line = AliasProperty[int]('span.start_line')
 
-    @property
-    def end_line(self) -> int:
-        return self.span.end_line
+    end_line = AliasProperty[int]('span.end_line')
 
     def original_span(self, geometry: SourceTextGeometry) -> SourceTextSpan:
         return SourceTextSpan(
@@ -1106,17 +1103,13 @@ class SourceInsertion(KeyedSourceEditCoalescence, PhysicalSourceEdit):
     def coalescence_key(self) -> Hashable:
         return self.file_path, self.insertion_line
 
-    @property
-    def start_line(self) -> int:
-        return self.insertion_line
+    start_line = AliasProperty[int]('insertion_line')
 
     @property
     def end_line(self) -> int:
         return self.insertion_line - 1
 
-    @property
-    def replacement_lines(self) -> tuple[str, ...]:
-        return self.inserted_lines
+    replacement_lines = AliasProperty[tuple[str, ...]]('inserted_lines')
 
     def _with_enclosing_headers(
         self, context: CodemodSelectorContext
@@ -1530,9 +1523,7 @@ class AbsentFileText(FileText):
     def required_text(self, path: Path) -> str:
         raise ValueError(f"{path.as_posix()!r} is gone in this state of the plan")
 
-    @property
-    def identity(self) -> str:
-        return "absent"
+    identity = ConstantProperty[str]('absent')
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1658,13 +1649,9 @@ class SourceTextMutation(KeyedSourceEdit):
             for window in resolution.windows
         )
 
-    @property
-    def file_path(self) -> str:
-        return self.revision.file_path
+    file_path = AliasProperty[str]('revision.file_path')
 
-    @property
-    def coalescence_key(self) -> Hashable:
-        return self.revision.file_path
+    coalescence_key = AliasProperty[Hashable]('revision.file_path')
 
     @classmethod
     def peer_resolutions(
@@ -2190,13 +2177,9 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
             rationale=rationale,
         )
 
-    @property
-    def line_offsets(self) -> tuple[int, ...]:
-        return self.layout.line_offsets
+    line_offsets = AliasProperty[tuple[int, ...]]('layout.line_offsets')
 
-    @property
-    def end_offset(self) -> int:
-        return self.layout.end_offset
+    end_offset = AliasProperty[int]('layout.end_offset')
 
     def token_position_offset(self, position: tuple[int, int]) -> int:
         return self.layout.token_position_offset(position)
@@ -2204,9 +2187,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
     def byte_span_offsets(self, span: SourceByteSpan) -> tuple[int, int]:
         return span.character_offsets(self.lines, self.line_offsets)
 
-    @property
-    def token_start_offsets(self) -> tuple[int, ...]:
-        return self.layout.token_start_offsets
+    token_start_offsets = AliasProperty[tuple[int, ...]]('layout.token_start_offsets')
 
     def tokens_in_span(self, span: SourceTextSpan) -> tuple[tokenize.TokenInfo, ...]:
         start = bisect_left(self.token_start_offsets, span.start_offset)

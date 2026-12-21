@@ -41,6 +41,7 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     ScanSiteFamily,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from functools import singledispatch
 
 _KNOWN_NON_EXCEPTION_BASES = frozenset(
     {
@@ -108,30 +109,25 @@ class _BaseLeafProbe(ShallowAstNodeProbe):
         return probe.leaf
 
 
-class _CaughtNamesProbe(ShallowAstNodeProbe):
-    """Extract unqualified caught class names (`except Foo:` / `except (Foo, Bar):`).
+@singledispatch
+def _caught_names_probe(node: ast.AST) -> list[str]:
+    del node
+    return []
 
-    Qualified external attributes like `sqlite3.Error` are skipped so an external
-    exception type is never conflated with an unrelated local class of the same leaf name.
-    """
+@_caught_names_probe.register(ast.Name)
+def _caught_names_probe_name(node: ast.Name) -> list[str]:
+    _result: list[str] = []
+    _result.append(node.id)
+    return _result
 
-    def __init__(self) -> None:
-        self.names: list[str] = []
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.names.append(node.id)
-
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        for elt in node.elts:
-            name = ExpressionReference.decoded(elt).identifier
-            if name:
-                self.names.append(name)
-
-    @classmethod
-    def names_of(cls, expr: ast.expr) -> tuple[str, ...]:
-        probe = cls()
-        probe.visit(expr)
-        return tuple(probe.names)
+@_caught_names_probe.register(ast.Tuple)
+def _caught_names_probe_tuple(node: ast.Tuple) -> list[str]:
+    _result: list[str] = []
+    for elt in node.elts:
+        name = ExpressionReference.decoded(elt).identifier
+        if name:
+            _result.append(name)
+    return _result
 
 
 def _iter_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
@@ -189,7 +185,7 @@ def _except_handlers_in_module(
             case ast.Try(handlers=try_handlers) | ast.TryStar(handlers=try_handlers):
                 for handler in try_handlers:
                     for exc_expr in exception_types(handler):
-                        for name in _CaughtNamesProbe.names_of(exc_expr):
+                        for name in tuple(_caught_names_probe(exc_expr)):
                             handlers.append((handler, name))
     return handlers
 

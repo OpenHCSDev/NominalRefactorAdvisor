@@ -46,6 +46,9 @@ from nominal_refactor_advisor.lexical_bindings import (
     ImportDeclarationABC,
     ImportFromModuleName as ImportFromModuleName,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import iter_ast_nodes
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 class ImportBlockInsertionPointABC(ABC):
     """Shared insertion geometry for one contiguous Python import block."""
@@ -450,7 +453,7 @@ class ImportBoundNameRemoval:
 type _AstNodeSpan = tuple[int, int, int, int]
 
 
-class _TopLevelImportSectionScanner(ast.NodeVisitor):
+class _TopLevelImportSectionScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Partition top-level imports before the first def/class into pre- and post-bootstrap."""
 
     def __init__(self, guard_ids: frozenset[int]) -> None:
@@ -483,10 +486,6 @@ class _TopLevelImportSectionScanner(ast.NodeVisitor):
         del node
         self.stopped = True
 
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        del node
-        self.stopped = True
-
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         del node
         self.stopped = True
@@ -496,38 +495,25 @@ class _TopLevelImportSectionScanner(ast.NodeVisitor):
         self.saw_bootstrap = True
 
 
-class _ObsoleteNamePartitioner(ast.NodeVisitor):
-    """Partition ast.Name occurrences into removed-by-replacement vs retained outside."""
-
-    def __init__(
-        self,
-        replaced_spans: tuple[_AstNodeSpan, ...],
-        kept_capture_spans: tuple[_AstNodeSpan, ...],
-    ) -> None:
-        self.replaced_spans = replaced_spans
-        self.kept_capture_spans = kept_capture_spans
-        self.removed_names: set[str] = set()
-        self.outside_names: set[str] = set()
-
-    def visit_Name(self, node: ast.Name) -> None:
+def _obsolete_name_partitioner(root: ast.AST, replaced_spans: tuple[_AstNodeSpan, ...], kept_capture_spans: tuple[_AstNodeSpan, ...]):
+    _r_removed_names: set[str] = set()
+    _r_outside_names: set[str] = set()
+    for node in iter_ast_nodes(root, ast.Name):
         span = _located_span(node)
-        in_replaced = any(_ast_span_contains(outer, span) for outer in self.replaced_spans)
-        in_kept = any(_ast_span_contains(outer, span) for outer in self.kept_capture_spans)
-        if in_replaced and not in_kept:
-            self.removed_names.add(node.id)
+        in_replaced = any((_ast_span_contains(outer, span) for outer in replaced_spans))
+        in_kept = any((_ast_span_contains(outer, span) for outer in kept_capture_spans))
+        if in_replaced and (not in_kept):
+            _r_removed_names.add(node.id)
         else:
-            self.outside_names.add(node.id)
+            _r_outside_names.add(node.id)
+    return (_r_removed_names, _r_outside_names)
 
 
-class _FunctionDefCollector(ast.NodeVisitor):
+class _FunctionDefCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def __init__(self) -> None:
         self.functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.functions.append(node)
-        self.generic_visit(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.functions.append(node)
         self.generic_visit(node)
 
@@ -614,9 +600,8 @@ def _obsolete_names_in_tree(
     kept_capture_spans: tuple[_AstNodeSpan, ...],
     introduced_names: frozenset[str],
 ) -> frozenset[str]:
-    partitioner = _ObsoleteNamePartitioner(replaced_spans, kept_capture_spans)
-    partitioner.visit(root)
-    return frozenset(partitioner.removed_names - partitioner.outside_names - introduced_names)
+    _partitioner_removed_names, _partitioner_outside_names = _obsolete_name_partitioner(root, replaced_spans, kept_capture_spans)
+    return frozenset(_partitioner_removed_names - _partitioner_outside_names - introduced_names)
 
 @dataclass(frozen=True, kw_only=True)
 class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEditABC):
@@ -627,9 +612,7 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
     bound_name_removals: tuple[ImportBoundNameRemoval, ...] = ()
     deferred_expression_prunes: tuple[DeferredExpressionImportPrune, ...] = ()
 
-    @property
-    def coalescence_key(self) -> str:
-        return self.file_path
+    coalescence_key = AliasProperty[str]('file_path')
 
     @classmethod
     def from_source(
@@ -1794,9 +1777,7 @@ class RequestedImportStatement:
             cls(ast.Import(names=[alias]), scope=scope) for alias in statement.names
         )
 
-    @property
-    def aliases(self) -> tuple[ImportAlias, ...]:
-        return self.declaration.aliases
+    aliases = AliasProperty[tuple[ImportAlias, ...]]('declaration.aliases')
 
     @property
     def module_name(self) -> ImportFromModuleName | None:
@@ -1844,11 +1825,7 @@ class RequestedImportStatement:
             self.statement.module or "",
         )
 
-    @property
-    def is_future_import(self) -> bool:
-        """Return whether this statement belongs to Python's future-import group."""
-
-        return self.declaration.is_future_import
+    is_future_import = AliasProperty[bool]('declaration.is_future_import')
 
     def source_groups_in(self, file_path: str) -> tuple[ImportSourceGroup, ...]:
         """The groups this statement's declaration falls in, written into

@@ -74,6 +74,7 @@ from nominal_refactor_advisor.refactors.function_operations import (
     imports_only_read_by,
     method_deletion_offsets,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -810,9 +811,7 @@ class SignatureText:
     geometry: SourceTextGeometry
     method: ast.FunctionDef | ast.AsyncFunctionDef
 
-    @property
-    def source(self) -> str:
-        return self.geometry.source
+    source = AliasProperty[str]('geometry.source')
 
     @cached_property
     def name_span(self) -> tuple[int, int]:

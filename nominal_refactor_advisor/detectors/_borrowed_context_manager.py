@@ -11,10 +11,7 @@ import ast
 from collections.abc import Iterator, Sequence
 
 from nominal_refactor_advisor.ast_field_decoders import declared_annotations
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import NonNestedScopeVisitor, ParsedModule
 from nominal_refactor_advisor.detectors._restated_facts import (
     RestatedFact,
@@ -28,6 +25,7 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.semantic_match import is_ast
 
 _REUSABLE_CONTEXT_ANNOTATIONS = frozenset(
     {
@@ -76,21 +74,6 @@ def _decorator_leaf_names(
     )
 
 
-class _IsClassScopeProbe(ShallowAstNodeProbe):
-    """True when an enclosing `ScopedDefinition.owner` is a `ClassDef`."""
-
-    def __init__(self) -> None:
-        self.is_class = False
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        del node
-        self.is_class = True
-
-    @classmethod
-    def is_class_owner(cls, owner: ast.AST) -> bool:
-        probe = cls()
-        probe.visit(owner)
-        return probe.is_class
 
 
 class _ShallowBorrowedWithCollector(NonNestedScopeVisitor):
@@ -153,7 +136,7 @@ class BorrowedContextManagerSiteFamily(RestatingSiteFamily[RestatingSiteModule])
             if node.name.startswith("test_") or (decorators & _CM_DECORATOR_NAMES):
                 continue
             has_receiver = (
-                _IsClassScopeProbe.is_class_owner(definition.owner)
+                is_ast(definition.owner, ast.ClassDef)
                 and "staticmethod" not in decorators
             )
             parameters = (

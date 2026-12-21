@@ -39,6 +39,7 @@ from nominal_refactor_advisor.source_location import (
     SourceLocation,
     stable_source_location_id,
 )
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 SourceTargetIdentityValueT = TypeVar(
     "SourceTargetIdentityValueT",
@@ -109,7 +110,7 @@ class StableIdAuthority:
 STABLE_ID_AUTHORITY = StableIdAuthority()
 
 
-class AstTargetNodeKind(StrEnum):
+class AstTargetNodeKind(AttributedStrEnum):
     """Source-index AST target kinds."""
 
     MODULE = "module", (ast.Module,)
@@ -118,14 +119,6 @@ class AstTargetNodeKind(StrEnum):
     METHOD = "method", (ast.FunctionDef, ast.AsyncFunctionDef)
 
     node_types: tuple[type[ast.AST], ...]
-
-    def __new__(
-        cls, value: str, node_types: tuple[type[ast.AST], ...],
-    ) -> AstTargetNodeKind:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.node_types = node_types
-        return member
 
     def accepts(self, node: ast.AST) -> bool:
         return isinstance(node, self.node_types)

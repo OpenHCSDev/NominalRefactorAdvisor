@@ -12,10 +12,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_projection import (
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     ParsedModule,
@@ -39,6 +36,8 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     ScanSiteFamily,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from functools import singledispatch
+from nominal_refactor_advisor.semantic_match import as_ast
 
 
 @dataclass(frozen=True)
@@ -49,42 +48,36 @@ class TargetContextFacts:
     nonempty_first_arg_methods: frozenset[str]
 
 
-class _EmptyCollectionProbe(ShallowAstNodeProbe):
-    """True when an expression is literally `()` or `[]`."""
+@singledispatch
+def _empty_collection_probe(node: ast.AST):
+    del node
+    return False
 
-    def __init__(self) -> None:
-        self.is_empty = False
+@_empty_collection_probe.register(ast.Tuple)
+def _empty_collection_probe_tuple(node: ast.Tuple):
+    return len(node.elts) == 0
 
-    def visit_Tuple(self, node: ast.Tuple) -> None:
-        self.is_empty = len(node.elts) == 0
-
-    def visit_List(self, node: ast.List) -> None:
-        self.is_empty = len(node.elts) == 0
-
-    @classmethod
-    def matches(cls, expr: ast.expr) -> bool:
-        probe = cls()
-        probe.visit(expr)
-        return probe.is_empty
+@_empty_collection_probe.register(ast.List)
+def _empty_collection_probe_list(node: ast.List):
+    return len(node.elts) == 0
 
 
-class _WithCallArgProbe(ShallowAstNodeProbe):
-    """Inspect a `with` item context expression when it is an attribute call with positional args."""
-
-    def __init__(self) -> None:
-        self.call: ast.Call | None = None
-        self.method_name = ""
-        self.first_arg_empty = False
-
-    def visit_Call(self, node: ast.Call) -> None:
-        if not node.args:
-            return
-        projection = ExpressionReference.decoded(node.func).attribute_projection
-        if not projection:
-            return
-        self.call = node
-        self.method_name = projection[1]
-        self.first_arg_empty = _EmptyCollectionProbe.matches(node.args[0])
+def _with_call_arg_probe(node: ast.AST):
+    node = as_ast(node, ast.Call)
+    if node is None:
+        return (None, '', False)
+    _r_call: ast.Call | None = None
+    _r_method_name = ''
+    _r_first_arg_empty = False
+    if not node.args:
+        return (_r_call, _r_method_name, _r_first_arg_empty)
+    projection = ExpressionReference.decoded(node.func).attribute_projection
+    if not projection:
+        return (_r_call, _r_method_name, _r_first_arg_empty)
+    _r_call = node
+    _r_method_name = projection[1]
+    _r_first_arg_empty = _empty_collection_probe(node.args[0])
+    return (_r_call, _r_method_name, _r_first_arg_empty)
 
 
 class _TargetContextVisitor(ast.NodeVisitor):
@@ -103,13 +96,12 @@ class _TargetContextVisitor(ast.NodeVisitor):
 
     def _inspect_with(self, node: ast.With | ast.AsyncWith) -> None:
         for item in node.items:
-            probe = _WithCallArgProbe()
-            probe.visit(item.context_expr)
-            if probe.call and probe.method_name:
-                if probe.first_arg_empty:
-                    self.empty_calls.append((probe.call, probe.method_name))
+            _probe_call, _probe_method_name, _probe_first_arg_empty = _with_call_arg_probe(item.context_expr)
+            if _probe_call and _probe_method_name:
+                if _probe_first_arg_empty:
+                    self.empty_calls.append((_probe_call, _probe_method_name))
                 else:
-                    self.nonempty.add(probe.method_name)
+                    self.nonempty.add(_probe_method_name)
         self.generic_visit(node)
 
     def visit_With(self, node: ast.With) -> None:

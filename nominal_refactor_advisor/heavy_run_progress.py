@@ -19,6 +19,7 @@ from nominal_refactor_advisor.heavy_run_reservations import (
     ResidentDiffLane,
 )
 from nominal_refactor_advisor.resident_store import ExecutionCancelToken
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 def _write_progress(progress: HeavyRunProgress) -> None:
@@ -124,9 +125,7 @@ class HeavyRunProgress:
             return
         HeavyRunProgress._publisher(self)
 
-    @property
-    def description(self) -> str:
-        return 'No admission phase has been recorded'
+    description = ConstantProperty[str]('No admission phase has been recorded')
 
     @property
     def display_key(self) -> object:
@@ -148,9 +147,7 @@ class StructuralProgress(HeavyRunProgress):
     started_at: float = field(default_factory=time.time)
     label = 'STRUCTURE'
 
-    @property
-    def description(self) -> str:
-        return self.step
+    description = AliasProperty[str]('step')
 
 
 @dataclass(frozen=True)
@@ -164,9 +161,7 @@ class CodemodStageProgress(StructuralProgress):
 class QueuedProgress(HeavyRunProgress):
     label = 'QUEUED'
 
-    @property
-    def description(self) -> str:
-        return 'Waiting for repository and host memory capacity'
+    description = ConstantProperty[str]('Waiting for repository and host memory capacity')
 
 
 class ResidentQueueBlocker(ABC):
@@ -384,9 +379,7 @@ class QueuedMemoryProgress(QueuedProgress):
 class RunningProgress(HeavyRunProgress):
     label = 'RUNNING'
 
-    @property
-    def description(self) -> str:
-        return 'The admitted worker is running'
+    description = ConstantProperty[str]('The admitted worker is running')
 
 
 @dataclass(frozen=True)

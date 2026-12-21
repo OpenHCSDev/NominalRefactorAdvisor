@@ -68,6 +68,8 @@ from nominal_refactor_advisor.relocation_hints import package_of_module
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.semantic_match import base_simple_name as _base_simple_name
+from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
 
 _MIN_RECORD_SCHEMA_FIELDS = 3
 _MIN_MULTI_KEY_SCHEMA_MATCH = 3
@@ -241,17 +243,6 @@ class IdenBoundaryModuleProjection(FastSlottedState):
     branched_attr_sites: tuple[tuple[str, str, SourceLocation], ...] = ()
 
 
-def _base_simple_name(expr: ast.expr) -> str:
-    current: ast.expr = expr
-    if isinstance(current, ast.Subscript):
-        current = current.value
-    if isinstance(current, ast.Name):
-        return current.id
-    if isinstance(current, ast.Attribute):
-        return current.attr
-    return ""
-
-
 def _is_dataclass_decorated(decorators: Sequence[ast.expr]) -> bool:
     for dec in decorators:
         if isinstance(dec, ast.Name) and dec.id == "dataclass":
@@ -261,12 +252,6 @@ def _is_dataclass_decorated(decorators: Sequence[ast.expr]) -> bool:
         if isinstance(dec, ast.Call) and _base_simple_name(dec.func) == "dataclass":
             return True
     return False
-
-
-def _is_classvar_annotation(annotation: ast.expr) -> bool:
-    if isinstance(annotation, ast.Subscript):
-        return _base_simple_name(annotation.value) == "ClassVar"
-    return _base_simple_name(annotation) == "ClassVar"
 
 
 def _is_classvar_bool_annotation(annotation: ast.expr) -> bool:

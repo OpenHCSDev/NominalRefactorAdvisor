@@ -10,6 +10,7 @@ from typing import ClassVar
 from nominal_refactor_advisor.scan_cache import ScanCache
 from nominal_refactor_advisor.native_compilation import NativePythonCompilation
 from nominal_refactor_advisor.needed_input import NeededInput
+from nominal_refactor_advisor.descriptor_algebra import ConstantProperty
 
 
 class RewriteOperation(StrEnum):
@@ -128,16 +129,9 @@ class FindingRecipePlanningHorizon(str):
                 return candidate
         raise TypeError("planning horizons must form one nominal MRO chain")
 
-    @property
-    def requires_trajectory_proof(self) -> bool:
-        return True
+    requires_trajectory_proof = ConstantProperty[bool](True)
 
-    @property
-    def application_block_reason(self) -> str:
-        return (
-            "application requires a complete proof across reachable refactor "
-            "trajectories"
-        )
+    application_block_reason = ConstantProperty[str]('application requires a complete proof across reachable refactor trajectories')
 
 
 class CurrentSnapshotFindingRecipePlanningHorizon(
@@ -147,9 +141,7 @@ class CurrentSnapshotFindingRecipePlanningHorizon(
 
     wire_value = "current_snapshot"
 
-    @property
-    def application_block_reason(self) -> str:
-        return "application requires a proof across reachable refactor trajectories"
+    application_block_reason = ConstantProperty[str]('application requires a proof across reachable refactor trajectories')
 
 
 class CompleteFindingRecipePlanningHorizon(
@@ -159,13 +151,9 @@ class CompleteFindingRecipePlanningHorizon(
 
     wire_value = "none"
 
-    @property
-    def requires_trajectory_proof(self) -> bool:
-        return False
+    requires_trajectory_proof = ConstantProperty[bool](False)
 
-    @property
-    def application_block_reason(self) -> str:
-        return ""
+    application_block_reason = ConstantProperty[str]('')
 
 
 FindingRecipePlanningHorizon.NONE = CompleteFindingRecipePlanningHorizon()

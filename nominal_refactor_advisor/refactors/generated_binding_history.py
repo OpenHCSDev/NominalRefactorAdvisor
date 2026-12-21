@@ -49,6 +49,7 @@ from nominal_refactor_advisor.refactors.module_history import (
     RecordedGitBindingCutover,
 )
 from nominal_refactor_advisor.runtime_install import RuntimeBuildSettings
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
 @dataclass(frozen=True)
@@ -336,17 +337,11 @@ class GitGeneratedClassBindingSource(GitObservedBindingSource):
     family: GitGeneratedBindingFamily = codemod_payload_field(PayloadRecordValueCodec(GitGeneratedBindingFamily))
     name: str = codemod_payload_field(RequiredStringPayloadValueCodec())
 
-    @property
-    def module(self) -> GitModuleSource:
-        return self.published_namespace
+    module = AliasProperty[GitModuleSource]('published_namespace')
 
-    @property
-    def producer_module(self) -> GitModuleSource:
-        return self.producer.module
+    producer_module = AliasProperty[GitModuleSource]('producer.module')
 
-    @property
-    def producer_name(self) -> str:
-        return self.producer.name
+    producer_name = AliasProperty[str]('producer.name')
 
 
 class NamespaceGeneratorBindingMixin(GitObservedBindingSource):
@@ -354,17 +349,11 @@ class NamespaceGeneratorBindingMixin(GitObservedBindingSource):
 
     namespace: GitModuleSource
 
-    @property
-    def module(self) -> GitModuleSource:
-        return self.namespace
+    module = AliasProperty[GitModuleSource]('namespace')
 
-    @property
-    def producer_name(self) -> str:
-        return self.family.generator.qualname
+    producer_name = AliasProperty[str]('family.generator.qualname')
 
-    @property
-    def producer_module(self) -> GitModuleSource:
-        return self.family.generator.module
+    producer_module = AliasProperty[GitModuleSource]('family.generator.module')
 
 
 @dataclass(frozen=True)

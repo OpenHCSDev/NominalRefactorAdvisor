@@ -34,22 +34,13 @@ from nominal_refactor_advisor.observation_graph import (
 from nominal_refactor_advisor.semantic_algebra import DispatchAxisExpression
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.module_path_record import ModulePathRecord
+from nominal_refactor_advisor.taxonomy import AttributedStrEnum
 
 
-class LiteralKind(StrEnum):
+class LiteralKind(AttributedStrEnum):
     """Literal kinds used by literal-dispatch observations."""
 
     literal_type: type[str] | type[int]
-
-    def __new__(
-        cls,
-        value: str,
-        literal_type: type[str] | type[int],
-    ) -> LiteralKind:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.literal_type = literal_type
-        return member
 
     STRING = ("string", str)
     NUMERIC = ("numeric", int)

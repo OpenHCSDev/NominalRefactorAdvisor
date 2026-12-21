@@ -36,6 +36,8 @@ from nominal_refactor_advisor.codemod_source_edits import (
     SourceTextGeometry,
     SourceTextSpanReplacement,
 )
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import as_ast, is_ast, name_id
 
 
 class _HelperKind:
@@ -142,7 +144,7 @@ class _ClassLocateVisitor(ast.NodeVisitor):
         self._stack.pop()
 
 
-class _DirectClassMemberCollector(ast.NodeVisitor):
+class _DirectClassMemberCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect direct method definitions and member names on a ClassDef."""
 
     def __init__(self) -> None:
@@ -154,10 +156,6 @@ class _DirectClassMemberCollector(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.methods.append(node)
-        self.member_names.add(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.methods.append(node)
         self.member_names.add(node.name)
 
@@ -184,7 +182,7 @@ class _TargetNameRecorder(ast.NodeVisitor):
         self.names.add(node.id)
 
 
-class _MethodLocalCollector(ast.NodeVisitor):
+class _MethodLocalCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect parameter names, local assignments, and parameter annotations for a method."""
 
     def __init__(self, source: str) -> None:
@@ -209,9 +207,6 @@ class _MethodLocalCollector(ast.NodeVisitor):
             self.visit(stmt)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.bound_names.add(node.name)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self.bound_names.add(node.name)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -290,15 +285,8 @@ def _is_none_literal_const(node: ast.Constant) -> bool:
     return node.value is None
 
 
-@singledispatch
 def _is_identity_cmp(_op: ast.cmpop) -> bool:
-    return False
-
-
-@_is_identity_cmp.register(ast.Is)
-@_is_identity_cmp.register(ast.IsNot)
-def _is_identity_cmp_hit(_op: ast.Is | ast.IsNot) -> bool:
-    return True
+    return is_ast(_op, (ast.Is, ast.IsNot))
 
 
 @singledispatch
@@ -376,17 +364,8 @@ def _find_deref_hit(
     return best
 
 
-@singledispatch
 def _is_exit_stmt(_stmt: ast.stmt) -> bool:
-    return False
-
-
-@_is_exit_stmt.register(ast.Return)
-@_is_exit_stmt.register(ast.Raise)
-@_is_exit_stmt.register(ast.Continue)
-@_is_exit_stmt.register(ast.Break)
-def _is_exit_stmt_hit(_stmt: ast.stmt) -> bool:
-    return True
+    return is_ast(_stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break))
 
 
 def _exits_block(stmts: list[ast.stmt]) -> bool:
@@ -403,14 +382,8 @@ def _unwrap_not_unary(expr: ast.UnaryOp) -> ast.expr | None:
     return expr.operand if _is_not_op(expr.op) else None
 
 
-@singledispatch
 def _is_not_op(_op: ast.unaryop) -> bool:
-    return False
-
-
-@_is_not_op.register(ast.Not)
-def _is_not_op_hit(_op: ast.Not) -> bool:
-    return True
+    return is_ast(_op, ast.Not)
 
 
 def _test_matches_dump(test: ast.expr, target_dump: str) -> bool:
@@ -449,14 +422,8 @@ def _nested_stmt_lists_try(stmt: ast.Try | ast.TryStar) -> tuple[list[ast.stmt],
     return tuple(parts)
 
 
-@singledispatch
 def _as_if_stmt(_stmt: ast.stmt) -> ast.If | None:
-    return None
-
-
-@_as_if_stmt.register(ast.If)
-def _as_if_stmt_hit(stmt: ast.If) -> ast.If | None:
-    return stmt
+    return as_ast(_stmt, ast.If)
 
 
 def _scan_block_for_narrowing_loss(
@@ -857,24 +824,12 @@ def _load_name_id_name(node: ast.Name) -> str | None:
     return node.id if _is_load_ctx(node.ctx) else None
 
 
-@singledispatch
 def _is_load_ctx(_ctx: ast.expr_context) -> bool:
-    return False
+    return is_ast(_ctx, ast.Load)
 
 
-@_is_load_ctx.register(ast.Load)
-def _is_load_ctx_hit(_ctx: ast.Load) -> bool:
-    return True
-
-
-@singledispatch
 def _store_name_id(_node: ast.AST) -> str | None:
-    return None
-
-
-@_store_name_id.register(ast.Name)
-def _store_name_id_name(node: ast.Name) -> str | None:
-    return node.id
+    return name_id(_node)
 
 
 @singledispatch

@@ -71,6 +71,9 @@ from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleCons
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
+from nominal_refactor_advisor.semantic_match import is_ast
+from nominal_refactor_advisor.semantic_match import base_simple_name as _base_simple_name
 
 _MAX_CEREMONY_CALL_SITES = 2
 _MAX_CEREMONY_METHODS = 3
@@ -122,17 +125,6 @@ class SlopFactoryModuleProjection(FastSlottedState):
     open_extension_symbols: tuple[str, ...]
     direct_value_references: tuple[tuple[str, str], ...] = ()
     substantive_class_symbols: tuple[str, ...] = ()
-
-
-def _base_simple_name(base: ast.expr) -> str:
-    current: ast.expr = base
-    if isinstance(current, ast.Subscript):
-        current = current.value
-    if isinstance(current, ast.Name):
-        return current.id
-    if isinstance(current, ast.Attribute):
-        return current.attr
-    return ""
 
 
 def _annotation_simple_name(annotation: ast.expr) -> str:
@@ -206,28 +198,8 @@ def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool:
     return _is_str_constant_expr(stmt.value)
 
 
-@singledispatch
 def _node_is_control_or_comprehension(_node: ast.AST) -> bool:
-    return False
-
-
-@_node_is_control_or_comprehension.register(ast.If)
-@_node_is_control_or_comprehension.register(ast.For)
-@_node_is_control_or_comprehension.register(ast.AsyncFor)
-@_node_is_control_or_comprehension.register(ast.While)
-@_node_is_control_or_comprehension.register(ast.Try)
-@_node_is_control_or_comprehension.register(ast.TryStar)
-@_node_is_control_or_comprehension.register(ast.Match)
-@_node_is_control_or_comprehension.register(ast.With)
-@_node_is_control_or_comprehension.register(ast.AsyncWith)
-@_node_is_control_or_comprehension.register(ast.ListComp)
-@_node_is_control_or_comprehension.register(ast.DictComp)
-@_node_is_control_or_comprehension.register(ast.SetComp)
-@_node_is_control_or_comprehension.register(ast.GeneratorExp)
-@_node_is_control_or_comprehension.register(ast.FunctionDef)
-@_node_is_control_or_comprehension.register(ast.AsyncFunctionDef)
-def _node_is_control_or_comprehension_hit(_node: ast.AST) -> bool:
-    return True
+    return is_ast(_node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.With, ast.AsyncWith, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp, ast.FunctionDef, ast.AsyncFunctionDef))
 
 
 def _method_has_substantive_body(method: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -415,7 +387,7 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
         direct_refs: set[tuple[str, str]] = set()
         module_name = parsed_module.module_name
 
-        class _RuntimeClassRefVisitor(ast.NodeVisitor):
+        class _RuntimeClassRefVisitor(FunctionDefVisitorMixin, ast.NodeVisitor):
             def __init__(self) -> None:
                 self._class_stack: list[str] = []
 
@@ -491,9 +463,6 @@ class SlopFactoryModuleFamily(CollectedFamily[SlopFactoryModuleProjection]):
                     self.visit(stmt)
 
             def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-                self._visit_func(node)
-
-            def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
                 self._visit_func(node)
 
             def visit_Call(self, node: ast.Call) -> None:

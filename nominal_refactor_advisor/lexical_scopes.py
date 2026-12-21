@@ -15,6 +15,7 @@ from nominal_refactor_advisor.lexical_bindings import (
     LEXICAL_SCOPE_BINDING_AUTHORITY,
     ScopeBindingCollector,
 )
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 
 class LexicalNameResolution(StrEnum):
@@ -86,15 +87,9 @@ class LexicalScopeABC(ABC):
 
     @property
     def execution_namespace(self) -> ClassNamespaceScope | None:
-        """Only class scopes change lookup ownership as statements execute."""
-
         return None
 
-    @property
-    def class_declaration(self) -> ast.ClassDef | None:
-        """Return the class source owned by this frame, if it is a class scope."""
-
-        return None
+    class_declaration = ConstantProperty[ast.ClassDef | None](None)
 
 
 @dataclass(frozen=True)
@@ -198,9 +193,7 @@ class ClassNamespaceScope(LexicalScopeABC):
     def declarations(self) -> ScopeBindingProjection:
         return ScopeBindingProjection.from_nodes(self.node.body, node=self.node)
 
-    @property
-    def class_declaration(self) -> ast.ClassDef:
-        return self.node
+    class_declaration = AliasProperty[ast.ClassDef]('node')
 
     @property
     def execution_namespace(self) -> ClassNamespaceScope:

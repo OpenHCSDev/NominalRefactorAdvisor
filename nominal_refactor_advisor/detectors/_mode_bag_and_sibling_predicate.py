@@ -47,6 +47,7 @@ from nominal_refactor_advisor.relocation_observations import (
     scoped_definitions,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from nominal_refactor_advisor.semantic_match import as_ast
 
 _MIN_OPTIONAL_PARAMS = 2
 _MIN_SIBLING_PREDICATE_METHODS = 3
@@ -142,51 +143,37 @@ class _ModeBagSignature:
         )
 
 
-class _SingleParamIsNoneProbe(ShallowAstNodeProbe):
-    """Return `param` if `expr` is `param is None`, else empty string."""
-
-    def __init__(self) -> None:
-        self.param = ""
-
-    def visit_Compare(self, node: ast.Compare) -> None:
-        if len(node.ops) != 1:
-            return
-        if not _IdentityOpProbe.is_exact_is(node.ops[0]):
-            return
-        if _LiteralKindProbe.is_none_literal(node.comparators[0]):
-            self.param = _NameOnlyProbe.extract(node.left)
-
-    @classmethod
-    def matched_param(cls, expr: ast.expr) -> str:
-        probe = cls()
-        probe.visit(expr)
-        return probe.param
+def _single_param_is_none_probe(node: ast.AST):
+    node = as_ast(node, ast.Compare)
+    if node is None:
+        return ''
+    _result = ''
+    if len(node.ops) != 1:
+        return _result
+    if not _IdentityOpProbe.is_exact_is(node.ops[0]):
+        return _result
+    if _LiteralKindProbe.is_none_literal(node.comparators[0]):
+        _result = _NameOnlyProbe.extract(node.left)
+    return _result
 
 
-class _SingleTargetAssignProbe(ShallowAstNodeProbe):
-    """Return target variable name if `stmt` is `name = ...`, else empty string."""
-
-    def __init__(self) -> None:
-        self.target = ""
-
-    def visit_Assign(self, node: ast.Assign) -> None:
-        if len(node.targets) == 1:
-            self.target = _NameOnlyProbe.extract(node.targets[0])
-
-    @classmethod
-    def assigned_name(cls, stmt: ast.stmt) -> str:
-        probe = cls()
-        probe.visit(stmt)
-        return probe.target
+def _single_target_assign_probe(node: ast.AST):
+    node = as_ast(node, ast.Assign)
+    if node is None:
+        return ''
+    _result = ''
+    if len(node.targets) == 1:
+        _result = _NameOnlyProbe.extract(node.targets[0])
+    return _result
 
 
 def _is_pure_default_fill_if(stmt: ast.If, param: str) -> bool:
     """Exclude single-arm `if x is None: x = default` normalization guards."""
     if stmt.orelse or len(stmt.body) != 1:
         return False
-    if _SingleParamIsNoneProbe.matched_param(stmt.test) != param:
+    if _single_param_is_none_probe(stmt.test) != param:
         return False
-    return _SingleTargetAssignProbe.assigned_name(stmt.body[0]) == param
+    return _single_target_assign_probe(stmt.body[0]) == param
 
 
 def _is_pure_default_fill_ifexp(expr: ast.IfExp, param: str) -> bool:

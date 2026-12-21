@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nominal_refactor_advisor.ast_field_decoders import import_modules
-from nominal_refactor_advisor.ast_projection import ShallowAstNodeProbe
 from nominal_refactor_advisor.declared_root import DeclaredRoot
 from nominal_refactor_advisor.ast_tools import ParsedModule, ParsedModuleSet
 from nominal_refactor_advisor.detectors._base import (
@@ -34,6 +33,8 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph, SymbolStratumBounds
+from functools import singledispatch
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 @dataclass(frozen=True)
@@ -44,20 +45,27 @@ class _StratumImportSite:
     enclosing_symbol: str
 
 
-class _TypeCheckingTestProbe(ShallowAstNodeProbe):
-    def __init__(self) -> None:
-        self.matched = False
+@singledispatch
+def _type_checking_test_probe(node: ast.AST):
+    del node
+    return False
 
-    def visit_Name(self, node: ast.Name) -> None:
-        if node.id == "TYPE_CHECKING":
-            self.matched = True
+@_type_checking_test_probe.register(ast.Name)
+def _type_checking_test_probe_name(node: ast.Name):
+    _result = False
+    if node.id == 'TYPE_CHECKING':
+        _result = True
+    return _result
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr == "TYPE_CHECKING":
-            self.matched = True
+@_type_checking_test_probe.register(ast.Attribute)
+def _type_checking_test_probe_attribute(node: ast.Attribute):
+    _result = False
+    if node.attr == 'TYPE_CHECKING':
+        _result = True
+    return _result
 
 
-class _AllImportSitesCollector(ast.NodeVisitor):
+class _AllImportSitesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Collect every import site (top-level, TYPE_CHECKING, and local) with exact kind."""
 
     def __init__(self, module: ParsedModule) -> None:
@@ -75,9 +83,7 @@ class _AllImportSitesCollector(ast.NodeVisitor):
         return "top-level"
 
     def visit_If(self, node: ast.If) -> None:
-        probe = _TypeCheckingTestProbe()
-        probe.visit(node.test)
-        if probe.matched:
+        if _type_checking_test_probe(node.test):
             prev = self._in_type_checking
             self._in_type_checking = True
             for stmt in node.body:
@@ -98,15 +104,6 @@ class _AllImportSitesCollector(ast.NodeVisitor):
         self._enclosing_symbol = prev_sym
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        prev_sym = self._enclosing_symbol
-        if not prev_sym:
-            self._enclosing_symbol = node.name
-        self._depth += 1
-        self.generic_visit(node)
-        self._depth -= 1
-        self._enclosing_symbol = prev_sym
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         prev_sym = self._enclosing_symbol
         if not prev_sym:
             self._enclosing_symbol = node.name

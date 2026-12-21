@@ -272,6 +272,7 @@ from nominal_refactor_advisor.refactor_concepts import RefactorConcept
 from nominal_refactor_advisor.analysis_cache import AnalysisCacheStorage
 from nominal_refactor_advisor.analysis_cache import Disabled
 from nominal_refactor_advisor.analysis_cache import Miss
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 def finding_recipe_plan_summary_recipe_line(recipe: RefactorRecipe) -> str:
     """One recipe as the files and declarations it targets, then its reason."""
@@ -1391,9 +1392,7 @@ class JsonSummaryPreparseCachePolicy:
     analysis_cache_dir: Path | None
     focused_report_filter: bool = False
 
-    @property
-    def enabled(self) -> bool:
-        return self.mode.enabled
+    enabled = AliasProperty[bool]('mode.enabled')
 
     @property
     def mode(self) -> JsonPreparseCachePayloadMode:
@@ -2675,9 +2674,7 @@ class MarkdownReportRenderer(ABC):
 
 
 class StandardMarkdownReportRenderer(MarkdownReportRenderer):
-    @property
-    def section_separator(self) -> str:
-        return "\n\n"
+    section_separator = ConstantProperty[str]('\n\n')
 
 
 @dataclass(frozen=True)
@@ -2812,9 +2809,7 @@ class SubmittedCliExecutionOptions(CliExecutionOptions, ExecutionOptions):
     def select_command(self, invocation: CliArguments) -> type[CliCommand] | None:
         return self.command
 
-    @property
-    def mutates_workspace(self) -> bool:
-        return self.execution_mode.applies_changes
+    mutates_workspace = AliasProperty[bool]('execution_mode.applies_changes')
 
     def invoke(self) -> int:
         return main(execution_options=self)
@@ -2914,13 +2909,9 @@ class CliArguments(ParsedAnalysisInvocation):
     def execution_mode(self) -> CodemodExecutionMode:
         return self.execution_options.execution_mode
 
-    @property
-    def detector_config(self) -> DetectorConfig:
-        return self.execution_options.detector_config
+    detector_config = AliasProperty[DetectorConfig]('execution_options.detector_config')
 
-    @property
-    def codemod_plan_sequence(self) -> CodemodPlanSequence:
-        return self.execution_options.codemod_plan_sequence
+    codemod_plan_sequence = AliasProperty[CodemodPlanSequence]('execution_options.codemod_plan_sequence')
 
     @cached_property
     def requested_paths(self) -> tuple[Path, ...]:
@@ -2949,13 +2940,9 @@ class CliArguments(ParsedAnalysisInvocation):
             auto_context=auto_context,
         )
 
-    @property
-    def source_policy(self) -> PythonSourcePathPolicy:
-        return self.execution_options.source_policy
+    source_policy = AliasProperty[PythonSourcePathPolicy]('execution_options.source_policy')
 
-    @property
-    def configured_parse_cache_dir(self) -> Path | None:
-        return self.execution_options.parse_cache.parse_cache_dir
+    configured_parse_cache_dir = AliasProperty[Path | None]('execution_options.parse_cache.parse_cache_dir')
 
     @property
     def installed_family_cache_dir(self) -> Path | None:
@@ -3171,9 +3158,7 @@ class CliReportCommand(CliEarlyExitCommand):
     def markdown(self) -> str:
         raise NotImplementedError
 
-    @property
-    def exit_code(self) -> int:
-        return 0
+    exit_code = ConstantProperty[int](0)
 
     def run(self) -> int:
         with self.installed_module_cache():
@@ -3192,9 +3177,7 @@ class CalibrationCliCommand(CliReportCommand):
     def requested(cls, args: argparse.Namespace) -> bool:
         return args.calibrate is not None
 
-    @property
-    def cache_root(self) -> Path:
-        return self.args.calibrate.parent
+    cache_root = AliasProperty[Path]('args.calibrate.parent')
 
     @cached_property
     def report(self) -> CalibrationReport:
@@ -4845,9 +4828,7 @@ class FindingRecipePlanSynthesisExecution(CodemodSynthesisExecution):
 
     plan: FindingRecipePlan
 
-    @property
-    def finding_plan(self) -> FindingRecipePlan:
-        return self.plan
+    finding_plan = AliasProperty[FindingRecipePlan]('plan')
 
     def unexecuted_payload(self) -> JsonObject:
         return self.plan.resilient_json_payload()
@@ -4876,9 +4857,7 @@ class FindingRecipeClassPlanSynthesisExecution(CodemodSynthesisExecution):
 
     report: FindingRecipeClassPlanReport
 
-    @property
-    def finding_plan(self) -> FindingRecipePlan:
-        return self.report.finding_plan
+    finding_plan = AliasProperty[FindingRecipePlan]('report.finding_plan')
 
     def unexecuted_payload(self) -> JsonObject:
         return json_report_object(self.report)
@@ -4988,9 +4967,7 @@ class CodemodResolveSelectorCliCommand(CodemodSelectorQueryCliCommand):
     def requested(cls, args: argparse.Namespace) -> bool:
         return args.codemod_resolve_selector is not None
 
-    @property
-    def selector_path(self) -> Path:
-        return self.args.codemod_resolve_selector
+    selector_path = AliasProperty[Path]('args.codemod_resolve_selector')
 
 
 class CodemodTargetSourceCliCommand(CodemodSelectorQueryCliCommand):
@@ -5003,9 +4980,7 @@ class CodemodTargetSourceCliCommand(CodemodSelectorQueryCliCommand):
     def requested(cls, args: argparse.Namespace) -> bool:
         return args.codemod_target_source is not None
 
-    @property
-    def selector_path(self) -> Path:
-        return self.args.codemod_target_source
+    selector_path = AliasProperty[Path]('args.codemod_target_source')
 
 
 class CodemodRefactorGoalCliCommand(

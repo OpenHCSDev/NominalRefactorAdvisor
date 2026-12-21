@@ -16,11 +16,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from nominal_refactor_advisor.ast_projection import (
-    AstNodeVisitor,
-    ExpressionReference,
-    ShallowAstNodeProbe,
-)
+from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     CollectedFamilyCacheContext,
@@ -74,6 +70,8 @@ from nominal_refactor_advisor.refactors.collapse_namespace_class import Collapse
 from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
+from functools import singledispatch
+from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
 _TRIVIAL_WRAPPER_BASES: frozenset[str] = frozenset({"object", "Generic"})
@@ -138,17 +136,18 @@ class ClassitisWrapperModuleProjection(CompactModuleIdentity):
     accessed_attrs: frozenset[str]
 
 
-class _MethodDefProbe(ShallowAstNodeProbe):
-    """Return method name when a class body statement is a sync or async def."""
+@singledispatch
+def _method_def_probe(node: ast.AST):
+    del node
+    return ''
 
-    def __init__(self) -> None:
-        self.method_name = ""
+@_method_def_probe.register(ast.FunctionDef)
+def _method_def_probe_functiondef(node: ast.FunctionDef):
+    return node.name
 
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self.method_name = node.name
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        self.method_name = node.name
+@_method_def_probe.register(ast.AsyncFunctionDef)
+def _method_def_probe_asyncfunctiondef(node: ast.AsyncFunctionDef):
+    return node.name
 
 
 class _AnnotationNameCollector(ast.NodeVisitor):
@@ -195,9 +194,8 @@ def _resolve_relative_import_module(
 def _count_non_lifecycle_methods(cls_node: ast.ClassDef) -> int:
     count = 0
     for stmt in cls_node.body:
-        probe = _MethodDefProbe()
-        probe.visit(stmt)
-        if probe.method_name and probe.method_name not in _LIFECYCLE_ONLY_METHODS:
+        probe = _method_def_probe(stmt)
+        if probe and probe not in _LIFECYCLE_ONLY_METHODS:
             count += 1
     return count
 
@@ -207,7 +205,7 @@ def _called_uppercase_name(call_node: ast.Call) -> str:
     return name if _looks_like_class_name(name) else ""
 
 
-class _ModuleFactsVisitor(AstNodeVisitor):
+class _ModuleFactsVisitor(FunctionDefVisitorMixin, AstNodeVisitor):
     """Single-pass AST visitor gathering imports, uppercase calls, refs, and attribute reads."""
 
     def __init__(self, module_name: str, file_path: str) -> None:
@@ -287,9 +285,6 @@ class _ModuleFactsVisitor(AstNodeVisitor):
         self._scope_stack.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        self._visit_func(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
         self._visit_func(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:

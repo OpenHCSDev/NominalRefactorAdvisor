@@ -525,21 +525,7 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         default=None,
     )
 
-    def preflight_reports(
-        self, context: CodemodSelectorContext
-    ) -> tuple[CodemodOperationPreflightReport, ...]:
-        try:
-            self.source_edits(context)
-        except CodemodOperationPreflightError as error:
-            return (error.report,)
-        return (
-            CodemodOperationPreflightReport(
-                operation=self.operation_key(),
-                status=CodemodPreflightStatus.PASSED,
-                message="Dotted class roster collapses cleanly onto a capability mixin",
-                detail=SourceReproofDiagnostic(self.target, ()),
-            ),
-        )
+    preflight_passed_message = 'Dotted class roster collapses cleanly onto a capability mixin'
 
     def source_edits_from_snapshot(
         self, snapshot: CodemodSourceSnapshot

@@ -148,6 +148,7 @@ from nominal_refactor_advisor.semantic_identity import (
 )
 from nominal_refactor_advisor.source_identity import resolved_source_path_text
 from nominal_refactor_advisor.source_location import SourceLocation
+from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 _SEMANTIC_STRING_LITERAL_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]*$")
 _CLASS_SUFFIXES = (
@@ -1707,9 +1708,7 @@ class AuthorityClaimResolution(DataclassJsonReport):
     proof_edges: tuple[AuthorityProofEdge, ...] = ()
     discovery_required: AuthorityDiscoveryRequired | None = None
 
-    @property
-    def is_actionable(self) -> bool:
-        return self.status.is_actionable
+    is_actionable = AliasProperty[bool]('status.is_actionable')
 
     def __post_init__(self) -> None:
         authority_count = len(frozenset(edge.authority_id for edge in self.proof_edges))
@@ -3045,9 +3044,7 @@ class SemanticDerivationCertificate(SemanticDescentCertificate):
     status = DescentStatus.DESCENDS_TO_AUTHORITY
     edge: SemanticDerivationEdge
 
-    @property
-    def proof_edges(self) -> tuple[AuthorityProofEdge, ...]:
-        return self.edge.proof_edges
+    proof_edges = AliasProperty[tuple[AuthorityProofEdge, ...]]('edge.proof_edges')
 
 
 @dataclass(frozen=True)
