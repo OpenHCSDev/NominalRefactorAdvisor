@@ -162,19 +162,9 @@ class DeleteInheritedAutoRegisterConfigurationOperation(
 class DeleteModuleAssignmentsOperation(AssignmentDeletionOperationABC):
     """Delete named module-level assignment statements."""
 
-    def source_authority(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> AssignmentDeletionSource:
-        source_path = self.required_source_path(
-            snapshot,
-            "delete_module_assignments",
-        )
-        module = snapshot.module_nodes_by_file_path[source_path]
-        return AssignmentDeletionSource(
-            source=snapshot.sources_by_file_path[source_path],
-            node=module,
-            file_path=source_path,
-        )
+    def source_authority(self, snapshot: CodemodSourceSnapshot) -> AssignmentDeletionSource:
+        source_path = self.required_source_path(snapshot, 'delete_module_assignments')
+        return AssignmentDeletionSource(source=snapshot.sources_by_file_path[source_path], node=snapshot.module_nodes_by_file_path[source_path], file_path=source_path)
 
 
 def deleted_targets_with_their_imports(
@@ -592,71 +582,28 @@ class DeleteUnusedDeclarationOperation(DeleteTargetOperation):
         CodemodSourceDependencyScope.REPOSITORY
     )
 
-    def _delete_module_level_binding(
-        self,
-        context: CodemodSelectorContext,
-        target_file: str,
-        qualname: str,
-    ) -> tuple[NominalSourceEdit, ...]:
-        if "." in qualname:
-            raise NeedsInput(
-                f"delete_unused_declaration requires a module-level declaration; got {qualname!r} "
-                "(use `delete-member` for class members)",
-                NeededInput.PROOF,
-            )
+    def _delete_module_level_binding(self, context: CodemodSelectorContext, target_file: str, qualname: str) -> tuple[NominalSourceEdit, ...]:
+        if '.' in qualname:
+            raise NeedsInput(f'delete_unused_declaration requires a module-level declaration; got {qualname!r} (use `delete-member` for class members)', NeededInput.PROOF)
         snapshot = context.execution_snapshot()
         parsed_by_path = {mod.file_path: mod for mod in snapshot.parsed_modules}
         resolved_path = str(Path(target_file).resolve())
         target_parsed = parsed_by_path.get(target_file) or parsed_by_path.get(resolved_path)
         if target_parsed is None:
-            raise ValueError(
-                f"Source rewrite target {qualname!r} in {target_file!r} did not resolve to a parsed module in snapshot"
-            )
-        binding = _find_module_binding_statement(
-            target_parsed.module.body,
-            target_parsed.file_path,
-            qualname,
-        )
+            raise ValueError(f'Source rewrite target {qualname!r} in {target_file!r} did not resolve to a parsed module in snapshot')
+        binding = _find_module_binding_statement(target_parsed.module.body, target_parsed.file_path, qualname)
         if binding is None:
-            raise ValueError(
-                f"Source rewrite target {qualname!r} in {target_parsed.file_path!r} "
-                "did not resolve to a top-level class, function, constant, or type alias"
-            )
+            raise ValueError(f'Source rewrite target {qualname!r} in {target_parsed.file_path!r} did not resolve to a top-level class, function, constant, or type alias')
         stmt, value_expr = binding
         if value_expr is not None:
             _check_module_binding_purity(value_expr, qualname)
-        target_symbol = f"{target_parsed.module_name}.{qualname}"
-        references = _find_declaration_references(
-            stmt,
-            target_parsed.file_path,
-            target_parsed.module_name,
-            qualname,
-            target_symbol,
-            snapshot,
-        )
+        references = _find_declaration_references(stmt, target_parsed.file_path, target_parsed.module_name, qualname, f'{target_parsed.module_name}.{qualname}', snapshot)
         if references:
-            sample = ", ".join(references[:5])
-            suffix = f" (+{len(references) - 5} more)" if len(references) > 5 else ""
-            raise NeedsInput(
-                f"`{qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}",
-                NeededInput.PROOF,
-            )
-        deletion = SourceSpanDeletion.for_statement_node(
-            file_path=target_parsed.file_path,
-            source=context.sources_by_file_path[target_parsed.file_path],
-            statement=stmt,
-            rationale=self.rationale or f"Delete unused module-level declaration {qualname!r}.",
-        )
-        return (
-            deletion,
-            *prune_imports_for_removed_statements(
-                snapshot,
-                ((target_parsed.file_path, stmt),),
-                rationale_for_name=lambda bound_name: (
-                    f"Remove import {bound_name!r} whose only reader was deleted."
-                ),
-            ),
-        )
+            sample = ', '.join(references[:5])
+            suffix = f' (+{len(references) - 5} more)' if len(references) > 5 else ''
+            raise NeedsInput(f'`{qualname}` still has {len(references)} indexed reference(s): {sample}{suffix}', NeededInput.PROOF)
+        deletion = SourceSpanDeletion.for_statement_node(file_path=target_parsed.file_path, source=context.sources_by_file_path[target_parsed.file_path], statement=stmt, rationale=self.rationale or f'Delete unused module-level declaration {qualname!r}.')
+        return (deletion, *prune_imports_for_removed_statements(snapshot, ((target_parsed.file_path, stmt),), rationale_for_name=lambda bound_name: f'Remove import {bound_name!r} whose only reader was deleted.'))
 
     def source_edits(
         self,
@@ -723,34 +670,10 @@ class EraseDeadCompatibilityOperation(TargetDeletionOperationABC):
         default=(),
     )
 
-    def deletion_guard_rules(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[ArchitectureGuardRule, ...]:
+    def deletion_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
         _target_identifier, target = self.target_digest(context)
-        call_names = self.forbidden_call_names or (
-            target.qualname.rsplit(".", maxsplit=1)[-1],
-        )
-        reason = (
-            self.rationale
-            or "Erase the dead compatibility path and reject residual uses."
-        )
-        return (
-            ArchitectureGuardRule(
-                rule_id=f"{target.qualname}-no-residual-compatibility-uses",
-                constraints=tuple(
-                    constraint
-                    for constraint in (
-                        ForbiddenAttributeArchitectureGuardConstraint(
-                            self.forbidden_attribute_names
-                        ),
-                        ForbiddenCallArchitectureGuardConstraint(call_names),
-                    )
-                    if constraint.names
-                ),
-                reason=reason,
-            ),
-        )
+        call_names = self.forbidden_call_names or (target.qualname.rsplit('.', maxsplit=1)[-1],)
+        return (ArchitectureGuardRule(rule_id=f'{target.qualname}-no-residual-compatibility-uses', constraints=tuple((constraint for constraint in (ForbiddenAttributeArchitectureGuardConstraint(self.forbidden_attribute_names), ForbiddenCallArchitectureGuardConstraint(call_names)) if constraint.names)), reason=self.rationale or 'Erase the dead compatibility path and reject residual uses.'),)
 
 
 @dataclass(frozen=True, kw_only=True)

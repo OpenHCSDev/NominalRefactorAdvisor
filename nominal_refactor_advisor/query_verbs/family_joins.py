@@ -211,8 +211,7 @@ class _ModuleJoinScanner(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.module and node.level == 0:
             for alias in node.names:
-                bound = alias.asname or alias.name
-                self.imports[bound] = f"{node.module}.{alias.name}"
+                self.imports[alias.asname or alias.name] = f'{node.module}.{alias.name}'
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self.local_classes.add(node.name)

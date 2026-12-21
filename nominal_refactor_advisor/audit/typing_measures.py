@@ -218,11 +218,9 @@ class AnyInTypeExpression(MroDispatch):
     @handles(ast.Subscript)
     def parameterised(self, node: ast.Subscript) -> None:
         origin = self.resolved(node.value)
-        members = [node.slice]
-        if origin is typing.Literal:
-            members = []  # Literal members are values, not types.
+        members = [] if origin is typing.Literal else [node.slice]
         if origin is Annotated:
-            match node.slice:  # The rest is metadata.
+            match node.slice:
                 case ast.Tuple(elts=[declared, *_]):
                     members = [declared]
         for member in members:

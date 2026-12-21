@@ -271,17 +271,9 @@ class PromoteGuardedImportOperation(RefactorRecipeOperation):
             ),
         )
 
-    def source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[ModuleImportMutation, ...]:
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[ModuleImportMutation, ...]:
         source_path = self.required_source_path(context, self.operation_key())
-        rationale = self.rationale or (
-            f"Import {self.import_names!r} from {self.module_name!r} at runtime."
-        )
-        return GuardedImport.promotion_edits(
-            source_path, self.module_name, self.import_names, rationale
-        )
+        return GuardedImport.promotion_edits(source_path, self.module_name, self.import_names, self.rationale or f'Import {self.import_names!r} from {self.module_name!r} at runtime.')
 
 
 PromotedGuardedImportReport = declare_record('PromotedGuardedImportReport', [('file_path', 'str'), ('module_name', 'str'), ('import_names', 'tuple[str, ...]')], _bases=(DataclassJsonReport,))
@@ -1126,180 +1118,79 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         return frozenset(kept)
 
     @classmethod
-    def _dependency_report(
-        cls,
-        context: CodemodSelectorContext,
-        source_table: ModuleSymbolTable,
-        destination_table: ModuleSymbolTable,
-        request: SourceTopLevelSymbolClosureMoveRequest,
-        operation: ModuleSymbolMoveOperation,
-        *,
-        kept_reexports: frozenset[str] = frozenset(),
-    ) -> ModuleMoveDependencyReport:
+    def _dependency_report(cls, context: CodemodSelectorContext, source_table: ModuleSymbolTable, destination_table: ModuleSymbolTable, request: SourceTopLevelSymbolClosureMoveRequest, operation: ModuleSymbolMoveOperation, *, kept_reexports: frozenset[str]=frozenset()) -> ModuleMoveDependencyReport:
         selection = request.selection
         declarations = selection.declarations
-        moved_names = frozenset(
-            bound_name
-            for declaration in declarations
-            for bound_name in declaration.bound_names
-        )
-        moved_dependencies = DeclarationDependencyProjection.from_declarations(
-            tuple(statement for declaration in declarations for statement in declaration.statements)
-        )
-        source_annotation_mode = ModuleAnnotationEvaluationMode.from_module(
-            source_table.module
-        )
-        destination_annotation_mode = ModuleAnnotationEvaluationMode.from_module(
-            destination_table.module
-        )
+        moved_names = frozenset((bound_name for declaration in declarations for bound_name in declaration.bound_names))
+        moved_dependencies = DeclarationDependencyProjection.from_declarations(tuple((statement for declaration in declarations for statement in declaration.statements)))
+        source_annotation_mode = ModuleAnnotationEvaluationMode.from_module(source_table.module)
+        destination_annotation_mode = ModuleAnnotationEvaluationMode.from_module(destination_table.module)
         import_graph = context.module_import_graph
-        source_module_context_names = tuple(
-            sorted(
-                moved_dependencies.names
-                & source_table.implicit_module_names
-                - operation.module_context_names_following(context, source_table, moved_names)
-            )
-        )
-        builtin_dependency_names = (
-            moved_dependencies.names & source_table.unshadowed_builtin_names
-        )
-        destination_builtin_conflict_names = tuple(
-            sorted(builtin_dependency_names & destination_table.explicit_names)
-        )
-        external_names = (
-            moved_dependencies.names
-            - source_table.unshadowed_builtin_names
-            - source_table.implicit_module_names
-        )
-        permits_guarded_import_by_name = {
-            name: (
-                name not in moved_dependencies.execution_names
-                and (
-                    not source_annotation_mode.annotations_execute_at_declaration
-                    or name not in moved_dependencies.evaluated_annotation_names
-                )
-            )
-            for name in external_names
-        }
-        moved_statements = tuple(
-            statement
-            for declaration in selection.declarations
-            for statement in declaration.statements
-        )
+        source_module_context_names = tuple(sorted(moved_dependencies.names & source_table.implicit_module_names - operation.module_context_names_following(context, source_table, moved_names)))
+        destination_builtin_conflict_names = tuple(sorted(moved_dependencies.names & source_table.unshadowed_builtin_names & destination_table.explicit_names))
+        external_names = moved_dependencies.names - source_table.unshadowed_builtin_names - source_table.implicit_module_names
+        permits_guarded_import_by_name = {name: name not in moved_dependencies.execution_names and (not source_annotation_mode.annotations_execute_at_declaration or name not in moved_dependencies.evaluated_annotation_names) for name in external_names}
+        moved_statements = tuple((statement for declaration in selection.declarations for statement in declaration.statements))
         ambiguous_import_list: list[str] = []
-        source_import_bindings_by_name: dict[
-            str, tuple[tuple[ModuleImportBinding, ModuleImportBindingIdentity], ...]
-        ] = {}
+        source_import_bindings_by_name: dict[str, tuple[tuple[ModuleImportBinding, ModuleImportBindingIdentity], ...]] = {}
         sibling_submodule_import_names: set[str] = set()
         for name in sorted(external_names):
-            resolution = source_table.import_dependency_resolution(
-                name,
-                import_graph=import_graph,
-                permits_guarded_import=permits_guarded_import_by_name[name],
-            )
-            if resolution.is_ambiguous and not resolution.is_dotted_package_family:
+            resolution = source_table.import_dependency_resolution(name, import_graph=import_graph, permits_guarded_import=permits_guarded_import_by_name[name])
+            if resolution.is_ambiguous and (not resolution.is_dotted_package_family):
                 ambiguous_import_list.append(name)
                 continue
             if resolution.is_dotted_package_family:
-                all_bindings = source_table.resolved_import_bindings(
-                    name,
-                    import_graph=import_graph,
-                    permits_guarded_import=permits_guarded_import_by_name[name],
-                )
-                submodule_bindings_by_mod: dict[
-                    str, tuple[ModuleImportBinding, ModuleImportBindingIdentity]
-                ] = {}
-                root_binding: tuple[ModuleImportBinding, ModuleImportBindingIdentity] | None = (
-                    None
-                )
+                all_bindings = source_table.resolved_import_bindings(name, import_graph=import_graph, permits_guarded_import=permits_guarded_import_by_name[name])
+                submodule_bindings_by_mod: dict[str, tuple[ModuleImportBinding, ModuleImportBindingIdentity]] = {}
+                root_binding: tuple[ModuleImportBinding, ModuleImportBindingIdentity] | None = None
                 for sub_binding, sub_id in all_bindings:
                     if not isinstance(sub_id, DirectModuleImportBindingIdentity):
                         continue
                     if sub_id.module_name == name:
                         if root_binding is None:
                             root_binding = (sub_binding, sub_id)
-                    elif sub_id.module_name.startswith(f"{name}."):
-                        submodule_bindings_by_mod.setdefault(
-                            sub_id.module_name, (sub_binding, sub_id)
-                        )
+                    elif sub_id.module_name.startswith(f'{name}.'):
+                        submodule_bindings_by_mod.setdefault(sub_id.module_name, (sub_binding, sub_id))
                 sibling_submodule_import_names.add(name)
                 accessed_prefixes = _accessed_dotted_prefixes_on(moved_statements, name)
-                matched_mods = sorted(
-                    mod_name
-                    for mod_name in submodule_bindings_by_mod
-                    if mod_name in accessed_prefixes
-                )
+                matched_mods = sorted((mod_name for mod_name in submodule_bindings_by_mod if mod_name in accessed_prefixes))
                 if matched_mods:
-                    source_import_bindings_by_name[name] = tuple(
-                        submodule_bindings_by_mod[mod_name] for mod_name in matched_mods
-                    )
+                    source_import_bindings_by_name[name] = tuple((submodule_bindings_by_mod[mod_name] for mod_name in matched_mods))
                 elif root_binding is not None:
                     source_import_bindings_by_name[name] = (root_binding,)
                 else:
-                    source_import_bindings_by_name[name] = tuple(
-                        submodule_bindings_by_mod[mod_name]
-                        for mod_name in sorted(submodule_bindings_by_mod)
-                    )
+                    source_import_bindings_by_name[name] = tuple((submodule_bindings_by_mod[mod_name] for mod_name in sorted(submodule_bindings_by_mod)))
                 continue
             binding_and_identity = resolution.binding_and_identity
             if binding_and_identity is None:
                 continue
             binding, identity = binding_and_identity
-            if (
-                isinstance(identity, DirectModuleImportBindingIdentity)
-                and identity.module_name == name
-            ):
-                submodule_bindings = {
-                    sub_id.module_name: (sub_binding, sub_id)
-                    for sub_binding, sub_id in source_table.resolved_import_bindings(
-                        name,
-                        import_graph=import_graph,
-                        permits_guarded_import=permits_guarded_import_by_name[name],
-                    )
-                    if isinstance(sub_id, DirectModuleImportBindingIdentity)
-                    and sub_id.module_name.startswith(f"{name}.")
-                }
+            if isinstance(identity, DirectModuleImportBindingIdentity) and identity.module_name == name:
+                submodule_bindings = {sub_id.module_name: (sub_binding, sub_id) for sub_binding, sub_id in source_table.resolved_import_bindings(name, import_graph=import_graph, permits_guarded_import=permits_guarded_import_by_name[name]) if isinstance(sub_id, DirectModuleImportBindingIdentity) and sub_id.module_name.startswith(f'{name}.')}
                 if submodule_bindings:
                     sibling_submodule_import_names.add(name)
                     accessed_prefixes = _accessed_dotted_prefixes_on(moved_statements, name)
-                    accessed_submods = sorted(
-                        mod_name
-                        for mod_name in submodule_bindings
-                        if mod_name in accessed_prefixes
-                    )
+                    accessed_submods = sorted((mod_name for mod_name in submodule_bindings if mod_name in accessed_prefixes))
                     if accessed_submods:
-                        source_import_bindings_by_name[name] = tuple(
-                            submodule_bindings[mod_name] for mod_name in accessed_submods
-                        )
+                        source_import_bindings_by_name[name] = tuple((submodule_bindings[mod_name] for mod_name in accessed_submods))
                         continue
             source_import_bindings_by_name[name] = (binding_and_identity,)
         ambiguous_import_names = tuple(sorted(ambiguous_import_list))
         source_dependency_import_names = tuple(sorted(source_import_bindings_by_name))
         resolved_import_names = frozenset(source_import_bindings_by_name)
         ambiguous_import_name_set = frozenset(ambiguous_import_names)
-        candidate_source_locals = (
-            external_names
-            - moved_names
-            - resolved_import_names
-            - ambiguous_import_name_set
-        ) & source_table.top_level_names
+        candidate_source_locals = external_names - moved_names - resolved_import_names - ambiguous_import_name_set & source_table.top_level_names
         synthesized_module_loggers_list: list[ModuleLoggerDeclaration] = []
         synthesized_logger_import_sources_list: list[str] = []
         satisfied_logger_names: set[str] = set()
         logger_conflict_names: list[str] = []
         for name in sorted(candidate_source_locals):
-            logger_decl = ModuleLoggerDeclaration.from_module_table(
-                source_table, name, import_graph
-            )
+            logger_decl = ModuleLoggerDeclaration.from_module_table(source_table, name, import_graph)
             if logger_decl is None:
                 continue
             if name in destination_table.top_level_names:
-                dest_logger_decl = ModuleLoggerDeclaration.from_module_table(
-                    destination_table, name, import_graph
-                )
-                if dest_logger_decl is not None and dest_logger_decl.satisfies(
-                    logger_decl
-                ):
+                dest_logger_decl = ModuleLoggerDeclaration.from_module_table(destination_table, name, import_graph)
+                if dest_logger_decl is not None and dest_logger_decl.satisfies(logger_decl):
                     satisfied_logger_names.add(name)
                 else:
                     logger_conflict_names.append(name)
@@ -1307,55 +1198,20 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
             if name in destination_table.import_bindings_by_name:
                 logger_conflict_names.append(name)
                 continue
-            helper_binding = source_table.import_binding_for_dependency(
-                logger_decl.helper_name,
-                import_graph=import_graph,
-                permits_guarded_import=False,
-            )
+            helper_binding = source_table.import_binding_for_dependency(logger_decl.helper_name, import_graph=import_graph, permits_guarded_import=False)
             if helper_binding is not None:
                 _, helper_identity = helper_binding
-                if destination_table.conflicts_with_import_binding(
-                    logger_decl.helper_name,
-                    helper_identity,
-                    import_graph=import_graph,
-                ):
+                if destination_table.conflicts_with_import_binding(logger_decl.helper_name, helper_identity, import_graph=import_graph):
                     logger_conflict_names.append(logger_decl.helper_name)
                     continue
-                if not destination_table.satisfies_import_binding(
-                    logger_decl.helper_name,
-                    helper_identity,
-                    ModuleImportScope.RUNTIME,
-                    import_graph=import_graph,
-                ):
-                    if (
-                        logger_decl.required_import_source
-                        not in synthesized_logger_import_sources_list
-                    ):
-                        synthesized_logger_import_sources_list.append(
-                            logger_decl.required_import_source
-                        )
+                if not destination_table.satisfies_import_binding(logger_decl.helper_name, helper_identity, ModuleImportScope.RUNTIME, import_graph=import_graph):
+                    if logger_decl.required_import_source not in synthesized_logger_import_sources_list:
+                        synthesized_logger_import_sources_list.append(logger_decl.required_import_source)
             synthesized_module_loggers_list.append(logger_decl)
             satisfied_logger_names.add(name)
-        source_local_names = tuple(
-            sorted(
-                candidate_source_locals
-                - satisfied_logger_names
-                - frozenset(logger_conflict_names)
-            )
-        )
-        source_local_resolution = operation.source_local_dependency_resolution(
-            import_graph,
-            source_path=source_table.file_path,
-            destination_table=destination_table,
-            names=source_local_names,
-        )
-        remaining_external_names = (
-            external_names
-            - moved_names
-            - resolved_import_names
-            - ambiguous_import_name_set
-            - source_table.top_level_names
-        )
+        source_local_names = tuple(sorted(candidate_source_locals - satisfied_logger_names - frozenset(logger_conflict_names)))
+        source_local_resolution = operation.source_local_dependency_resolution(import_graph, source_path=source_table.file_path, destination_table=destination_table, names=source_local_names)
+        remaining_external_names = external_names - moved_names - resolved_import_names - ambiguous_import_name_set - source_table.top_level_names
         carried_optional_blocks_by_id: dict[int, ModuleOptionalImportBlock] = {}
         used_optional_blocks_by_id: dict[int, ModuleOptionalImportBlock] = {}
         satisfied_optional_import_names: set[str] = set()
@@ -1368,247 +1224,31 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
                 satisfied_optional_import_names.update(optional_block.bound_names)
                 used_optional_blocks_by_id[id(optional_block)] = optional_block
                 continue
-            conflicting_names = tuple(
-                bound_name
-                for bound_name in optional_block.bound_names
-                if bound_name in destination_table.explicit_names
-            )
+            conflicting_names = tuple((bound_name for bound_name in optional_block.bound_names if bound_name in destination_table.explicit_names))
             if conflicting_names:
                 optional_import_conflict_names.extend(conflicting_names)
                 continue
             carried_optional_blocks_by_id[id(optional_block)] = optional_block
             used_optional_blocks_by_id[id(optional_block)] = optional_block
             satisfied_optional_import_names.update(optional_block.bound_names)
-        carried_optional_import_blocks = tuple(
-            sorted(
-                carried_optional_blocks_by_id.values(),
-                key=lambda block: block.start_line,
-            )
-        )
-        all_used_optional_names = frozenset(
-            bound_name
-            for block in used_optional_blocks_by_id.values()
-            for bound_name in block.bound_names
-        )
-        remaining_optional_references = source_table.referenced_names_excluding(
-            moved_names,
-            all_used_optional_names,
-            extra_excluded_statement_ids=frozenset(
-                id(block.statement) for block in source_table.optional_import_blocks
-            ),
-        )
-        protected_optional_names = (
-            remaining_optional_references
-            | source_table.explicit_reexport_bound_names
-            | kept_reexports
-        )
-        removed_source_optional_import_blocks = tuple(
-            block
-            for block in sorted(
-                used_optional_blocks_by_id.values(),
-                key=lambda item: item.start_line,
-            )
-            if not (protected_optional_names & frozenset(block.bound_names))
-        )
-        unbound_deferred_annotation_names = frozenset(
-            name
-            for name in remaining_external_names
-            if permits_guarded_import_by_name[name]
-            and source_annotation_mode is destination_annotation_mode
-            and name not in source_table.explicit_names
-        )
-        unresolved_names = tuple(
-            sorted(
-                remaining_external_names
-                - satisfied_optional_import_names
-                - frozenset(optional_import_conflict_names)
-                - unbound_deferred_annotation_names
-            )
-        )
-        remaining_references = source_table.referenced_names_excluding(
-            moved_names,
-            source_dependency_import_names,
-        )
-        retained_source_import_names = (
-            sibling_submodule_import_names
-            | remaining_references
-            | source_table.explicit_reexport_bound_names
-            | kept_reexports
-        )
-        import_dependencies = tuple(
-            ModuleMoveImportDependency(
-                binding=binding,
-                identity=identity,
-                destination_import_required=(
-                    not destination_table.satisfies_import_binding(
-                        name,
-                        identity,
-                        binding.request.scope,
-                        import_graph=import_graph,
-                    )
-                ),
-                source_removal_required=binding.requires_source_removal(
-                    retained_source_import_names
-                ),
-                source_scopes=tuple(
-                    dict.fromkeys(
-                        (
-                            binding.request.scope,
-                            *(
-                                bound.request.scope
-                                for bound in source_table.import_bindings_by_name.get(
-                                    name, ()
-                                )
-                            ),
-                        )
-                    )
-                ),
-            )
-            for name, bindings in sorted(source_import_bindings_by_name.items())
-            for binding, identity in bindings
-        )
-        destination_dependency_names = tuple(
-            dependency.name
-            for dependency in import_dependencies
-            if dependency.identity.is_destination_declaration(
-                import_graph,
-                destination_path=destination_table.file_path,
-                bound_name=dependency.name,
-            )
-            and dependency.name in destination_table.top_level_names
-        )
-        destination_import_conflict_names = tuple(
-            dependency.name
-            for dependency in import_dependencies
-            if destination_table.conflicts_with_import_binding(
-                dependency.name,
-                dependency.identity,
-                import_graph=import_graph,
-            )
-        )
-        insertion_line = destination_table.insertion_line_after_bindings(
-            destination_dependency_names,
-            (dependency.scope for dependency in import_dependencies),
-        )
-        source_removal_names = frozenset(
-            dependency.name
-            for dependency in import_dependencies
-            if dependency.source_removal_required
-        )
-        stranded_side_effect_import_names = (
-            _stranded_noqa_f401_imports(
-                source_table,
-                removed_import_names=source_removal_names,
-                kept_reexports=kept_reexports,
-            )
-            if not (source_table.declared_names - moved_names)
-            else ()
-        )
-        stranded_import_side_effect_declarations = (
-            _stranded_import_side_effect_declarations(
-                context,
-                source_table,
-                destination_table,
-                selection,
-                moved_names=moved_names,
-                kept_reexports=kept_reexports,
-                registration_wiring=operation.registration_wiring,
-                destination_is_new=operation.creates_destination_module,
-            )
-        )
-        left_behind_registered_subclasses = (
-            _left_behind_registered_source_subclasses(
-                context,
-                source_table,
-                context.parsed_module_for_source_path(source_table.file_path),
-                destination_table,
-                {
-                    f"{context.parsed_module_for_source_path(source_table.file_path).module_name}.{stmt.name}": stmt
-                    for stmt in _moved_class_statements(selection)
-                },
-                registration_wiring=operation.registration_wiring,
-                registration_anchors=operation.registration_anchors,
-            )
-            if (source_table.declared_names - moved_names)
-            else ()
-        )
-        return ModuleMoveDependencyReport(
-            selection=selection,
-            destination_path=destination_table.file_path,
-            maximum_moved_symbol_count=request.maximum_moved_symbol_count,
-            import_dependencies=import_dependencies,
-            source_local_dependencies=source_local_resolution.import_dependencies,
-            destination_dependency_names=destination_dependency_names,
-            destination_insertion_line=insertion_line,
-            source_annotation_evaluation_mode=source_annotation_mode,
-            destination_annotation_evaluation_mode=(destination_annotation_mode),
-            moved_annotation_count=moved_dependencies.annotation_count,
-            synthesized_module_loggers=tuple(synthesized_module_loggers_list),
-            synthesized_logger_import_sources=tuple(
-                synthesized_logger_import_sources_list
-            ),
-            carried_optional_import_blocks=carried_optional_import_blocks,
-            removed_source_optional_import_blocks=removed_source_optional_import_blocks,
-            obstacles=(
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.SOURCE_LOCAL_DEPENDENCY,
-                    source_local_resolution.unresolved_names,
-                ),
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.SOURCE_MODULE_CONTEXT_DEPENDENCY,
-                    tuple(
-                        operation.module_context_detail(context, name)
-                        for name in source_module_context_names
-                    ),
-                ),
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.DESTINATION_BUILTIN_CONFLICT,
-                    destination_builtin_conflict_names,
-                ),
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.UNRESOLVED_DEPENDENCY,
-                    unresolved_names,
-                ),
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.DESTINATION_READ_BEFORE_DEFINITION,
-                    destination_table.eager_reads_before(frozenset(moved_names), insertion_line),
-                ),
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.AMBIGUOUS_IMPORT_DEPENDENCY,
-                    ambiguous_import_names,
-                ),
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.DESTINATION_IMPORT_CONFLICT,
-                    tuple(
-                        sorted(
-                            {
-                                *destination_import_conflict_names,
-                                *source_local_resolution.destination_conflict_names,
-                                *logger_conflict_names,
-                                *optional_import_conflict_names,
-                            }
-                        )
-                    ),
-                ),
-                ModuleMoveObstacle.for_annotation_evaluation(
-                    source_mode=source_annotation_mode,
-                    destination_mode=destination_annotation_mode,
-                    annotation_count=moved_dependencies.annotation_count,
-                ),
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.STRANDED_SIDE_EFFECT_IMPORT,
-                    stranded_side_effect_import_names,
-                ),
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.STRANDED_IMPORT_SIDE_EFFECT_DECLARATION,
-                    stranded_import_side_effect_declarations,
-                ),
-                ModuleMoveObstacle(
-                    ModuleMoveObstacleKind.LEFT_BEHIND_REGISTERED_SUBCLASSES,
-                    left_behind_registered_subclasses,
-                ),
-            ),
-        )
+        carried_optional_import_blocks = tuple(sorted(carried_optional_blocks_by_id.values(), key=lambda block: block.start_line))
+        all_used_optional_names = frozenset((bound_name for block in used_optional_blocks_by_id.values() for bound_name in block.bound_names))
+        remaining_optional_references = source_table.referenced_names_excluding(moved_names, all_used_optional_names, extra_excluded_statement_ids=frozenset((id(block.statement) for block in source_table.optional_import_blocks)))
+        protected_optional_names = remaining_optional_references | source_table.explicit_reexport_bound_names | kept_reexports
+        removed_source_optional_import_blocks = tuple((block for block in sorted(used_optional_blocks_by_id.values(), key=lambda item: item.start_line) if not protected_optional_names & frozenset(block.bound_names)))
+        unbound_deferred_annotation_names = frozenset((name for name in remaining_external_names if permits_guarded_import_by_name[name] and source_annotation_mode is destination_annotation_mode and (name not in source_table.explicit_names)))
+        unresolved_names = tuple(sorted(remaining_external_names - satisfied_optional_import_names - frozenset(optional_import_conflict_names) - unbound_deferred_annotation_names))
+        remaining_references = source_table.referenced_names_excluding(moved_names, source_dependency_import_names)
+        retained_source_import_names = sibling_submodule_import_names | remaining_references | source_table.explicit_reexport_bound_names | kept_reexports
+        import_dependencies = tuple((ModuleMoveImportDependency(binding=binding, identity=identity, destination_import_required=not destination_table.satisfies_import_binding(name, identity, binding.request.scope, import_graph=import_graph), source_removal_required=binding.requires_source_removal(retained_source_import_names), source_scopes=tuple(dict.fromkeys((binding.request.scope, *(bound.request.scope for bound in source_table.import_bindings_by_name.get(name, ())))))) for name, bindings in sorted(source_import_bindings_by_name.items()) for binding, identity in bindings))
+        destination_dependency_names = tuple((dependency.name for dependency in import_dependencies if dependency.identity.is_destination_declaration(import_graph, destination_path=destination_table.file_path, bound_name=dependency.name) and dependency.name in destination_table.top_level_names))
+        destination_import_conflict_names = tuple((dependency.name for dependency in import_dependencies if destination_table.conflicts_with_import_binding(dependency.name, dependency.identity, import_graph=import_graph)))
+        insertion_line = destination_table.insertion_line_after_bindings(destination_dependency_names, (dependency.scope for dependency in import_dependencies))
+        source_removal_names = frozenset((dependency.name for dependency in import_dependencies if dependency.source_removal_required))
+        stranded_side_effect_import_names = _stranded_noqa_f401_imports(source_table, removed_import_names=source_removal_names, kept_reexports=kept_reexports) if not source_table.declared_names - moved_names else ()
+        stranded_import_side_effect_declarations = _stranded_import_side_effect_declarations(context, source_table, destination_table, selection, moved_names=moved_names, kept_reexports=kept_reexports, registration_wiring=operation.registration_wiring, destination_is_new=operation.creates_destination_module)
+        left_behind_registered_subclasses = _left_behind_registered_source_subclasses(context, source_table, context.parsed_module_for_source_path(source_table.file_path), destination_table, {f'{context.parsed_module_for_source_path(source_table.file_path).module_name}.{stmt.name}': stmt for stmt in _moved_class_statements(selection)}, registration_wiring=operation.registration_wiring, registration_anchors=operation.registration_anchors) if source_table.declared_names - moved_names else ()
+        return ModuleMoveDependencyReport(selection=selection, destination_path=destination_table.file_path, maximum_moved_symbol_count=request.maximum_moved_symbol_count, import_dependencies=import_dependencies, source_local_dependencies=source_local_resolution.import_dependencies, destination_dependency_names=destination_dependency_names, destination_insertion_line=insertion_line, source_annotation_evaluation_mode=source_annotation_mode, destination_annotation_evaluation_mode=destination_annotation_mode, moved_annotation_count=moved_dependencies.annotation_count, synthesized_module_loggers=tuple(synthesized_module_loggers_list), synthesized_logger_import_sources=tuple(synthesized_logger_import_sources_list), carried_optional_import_blocks=carried_optional_import_blocks, removed_source_optional_import_blocks=removed_source_optional_import_blocks, obstacles=(ModuleMoveObstacle(ModuleMoveObstacleKind.SOURCE_LOCAL_DEPENDENCY, source_local_resolution.unresolved_names), ModuleMoveObstacle(ModuleMoveObstacleKind.SOURCE_MODULE_CONTEXT_DEPENDENCY, tuple((operation.module_context_detail(context, name) for name in source_module_context_names))), ModuleMoveObstacle(ModuleMoveObstacleKind.DESTINATION_BUILTIN_CONFLICT, destination_builtin_conflict_names), ModuleMoveObstacle(ModuleMoveObstacleKind.UNRESOLVED_DEPENDENCY, unresolved_names), ModuleMoveObstacle(ModuleMoveObstacleKind.DESTINATION_READ_BEFORE_DEFINITION, destination_table.eager_reads_before(frozenset(moved_names), insertion_line)), ModuleMoveObstacle(ModuleMoveObstacleKind.AMBIGUOUS_IMPORT_DEPENDENCY, ambiguous_import_names), ModuleMoveObstacle(ModuleMoveObstacleKind.DESTINATION_IMPORT_CONFLICT, tuple(sorted({*destination_import_conflict_names, *source_local_resolution.destination_conflict_names, *logger_conflict_names, *optional_import_conflict_names}))), ModuleMoveObstacle.for_annotation_evaluation(source_mode=source_annotation_mode, destination_mode=destination_annotation_mode, annotation_count=moved_dependencies.annotation_count), ModuleMoveObstacle(ModuleMoveObstacleKind.STRANDED_SIDE_EFFECT_IMPORT, stranded_side_effect_import_names), ModuleMoveObstacle(ModuleMoveObstacleKind.STRANDED_IMPORT_SIDE_EFFECT_DECLARATION, stranded_import_side_effect_declarations), ModuleMoveObstacle(ModuleMoveObstacleKind.LEFT_BEHIND_REGISTERED_SUBCLASSES, left_behind_registered_subclasses)))
 
     def source_edits(
         self,
@@ -1729,26 +1369,10 @@ class SourceTopLevelSymbolClosureMovePlan(SourceTopLevelSymbolClosureMoveCarrier
         edits.extend(self.consumer_edits)
         return tuple(edits)
 
-    def destination_insertion(
-        self,
-        context: CodemodSelectorContext,
-    ) -> SourceInsertion:
+    def destination_insertion(self, context: CodemodSelectorContext) -> SourceInsertion:
         destination_source = context.sources_by_file_path[self.destination_path]
         insertion_line = self.dependency_report.destination_insertion_line
-        leading_boundary = self.source_blocks[0].declaration.destination_boundary
-        return SourceInsertion(
-            file_path=self.destination_path,
-            insertion_line=insertion_line,
-            inserted_lines=SourceTargetEditor.source_lines(
-                self.destination_source(destination_source, insertion_line, context)
-            ),
-            leading_boundary=leading_boundary,
-            rationale=self.rationale
-            or (
-                f"Move symbols {self.dependency_report.moved_symbol_names!r} "
-                f"into {self.destination_path!r}."
-            ),
-        )
+        return SourceInsertion(file_path=self.destination_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(self.destination_source(destination_source, insertion_line, context)), leading_boundary=self.source_blocks[0].declaration.destination_boundary, rationale=self.rationale or f'Move symbols {self.dependency_report.moved_symbol_names!r} into {self.destination_path!r}.')
 
     def destination_source(
         self,
@@ -2933,20 +2557,10 @@ class AutomaticModuleDestinationOperationABC(NewModuleSymbolMoveOperationABC):
     existing_operation_type: ClassVar[type[ModuleSymbolMoveOperation]]
     new_operation_type: ClassVar[type[ModuleSymbolMoveOperation]]
 
-    def resolve_for_context(
-        self,
-        context: CodemodSelectorContext,
-    ) -> ModuleSymbolMoveOperation:
+    def resolve_for_context(self, context: CodemodSelectorContext) -> ModuleSymbolMoveOperation:
         destination = context.module_import_graph.source_file_for_path(self.destination_path)
-        operation_type = (
-            self.new_operation_type if destination is None else self.existing_operation_type
-        )
-        constructor: Callable[..., ModuleSymbolMoveOperation] = operation_type
-        return constructor(**{
-            field.name: getattr(self, field.name)
-            for field in fields(operation_type)
-            if field.init
-        })
+        operation_type = self.new_operation_type if destination is None else self.existing_operation_type
+        return operation_type(**{field.name: getattr(self, field.name) for field in fields(operation_type) if field.init})
 
 
 ExtractSymbolClosureOperation = declare_record('ExtractSymbolClosureOperation', _bases=(AutomaticModuleDestinationOperationABC, DependencyClosureModuleSymbolSelectionOperationABC, SourceBindingPreservingModuleSymbolMoveOperationABC), kw_only=True, namespace={'existing_operation_type': MoveSymbolClosureToModuleOperation, 'new_operation_type': ExtractSymbolClosureToNewModuleOperation})
@@ -3208,90 +2822,39 @@ class _ScriptEntry:
             cls(cast(ast.If, statement)) for statement in module.body if is_script_guard(statement)
         )
 
-    def successor_edits(
-        self,
-        context: CodemodSelectorContext,
-        source_path: str,
-        successor_path: str | None,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def successor_edits(self, context: CodemodSelectorContext, source_path: str, successor_path: str | None) -> tuple[NominalSourceEdit, ...]:
         """The block at the end of the successor, and the imports it needs there.
-        Each name it runs is the source's import of it, the same proved
-        dependency a relocated declaration carries: one the successor declares or
-        already imports needs nothing, one it binds to another object refuses,
-        and every other one is imported into the successor from where it is
-        declared. A name the source does not bind refuses."""
-
-        where = f"{source_path!r}:{self.statement.lineno}"
+            Each name it runs is the source's import of it, the same proved
+            dependency a relocated declaration carries: one the successor declares or
+            already imports needs nothing, one it binds to another object refuses,
+            and every other one is imported into the successor from where it is
+            declared. A name the source does not bind refuses."""
+        where = f'{source_path!r}:{self.statement.lineno}'
         if successor_path is None:
-            raise ValueError(
-                f"{where} runs the module as a script; declare its successor_path as an existing module"
-            )
+            raise ValueError(f'{where} runs the module as a script; declare its successor_path as an existing module')
         source_module = context.module_nodes_by_file_path[source_path]
         successor_module = context.module_nodes_by_file_path[successor_path]
         if _ScriptEntry.of(successor_module):
-            raise ValueError(f"{successor_path!r} already runs as a script; {where} cannot join it")
+            raise ValueError(f'{successor_path!r} already runs as a script; {where} cannot join it')
         import_graph = context.module_import_graph
-        source_table = ModuleSymbolTable(
-            file_path=source_path,
-            source=context.sources_by_file_path[source_path],
-            module=source_module,
-        )
-        successor_table = ModuleSymbolTable(
-            file_path=successor_path,
-            source=context.sources_by_file_path[successor_path],
-            module=successor_module,
-        )
+        source_table = ModuleSymbolTable(file_path=source_path, source=context.sources_by_file_path[source_path], module=source_module)
+        successor_table = ModuleSymbolTable(file_path=successor_path, source=context.sources_by_file_path[successor_path], module=successor_module)
         imports: list[ModuleImportMutation] = []
         unbound: list[str] = []
         for name in sorted(self.runs(source_module)):
-            resolved = source_table.import_binding_for_dependency(
-                name, import_graph=import_graph, permits_guarded_import=False
-            )
+            resolved = source_table.import_binding_for_dependency(name, import_graph=import_graph, permits_guarded_import=False)
             if resolved is None:
                 unbound.append(name)
                 continue
             binding, identity = resolved
-            if identity.is_destination_declaration(
-                import_graph, destination_path=successor_path, bound_name=name
-            ) or successor_table.satisfies_import_binding(
-                name, identity, binding.request.scope, import_graph=import_graph
-            ):
+            if identity.is_destination_declaration(import_graph, destination_path=successor_path, bound_name=name) or successor_table.satisfies_import_binding(name, identity, binding.request.scope, import_graph=import_graph):
                 continue
             if successor_table.conflicts_with_import_binding(name, identity, import_graph=import_graph):
-                raise ValueError(
-                    f"{where} runs {name!r}, which {successor_path!r} binds to another object"
-                )
-            imports.append(
-                ModuleImportMutation.from_source(
-                    file_path=successor_path,
-                    import_source=identity.source_for(
-                        import_graph,
-                        importing_file_path=successor_path,
-                        scope=binding.request.scope,
-                        bound_name=name,
-                    ),
-                    rationale=f"The script entry moved from {source_path!r} runs {name!r}.",
-                )
-            )
+                raise ValueError(f'{where} runs {name!r}, which {successor_path!r} binds to another object')
+            imports.append(ModuleImportMutation.from_source(file_path=successor_path, import_source=identity.source_for(import_graph, importing_file_path=successor_path, scope=binding.request.scope, bound_name=name), rationale=f'The script entry moved from {source_path!r} runs {name!r}.'))
         if unbound:
-            raise ValueError(
-                f"{where} runs {unbound!r} as a script, which the source "
-                f"{source_path!r} does not bind"
-            )
-        successor_source = context.sources_by_file_path[successor_path]
-        return (
-            *imports,
-            SourceInsertion(
-                file_path=successor_path,
-                insertion_line=len(successor_source.splitlines()) + 1,
-                inserted_lines=SourceTargetEditor.source_lines(
-                    "\n\n"
-                    + ast.get_source_segment(context.sources_by_file_path[source_path], self.statement)
-                    + "\n"
-                ),
-                rationale=f"Running {source_path!r} as a script now runs {successor_path!r}.",
-            ),
-        )
+            raise ValueError(f'{where} runs {unbound!r} as a script, which the source {source_path!r} does not bind')
+        return (*imports, SourceInsertion(file_path=successor_path, insertion_line=len(context.sources_by_file_path[successor_path].splitlines()) + 1, inserted_lines=SourceTargetEditor.source_lines('\n\n' + ast.get_source_segment(context.sources_by_file_path[source_path], self.statement) + '\n'), rationale=f'Running {source_path!r} as a script now runs {successor_path!r}.'))
 
     def runs(self, module: ast.Module) -> frozenset[str]:
         """The names the block reads from the module: its loads, less the names it
@@ -3741,27 +3304,15 @@ class _ModuleIdentityStrings:
             source = parsed.source
             if not may_mention(source):
                 continue
-            matching_strings, node_index = self._matching_string_constants(
-                parsed, may_mention_value
-            )
+            matching_strings, node_index = self._matching_string_constants(parsed, may_mention_value)
             if matching_strings:
-                matching_strings = parsed.fact(ModuleProseDocstrings).excluding(
-                    matching_strings
-                )
+                matching_strings = parsed.fact(ModuleProseDocstrings).excluding(matching_strings)
             geometry: SourceTextGeometry | None = None
             replacements: list[SourceTextSpanReplacement] = []
             if matching_strings:
                 geometry = SourceTextGeometry(source)
-                retained = (
-                    self._retained_nodes(node_index or parsed.fact(ModuleNodeIndex))
-                    if self.retained_calls
-                    else frozenset()
-                )
-                retained = retained | frozenset(
-                    node_id
-                    for origin in self.source_inputs
-                    for node_id in origin.retained_nodes(file_path, source, matching_strings)
-                )
+                retained = self._retained_nodes(node_index or parsed.fact(ModuleNodeIndex)) if self.retained_calls else frozenset()
+                retained = retained | frozenset((node_id for origin in self.source_inputs for node_id in origin.retained_nodes(file_path, source, matching_strings)))
                 for node in matching_strings:
                     if id(node) in retained:
                         continue
@@ -3770,21 +3321,10 @@ class _ModuleIdentityStrings:
                         continue
                     start, end = offsets
                     segment = source[start:end]
-                    routed: list[tuple[int, int]] = []
-                    for match in embedded.matches(segment):
-                        if self._routes_embedded_import(
-                            f"{file_path!r}:{node.lineno}", embedded.names(match)
-                        ):
-                            routed.append(match.span())
-                    replacements.extend(
-                        self.string_replacements(
-                            context, f"{file_path!r}:{node.lineno}", segment, start, routed
-                        )
-                    )
+                    routed: list[tuple[int, int]] = [match.span() for match in embedded.matches(segment) if self._routes_embedded_import(f'{file_path!r}:{node.lineno}', embedded.names(match))]
+                    replacements.extend(self.string_replacements(context, f'{file_path!r}:{node.lineno}', segment, start, routed))
             if node_index is not None:
-                glued = self._glued_replacements(
-                    context, file_path, node_index, geometry, source
-                )
+                glued = self._glued_replacements(context, file_path, node_index, geometry, source)
                 replacements.extend(glued)
             if replacements:
                 if geometry is None:

@@ -1423,16 +1423,14 @@ class ProductFlowRepository(
     @cached_property
     def function_attribute_owners(self) -> dict[str, str]:
         """Each function bound as an attribute, with its owner: the class whose body or the module whose top level declares it."""
-
         owners: dict[str, str] = {}
         for symbol, declaration in self.function_declarations_by_symbol.items():
             module = declaration.identity.module_name
-            qualname = declaration.identity.qualname
-            owner_qualname, _dot, _name = qualname.rpartition(".")
+            owner_qualname, _dot, _name = declaration.identity.qualname.rpartition('.')
             if not owner_qualname:
                 owners[symbol] = module
             elif declaration.owner_class.is_class(owner_qualname):
-                owners[symbol] = f"{module}.{owner_qualname}"
+                owners[symbol] = f'{module}.{owner_qualname}'
         return owners
 
     @cached_property
@@ -1535,47 +1533,21 @@ class ProductFlowRepository(
             """
         return () if not isinstance(call.target, BareCallTargetReference) or name not in self.COMPUTED_FETCH_BUILTINS or self._lexical_binding_exists(context, LexicalValueReference(name), call.position) else call.arguments.positional
 
-    def _dynamic_fetch_call(
-        self,
-        context: CompactFlowContext,
-        call: CompactFunctionCall,
-        possible_symbols: tuple[str, ...],
-    ) -> CompactDynamicFetch | None:
+    def _dynamic_fetch_call(self, context: CompactFlowContext, call: CompactFunctionCall, possible_symbols: tuple[str, ...]) -> CompactDynamicFetch | None:
         target = call.target
         name = target.terminal_name
-        if any(
-            observer.exposes_namespace(call, possible_symbols)
-            for observer in CompactLocalSignatureObserver
-        ):
+        if any((observer.exposes_namespace(call, possible_symbols) for observer in CompactLocalSignatureObserver)):
             return CompactDynamicFetch(context, call.line, None, None)
         if name in self.COMPUTED_FETCH_CALLS:
             return CompactDynamicFetch(context, call.line, None, None)
-        if (
-            isinstance(target, BareCallTargetReference)
-            and (
-                name in (BuiltinCallName.GLOBALS, BuiltinCallName.LOCALS)
-                or (name == BuiltinCallName.VARS and not call.arguments.positional)
-            )
-            and not self._lexical_binding_exists(
-
-                context, LexicalValueReference(name), call.position
-            )
-        ):
-            return CompactDynamicFetch(
-                context, call.line, None, self._scope_namespace_owners(context, name)
-            )
+        if isinstance(target, BareCallTargetReference) and (name in (BuiltinCallName.GLOBALS, BuiltinCallName.LOCALS) or (name == BuiltinCallName.VARS and (not call.arguments.positional))) and (not self._lexical_binding_exists(context, LexicalValueReference(name), call.position)):
+            return CompactDynamicFetch(context, call.line, None, self._scope_namespace_owners(context, name))
         positional = self._computed_fetch_arguments(context, call, name)
         if not positional:
             return None
         receiver = positional[0].value.lexical_reference
-        receiver_classes = (
-            None
-            if receiver is None
-            else self._receiver_classes(context, receiver, call.line, call.position)
-        )
-        attribute_name = None
-        if len(call.arguments.positional) >= 2:
-            attribute_name = call.arguments.positional[1].value.value.constant_string
+        receiver_classes = None if receiver is None else self._receiver_classes(context, receiver, call.line, call.position)
+        attribute_name = call.arguments.positional[1].value.value.constant_string if len(call.arguments.positional) >= 2 else None
         if self.dynamic_attribute_owners:
             attribute_name = None
         return CompactDynamicFetch(context, call.line, attribute_name, receiver_classes)
@@ -1583,20 +1555,19 @@ class ProductFlowRepository(
     def _receiver_classes(self, context: CompactFlowContext, receiver: LexicalValueReference, line: int, position: CompactFlowPosition) -> frozenset[str] | None:
         """The classes whose functions a fetched receiver can hold, or None when unproved.
 
-            A name still holding its entry value is typed by its declaration: the
-            method's own receiver (`self`, `cls`) by its class, a parameter by its
-            annotation (`X`, `type[X]`, `X | None`, `Optional[X]`). Either can be
-            an instance or class object of a subclass, so it holds the functions of
-            the class family: the classes, their ancestors and descendants, and the
-            descendants' ancestors. The method's own `self.x` is typed by the
-            annotation its class declares for `x`, the same way. A local bound to
-            one call's unchanged result is typed by the class the call constructs
-            or its callee's declared return class, each as its family. A
-            class object reference holds its class's and ancestors' functions.
-            Anything else is unproved.
-            """
-        declaration = context.declaration
-        if declaration is not None and (not receiver.attribute_path) and (context.flow.value_origin_for(receiver, position).exact_origin == receiver):
+                A name still holding its entry value is typed by its declaration: the
+                method's own receiver (`self`, `cls`) by its class, a parameter by its
+                annotation (`X`, `type[X]`, `X | None`, `Optional[X]`). Either can be
+                an instance or class object of a subclass, so it holds the functions of
+                the class family: the classes, their ancestors and descendants, and the
+                descendants' ancestors. The method's own `self.x` is typed by the
+                annotation its class declares for `x`, the same way. A local bound to
+                one call's unchanged result is typed by the class the call constructs
+                or its callee's declared return class, each as its family. A
+                class object reference holds its class's and ancestors' functions.
+                Anything else is unproved.
+                """
+        if context.declaration is not None and (not receiver.attribute_path) and (context.flow.value_origin_for(receiver, position).exact_origin == receiver):
             declared = self._declared_receiver_classes(context, receiver.root_name)
             if declared is not None:
                 return self._class_families(declared)

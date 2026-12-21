@@ -93,16 +93,7 @@ ExplicitGenericParamBinding = declare_record('ExplicitGenericParamBinding', _bas
 DefaultedGenericParamBinding = declare_record('DefaultedGenericParamBinding', _bases=(GenericParamBindingRow,), namespace={'_detail_text': lambda self: f'defaulted from {self.location}'})
 
 
-@dataclass(frozen=True)
-class MroGenericBaseBindings(TextReportRow):
-    """Effective generic parameter bindings for one generic base class in an MRO."""
-
-    base: str
-    bindings: tuple[GenericParamBindingRow, ...]
-
-    def lines(self) -> list[str]:
-        header = f"    {self.base} ({self.location}):"
-        return [header, *(row.render_line() for row in self.bindings)]
+MroGenericBaseBindings = declare_record('MroGenericBaseBindings', [('base', 'str'), ('bindings', 'tuple[GenericParamBindingRow, ...]')], _bases=(TextReportRow,), namespace={'lines': lambda self: [f'    {self.base} ({self.location}):', *(row.render_line() for row in self.bindings)]})
 
 
 @dataclass(frozen=True)
@@ -149,10 +140,7 @@ class _ClassDefFinder(ast.NodeVisitor):
 
 
 def _keyword_unparsed(call: ast.Call, arg_name: str) -> str | None:
-    for kw in call.keywords:
-        if kw.arg == arg_name:
-            return ast.unparse(kw.value)
-    return None
+    return next((ast.unparse(kw.value) for kw in call.keywords if kw.arg == arg_name), None)
 
 
 

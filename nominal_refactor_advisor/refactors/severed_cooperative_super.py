@@ -48,51 +48,22 @@ SeveredCooperativeSuperSpec = declare_record('SeveredCooperativeSuperSpec', [('f
 SeveredCooperativeSuperSite = declare_record('SeveredCooperativeSuperSite', [('spec', 'SeveredCooperativeSuperSpec'), ('mixin_file_path', 'str'), ('mixin_method_line', 'int')])
 
 
-def _build_void_restore_edits(
-    *,
-    geometry: SourceTextGeometry,
-    file_path: str,
-    subclass_method: FunctionNode,
-    mixin_method: FunctionNode,
-    mixin_qualname: str,
-    rationale: str,
-) -> tuple[NominalSourceEdit, ...]:
+def _build_void_restore_edits(*, geometry: SourceTextGeometry, file_path: str, subclass_method: FunctionNode, mixin_method: FunctionNode, mixin_qualname: str, rationale: str) -> tuple[NominalSourceEdit, ...]:
     """Restore a void lifecycle hook whose mixin executes `super().m(...)` as a statement."""
     if not _has_void_only_returns(subclass_method):
-        raise NeedsInput(
-            f"override `{subclass_method.name}` returns a value and cannot mechanically prepend void cooperative `super()` from `{mixin_qualname}`",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'override `{subclass_method.name}` returns a value and cannot mechanically prepend void cooperative `super()` from `{mixin_qualname}`', NeededInput.SOURCE_CHANGE)
     call_src = _render_forwarded_super_call(subclass_method, mixin_method)
     if call_src is None:
-        raise NeedsInput(
-            f"override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`",
-            NeededInput.SOURCE_CHANGE,
-        )
-    if any(isinstance(node, ast.Return) for node in _body_non_nested_nodes(subclass_method)):
-        raise NeedsInput(
-            f"override `{subclass_method.name}` has explicit return paths; add `{call_src}` in source",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'override `{subclass_method.name}` signature does not cleanly match cooperative mixin `{mixin_qualname}.{mixin_method.name}`', NeededInput.SOURCE_CHANGE)
+    if any((isinstance(node, ast.Return) for node in _body_non_nested_nodes(subclass_method))):
+        raise NeedsInput(f'override `{subclass_method.name}` has explicit return paths; add `{call_src}` in source', NeededInput.SOURCE_CHANGE)
     body_stmts = _strip_leading_docstring(subclass_method.body)
     if not body_stmts:
-        raise NeedsInput(
-            f"override `{subclass_method.name}` has an empty body",
-            NeededInput.SOURCE_CHANGE,
-        )
-    first_stmt = body_stmts[0]
-    insert_line = first_stmt.lineno
+        raise NeedsInput(f'override `{subclass_method.name}` has an empty body', NeededInput.SOURCE_CHANGE)
+    insert_line = body_stmts[0].lineno
     indent = geometry.line_indent(geometry.line_anchor_offset(insert_line))
-    prefix = "await " if isinstance(subclass_method, ast.AsyncFunctionDef) else ""
-    inserted_line = f"{indent}{prefix}{call_src}\n"
-    return (
-        SourceInsertion(
-            file_path=file_path,
-            insertion_line=insert_line,
-            inserted_lines=SourceTargetEditor.source_lines(inserted_line),
-            rationale=rationale,
-        ),
-    )
+    prefix = 'await ' if isinstance(subclass_method, ast.AsyncFunctionDef) else ''
+    return (SourceInsertion(file_path=file_path, insertion_line=insert_line, inserted_lines=SourceTargetEditor.source_lines(f'{indent}{prefix}{call_src}\n'), rationale=rationale),)
 
 
 def _build_tuple_extend_restore_edits(
@@ -226,12 +197,7 @@ class _MethodBodyDefaultProbe(ast.NodeVisitor):
     def classify(self, func: FunctionNode) -> tuple[bool, bool, bool]:
         for stmt in _strip_leading_docstring(func.body):
             self.visit(stmt)
-        if self._non_delete_count == 0:
-            return (True, False, False)
-        is_noop = self._all_noop
-        is_raise = self._non_delete_count == 1 and self._saw_raise
-        is_falsy = self._non_delete_count == 1 and self._saw_falsy_return
-        return (is_noop, is_raise, is_falsy)
+        return (True, False, False) if self._non_delete_count == 0 else (self._all_noop, self._non_delete_count == 1 and self._saw_raise, self._non_delete_count == 1 and self._saw_falsy_return)
 
     def visit_Delete(self, node: ast.Delete) -> None:
         return

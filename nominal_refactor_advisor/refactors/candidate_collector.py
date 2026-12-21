@@ -161,32 +161,9 @@ class CandidateCollectorMigration:
 
     def candidate_declaration_insertion(self) -> SourceInsertion:
         body = ClassBodySourceAuthority(node=self.node, source=self.source)
-        anchor = next(
-            (
-                statement
-                for statement in self.node.body
-                if isinstance(statement, ast.FunctionDef)
-                and statement.name == IssueDetector._collect_findings.__name__
-            ),
-            None,
-        )
-        insertion_line = (
-            NamedDeclarationSourceAuthority(
-                anchor, self.source
-            ).declaration_line_span.start_line
-            if anchor is not None
-            else body.declaration_insert_line + 1
-        )
-        indent = body.indentation
-        return SourceInsertion(
-            file_path=self.target.file_path,
-            insertion_line=insertion_line,
-            inserted_lines=SourceTargetEditor.source_lines(
-                f"{indent}{self.candidate.collector_declaration_source}\n\n"
-            ),
-            rationale=self.rationale
-            or "Declare the detector candidate collector strategy.",
-        )
+        anchor = next((statement for statement in self.node.body if isinstance(statement, ast.FunctionDef) and statement.name == IssueDetector._collect_findings.__name__), None)
+        insertion_line = NamedDeclarationSourceAuthority(anchor, self.source).declaration_line_span.start_line if anchor is not None else body.declaration_insert_line + 1
+        return SourceInsertion(file_path=self.target.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(f'{body.indentation}{self.candidate.collector_declaration_source}\n\n'), rationale=self.rationale or 'Declare the detector candidate collector strategy.')
 
     @cached_property
     def candidate_method(self) -> ast.FunctionDef:

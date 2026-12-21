@@ -122,38 +122,15 @@ class TargetAdjacentInsertionOperationABC(SourceReprovedOperation):
 
     source: str
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         _target_identifier, target, node = self.target_node_from_context(snapshot)
         source = snapshot.sources_by_file_path[target.file_path]
         declaration = NamedDeclarationSourceAuthority(node, source)
         insertion_line = self.insertion_line(declaration.declaration_line_span)
-        source_lines = declaration.geometry.lines
-        boundary = SourceInsertionBoundary.from_declaration_line(
-            source_lines[target.line - 1]
-        )
-        spacing = DestinationInsertionSpacing.from_source(
-            source,
-            insertion_line,
-            inserted_source_is_import_block=False,
-            boundary=boundary,
-        )
-        inserted_source = self.source.strip("\r\n")
-        return (
-            SourceInsertion(
-                file_path=target.file_path,
-                insertion_line=insertion_line,
-                inserted_lines=SourceTargetEditor.source_lines(
-                    f"{spacing.leading_separator}{inserted_source}"
-                    f"{spacing.trailing_separator}"
-                ),
-                leading_boundary=boundary,
-                rationale=self.rationale
-                or f"Insert source adjacent to {target.qualname!r}.",
-            ),
-        )
+        boundary = SourceInsertionBoundary.from_declaration_line(declaration.geometry.lines[target.line - 1])
+        spacing = DestinationInsertionSpacing.from_source(source, insertion_line, inserted_source_is_import_block=False, boundary=boundary)
+        inserted_source = self.source.strip('\r\n')
+        return (SourceInsertion(file_path=target.file_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(f'{spacing.leading_separator}{inserted_source}{spacing.trailing_separator}'), leading_boundary=boundary, rationale=self.rationale or f'Insert source adjacent to {target.qualname!r}.'),)
 
     @abstractmethod
     def insertion_line(self, declaration_span: SourceLineSpan) -> int:
@@ -172,29 +149,10 @@ InsertAfterTargetOperation = declare_record('InsertAfterTargetOperation', _bases
 class InsertAfterImportsOperation(SourcePayloadOperation):
     """Insert source after a module docstring and leading import block."""
 
-    def source_edits(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[PhysicalSourceEdit, ...]:
-        source_path = self.required_source_path(
-            context,
-            "insert_after_imports",
-        )
-        source = context.sources_by_file_path[source_path]
-        insertion_line = ModuleImportInsertionPoint(
-            source,
-            source_path,
-            context.module_nodes_by_file_path[source_path],
-        ).line_number
-        return (
-            SourceInsertion(
-                file_path=source_path,
-                insertion_line=insertion_line,
-                inserted_lines=SourceTargetEditor.source_lines(self.source),
-                rationale=self.rationale
-                or f"Insert source imports into {source_path!r}.",
-            ),
-        )
+    def source_edits(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
+        source_path = self.required_source_path(context, 'insert_after_imports')
+        insertion_line = ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number
+        return (SourceInsertion(file_path=source_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(self.source), rationale=self.rationale or f'Insert source imports into {source_path!r}.'),)
 
 
 @dataclass(frozen=True, kw_only=True)

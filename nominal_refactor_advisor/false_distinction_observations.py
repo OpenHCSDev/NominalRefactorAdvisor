@@ -1004,15 +1004,7 @@ class SiblingTestModules(ParsedModuleSetFact):
     @classmethod
     def holds(cls, parsed_module: ParsedModule) -> bool:
         """Whether a module is itself a test: evidence only, never a finding's site."""
-
-        identity = parsed_module.module_path_identity
-        return PythonSourcePathPolicy.is_test_path(
-            cls._relative_under_root(
-                parsed_module.path,
-                Path(parsed_module.resolved_file_path),
-                identity.declared_import_root,
-            )
-        )
+        return PythonSourcePathPolicy.is_test_path(cls._relative_under_root(parsed_module.path, Path(parsed_module.resolved_file_path), parsed_module.module_path_identity.declared_import_root))
 
     @classmethod
     def repository_test(cls, parsed_module: ParsedModule) -> bool:
@@ -1814,11 +1806,8 @@ class EnumMembers:
 EnumUseModule = declare_record('EnumUseModule', [('import_root', 'str'), ('file_path', 'str'), ('member_uses', 'tuple[EnumMemberUse, ...]', ()), ('class_uses', 'tuple[EnumClassUse, ...]', ())], _bases=(RestatingSiteModule,))
 
 
-def enum_uses(
-    parsed: ParsedModule, owners: Callable[[str], bool]
-) -> tuple[list[EnumMemberUse], list[EnumClassUse], list[MemberGroup]]:
+def enum_uses(parsed: ParsedModule, owners: Callable[[str], bool]) -> tuple[list[EnumMemberUse], list[EnumClassUse], list[MemberGroup]]:
     """Every `Owner.MEMBER` and every other spelling of an owner that `owners` admits."""
-
     syntax_index = parsed.syntax_index
     parents = syntax_index.parent_by_node
     depth_nodes = syntax_index.depth_first_nodes
@@ -1829,27 +1818,18 @@ def enum_uses(
     for node_index in by_type.get(ast.Attribute, ()):
         node = cast(ast.Attribute, depth_nodes[node_index])
         val = node.value
-        if isinstance(val, ast.Name):
-            owner = val.id
-        elif isinstance(val, ast.Attribute):
-            owner = val.attr
-        else:
-            owner = ""
+        owner = val.id if isinstance(val, ast.Name) else val.attr if isinstance(val, ast.Attribute) else ''
         if owner and owners(owner):
             group = MemberGroup.of(node, parents)
             groups.append(group)
             member_uses.append(group.use(owner, node))
         if owners(node.attr):
-            class_uses.append(
-                EnumClassUse(node.attr, EnumUseKind.of(node, parents), node.lineno)
-            )
+            class_uses.append(EnumClassUse(node.attr, EnumUseKind.of(node, parents), node.lineno))
     for node_index in by_type.get(ast.Name, ()):
         node_name = cast(ast.Name, depth_nodes[node_index])
         if owners(node_name.id):
-            class_uses.append(
-                EnumClassUse(node_name.id, EnumUseKind.of(node_name, parents), node_name.lineno)
-            )
-    return member_uses, class_uses, groups
+            class_uses.append(EnumClassUse(node_name.id, EnumUseKind.of(node_name, parents), node_name.lineno))
+    return (member_uses, class_uses, groups)
 
 
 class EnumUseSiteFamily(

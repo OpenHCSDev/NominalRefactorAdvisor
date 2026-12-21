@@ -116,10 +116,7 @@ ClassFrameProjection = declare_record('ClassFrameProjection', [('producer_local'
 GeneratedBindingProbeRequest = declare_record('GeneratedBindingProbeRequest', [('registration_module', 'str'), ('registration_name', 'str'), ('registration_source', 'str'), ('registration_sha256', 'str'), ('producer_module', 'str'), ('producer_source', 'str'), ('producer_sha256', 'str')], _bases=(BindingProbeRequest, ClassFrameProjection), kw_only=True, namespace={'execute': lambda self: GeneratedBindingProbe(self).run()})
 
 
-@dataclass(frozen=True, kw_only=True)
-class FactoryReturnProbeRequest(BindingProbeRequest):
-    def execute(self) -> tuple[GeneratedBindingObservation, ...]:
-        return FactoryReturnProbe(request=self).run()
+FactoryReturnProbeRequest = declare_record('FactoryReturnProbeRequest', _bases=(BindingProbeRequest,), kw_only=True, namespace={'execute': lambda self: FactoryReturnProbe(request=self).run()})
 
 
 LoadedSourceFrameProjection = declare_record('LoadedSourceFrameProjection', [('source_local', 'str'), ('namespace_local', 'str'), ('return_attribute', 'str'), ('directory_attribute', 'str')], _bases=(FrameProjection,), kw_only=True)
@@ -182,11 +179,10 @@ class BindingProbe[RequestT: BindingProbeRequest](ABC):
         return matches[0]
 
     def observe(self, frame: FrameType, event: str, value: object) -> None:
-        if event != "return" or frame.f_code != self.generator_code:
+        if event != 'return' or frame.f_code != self.generator_code:
             return
-        generator = sys.modules[self.request.generator_module]
-        if frame.f_globals is not vars(generator):
-            raise ValueError("Generator executed with a different module namespace")
+        if frame.f_globals is not vars(sys.modules[self.request.generator_module]):
+            raise ValueError('Generator executed with a different module namespace')
         self.capture(frame, value)
 
     @abstractmethod
@@ -379,9 +375,8 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         parent = frame.f_back
         while parent is not None:
             if parent.f_code == self.generator_code:
-                generator = sys.modules[self.request.generator_module]
-                if parent.f_globals is not vars(generator):
-                    raise ValueError("Source loader executed in a different module namespace")
+                if parent.f_globals is not vars(sys.modules[self.request.generator_module]):
+                    raise ValueError('Source loader executed in a different module namespace')
                 return parent
             parent = parent.f_back
         return None
@@ -426,10 +421,9 @@ class LoadedSourceProbe(CapturedFunctionProbe[LoadedSourceProbeRequest]):
         namespace = frame.f_locals[self.request.namespace_local]
         execution = self.executions.get(id(namespace))
         if execution is None or execution[0] is not namespace:
-            raise ValueError("Loader namespace has no captured module execution")
-        function = execution[1]
-        if namespace[self.request.source_name] is not function:
-            raise ValueError("Loader replaced the function after captured source execution")
+            raise ValueError('Loader namespace has no captured module execution')
+        if namespace[self.request.source_name] is not execution[1]:
+            raise ValueError('Loader replaced the function after captured source execution')
         exported = getattr(value, self.request.return_attribute)
         if not inspect.isfunction(exported):
             raise ValueError("Loader's returned projection does not identify a Python function")

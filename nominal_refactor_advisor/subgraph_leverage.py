@@ -504,19 +504,10 @@ class SeamGrowthComparison(DataclassJsonReport, HeadlineReport):
         )
 
 
-def compute_seam_growth_comparisons(
-    *,
-    head_modules: Iterable[ParsedModule],
-    base_modules: Iterable[ParsedModule],
-    head_import_graph: SourceModuleImportGraph,
-    base_import_graph: SourceModuleImportGraph,
-    repo_root: Path,
-    changed_files: Sequence[str],
-) -> tuple[SeamGrowthComparison, ...]:
+def compute_seam_growth_comparisons(*, head_modules: Iterable[ParsedModule], base_modules: Iterable[ParsedModule], head_import_graph: SourceModuleImportGraph, base_import_graph: SourceModuleImportGraph, repo_root: Path, changed_files: Sequence[str]) -> tuple[SeamGrowthComparison, ...]:
     """Compare cut cross-package import edges against newly added indirection seams."""
-
     resolved_root = repo_root.resolve()
-    root_prefix = resolved_root.as_posix().rstrip("/") + "/"
+    root_prefix = resolved_root.as_posix().rstrip('/') + '/'
     root_prefix_len = len(root_prefix)
 
     def _mod_rel(mod: ParsedModule) -> str:
@@ -527,13 +518,10 @@ def compute_seam_growth_comparisons(
             return Path(resolved_text).relative_to(resolved_root).as_posix()
         except ValueError:
             return mod.file_path
-
     _head_m2p, head_p2m, head_fwd, _head_rev = _graph_maps(head_import_graph, repo_root)
     _base_m2p, _base_p2m, base_fwd, _base_rev = _graph_maps(base_import_graph, repo_root)
-
     head_by_rel = {_mod_rel(m): m for m in head_modules}
     base_by_rel = {_mod_rel(m): m for m in base_modules}
-
     added_seams_by_file: dict[str, set[str]] = {}
     all_added_class_seams: set[str] = set()
     for rel in changed_files:
@@ -545,44 +533,27 @@ def compute_seam_growth_comparisons(
         if base_mod is not None:
             base_class_seams, base_func_seams = _collect_indirection_seams(base_mod.module)
         else:
-            base_class_seams, base_func_seams = set(), set()
+            base_class_seams, base_func_seams = (set(), set())
         new_class_seams = head_class_seams - base_class_seams
-        new_func_seams = head_func_seams - base_func_seams
-        new_seams = new_class_seams | new_func_seams
+        new_seams = new_class_seams | head_func_seams - base_func_seams
         if new_seams:
             added_seams_by_file[rel] = new_seams
         all_added_class_seams.update(new_class_seams)
-
     if not added_seams_by_file:
         return ()
-
     comparisons: list[SeamGrowthComparison] = []
     for rel in sorted(set(changed_files)):
         mod_name = head_p2m.get(rel)
         if mod_name is None or mod_name not in base_fwd:
             continue
         src_pkg = _package_of_module(mod_name)
-        cut_deps = sorted(
-            dep
-            for dep in (base_fwd[mod_name] - head_fwd.get(mod_name, frozenset()))
-            if not (_base_m2p.get(dep, "").endswith("/__init__.py") or _base_m2p.get(dep, "") == "__init__.py")
-            and _package_of_module(dep, _base_m2p.get(dep, "")) != src_pkg
-        )
+        cut_deps = sorted((dep for dep in base_fwd[mod_name] - head_fwd.get(mod_name, frozenset()) if not (_base_m2p.get(dep, '').endswith('/__init__.py') or _base_m2p.get(dep, '') == '__init__.py') and _package_of_module(dep, _base_m2p.get(dep, '')) != src_pkg))
         if not cut_deps:
             continue
         local_seams = sorted(added_seams_by_file.get(rel, set()) | all_added_class_seams)
         if not local_seams:
             continue
-        comparisons.append(
-            SeamGrowthComparison(
-                caller_path=rel,
-                cut_edge_count=len(cut_deps),
-                cut_targets=tuple(cut_deps),
-                added_seam_count=len(local_seams),
-                added_seam_names=tuple(local_seams),
-            )
-        )
-
+        comparisons.append(SeamGrowthComparison(caller_path=rel, cut_edge_count=len(cut_deps), cut_targets=tuple(cut_deps), added_seam_count=len(local_seams), added_seam_names=tuple(local_seams)))
     comparisons.sort(key=lambda c: (-c.added_seam_count, -c.cut_edge_count, c.caller_path))
     return tuple(comparisons)
 

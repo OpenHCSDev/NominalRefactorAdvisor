@@ -143,31 +143,25 @@ class CycleCutEdge(ImportEdgeRecord):
 
     def format_prescription(self) -> str:
         """Render a concise `src:line -> dst [reason: symbols]` cut prescription."""
-
-        if self.cuts_all_paths:
-            cut_note = ", breaks cycle"
-        elif self.is_direct_edge:
-            cut_note = ", direct edge"
-        else:
-            cut_note = ""
+        cut_note = ', breaks cycle' if self.cuts_all_paths else ', direct edge' if self.is_direct_edge else ''
         if self.is_alias_only:
-            tag = f"type-alias only{cut_note}"
+            tag = f'type-alias only{cut_note}'
         elif self.is_marker_only:
-            tag = f"marker-class only{cut_note}"
+            tag = f'marker-class only{cut_note}'
         elif self.is_lightweight_only:
-            tag = f"type-alias/marker only{cut_note}"
+            tag = f'type-alias/marker only{cut_note}'
         elif self.is_bare_or_star:
-            tag = f"module import{cut_note}"
+            tag = f'module import{cut_note}'
         else:
             count = len(self.members)
-            noun = "symbol" if count == 1 else "symbols"
-            tag = f"{count} {noun}{cut_note}"
+            noun = 'symbol' if count == 1 else 'symbols'
+            tag = f'{count} {noun}{cut_note}'
         if not self.members:
-            return f"`{self.source}:{self.lineno} -> {self.target}` [{tag}]"
-        preview = ", ".join(f"`{name}`" for name in self.members[:3])
+            return f'`{self.source}:{self.lineno} -> {self.target}` [{tag}]'
+        preview = ', '.join((f'`{name}`' for name in self.members[:3]))
         if len(self.members) > 3:
-            preview = f"{preview} (+{len(self.members) - 3} more)"
-        return f"`{self.source}:{self.lineno} -> {self.target}` [{tag}: {preview}]"
+            preview = f'{preview} (+{len(self.members) - 3} more)'
+        return f'`{self.source}:{self.lineno} -> {self.target}` [{tag}: {preview}]'
 
     def to_json_dict(self) -> dict[str, object]:
         """Serialize this cut edge for structured CLI JSON responses."""
@@ -434,28 +428,16 @@ def _reachable_without_edge(
     return visited
 
 
-def rank_backpath_cut_edges(
-    *,
-    source_modules: Iterable[str],
-    target_modules: Iterable[str],
-    adj: Mapping[str, frozenset[str]],
-    edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]],
-    type_aliases_by_module: Mapping[str, frozenset[str]],
-    marker_classes_by_module: Mapping[str, frozenset[str]] = _EMPTY_NAME_MAP,
-    limit: int = 3,
-) -> tuple[CycleCutEdge, ...]:
+def rank_backpath_cut_edges(*, source_modules: Iterable[str], target_modules: Iterable[str], adj: Mapping[str, frozenset[str]], edge_imports: Mapping[tuple[str, str], tuple[TopLevelImportEdge, ...]], type_aliases_by_module: Mapping[str, frozenset[str]], marker_classes_by_module: Mapping[str, frozenset[str]]=_EMPTY_NAME_MAP, limit: int=3) -> tuple[CycleCutEdge, ...]:
     """Rank top-level import edges on paths from `source_modules` to `target_modules`."""
-
     sources = frozenset(source_modules)
     targets = frozenset(target_modules)
     if not sources or not targets:
         return ()
-
     all_nodes = frozenset(adj)
     fwd = frozenset(_bfs_distances(sources, adj, all_nodes))
-    if not (fwd & targets):
+    if not fwd & targets:
         return ()
-
     rev_adj: dict[str, list[str]] = {}
     for u in fwd:
         for v in adj.get(u, ()):
@@ -465,10 +447,8 @@ def rank_backpath_cut_edges(
     between = fwd & bwd
     if not between:
         return ()
-
     dist_from_src = _bfs_distances(sources, adj, between)
     dist_to_dst = _bfs_distances(targets, rev_adj, between)
-
     between_list = sorted(between)
     idx_of = {mod: idx for idx, mod in enumerate(between_list)}
     n_between = len(between_list)
@@ -480,7 +460,6 @@ def rank_backpath_cut_edges(
             if v_idx is not None:
                 mask |= 1 << v_idx
         adj_mask[u_idx] = mask
-
     src_mask = 0
     for s in sources:
         s_idx = idx_of.get(s)
@@ -493,9 +472,6 @@ def rank_backpath_cut_edges(
             target_mask |= 1 << t_idx
     n_targets = len(targets)
     base_unreachable = n_targets - target_mask.bit_count()
-
-    # Any edge outside a BFS spanning forest rooted at `sources` cannot disconnect
-    # any node in `between` from `sources`, so `disconnected == base_unreachable`.
     tree_edges: set[tuple[int, int]] = set()
     visited_tree = src_mask
     frontier_tree = src_mask
@@ -517,7 +493,6 @@ def rank_backpath_cut_edges(
                 tree_edges.add((u_idx, nlsb.bit_length() - 1))
                 nrem ^= nlsb
         frontier_tree = next_frontier
-
     ranked: list[tuple[tuple[int, int, int, int, int, str, int, str], CycleCutEdge]] = []
     for u_idx, u in enumerate(between_list):
         u_mask = adj_mask[u_idx]
@@ -532,25 +507,14 @@ def rank_backpath_cut_edges(
             statements = edge_imports.get((u, v), ())
             if not statements:
                 continue
-            (
-                first_line,
-                members,
-                is_bare_or_star,
-                is_alias_only,
-                is_marker_only,
-                is_lightweight_only,
-            ) = _summarize_edge(
-                statements,
-                type_aliases_by_module.get(v, frozenset()),
-                marker_classes_by_module.get(v, frozenset()),
-            )
+            first_line, members, is_bare_or_star, is_alias_only, is_marker_only, is_lightweight_only = _summarize_edge(statements, type_aliases_by_module.get(v, frozenset()), marker_classes_by_module.get(v, frozenset()))
             if (u_idx, v_idx) not in tree_edges:
                 disconnected = base_unreachable
             else:
                 visited = src_mask
                 frontier = src_mask
                 blocked_v_bit = 1 << v_idx
-                while frontier and (visited & target_mask) != target_mask:
+                while frontier and visited & target_mask != target_mask:
                     next_frontier = 0
                     rem = frontier
                     while rem:
@@ -565,39 +529,12 @@ def rank_backpath_cut_edges(
                     frontier = next_frontier
                 disconnected = base_unreachable + (target_mask & ~visited).bit_count()
             cuts_all = disconnected == n_targets
-            path_len = (
-                dist_from_src[u] + 1 + dist_to_dst[v]
-                if u in dist_from_src and v in dist_to_dst
-                else _BARE_OR_STAR_PENALTY
-            )
-            is_direct_edge = path_len == 1
-            edge = CycleCutEdge(
-                source=u,
-                target=v,
-                lineno=first_line,
-                members=members,
-                is_alias_only=is_alias_only,
-                is_marker_only=is_marker_only,
-                is_lightweight_only=is_lightweight_only,
-                is_direct_edge=is_direct_edge,
-                cuts_all_paths=cuts_all,
-                disconnected_count=disconnected,
-                is_bare_or_star=is_bare_or_star,
-            )
-            rank_key = (
-                0 if is_lightweight_only else 1,
-                0 if cuts_all else 1,
-                -disconnected,
-                path_len,
-                _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members),
-                u,
-                first_line,
-                v,
-            )
+            path_len = dist_from_src[u] + 1 + dist_to_dst[v] if u in dist_from_src and v in dist_to_dst else _BARE_OR_STAR_PENALTY
+            edge = CycleCutEdge(source=u, target=v, lineno=first_line, members=members, is_alias_only=is_alias_only, is_marker_only=is_marker_only, is_lightweight_only=is_lightweight_only, is_direct_edge=path_len == 1, cuts_all_paths=cuts_all, disconnected_count=disconnected, is_bare_or_star=is_bare_or_star)
+            rank_key = (0 if is_lightweight_only else 1, 0 if cuts_all else 1, -disconnected, path_len, _BARE_OR_STAR_PENALTY if is_bare_or_star else len(members), u, first_line, v)
             ranked.append((rank_key, edge))
-
     ranked.sort(key=lambda item: item[0])
-    return tuple(edge for _, edge in ranked[:limit])
+    return tuple((edge for _, edge in ranked[:limit]))
 
 
 def rank_scc_cut_edges(

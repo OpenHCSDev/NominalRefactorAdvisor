@@ -652,27 +652,22 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:
         func_name = _bare_identifier(node.func)
         ref = ExpressionReference.decoded(node.func)
-
         if not self._is_test and self._func_stack:
             self._scan_function_call_shims(node, ref)
-
-        # Constructor calls `ClassName(...)` or factory calls `ClassName.from_*(...)`
         if func_name and func_name[0].isupper():
             self.produced_type_names.add(func_name)
         elif ref.attribute_chain:
             first_seg = ref.attribute_chain[0]
             if first_seg and first_seg[0].isupper():
                 self.produced_type_names.add(first_seg)
-            last_seg = ref.terminal_name or ""
+            last_seg = ref.terminal_name or ''
             if last_seg and last_seg[0].isupper():
                 self.produced_type_names.add(last_seg)
             if last_seg in _DICT_WRITE_METHODS and node.args:
                 key_text = _extract_str_key(node.args[0])
                 if key_text:
                     self.written_dict_keys.add(key_text)
-
-        # Type arguments passed to decoders/factories like `FieldCodec.decode(Cls, data)`
-        if func_name != "isinstance" and func_name != "issubclass":
+        if func_name != 'isinstance' and func_name != 'issubclass':
             for arg in node.args:
                 arg_name = _bare_identifier(arg)
                 if arg_name and arg_name[0].isupper():
@@ -681,8 +676,6 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
                     arg_ref = ExpressionReference.decoded(arg)
                     if arg_ref.terminal_name and arg_ref.terminal_name[0].isupper():
                         self.produced_type_names.add(arg_ref.terminal_name)
-
-        # Record string values passed as call kwargs/args outside comparisons (writers/builders)
         if self._in_compare_depth == 0:
             for kw in node.keywords:
                 if kw.arg:
@@ -690,11 +683,7 @@ class _ModuleCompatCollector(FunctionDefVisitorMixin, ast.NodeVisitor):
                 val_text = _extract_str_key(kw.value)
                 if val_text:
                     self.written_variant_values.add(val_text)
-            is_reader_call = (
-                func_name in _NON_WRITER_BUILTINS
-                or (ref.terminal_name or "") in _DICT_READ_METHODS
-            )
-            if not is_reader_call:
+            if not (func_name in _NON_WRITER_BUILTINS or (ref.terminal_name or '') in _DICT_READ_METHODS):
                 for arg in node.args:
                     val_text = _extract_str_key(arg)
                     if val_text:

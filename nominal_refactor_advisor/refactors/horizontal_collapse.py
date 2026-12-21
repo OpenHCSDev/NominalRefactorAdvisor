@@ -134,38 +134,31 @@ def _normalize_type_expr(node: ast.expr) -> str:
     match node:
         case ast.Constant(value=str() as inner) if inner.strip():
             try:
-                return _normalize_type_expr(ast.parse(inner, mode="eval").body)
+                return _normalize_type_expr(ast.parse(inner, mode='eval').body)
             except SyntaxError:
                 return inner.strip()
         case ast.Constant(value=None):
-            return "None"
+            return 'None'
         case ast.Name(id=ident):
             return _GENERIC_ALIAS_CANONICAL_NAMES.get(ident, ident)
         case ast.Attribute(attr=tail):
             return _GENERIC_ALIAS_CANONICAL_NAMES.get(tail, tail)
         case ast.BinOp(op=ast.BitOr(), left=left, right=right):
             arms = _flatten_union_arms(left) + _flatten_union_arms(right)
-            return " | ".join(sorted(set(arms)))
+            return ' | '.join(sorted(set(arms)))
         case ast.Subscript(value=base, slice=slice_node):
             base_name = _normalize_type_expr(base)
-            if base_name == "Optional":
-                arms = _flatten_union_arms(slice_node) + ["None"]
-                return " | ".join(sorted(set(arms)))
-            if base_name == "Union":
-                elements = (
-                    list(slice_node.elts)
-                    if isinstance(slice_node, ast.Tuple)
-                    else [slice_node]
-                )
+            if base_name == 'Optional':
+                arms = _flatten_union_arms(slice_node) + ['None']
+                return ' | '.join(sorted(set(arms)))
+            if base_name == 'Union':
+                elements = list(slice_node.elts) if isinstance(slice_node, ast.Tuple) else [slice_node]
                 arms = [arm for elem in elements for arm in _flatten_union_arms(elem)]
-                return " | ".join(sorted(set(arms)))
-            if isinstance(slice_node, ast.Tuple):
-                inner = ", ".join(_normalize_type_expr(e) for e in slice_node.elts)
-            else:
-                inner = _normalize_type_expr(slice_node)
-            return f"{base_name}[{inner}]"
+                return ' | '.join(sorted(set(arms)))
+            inner = ', '.join((_normalize_type_expr(e) for e in slice_node.elts)) if isinstance(slice_node, ast.Tuple) else _normalize_type_expr(slice_node)
+            return f'{base_name}[{inner}]'
         case ast.Tuple(elts=elts):
-            return ", ".join(_normalize_type_expr(e) for e in elts)
+            return ', '.join((_normalize_type_expr(e) for e in elts))
     return ast.unparse(node).strip()
 
 
@@ -1025,31 +1018,22 @@ def _synthesize_base_parameterization_edits(
     ]
 
 
-def _rewrite_base_getter_method_span(
-    base: OverlapClass,
-    getter: _ConstantGetterSpec,
-) -> tuple[int, int, tuple[str, ...]]:
+def _rewrite_base_getter_method_span(base: OverlapClass, getter: _ConstantGetterSpec) -> tuple[int, int, tuple[str, ...]]:
     """Turn `base.<getter>` into a concrete method/property returning `self._<getter>`."""
-    indent = " " * (base.node.col_offset + 4)
-    body_indent = f"{indent}    "
-    ret_suffix = f" -> {getter.return_annotation}" if getter.return_annotation else ""
+    indent = ' ' * (base.node.col_offset + 4)
+    body_indent = f'{indent}    '
+    ret_suffix = f' -> {getter.return_annotation}' if getter.return_annotation else ''
     new_lines: list[str] = []
     if getter.is_property:
-        new_lines.append(f"{indent}@property\n")
-    new_lines.append(f"{indent}def {getter.name}(self){ret_suffix}:\n")
-    new_lines.append(f"{body_indent}return self._{getter.name}\n")
-
+        new_lines.append(f'{indent}@property\n')
+    new_lines.append(f'{indent}def {getter.name}(self){ret_suffix}:\n')
+    new_lines.append(f'{body_indent}return self._{getter.name}\n')
     for stmt in base.node.body:
         match stmt:
             case ast.FunctionDef(name=fn_name) if fn_name == getter.name:
                 start_ln = statement_start_line(stmt)
-                end_ln = stmt.end_lineno or stmt.lineno
-                return (start_ln, end_ln, tuple(new_lines))
-    raise NeedsInput(
-        f"`{base.qualname}` does not declare `{getter.name}`; declare it on `{base.qualname}` "
-        "before collapsing constant-getter subclasses.",
-        NeededInput.SOURCE_CHANGE,
-    )
+                return (start_ln, stmt.end_lineno or stmt.lineno, tuple(new_lines))
+    raise NeedsInput(f'`{base.qualname}` does not declare `{getter.name}`; declare it on `{base.qualname}` before collapsing constant-getter subclasses.', NeededInput.SOURCE_CHANGE)
 
 
 def _discover_hollow_subclasses(

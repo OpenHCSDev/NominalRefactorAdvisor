@@ -228,60 +228,35 @@ class ProductMixinFactorizationProof:
         )
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        axes: Sequence[ProductMixinAxisSpec],
-    ) -> ProductMixinFactorizationProof:
+    def proved(cls, snapshot: CodemodSourceSnapshot, axes: Sequence[ProductMixinAxisSpec]) -> ProductMixinFactorizationProof:
         axis_tuple = tuple(axes)
         if len(axis_tuple) < 2:
-            raise NeedsInput(
-                "product mixin factorization requires at least 2 crossing axes",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput('product mixin factorization requires at least 2 crossing axes', NeededInput.PROOF)
         seen_mixin_names: set[str] = set()
         seen_members: set[str] = set()
         axis_extents: dict[str, frozenset[str]] = {}
         imports = snapshot.class_overlap_verdicts.module_imports
         index = snapshot.compact_class_index
         all_composers: set[str] = set()
-
         for axis in axis_tuple:
             if not axis.member_names:
-                raise NeedsInput(
-                    f"orthogonal axis `{axis.mixin_name}` declares no members",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'orthogonal axis `{axis.mixin_name}` declares no members', NeededInput.PROOF)
             if len(axis.composers) < 2:
-                raise NeedsInput(
-                    f"orthogonal axis `{axis.mixin_name}` requires at least 2 composing classes",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'orthogonal axis `{axis.mixin_name}` requires at least 2 composing classes', NeededInput.PROOF)
             _validate_axis_identity(axis.mixin_name, axis.docstring, axis.member_names)
             if axis.mixin_name in seen_mixin_names:
-                raise NeedsInput(
-                    f"duplicate orthogonal mixin name `{axis.mixin_name}` across axes",
-                    NeededInput.OWNER_PICK,
-                )
+                raise NeedsInput(f'duplicate orthogonal mixin name `{axis.mixin_name}` across axes', NeededInput.OWNER_PICK)
             seen_mixin_names.add(axis.mixin_name)
             overlap = seen_members & frozenset(axis.member_names)
             if overlap:
-                names = ", ".join(f"`{name}`" for name in sorted(overlap))
-                raise NeedsInput(
-                    f"orthogonal axes share member(s) {names}; disjoint axis member sets "
-                    "are required for conflict-free MI composition (Paper 1 Theorem 4.17)",
-                    NeededInput.PROOF,
-                )
+                names = ', '.join((f'`{name}`' for name in sorted(overlap)))
+                raise NeedsInput(f'orthogonal axes share member(s) {names}; disjoint axis member sets are required for conflict-free MI composition (Paper 1 Theorem 4.17)', NeededInput.PROOF)
             seen_members.update(axis.member_names)
-
             anchor_resolved = ResolvedClassTarget.from_rewrite_target(snapshot, axis.anchor)
             anchor_symbol = anchor_resolved.required_symbol(snapshot)
             anchor_indexed = index.classes_by_symbol.get(anchor_symbol)
             if anchor_indexed is None:
-                raise NeedsInput(
-                    f"anchor `{anchor_symbol}` is not in the scanned class index",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'anchor `{anchor_symbol}` is not in the scanned class index', NeededInput.PROOF)
             composer_symbols: list[str] = []
             composer_modules: list[str] = []
             for composer in axis.composers:
@@ -289,42 +264,20 @@ class ProductMixinFactorizationProof:
                 symbol = resolved.required_symbol(snapshot)
                 indexed = index.classes_by_symbol.get(symbol)
                 if indexed is None:
-                    raise NeedsInput(
-                        f"composer `{symbol}` is not in the scanned class index",
-                        NeededInput.PROOF,
-                    )
+                    raise NeedsInput(f'composer `{symbol}` is not in the scanned class index', NeededInput.PROOF)
                 composer_symbols.append(symbol)
                 composer_modules.append(indexed.module_name)
-            target_module = axis.home_module or anchor_indexed.module_name
-            _check_axis_package_boundaries(
-                imports, axis.mixin_name, target_module, composer_modules
-            )
+            _check_axis_package_boundaries(imports, axis.mixin_name, axis.home_module or anchor_indexed.module_name, composer_modules)
             axis_extents[axis.mixin_name] = frozenset(composer_symbols)
             all_composers.update(composer_symbols)
-
         gap = certify_crossing_gap(axis_extents)
         if gap.crossing_pair_count == 0 or gap.single_parent_gap == 0:
-            raise NeedsInput(
-                "supplied axes are tree-shaped (single-inheritance gap d_down = 0); "
-                "use single-axis `create_mixin` instead of multi-axis product factorization",
-                NeededInput.PROOF,
-            )
-
-        recipe_id = "factor-product-" + "-".join(axis.mixin_name for axis in axis_tuple)
+            raise NeedsInput('supplied axes are tree-shaped (single-inheritance gap d_down = 0); use single-axis `create_mixin` instead of multi-axis product factorization', NeededInput.PROOF)
+        recipe_id = 'factor-product-' + '-'.join((axis.mixin_name for axis in axis_tuple))
         current = snapshot
         for axis in axis_tuple:
-            current = _apply_product_axis_step(
-                current,
-                axis,
-                tuple(sorted(axis_extents[axis.mixin_name])),
-                recipe_id,
-            )
-        return cls(
-            axes=axis_tuple,
-            gap=gap,
-            composer_count=len(all_composers),
-            final_snapshot=current,
-        )
+            current = _apply_product_axis_step(current, axis, tuple(sorted(axis_extents[axis.mixin_name])), recipe_id)
+        return cls(axes=axis_tuple, gap=gap, composer_count=len(all_composers), final_snapshot=current)
 
     def rationale(self) -> str:
         gap_qualifier = "exact" if self.gap.gap_is_exact else "at least"
@@ -457,13 +410,8 @@ def _recommended_axis_home(imports: ModuleImportGraph, anchor_module: str, compo
     return None if lower is None else lower.module
 
 
-def plan_from_bundles(
-    snapshot: CodemodSourceSnapshot,
-    family_base_symbol: str,
-    bundles: Sequence[tuple[tuple[str, ...], tuple[str, ...], bool]],
-) -> ProductFactorizationPlan | None:
+def plan_from_bundles(snapshot: CodemodSourceSnapshot, family_base_symbol: str, bundles: Sequence[tuple[tuple[str, ...], tuple[str, ...], bool]]) -> ProductFactorizationPlan | None:
     """Build a `ProductFactorizationPlan` from `(composer_symbols, member_names, has_method)` bundles."""
-
     index = snapshot.compact_class_index
     imports = snapshot.class_overlap_verdicts.module_imports
     extents = [frozenset(classes) for classes, _members, _has_method in bundles]
@@ -471,22 +419,19 @@ def plan_from_bundles(
     for i, first in enumerate(extents):
         for j in range(i + 1, len(extents)):
             second = extents[j]
-            shared = first & second
-            if shared and not (first <= second) and not (second <= first):
+            if first & second and (not first <= second) and (not second <= first):
                 crossing_indices.add(i)
                 crossing_indices.add(j)
     if len(crossing_indices) < 2:
         return None
-
     selected_axes: list[DiscoveredProductAxis] = []
     used_members: set[str] = set()
     axis_extents: dict[str, frozenset[str]] = {}
     membership_counts: dict[str, int] = defaultdict(int)
     restated_deleted = 0
-
     for idx in sorted(crossing_indices):
         class_symbols, member_names, has_method = bundles[idx]
-        clean_members = tuple(sorted(name for name in member_names if name not in used_members))
+        clean_members = tuple(sorted((name for name in member_names if name not in used_members)))
         if not clean_members:
             continue
         indexed_composers: list[CompactIndexedClass] = []
@@ -498,41 +443,23 @@ def plan_from_bundles(
             continue
         indexed_composers.sort(key=lambda item: (item.file_path, item.line, item.symbol))
         anchor_indexed = indexed_composers[0]
-        composer_modules = tuple(dict.fromkeys(item.module_name for item in indexed_composers))
-        home_module = _recommended_axis_home(
-            imports, anchor_indexed.module_name, composer_modules
-        )
-        axis_key = f"axis_{len(selected_axes)}"
-        symbols_tuple = tuple(item.symbol for item in indexed_composers)
+        composer_modules = tuple(dict.fromkeys((item.module_name for item in indexed_composers)))
+        home_module = _recommended_axis_home(imports, anchor_indexed.module_name, composer_modules)
+        axis_key = f'axis_{len(selected_axes)}'
+        symbols_tuple = tuple((item.symbol for item in indexed_composers))
         axis_extents[axis_key] = frozenset(symbols_tuple)
         used_members.update(clean_members)
         for sym in symbols_tuple:
             membership_counts[sym] += 1
         restated_deleted += len(clean_members) * (len(symbols_tuple) - 1)
-        selected_axes.append(
-            DiscoveredProductAxis(
-                anchor=source_rewrite_target(anchor_indexed),
-                member_names=clean_members,
-                composers=tuple(source_rewrite_target(item) for item in indexed_composers),
-                composer_symbols=symbols_tuple,
-                has_method=has_method,
-                recommended_home_module=home_module,
-            )
-        )
-
+        selected_axes.append(DiscoveredProductAxis(anchor=source_rewrite_target(anchor_indexed), member_names=clean_members, composers=tuple((source_rewrite_target(item) for item in indexed_composers)), composer_symbols=symbols_tuple, has_method=has_method, recommended_home_module=home_module))
     if len(selected_axes) < 2:
         return None
     gap = certify_crossing_gap(axis_extents)
     if gap.crossing_pair_count == 0 or gap.single_parent_gap == 0:
         return None
-    crossing_class_count = sum(1 for count in membership_counts.values() if count >= 2)
-    return ProductFactorizationPlan(
-        family_base_symbol=family_base_symbol,
-        axes=tuple(selected_axes),
-        gap=gap,
-        crossing_class_count=crossing_class_count,
-        restated_declarations_deleted=restated_deleted,
-    )
+    crossing_class_count = sum((1 for count in membership_counts.values() if count >= 2))
+    return ProductFactorizationPlan(family_base_symbol=family_base_symbol, axes=tuple(selected_axes), gap=gap, crossing_class_count=crossing_class_count, restated_declarations_deleted=restated_deleted)
 
 
 def discover_product_mixin_axes(

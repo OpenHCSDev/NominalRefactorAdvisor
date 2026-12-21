@@ -507,52 +507,27 @@ class SecondaryCacheEvictionDetector(_DiskCacheSafetyDetectorBase):
         (ObservationTag.PARTIAL_VIEW, ObservationTag.METHOD_ROLE),
     )
 
-    def _finding_specs_from_cache_hierarchy(
-        self, hierarchy: _RepoDiskCacheHierarchy
-    ) -> Iterator[tuple[str, tuple[SourceLocation, ...], int]]:
+    def _finding_specs_from_cache_hierarchy(self, hierarchy: _RepoDiskCacheHierarchy) -> Iterator[tuple[str, tuple[SourceLocation, ...], int]]:
         roots = hierarchy.maximal_roots(_MIN_EVICTION_ROOT_SUBCLASSES)
         if not roots:
             return
-        root_names = ", ".join(
-            hierarchy.class_index.classes_by_symbol[r].simple_name for r in roots[:3]
-        )
+        root_names = ', '.join((hierarchy.class_index.classes_by_symbol[r].simple_name for r in roots[:3]))
         for symbol, fact in sorted(hierarchy.facts_by_symbol.items()):
             if not fact.delete_ops or not hierarchy.is_concrete_leaf(symbol):
                 continue
-            is_cache_class = _has_cache_class_suffix(
-                fact.simple_name
-            ) or hierarchy.inherits_any_root(symbol, hierarchy.disk_persistence_roots)
+            is_cache_class = _has_cache_class_suffix(fact.simple_name) or hierarchy.inherits_any_root(symbol, hierarchy.disk_persistence_roots)
             if not is_cache_class:
                 continue
-            if _is_entry_handle_class(fact.simple_name):
-                disallowed = tuple(
-                    op
-                    for op in fact.delete_ops
-                    if op.method_name not in _ENTRY_REMOVE_METHODS
-                )
-            else:
-                disallowed = fact.delete_ops
+            disallowed = tuple((op for op in fact.delete_ops if op.method_name not in _ENTRY_REMOVE_METHODS)) if _is_entry_handle_class(fact.simple_name) else fact.delete_ops
             if not disallowed:
                 continue
             methods_by_name: dict[str, list[CacheDeleteOperation]] = defaultdict(list)
             for op in disallowed:
                 methods_by_name[op.method_name].append(op)
             for method_name, ops in sorted(methods_by_name.items()):
-                op_labels = ", ".join(sorted({op.op_label for op in ops}))
-                evidence = tuple(
-                    SourceLocation(
-                        fact.file_path,
-                        op.lineno,
-                        f"{fact.symbol}.{method_name} ({op.op_label})",
-                    )
-                    for op in ops[:6]
-                )
-                yield (
-                    f"`{fact.symbol}.{method_name}` performs direct cache deletion ({op_labels}) outside the shared cache eviction owner (`{root_names}`). "
-                    f"Delete this wiper and route disk-floor eviction through `{root_names}`.",
-                    evidence,
-                    len(roots) + 1,
-                )
+                op_labels = ', '.join(sorted({op.op_label for op in ops}))
+                evidence = tuple((SourceLocation(fact.file_path, op.lineno, f'{fact.symbol}.{method_name} ({op.op_label})') for op in ops[:6]))
+                yield (f'`{fact.symbol}.{method_name}` performs direct cache deletion ({op_labels}) outside the shared cache eviction owner (`{root_names}`). Delete this wiper and route disk-floor eviction through `{root_names}`.', evidence, len(roots) + 1)
 
 
 class OrphanDiskCacheDetector(_DiskCacheSafetyDetectorBase):
@@ -573,16 +548,9 @@ class OrphanDiskCacheDetector(_DiskCacheSafetyDetectorBase):
             return frozenset(req_mods)
         return None if not any((site.disk_io_ops and _has_cache_class_suffix(site.simple_name) for site in target_sites)) else frozenset(scope_context.target_module_names | root_probe_mods)
 
-    def _needs_repo_wide_orphan_leaf_facts(
-        self,
-        hierarchy: _RepoDiskCacheHierarchy,
-        includes_path: Callable[[Path], bool],
-    ) -> bool:
+    def _needs_repo_wide_orphan_leaf_facts(self, hierarchy: _RepoDiskCacheHierarchy, includes_path: Callable[[Path], bool]) -> bool:
         roots = hierarchy.maximal_roots(_MIN_ORPHAN_ROOT_SUBCLASSES)
-        if not roots:
-            return False
-        primary_root = hierarchy.class_index.classes_by_symbol[roots[0]]
-        return includes_path(Path(primary_root.file_path))
+        return False if not roots else includes_path(Path(hierarchy.class_index.classes_by_symbol[roots[0]].file_path))
 
     finding_spec = finding_spec_template(
         PatternId.ORPHAN_DISK_CACHE,

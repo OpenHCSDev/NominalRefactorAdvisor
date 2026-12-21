@@ -1629,15 +1629,10 @@ class _EnclosingFunctionProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
         return self.is_function
 
 
-def _is_external_callee(
-    chain: tuple[str, ...] | None,
-    import_aliases: Mapping[str, str],
-    root_package: str,
-) -> bool:
+def _is_external_callee(chain: tuple[str, ...] | None, import_aliases: Mapping[str, str], root_package: str) -> bool:
     if not chain or chain[0] not in import_aliases:
         return False
-    resolved = import_aliases[chain[0]]
-    resolved_root = resolved.partition(".")[0]
+    resolved_root = import_aliases[chain[0]].partition('.')[0]
     return bool(resolved_root) and resolved_root != root_package
 
 
@@ -2128,12 +2123,7 @@ def _is_none_comparison(expr: ast.expr) -> bool:
 
 def _effective_iter_statements(stmts: list[ast.stmt]) -> list[ast.stmt]:
     """Statements after any docstring, dropping bare `pass`."""
-
-    effective: list[ast.stmt] = []
-    for stmt in statements_after_docstring(stmts):
-        if not is_ast(stmt, ast.Pass):
-            effective.append(stmt)
-    return effective
+    return [stmt for stmt in statements_after_docstring(stmts) if not is_ast(stmt, ast.Pass)]
 
 
 class _StarredExprProbe(ShallowAstNodeProbe):

@@ -113,13 +113,8 @@ class ClassNodeAuthority:
             )
         )
 
-    def method_named(
-        self, node: ast.ClassDef, method_name: str
-    ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        for statement in self.methods(node):
-            if statement.name == method_name:
-                return statement
-        return None
+    def method_named(self, node: ast.ClassDef, method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        return next((statement for statement in self.methods(node) if statement.name == method_name), None)
 
     def is_abstract(self, node: ast.ClassDef) -> bool:
         if {"ABC", "ABCMeta"} & set(self.declared_base_names(node)):

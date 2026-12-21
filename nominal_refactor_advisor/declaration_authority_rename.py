@@ -546,16 +546,7 @@ class DeclarationAuthorityModuleRenameProof:
     annotation_references: tuple[StringizedAnnotationSurface, ...]
 
     def record_consumer_path(self, consumer_paths: set[str]) -> None:
-        surfaces = (
-            self.declaration,
-            self.imports,
-            self.public_exports,
-            self.stable_public_exports,
-            self.direct_references,
-            self.qualified_references,
-            self.annotation_references,
-        )
-        if any(surfaces):
+        if any((self.declaration, self.imports, self.public_exports, self.stable_public_exports, self.direct_references, self.qualified_references, self.annotation_references)):
             consumer_paths.add(self.module.file_path)
 
     @classmethod
@@ -1141,84 +1132,36 @@ class DeclarationAuthorityRenameProof:
         )
 
     @staticmethod
-    def _require_no_dynamic_name_surfaces(
-        parsed_modules: tuple[ParsedModule, ...],
-        target: TopLevelBindingRenameTarget,
-        modules: tuple[DeclarationAuthorityModuleRenameProof, ...],
-    ) -> None:
+    def _require_no_dynamic_name_surfaces(parsed_modules: tuple[ParsedModule, ...], target: TopLevelBindingRenameTarget, modules: tuple[DeclarationAuthorityModuleRenameProof, ...]) -> None:
         target_name = target.declaration.name
-        name_pattern = re.compile(rf"(?<![\w]){re.escape(target_name)}(?![\w])")
-        annotation_literal_ids = frozenset(
-            id(reference.literal)
-            for module in modules
-            for reference in module.annotation_references
-        )
-        public_export_literal_ids = frozenset(
-            id(reference.literal)
-            for module in modules
-            for reference in (*module.public_exports, *module.stable_public_exports)
-        )
+        name_pattern = re.compile(f'(?<![\\w]){re.escape(target_name)}(?![\\w])')
+        annotation_literal_ids = frozenset((id(reference.literal) for module in modules for reference in module.annotation_references))
+        public_export_literal_ids = frozenset((id(reference.literal) for module in modules for reference in (*module.public_exports, *module.stable_public_exports)))
         consumer_module_paths: set[str] = {target.source_module.file_path}
         for module in modules:
             module.record_consumer_path(consumer_module_paths)
         target_module_name = target.source_module.module_name
         for parsed_module in parsed_modules:
             surface = parsed_module.fact(_ModuleDynamicNameSurfaceIndex)
-            is_bound_module = (
-                parsed_module.file_path in consumer_module_paths
-                or (bool(target_module_name) and target_module_name in surface.identifier_text)
-                or _module_imports_module(parsed_module, target_module_name)
-            )
-            spelled = target_name in surface.identifier_text
-            if not spelled:
+            is_bound_module = parsed_module.file_path in consumer_module_paths or (bool(target_module_name) and target_module_name in surface.identifier_text) or _module_imports_module(parsed_module, target_module_name)
+            if not target_name in surface.identifier_text:
                 if target_name not in surface.non_source_strings_joined:
                     continue
                 for node in surface.non_source_strings:
-                    if (
-                        isinstance(node.value, str)
-                        and (
-                            is_bound_module
-                            or (bool(target_module_name) and target_module_name in node.value)
-                        )
-                        and _is_symbol_string_surface(node.value, target_name, name_pattern)
-                        and id(node) not in annotation_literal_ids
-                        and id(node) not in public_export_literal_ids
-                    ):
-                        raise ValueError(
-                            f"{parsed_module.file_path}:{node.lineno}: declaration "
-                            f"authority {target_name!r} has a string name surface"
-                        )
+                    if isinstance(node.value, str) and (is_bound_module or (bool(target_module_name) and target_module_name in node.value)) and _is_symbol_string_surface(node.value, target_name, name_pattern) and (id(node) not in annotation_literal_ids) and (id(node) not in public_export_literal_ids):
+                        raise ValueError(f'{parsed_module.file_path}:{node.lineno}: declaration authority {target_name!r} has a string name surface')
                 continue
             if not is_bound_module:
                 continue
             for node in surface.str_constants:
-                if (
-                    isinstance(node.value, str)
-                    and target_name in node.value
-                    and _is_symbol_string_surface(node.value, target_name, name_pattern)
-                    and id(node) not in annotation_literal_ids
-                    and id(node) not in public_export_literal_ids
-                ):
+                if isinstance(node.value, str) and target_name in node.value and _is_symbol_string_surface(node.value, target_name, name_pattern) and (id(node) not in annotation_literal_ids) and (id(node) not in public_export_literal_ids):
                     excerpt = _trimmed_surface_excerpt(node.value)
-                    raise ValueError(
-                        f"{parsed_module.file_path}:{node.lineno}: declaration "
-                        f"authority {target_name!r} has a string name surface "
-                        f"({excerpt!r}). Update or remove the string mention and re-run."
-                    )
+                    raise ValueError(f'{parsed_module.file_path}:{node.lineno}: declaration authority {target_name!r} has a string name surface ({excerpt!r}). Update or remove the string mention and re-run.')
             if target_name in surface.global_nonlocal_names:
-                raise ValueError(
-                    f"{parsed_module.file_path}: declaration authority "
-                    f"{target_name!r} has an explicit lexical scope declaration"
-                )
+                raise ValueError(f'{parsed_module.file_path}: declaration authority {target_name!r} has an explicit lexical scope declaration')
             comments = surface.comment_text
             if comments and target_name in comments and name_pattern.search(comments):
-                raise ValueError(
-                    surface.format_comment_surface_error(
-                        parsed_module.file_path,
-                        target_name,
-                        name_pattern,
-                    )
-                )
+                raise ValueError(surface.format_comment_surface_error(parsed_module.file_path, target_name, name_pattern))
 
 
 @dataclass(frozen=True)

@@ -237,38 +237,9 @@ def findings_for_boundary_evidence(
         if not resolution.is_actionable
     )
 
-def finding_for_resolution(
-    item: SemanticRefactorBoundaryEvidence,
-    resolution: AuthorityClaimResolution,
-) -> RefactorFinding:
+def finding_for_resolution(item: SemanticRefactorBoundaryEvidence, resolution: AuthorityClaimResolution) -> RefactorFinding:
     discovery = discovery_for_resolution(resolution)
-    claim = resolution.claim
-    return RefactorFinding(
-        pattern_id=PatternId.AUTHORITATIVE_SCHEMA,
-        title="Authority discovery required",
-        why=(
-            "Unknown authority is acceptable, but fabricated authority is not. "
-            "A refactor gate evidence group that names an authority must carry a "
-            "unique proof path or explicitly ask for discovery."
-        ),
-        capability_gap=(
-            "resolved AuthorityClaim with source/graph proof edge, or an "
-            "explicit DeclareAuthority operation"
-        ),
-        relation_context=(
-            "semantic refactor gate encountered an authority claim without a "
-            "unique source-backed proof path"
-        ),
-        confidence=ConfidenceLevel.HIGH,
-        certification=CertificationLevel.CERTIFIED,
-        detector_id=UNRESOLVED_AUTHORITY_CLAIM_DETECTOR_ID,
-        summary=(
-            f"You claimed `{claim.claimed_symbol}`, but NRA found "
-            f"{discovery.candidate_count} candidate authority proof path(s) after "
-            f"searching {discovery.searched_symbols}: {discovery.reason}."
-        ),
-        evidence=evidence_for_resolution(item, resolution),
-    )
+    return RefactorFinding(pattern_id=PatternId.AUTHORITATIVE_SCHEMA, title='Authority discovery required', why='Unknown authority is acceptable, but fabricated authority is not. A refactor gate evidence group that names an authority must carry a unique proof path or explicitly ask for discovery.', capability_gap='resolved AuthorityClaim with source/graph proof edge, or an explicit DeclareAuthority operation', relation_context='semantic refactor gate encountered an authority claim without a unique source-backed proof path', confidence=ConfidenceLevel.HIGH, certification=CertificationLevel.CERTIFIED, detector_id=UNRESOLVED_AUTHORITY_CLAIM_DETECTOR_ID, summary=f'You claimed `{resolution.claim.claimed_symbol}`, but NRA found {discovery.candidate_count} candidate authority proof path(s) after searching {discovery.searched_symbols}: {discovery.reason}.', evidence=evidence_for_resolution(item, resolution))
 
 def discovery_for_resolution(
     resolution: AuthorityClaimResolution,

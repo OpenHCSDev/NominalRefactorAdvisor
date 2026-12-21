@@ -51,12 +51,8 @@ def query_cache_revision(builder: str = "nominal_refactor_advisor.query_index") 
 def _package_module_path(package: Path, name: str) -> Path | None:
     """The source file of package module `name`, or None for a name imported from a module
     (`from nominal_refactor_advisor.source_location import SourceLocation` names a class, not a module)."""
-
-    relative = Path(*name.split(".")[1:])
-    for candidate in (package / relative / "__init__.py", (package / relative).with_suffix(".py")):
-        if candidate.is_file():
-            return candidate
-    return None
+    relative = Path(*name.split('.')[1:])
+    return next((candidate for candidate in (package / relative / '__init__.py', (package / relative).with_suffix('.py')) if candidate.is_file()), None)
 
 
 def _walk(pending: list[str]) -> Iterator[str]:
@@ -417,11 +413,8 @@ def normalize_subtree_prefixes(subtrees: Sequence[str]) -> tuple[str, ...]:
 def matches_subtrees(rel_path: str, subtrees: Sequence[str]) -> bool:
     if not subtrees:
         return True
-    norm_rel = rel_path.replace("\\", "/")
-    for sub in subtrees:
-        if norm_rel == sub or norm_rel.startswith(f"{sub}/"):
-            return True
-    return False
+    norm_rel = rel_path.replace('\\', '/')
+    return any((norm_rel == sub or norm_rel.startswith(f'{sub}/') for sub in subtrees))
 
 
 QueryDeclaration = declare_record('QueryDeclaration', [('fqn', 'str'), ('owner_module', 'str'), ('local_qualname', 'str'), ('line_span', 'tuple[int, int]'), ('doc_summary', 'str'), ('decorator_names', 'tuple[str, ...]'), ('free_names', 'tuple[str, ...]')], _bases=(FastSlottedState,), slots=True, namespace={'start_line': property(lambda self: self.line_span[0]), 'stop_line': property(lambda self: self.line_span[1])})

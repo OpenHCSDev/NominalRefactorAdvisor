@@ -746,23 +746,8 @@ class DispatchPolymorphismExtraction(ABC):
     def _hit_lines(self, call_expr: str) -> tuple[str, ...]:
         return self.control_flow.void_invoke_lines(call_expr)
 
-    def dispatch_call_lines(
-        self,
-        *,
-        case_type_binding: str,
-        base_name: str,
-        axis_source: str,
-        method_name: str,
-        call_arguments: str,
-    ) -> tuple[str, ...]:
-        call_expr = f"{case_type_binding}().{method_name}({call_arguments})"
-        return self.match_mode.format_branch(
-            lookup_line=f"{case_type_binding} = {base_name}.__registry__.get({axis_source})",
-            case_type_binding=case_type_binding,
-            call_arguments=call_arguments,
-            hit_lines=self._hit_lines(call_expr),
-            fallback_lines=_unparsed_lines(self.fallback_statements) if self.fallback_statements else (),
-        )
+    def dispatch_call_lines(self, *, case_type_binding: str, base_name: str, axis_source: str, method_name: str, call_arguments: str) -> tuple[str, ...]:
+        return self.match_mode.format_branch(lookup_line=f'{case_type_binding} = {base_name}.__registry__.get({axis_source})', case_type_binding=case_type_binding, call_arguments=call_arguments, hit_lines=self._hit_lines(f'{case_type_binding}().{method_name}({call_arguments})'), fallback_lines=_unparsed_lines(self.fallback_statements) if self.fallback_statements else ())
 
 
 TerminalDispatchExtraction = declare_record('TerminalDispatchExtraction', _bases=(DispatchPolymorphismExtraction,), namespace={'dispatch_call_lines': lambda self, *, case_type_binding, base_name, axis_source, method_name, call_arguments: self.match_mode.format_terminal(lookup_line=f'{case_type_binding} = {base_name}.__registry__.get({axis_source})', case_type_binding=case_type_binding, call_arguments=call_arguments, return_line=f'return {case_type_binding}().{method_name}({call_arguments})', fallback_lines=_unparsed_lines(self.fallback_statements) if self.fallback_statements else ())})
@@ -2582,32 +2567,10 @@ class DispatchToPolymorphismOperation(SourceReprovedOperation):
             ),
         )
 
-    def current_source_architecture_guard_rules(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[ArchitectureGuardRule, ...]:
+    def current_source_architecture_guard_rules(self, context: CodemodSelectorContext) -> tuple[ArchitectureGuardRule, ...]:
         _target_identifier, target_digest, node = self.target_node_from_context(context)
         source = self.required_source(context, target_digest, node)
-        source_file = context.source_index.file_by_id[target_digest.file_id]
-        return (
-            ArchitectureGuardRule(
-                rule_id=f"{source.base_name}-declaration-owned-dispatch",
-                constraints=(
-                    ForbiddenDispatchArchitectureGuardConstraint(
-                        (source.dispatch_function.axis.source,)
-                    ),
-                ),
-                scopes=(
-                    ArchitectureGuardTargetScope(
-                        file_path=(
-                            source_file.module_path_identity.declared_source_relative_path.as_posix()
-                        ),
-                        target_qualname=target_digest.qualname,
-                    ),
-                ),
-                reason="dispatch cases execute on the generated nominal leaves",
-            ),
-        )
+        return (ArchitectureGuardRule(rule_id=f'{source.base_name}-declaration-owned-dispatch', constraints=(ForbiddenDispatchArchitectureGuardConstraint((source.dispatch_function.axis.source,)),), scopes=(ArchitectureGuardTargetScope(file_path=context.source_index.file_by_id[target_digest.file_id].module_path_identity.declared_source_relative_path.as_posix(), target_qualname=target_digest.qualname),), reason='dispatch cases execute on the generated nominal leaves'),)
 
     def source_edits_for_target_node(self, context: CodemodSelectorContext, target_identifier: str, target_digest: AstTargetDigest, node: AstTargetNode) -> tuple[NominalSourceEdit, ...]:
         source = self.required_source(context, target_digest, node)

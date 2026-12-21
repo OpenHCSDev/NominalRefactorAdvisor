@@ -159,24 +159,10 @@ class SourceNativeClassMro:
             raise ValueError("Replacement target is not a source class")
         return result
 
-    def require_inherited_method(
-        self,
-        substitution: NativeClassBaseSubstitution,
-        method_name: str,
-    ) -> None:
-        projected = replace(self, substitution=substitution).for_source_class(
-            substitution.owner
-        )
-        expected = substitution.replacement.declaration
-        owner = NativeClassMroDeclaration(expected).member_owner(method_name)
+    def require_inherited_method(self, substitution: NativeClassBaseSubstitution, method_name: str) -> None:
+        projected = replace(self, substitution=substitution).for_source_class(substitution.owner)
+        owner = NativeClassMroDeclaration(substitution.replacement.declaration).member_owner(method_name)
         if owner is None:
-            raise ValueError("Native replacement has no declared method owner")
+            raise ValueError('Native replacement has no declared method owner')
         expected_owner = NativeClassMroDeclaration(owner)
-        ClassMemberLookupProof(
-            projected,
-            (
-                ClassNamespaceDelta(
-                    substitution.owner, removed_names=frozenset((method_name,))
-                ),
-            ),
-        ).require_owner(method_name, expected_owner)
+        ClassMemberLookupProof(projected, (ClassNamespaceDelta(substitution.owner, removed_names=frozenset((method_name,))),)).require_owner(method_name, expected_owner)

@@ -745,25 +745,14 @@ class AstAnnotationResolver:
                     return True
         return False
 
-    def _infer_function_body_return(
-        self,
-        fn: ast.FunctionDef | ast.AsyncFunctionDef,
-        fn_idx: _AstModuleIndex,
-        fn_cls_stack: tuple[ast.ClassDef, ...],
-        depth: int,
-        *,
-        called_class_symbol: str | None = None,
-    ) -> InferredReceiverType | None:
+    def _infer_function_body_return(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, fn_idx: _AstModuleIndex, fn_cls_stack: tuple[ast.ClassDef, ...], depth: int, *, called_class_symbol: str | None=None) -> InferredReceiverType | None:
         if depth > 6 or not self._body_always_exits(fn.body):
             return None
         returns: list[ast.Return] = []
         stack: list[ast.AST] = list(fn.body)
         while stack:
             node = stack.pop()
-            if isinstance(
-                node,
-                NestedScope.members,
-            ):
+            if isinstance(node, NestedScope.members):
                 continue
             if isinstance(node, YIELD_EXPRESSION_NODES):
                 return None
@@ -783,30 +772,8 @@ class AstAnnotationResolver:
             if ret.value is None:
                 return None
             candidate: InferredReceiverType | None
-            if (
-                cls_param_name is not None
-                and called_class_symbol is not None
-                and isinstance(ret.value, ast.Call)
-                and isinstance(ret.value.func, ast.Name)
-                and ret.value.func.id == cls_param_name
-            ):
-                candidate = InferredReceiverType(
-                    spelled=called_class_symbol,
-                    classes=(called_class_symbol,),
-                    instances=self._is_non_class_instance_symbol(
-                        called_class_symbol, fn_idx.file_path
-                    ),
-                    families=(),
-                )
-            else:
-                candidate = self._resolve_expr(
-                    ret.value, fn_idx, fn_cls_stack, (fn,), depth + 1
-                )
-            if (
-                candidate is None
-                or not candidate.instances
-                or len(candidate.classes) != 1
-            ):
+            candidate = InferredReceiverType(spelled=called_class_symbol, classes=(called_class_symbol,), instances=self._is_non_class_instance_symbol(called_class_symbol, fn_idx.file_path), families=()) if cls_param_name is not None and called_class_symbol is not None and isinstance(ret.value, ast.Call) and isinstance(ret.value.func, ast.Name) and (ret.value.func.id == cls_param_name) else self._resolve_expr(ret.value, fn_idx, fn_cls_stack, (fn,), depth + 1)
+            if candidate is None or not candidate.instances or len(candidate.classes) != 1:
                 return None
             if resolved_type is None:
                 resolved_type = candidate
@@ -933,10 +900,7 @@ class AstAnnotationResolver:
                     return resolved
             if best_assign is not None:
                 rhs, unpacked_index = best_assign
-                if unpacked_index is None:
-                    resolved = self._resolve_expr(rhs, idx, cls_stack, sub_fn_stack, depth + 1)
-                else:
-                    resolved = self._resolve_unpacked_element(rhs, unpacked_index, idx, cls_stack, sub_fn_stack, depth + 1)
+                resolved = self._resolve_expr(rhs, idx, cls_stack, sub_fn_stack, depth + 1) if unpacked_index is None else self._resolve_unpacked_element(rhs, unpacked_index, idx, cls_stack, sub_fn_stack, depth + 1)
                 if resolved is not None:
                     return resolved
         return None

@@ -304,50 +304,16 @@ class RepeatedSuffixedSiblingCandidate(PrefixedCapabilityClassCandidate):
             field_names=self.shared_member_names,
         )
 
-    def synthesize_recipe(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext,
-        synthesizer: PrefixedCapabilityClassFindingRecipeSynthesizer,
-    ) -> FindingRecipeEvaluation:
+    def synthesize_recipe(self, finding: RefactorFinding, context: CodemodSelectorContext, synthesizer: PrefixedCapabilityClassFindingRecipeSynthesizer) -> FindingRecipeEvaluation:
         snapshot = context.execution_snapshot()
         index = snapshot.overlap_class_index
         lead = self.members[0]
-        composers = tuple(source_rewrite_target(member) for member in self.members)
-        existing_core = index.classes_by_symbol.get(f"{lead.module_name}.{self.core_name}")
+        composers = tuple((source_rewrite_target(member) for member in self.members))
+        existing_core = index.classes_by_symbol.get(f'{lead.module_name}.{self.core_name}')
         operation: RepositorySourceReprovedOperation
-        if existing_core is not None:
-            operation = ComposeExistingClassesOperation(
-                target=source_rewrite_target(lead),
-                owners=(source_rewrite_target(existing_core),),
-                composers=composers[1:],
-                rationale=(
-                    f"Compose existing `{self.core_name}` base across prefixed siblings "
-                    + ", ".join(f"`{member.qualname}`" for member in self.members)
-                    + "."
-                ),
-            )
-        else:
-            operation = CreateMixinOperation(
-                target=source_rewrite_target(lead),
-                member_names=self.shared_member_names,
-                mixin_name=self.core_name,
-                docstring=f"Shared `{self.core_name}` declarations.",
-                composers=composers,
-                rationale=(
-                    f"Extract shared `{self.core_name}` base from prefixed siblings "
-                    + ", ".join(f"`{member.qualname}`" for member in self.members)
-                    + "."
-                ),
-            )
+        operation = ComposeExistingClassesOperation(target=source_rewrite_target(lead), owners=(source_rewrite_target(existing_core),), composers=composers[1:], rationale=f'Compose existing `{self.core_name}` base across prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.') if existing_core is not None else CreateMixinOperation(target=source_rewrite_target(lead), member_names=self.shared_member_names, mixin_name=self.core_name, docstring=f'Shared `{self.core_name}` declarations.', composers=composers, rationale=f'Extract shared `{self.core_name}` base from prefixed siblings ' + ', '.join((f'`{member.qualname}`' for member in self.members)) + '.')
         try:
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=(
-                    f"Factor shared `{self.core_name}` members from prefixed siblings "
-                    "into one unprefixed base (Paper 1 Theorem 4.8)."
-                ),
-            ).with_proved_operation(operation, context)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=f'Factor shared `{self.core_name}` members from prefixed siblings into one unprefixed base (Paper 1 Theorem 4.8).').with_proved_operation(operation, context)
         except (NeedsInput, ValueError) as error:
             return synthesizer.stopped_evaluation(error)
         return synthesizer.executable_evaluation(recipe)

@@ -274,116 +274,53 @@ class UnwrapProvedAttributeTryProof(_SingleSpanTryProof):
     attr_chain_source: str
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        handler_line: int,
-    ) -> UnwrapProvedAttributeTryProof:
-        file_path, _module_node, source_text, _enclosing_func, scope_nodes = (
-            _scope_for_target(snapshot, target)
-        )
+    def proved(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, handler_line: int) -> UnwrapProvedAttributeTryProof:
+        file_path, _module_node, source_text, _enclosing_func, scope_nodes = _scope_for_target(snapshot, target)
         try_node, handler = _locate_try_and_handler(scope_nodes, handler_line)
         names = caught_exception_names(handler)
-        if names != ("AttributeError",):
-            raise NeedsInput(
-                f"EAFP handler at {file_path}:{handler_line} catches {names}; "
-                "declare the boundary capability or remove the silent fallback",
-                NeededInput.SOURCE_CHANGE,
-            )
+        if names != ('AttributeError',):
+            raise NeedsInput(f'EAFP handler at {file_path}:{handler_line} catches {names}; declare the boundary capability or remove the silent fallback', NeededInput.SOURCE_CHANGE)
         if len(try_node.handlers) != 1 or try_node.orelse or try_node.finalbody:
-            raise NeedsInput(
-                f"`try` statement at {file_path}:{try_node.lineno} has extra handlers or else/finally; "
-                "refactor its failure contract explicitly",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`try` statement at {file_path}:{try_node.lineno} has extra handlers or else/finally; refactor its failure contract explicitly', NeededInput.SOURCE_CHANGE)
         if len(try_node.body) != 1:
-            raise NeedsInput(
-                f"`try` statement at {file_path}:{try_node.lineno} has {len(try_node.body)} statements; "
-                "declare the capability on the receiver or let missing attributes fail loud",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`try` statement at {file_path}:{try_node.lineno} has {len(try_node.body)} statements; declare the capability on the receiver or let missing attributes fail loud', NeededInput.SOURCE_CHANGE)
         stmt = try_node.body[0]
         hops = _single_attribute_read_hops(stmt)
         if hops is None:
-            raise NeedsInput(
-                f"`try` body at {file_path}:{try_node.lineno} is not a simple direct attribute read; "
-                "wrap foreign objects in a ForeignAdapter or declare the capability",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`try` body at {file_path}:{try_node.lineno} is not a simple direct attribute read; wrap foreign objects in a ForeignAdapter or declare the capability', NeededInput.SOURCE_CHANGE)
         for _recv, attr_name in hops:
-            if (
-                not attr_name.isidentifier()
-                or keyword.iskeyword(attr_name)
-                or is_dunder(attr_name)
-            ):
-                raise NeedsInput(
-                    f"attribute `{attr_name}` at {file_path}:{stmt.lineno} is not a plain identifier",
-                    NeededInput.SOURCE_CHANGE,
-                )
-
-        spans = tuple(ReceiverSpan.of(file_path, recv) for recv, _ in hops)
+            if not attr_name.isidentifier() or keyword.iskeyword(attr_name) or is_dunder(attr_name):
+                raise NeedsInput(f'attribute `{attr_name}` at {file_path}:{stmt.lineno} is not a plain identifier', NeededInput.SOURCE_CHANGE)
+        spans = tuple((ReceiverSpan.of(file_path, recv) for recv, _ in hops))
         inferred_map = snapshot.type_checker.receiver_types(spans)
         class_index = snapshot.overlap_class_index
         for (recv, attr_name), span in zip(hops, spans, strict=True):
-            verify_guaranteed_receiver_attribute(
-                snapshot,
-                class_index,
-                ast.unparse(recv),
-                attr_name,
-                recv.lineno,
-                inferred_map.get(span),
-            )
-
+            verify_guaranteed_receiver_attribute(snapshot, class_index, ast.unparse(recv), attr_name, recv.lineno, inferred_map.get(span))
         geometry = SourceTextGeometry(source_text)
         try_start, try_end = geometry.required_node_offsets(try_node)
         stmt_start, stmt_end = geometry.required_node_offsets(stmt)
-        try_line_start = source_text.rfind("\n", 0, try_start) + 1
+        try_line_start = source_text.rfind('\n', 0, try_start) + 1
         try_indent = source_text[try_line_start:try_start]
         if try_indent.strip():
-            raise NeedsInput(
-                f"`try` at {file_path}:{try_node.lineno} does not start its own line",
-                NeededInput.SOURCE_CHANGE,
-            )
-        stmt_line_start = source_text.rfind("\n", 0, stmt_start) + 1
+            raise NeedsInput(f'`try` at {file_path}:{try_node.lineno} does not start its own line', NeededInput.SOURCE_CHANGE)
+        stmt_line_start = source_text.rfind('\n', 0, stmt_start) + 1
         dedented_stmt = textwrap.dedent(source_text[stmt_line_start:stmt_end])
         try:
             ast.parse(dedented_stmt)
         except SyntaxError as error:
-            raise NeedsInput(
-                f"unwrapped statement at {file_path}:{stmt.lineno} is not standalone syntax",
-                NeededInput.PROOF,
-            ) from error
+            raise NeedsInput(f'unwrapped statement at {file_path}:{stmt.lineno} is not standalone syntax', NeededInput.PROOF) from error
         stmt_lines = dedented_stmt.splitlines()
-        if len(stmt_lines) == 1:
-            replacement_source = stmt_lines[0]
-        else:
-            replacement_source = "\n".join(
-                (
-                    stmt_lines[0],
-                    *(f"{try_indent}{line}" if line else "" for line in stmt_lines[1:]),
-                )
-            )
+        replacement_source = stmt_lines[0] if len(stmt_lines) == 1 else '\n'.join((stmt_lines[0], *(f'{try_indent}{line}' if line else '' for line in stmt_lines[1:])))
         replace_end = try_end
-        next_newline = source_text.find("\n", try_end)
+        next_newline = source_text.find('\n', try_end)
         end_of_last_line = len(source_text) if next_newline == -1 else next_newline
         trailing = source_text[try_end:end_of_last_line]
-        if not trailing.strip() or trailing.lstrip().startswith("#"):
+        if not trailing.strip() or trailing.lstrip().startswith('#'):
             replace_end = end_of_last_line
-
-        replacement = SourceTextSpanReplacement.from_offsets(
-            start_offset=try_start,
-            end_offset=replace_end,
-            replacement_source=replacement_source,
-        )
+        replacement = SourceTextSpanReplacement.from_offsets(start_offset=try_start, end_offset=replace_end, replacement_source=replacement_source)
         root_expr = ast.unparse(hops[0][0])
-        attr_chain_source = ".".join((root_expr, *(attr for _, attr in hops)))
-        return cls(
-            file_path=file_path,
-            try_line=try_node.lineno,
-            attr_chain_source=attr_chain_source,
-            replacement=replacement,
-        )
+        attr_chain_source = '.'.join((root_expr, *(attr for _, attr in hops)))
+        return cls(file_path=file_path, try_line=try_node.lineno, attr_chain_source=attr_chain_source, replacement=replacement)
 
     def rationale(self) -> str:
         return (
@@ -438,65 +375,31 @@ class SilentExceptionFallbackFindingRecipeSynthesizer(
 ):
     """Synthesize pure-import narrowing or proved-attribute unwrapping for `silent_exception_fallback`."""
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "silent exception fallback synthesis needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('silent exception fallback synthesis needs source context and evidence locations', (NeededInput.PROOF,))
         primary = finding.evidence[0]
         file_path = primary.file_path
         handler_line = primary.line
         snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            handler_line,
-            handler_line,
-        )
-        if enclosing is not None:
-            target = SourceRewriteTarget(target_id=enclosing.target_id)
-        else:
-            target = SourceRewriteTarget(file_path=file_path)
-
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(file_path, handler_line, handler_line)
+        target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)
         try:
             _fp, _mod, _src, _func, scope_nodes = _scope_for_target(snapshot, target)
             _try_node, handler = _locate_try_and_handler(scope_nodes, handler_line)
         except ValueError as error:
             return self.stopped_evaluation(error)
-
         names = caught_exception_names(handler)
-        is_broad = "bare except" in names or bool(set(names) & _BROAD_EXCEPTION_NAMES)
-
+        is_broad = 'bare except' in names or bool(set(names) & _BROAD_EXCEPTION_NAMES)
         try:
             if is_broad:
-                narrow_proof = NarrowImportExceptionProof.proved(
-                    snapshot, target, handler_line
-                )
-                narrow_op = NarrowImportExceptionOperation(
-                    target=target,
-                    handler_line=handler_line,
-                )
-                recipe = RefactorRecipe(
-                    recipe_id=f"{finding.stable_id}-{narrow_op.operation_key()}",
-                    reason=narrow_proof.rationale(),
-                ).with_proved_operation(narrow_op, snapshot)
+                narrow_proof = NarrowImportExceptionProof.proved(snapshot, target, handler_line)
+                narrow_op = NarrowImportExceptionOperation(target=target, handler_line=handler_line)
+                recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{narrow_op.operation_key()}', reason=narrow_proof.rationale()).with_proved_operation(narrow_op, snapshot)
                 return self.executable_evaluation(recipe)
-
-            unwrap_proof = UnwrapProvedAttributeTryProof.proved(
-                snapshot, target, handler_line
-            )
-            unwrap_op = UnwrapProvedAttributeTryOperation(
-                target=target,
-                handler_line=handler_line,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{unwrap_op.operation_key()}",
-                reason=unwrap_proof.rationale(),
-            ).with_proved_operation(unwrap_op, snapshot)
+            unwrap_proof = UnwrapProvedAttributeTryProof.proved(snapshot, target, handler_line)
+            unwrap_op = UnwrapProvedAttributeTryOperation(target=target, handler_line=handler_line)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{unwrap_op.operation_key()}', reason=unwrap_proof.rationale()).with_proved_operation(unwrap_op, snapshot)
             return self.executable_evaluation(recipe)
         except ValueError as error:
             return self.stopped_evaluation(error)

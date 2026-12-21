@@ -61,21 +61,7 @@ from nominal_refactor_advisor.refactors.module_move import (
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
 
-@dataclass(frozen=True)
-class HubEdge:
-    """One import refused for a cycle, as a hub's cut sees it: the names it reads."""
-
-    refusal: ClosesCycle
-    names: tuple[str, ...]
-
-    reader = AliasProperty[str]('refusal.hidden.module.module_name')
-
-    @staticmethod
-    def hub_of(refusal: ClosesCycle) -> str | None:
-        """The module the import reads names from; none for `import m`."""
-
-        statement = refusal.hidden.statement
-        return refusal.hidden.bindings[0].module if isinstance(statement, ast.ImportFrom) else None
+HubEdge = declare_record('HubEdge', [('refusal', 'ClosesCycle'), ('names', 'tuple[str, ...]')], namespace={'reader': AliasProperty[str]('refusal.hidden.module.module_name'), 'hub_of': staticmethod(lambda refusal: refusal.hidden.bindings[0].module if isinstance(refusal.hidden.statement, ast.ImportFrom) else None)})
 
 
 class ReadsBack(NeedsInput):

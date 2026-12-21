@@ -217,34 +217,22 @@ class CompilerSourcePaths:
             selected[original] = graph[name]
         return selected
 
-    def changed_views(
-        self,
-        changed: Iterable[tuple[str, str, str]],
-        active_names: Container[str],
-    ) -> tuple[tuple[str, str, str], ...]:
+    def changed_views(self, changed: Iterable[tuple[str, str, str]], active_names: Container[str]) -> tuple[tuple[str, str, str], ...]:
         """Expand caller-selected canonical edits across active alias instances."""
         selected: dict[str, tuple[str, set[str]]] = {}
         for name, original, text in changed:
             if name not in self.canonical_paths:
-                raise ValueError(f"An imported alias is not a canonical source edit: {name}")
-            source = self.by_module[name]
-            if source.original != original:
-                raise ValueError(
-                    f"Compiler source origin changed without rebinding: {name}"
-                )
+                raise ValueError(f'An imported alias is not a canonical source edit: {name}')
+            if self.by_module[name].original != original:
+                raise ValueError(f'Compiler source origin changed without rebinding: {name}')
             if original not in selected:
                 selected[original] = (text, {name})
             else:
                 previous_text, names = selected[original]
                 if previous_text != text:
-                    raise ValueError(f"One original file has conflicting edits: {original}")
+                    raise ValueError(f'One original file has conflicting edits: {original}')
                 names.add(name)
-        return tuple(
-            (view.module, view.address, text)
-            for original, (text, names) in selected.items()
-            for view in self.by_original[original]
-            if view.module in names or view.module in active_names
-        )
+        return tuple(((view.module, view.address, text) for original, (text, names) in selected.items() for view in self.by_original[original] if view.module in names or view.module in active_names))
 
 
 TYPES_EXTRA = "pip install 'nominal-refactor-advisor[types]'"
@@ -719,13 +707,7 @@ class LazyInferredTypes(Mapping[ReceiverSpan, InferredReceiverType]):
     def __getitem__(self, span: ReceiverSpan) -> InferredReceiverType:
         cached = self._formatted.get(span)
         if cached is None:
-            raw_type = self._raw[span]
-            cached = ExpressionExtractionScope._inferred_type(
-                raw_type,
-                self._options,
-                self._format_type_bare,
-                self._mypy_types,
-            )
+            cached = ExpressionExtractionScope._inferred_type(self._raw[span], self._options, self._format_type_bare, self._mypy_types)
             self._formatted[span] = cached
         return cached
 
@@ -1054,57 +1036,30 @@ class CompilerNamespaceSources:
     mtime: int
 
     @classmethod
-    def prepared(
-        cls,
-        canonical: Sequence[tuple[str, BuildSource]],
-        entries: Sequence[BuildSource],
-        filesystem: FileSystemCache,
-        options: Options,
-        mtime: int = 1,
-        cache_policy: SourceBuildCachePolicy = _DEFAULT_SOURCE_BUILD_POLICY,
-    ) -> CompilerNamespaceSources:
-        build = importlib.import_module("mypy.build")
-        modulefinder = importlib.import_module("mypy.modulefinder")
-        hash_digest = importlib.import_module("mypy.util").hash_digest
+    def prepared(cls, canonical: Sequence[tuple[str, BuildSource]], entries: Sequence[BuildSource], filesystem: FileSystemCache, options: Options, mtime: int=1, cache_policy: SourceBuildCachePolicy=_DEFAULT_SOURCE_BUILD_POLICY) -> CompilerNamespaceSources:
+        build = importlib.import_module('mypy.build')
+        modulefinder = importlib.import_module('mypy.modulefinder')
+        hash_digest = importlib.import_module('mypy.util').hash_digest
         mtime = cache_policy.seed_filesystem(filesystem, hash_digest, canonical, mtime)
-        search = modulefinder.compute_search_paths(
-            list(entries), options, build.default_data_dir(),
-        )
-        finder = modulefinder.FindModuleCache(
-            search, filesystem, options,
-            source_set=build.BuildSourceSet(list(entries)),
-        )
-        roots = frozenset(
-            Path(path)
-            for group in (
-                search.python_path, search.mypy_path,
-                search.package_path, search.typeshed_path,
-            )
-            for path in group
-        )
-        providers = {
-            path for path, _content, _observed
-            in PythonModuleInputs.current().compiler_sources()
-        }
-        providers.update(Path(path) for path, _source in canonical)
+        search = modulefinder.compute_search_paths(list(entries), options, build.default_data_dir())
+        finder = modulefinder.FindModuleCache(search, filesystem, options, source_set=build.BuildSourceSet(list(entries)))
+        roots = frozenset((Path(path) for group in (search.python_path, search.mypy_path, search.package_path, search.typeshed_path) for path in group))
+        providers = {path for path, _content, _observed in PythonModuleInputs.current().compiler_sources()}
+        providers.update((Path(path) for path, _source in canonical))
         granted: dict[str, Path] = {}
         for source in entries:
             if source.path is None:
-                raise ValueError(f"Compiler entry has no original path: {source.module}")
+                raise ValueError(f'Compiler entry has no original path: {source.module}')
             granted[source.module] = Path(source.path)
         for provider in providers:
             for parent in provider.parents:
                 if parent not in roots:
                     continue
                 relative = provider.relative_to(parent)
-                parts = (
-                    relative.parts[:-1]
-                    if provider.stem == "__init__"
-                    else (*relative.parts[:-1], provider.stem)
-                )
+                parts = relative.parts[:-1] if provider.stem == '__init__' else (*relative.parts[:-1], provider.stem)
                 if not parts:
                     continue
-                name = ".".join(parts)
+                name = '.'.join(parts)
                 found = finder.find_module(name)
                 if isinstance(found, str) and os.path.abspath(found) == str(provider):
                     granted.setdefault(name, provider)
@@ -1112,73 +1067,34 @@ class CompilerNamespaceSources:
         for original, source in canonical:
             path = Path(original)
             if source.module in originals and originals[source.module] != path:
-                raise ValueError(
-                    f"Canonical namespace resolves to another provider: {source.module}"
-                )
+                raise ValueError(f'Canonical namespace resolves to another provider: {source.module}')
             originals[source.module] = path
         fixed_ns_root = cache_policy.virtual_namespace_root()
         project = fixed_ns_root is not None or len(set(originals.values())) != len(originals)
-        policy_roots = frozenset(
-            Path(path) for path in (*search.package_path, *search.typeshed_path)
-        )
+        policy_roots = frozenset((Path(path) for path in (*search.package_path, *search.typeshed_path)))
         scope = cache_policy.scope()
         if project:
-            common = Path(os.path.commonpath([
-                str(path.parent) for path in originals.values()
-            ]))
+            common = Path(os.path.commonpath([str(path.parent) for path in originals.values()]))
         view_roots: dict[Path, Path] = {}
         namespaces: list[CompilerNamespacePath] = []
         directories: dict[str, CompilerNamespaceDirectory] = {}
         for name, provider in originals.items():
             address = provider
             if project:
-                if fixed_ns_root is not None:
-                    root = view_roots.setdefault(fixed_ns_root, fixed_ns_root)
-                elif (
-                    policy_root := next(
-                        (parent for parent in provider.parents if parent in policy_roots),
-                        None,
-                    )
-                ) is not None:
-                    root = view_roots.setdefault(
-                        policy_root, policy_root / ".nra-compiler-namespaces" / scope,
-                    )
-                else:
-                    root = view_roots.setdefault(
-                        common, common / ".nra-compiler-namespaces" / scope,
-                    )
-                parts = tuple(name.split("."))
-                address = (
-                    root.joinpath(*parts, provider.name)
-                    if provider.stem == "__init__"
-                    else root.joinpath(*parts[:-1], parts[-1] + provider.suffix)
-                )
+                root = view_roots.setdefault(fixed_ns_root, fixed_ns_root) if fixed_ns_root is not None else view_roots.setdefault(policy_root, policy_root / '.nra-compiler-namespaces' / scope) if (policy_root := next((parent for parent in provider.parents if parent in policy_roots), None)) is not None else view_roots.setdefault(common, common / '.nra-compiler-namespaces' / scope)
+                parts = tuple(name.split('.'))
+                address = root.joinpath(*parts, provider.name) if provider.stem == '__init__' else root.joinpath(*parts[:-1], parts[-1] + provider.suffix)
                 for depth in range(1, len(parts)):
-                    parent_name = ".".join(parts[:depth])
+                    parent_name = '.'.join(parts[:depth])
                     found_parent = finder.find_module(parent_name)
                     if isinstance(found_parent, str) and filesystem.isdir(found_parent):
                         directory_address = str(root.joinpath(*parts[:depth]))
-                        directories[directory_address] = CompilerNamespaceDirectory(
-                            parent_name, os.path.abspath(found_parent), directory_address,
-                        )
+                        directories[directory_address] = CompilerNamespaceDirectory(parent_name, os.path.abspath(found_parent), directory_address)
             namespaces.append(CompilerNamespacePath(name, str(provider), str(address)))
-        paths = CompilerSourcePaths(
-            tuple(source.module for _path, source in canonical), tuple(namespaces),
-            tuple(directories.values()),
-        )
+        paths = CompilerSourcePaths(tuple((source.module for _path, source in canonical)), tuple(namespaces), tuple(directories.values()))
         if project:
-            options.mypy_path = [
-                *(str(root) for root in view_roots.values()),
-                *options.mypy_path, *search.python_path,
-            ]
-        projected = [
-            modulefinder.BuildSource(
-                paths.by_module[source.module].address,
-                source.module, cache_policy.entry_text(source),
-                source.base_dir, source.followed,
-            )
-            for source in entries
-        ]
+            options.mypy_path = [*(str(root) for root in view_roots.values()), *options.mypy_path, *search.python_path]
+        projected = [modulefinder.BuildSource(paths.by_module[source.module].address, source.module, cache_policy.entry_text(source), source.base_dir, source.followed) for source in entries]
         prepared = cls(paths, projected, filesystem, mtime)
         if project:
             prepared.materialize(granted, mtime)
@@ -1396,16 +1312,12 @@ class TypeCheckerSession(ABC):
         return session
 
     @staticmethod
-    def capture_compiler_providers(
-        corpus: SubmittedSourceCorpus,
-        graph: Mapping[str, State],
-        compiler_sources: CompilerNamespaceSources,
-    ) -> SubmittedSourceCorpus:
+    def capture_compiler_providers(corpus: SubmittedSourceCorpus, graph: Mapping[str, State], compiler_sources: CompilerNamespaceSources) -> SubmittedSourceCorpus:
         """Capture a successor corpus from actual, still-current compiler reads.
 
-        This does not mutate a submitted receipt or certify fresh resolution.
-        Unseen providers, negative lookups and generative readers stay OPEN.
-        """
+            This does not mutate a submitted receipt or certify fresh resolution.
+            Unseen providers, negative lookups and generative readers stay OPEN.
+            """
         files = {source.identity.resolved_path: source for source in corpus.files}
         filesystem = compiler_sources.filesystem
         hash_digest = importlib.import_module('mypy.util').hash_digest
@@ -1418,10 +1330,7 @@ class TypeCheckerSession(ABC):
             if state.path not in filesystem.read_cache:
                 raise ValueError(f'Compiler provider has no original byte observation: {path}')
             observed = filesystem.read_cache[state.path]
-            if (
-                filesystem.hash_cache.get(state.path) != state.source_hash
-                or hash_digest(observed) != state.source_hash
-            ):
+            if filesystem.hash_cache.get(state.path) != state.source_hash or hash_digest(observed) != state.source_hash:
                 raise ValueError(f'Compiler provider hash differs from its graph state: {path}')
             identity = PythonModulePathIdentity.from_compiler_path(path, module_name)
             resolved = identity.resolved_path
@@ -1431,31 +1340,14 @@ class TypeCheckerSession(ABC):
                 if files[resolved].content != observed:
                     raise ValueError(f'Compiler provider differs from retained source: {path}')
                 continue
-            # This is a NEW capture, not retroactive evidence about an old import.
-            # Revalidate newly added live providers against the compiler observation.
             status = path.stat()
             content = path.read_bytes()
             after = path.stat()
-            before_signature = (
-                status.st_dev, status.st_ino, status.st_mode,
-                status.st_size, status.st_mtime_ns, status.st_ctime_ns,
-            )
-            after_signature = (
-                after.st_dev, after.st_ino, after.st_mode,
-                after.st_size, after.st_mtime_ns, after.st_ctime_ns,
-            )
-            if (
-                before_signature != after_signature
-                or content != observed
-                or len(content) != status.st_size
-            ):
+            if (status.st_dev, status.st_ino, status.st_mode, status.st_size, status.st_mtime_ns, status.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns) or content != observed or len(content) != status.st_size:
                 raise ValueError(f'Compiler provider changed since its observed read: {path}')
             if path.resolve() != resolved:
                 raise ValueError(f'Compiler provider association changed during capture: {path}')
-            files[resolved] = SubmittedModule(
-                identity, content,
-                FileStat(path=str(path), mtime_ns=status.st_mtime_ns, size=status.st_size),
-            )
+            files[resolved] = SubmittedModule(identity, content, FileStat(path=str(path), mtime_ns=status.st_mtime_ns, size=status.st_size))
         return SubmittedSourceCorpus(corpus.root_sources, tuple(files.values()))
 
     @staticmethod

@@ -455,206 +455,84 @@ class BoundaryQueryVerb(PlanEmittingQueryMixin, UnscopedQueryVerb):
         stratum_graph = DeclaredRoot.stratum_graph_for(index.root)
         sym_graph = SymbolDependencyGraph.from_query_index(index)
         limit = max(1, int(args.limit))
-
         extra_forbid: set[str] = set()
         for raw in args.forbid_external:
-            for tok in raw.split(","):
+            for tok in raw.split(','):
                 tok = tok.strip()
                 if tok:
-                    extra_forbid.add(tok.split(".", 1)[0])
-
+                    extra_forbid.add(tok.split('.', 1)[0])
         plans: list[BoundaryPlan] = []
         hub_sections: list[tuple[str, tuple[LayerHubRank, ...]]] = []
-
         if args.layer_rules:
             for raw_rule in args.layer_rules:
                 low_tok, up_tok = parse_layer_rule(raw_rule)
                 low_pref, low_forbid, low_lbl = _resolve_layer_spec((low_tok,), stratum_graph)
                 up_pref, _up_forbid, up_lbl = _resolve_layer_spec((up_tok,), stratum_graph)
                 forbid_ext = low_forbid | extra_forbid
-                plans.append(
-                    sym_graph.plan_boundary(
-                        lower_prefixes=low_pref,
-                        upper_prefixes=up_pref,
-                        lower_label=low_lbl,
-                        upper_label=up_lbl,
-                        forbid_externals=forbid_ext,
-                    )
-                )
-                hubs = compute_layer_hub_ranking(
-                    sym_graph,
-                    lower_prefixes=low_pref,
-                    upper_prefixes=up_pref,
-                    lower_label=low_lbl,
-                    upper_label=up_lbl,
-                    forbidden_externals=forbid_ext,
-                )
-                hub_sections.append((f"{low_lbl} !-> {up_lbl}", hubs))
+                plans.append(sym_graph.plan_boundary(lower_prefixes=low_pref, upper_prefixes=up_pref, lower_label=low_lbl, upper_label=up_lbl, forbid_externals=forbid_ext))
+                hubs = compute_layer_hub_ranking(sym_graph, lower_prefixes=low_pref, upper_prefixes=up_pref, lower_label=low_lbl, upper_label=up_lbl, forbidden_externals=forbid_ext)
+                hub_sections.append((f'{low_lbl} !-> {up_lbl}', hubs))
         elif args.lower or args.upper:
-            lower_prefixes, lower_forbid, lower_label = _resolve_layer_spec(
-                args.lower, stratum_graph
-            )
-            upper_prefixes, _upper_forbid, upper_label = _resolve_layer_spec(
-                args.upper, stratum_graph
-            )
+            lower_prefixes, lower_forbid, lower_label = _resolve_layer_spec(args.lower, stratum_graph)
+            upper_prefixes, _upper_forbid, upper_label = _resolve_layer_spec(args.upper, stratum_graph)
             if not lower_prefixes:
-                return QueryResult.from_lines(
-                    ["boundary: --lower matched no stratum or module prefix"],
-                    {"error": "missing --lower"},
-                )
+                return QueryResult.from_lines(['boundary: --lower matched no stratum or module prefix'], {'error': 'missing --lower'})
             if not upper_prefixes:
-                # Default upper to all modules outside lower
-                upper_prefixes = tuple(
-                    sorted(
-                        {
-                            mod.split(".", 1)[0]
-                            for mod in sym_graph.module_paths
-                            if not any(
-                                mod == lp or mod.startswith(f"{lp}.") for lp in lower_prefixes
-                            )
-                        }
-                    )
-                )
-                upper_label = "non-" + lower_label
-            plans.append(
-                sym_graph.plan_boundary(
-                    lower_prefixes=lower_prefixes,
-                    upper_prefixes=upper_prefixes,
-                    forbid_externals=lower_forbid | frozenset(extra_forbid),
-                    lower_label=lower_label,
-                    upper_label=upper_label,
-                )
-            )
+                upper_prefixes = tuple(sorted({mod.split('.', 1)[0] for mod in sym_graph.module_paths if not any((mod == lp or mod.startswith(f'{lp}.') for lp in lower_prefixes))}))
+                upper_label = 'non-' + lower_label
+            plans.append(sym_graph.plan_boundary(lower_prefixes=lower_prefixes, upper_prefixes=upper_prefixes, forbid_externals=lower_forbid | frozenset(extra_forbid), lower_label=lower_label, upper_label=upper_label))
         elif stratum_graph.has_strata:
-            # Plan every illegal lower -> upper stratum pair across the declared DAG!
             for lower_decl in stratum_graph.strata:
-                upper_strata = [
-                    other
-                    for other in stratum_graph.strata
-                    if other.name != lower_decl.name
-                    and not stratum_graph.allows(lower_decl.name, other.name)
-                ]
-                upper_prefixes = tuple(
-                    dict.fromkeys(p for u in upper_strata for p in u.modules)
-                )
+                upper_strata = [other for other in stratum_graph.strata if other.name != lower_decl.name and (not stratum_graph.allows(lower_decl.name, other.name))]
+                upper_prefixes = tuple(dict.fromkeys((p for u in upper_strata for p in u.modules)))
                 has_constraint = bool(upper_prefixes or lower_decl.forbid_external or extra_forbid)
                 if not has_constraint:
                     continue
-                upper_label = ",".join(u.name for u in upper_strata) or "(externals)"
-                plans.append(
-                    sym_graph.plan_boundary(
-                        lower_prefixes=lower_decl.modules,
-                        upper_prefixes=upper_prefixes,
-                        forbid_externals=lower_decl.forbid_external | frozenset(extra_forbid),
-                        lower_label=lower_decl.name,
-                        upper_label=upper_label,
-                    )
-                )
+                upper_label = ','.join((u.name for u in upper_strata)) or '(externals)'
+                plans.append(sym_graph.plan_boundary(lower_prefixes=lower_decl.modules, upper_prefixes=upper_prefixes, forbid_externals=lower_decl.forbid_external | frozenset(extra_forbid), lower_label=lower_decl.name, upper_label=upper_label))
         else:
-            return QueryResult.from_lines(
-                [
-                    "No [tool.nominal-refactor-advisor.strata] declared in pyproject.toml and no --lower/--upper supplied.",
-                    "Usage: nra boundary --lower <stratum-or-pkg> --upper <stratum-or-pkg> [--forbid-external numpy,torch] [ROOT]",
-                ],
-                {"plans": [], "stratum_audit": None},
-            )
-
+            return QueryResult.from_lines(['No [tool.nominal-refactor-advisor.strata] declared in pyproject.toml and no --lower/--upper supplied.', 'Usage: nra boundary --lower <stratum-or-pkg> --upper <stratum-or-pkg> [--forbid-external numpy,torch] [ROOT]'], {'plans': [], 'stratum_audit': None})
         if not hub_sections:
             for plan in plans:
                 low_pref, low_forbid, _ = _resolve_layer_spec((plan.lower_label,), stratum_graph)
                 up_pref, _, _ = _resolve_layer_spec((plan.upper_label,), stratum_graph)
-                hubs = compute_layer_hub_ranking(
-                    sym_graph,
-                    lower_prefixes=low_pref,
-                    upper_prefixes=up_pref,
-                    lower_label=plan.lower_label,
-                    upper_label=plan.upper_label,
-                    forbidden_externals=low_forbid | extra_forbid,
-                )
+                hubs = compute_layer_hub_ranking(sym_graph, lower_prefixes=low_pref, upper_prefixes=up_pref, lower_label=plan.lower_label, upper_label=plan.upper_label, forbidden_externals=low_forbid | extra_forbid)
                 if hubs:
-                    hub_sections.append((f"{plan.lower_label} !-> {plan.upper_label}", hubs))
-
+                    hub_sections.append((f'{plan.lower_label} !-> {plan.upper_label}', hubs))
         lines: list[str] = []
         for rule_label, hubs in hub_sections:
-            lines.append(
-                f"HIGHEST-LEVERAGE HUBS ({rule_label}; {len(hubs)} violating hub(s)):"
-            )
+            lines.append(f'HIGHEST-LEVERAGE HUBS ({rule_label}; {len(hubs)} violating hub(s)):')
             if not hubs:
-                lines.append("  (0 remaining violations)")
+                lines.append('  (0 remaining violations)')
             for rank_idx, hub in enumerate(hubs[:limit], start=1):
-                lines.append(f"  {rank_idx}. {hub.headline()}")
+                lines.append(f'  {rank_idx}. {hub.headline()}')
             if len(hubs) > limit:
-                lines.append(f"  ... (+{len(hubs) - limit} more hubs)")
-            lines.append("")
-
+                lines.append(f'  ... (+{len(hubs) - limit} more hubs)')
+            lines.append('')
         for plan in plans:
-            dest_label = args.dest_dir or "<dest_dir>"
-            lines.extend(_format_plan_lines(plan, limit=limit, dest_dir_label=dest_label))
-            lines.append("")
-
+            lines.extend(_format_plan_lines(plan, limit=limit, dest_dir_label=args.dest_dir or '<dest_dir>'))
+            lines.append('')
         bounds_payload: dict[str, object] | None = None
         if stratum_graph.has_strata:
             bounds_map = sym_graph.evaluate_strata(stratum_graph)
-            ordered_bounds = sorted(
-                bounds_map.values(),
-                key=lambda b: (b.symbol.file_path, b.symbol.line, b.symbol.fqn),
-            )
+            ordered_bounds = sorted(bounds_map.values(), key=lambda b: (b.symbol.file_path, b.symbol.line, b.symbol.fqn))
             lines.extend(_format_stratum_bounds_lines(ordered_bounds, limit=limit))
-            bounds_payload = {
-                "inverted": [
-                    {
-                        "symbol": b.symbol.fqn,
-                        "file": b.symbol.file_path,
-                        "line": b.symbol.line,
-                        "declared": b.declared_stratum,
-                        "min_legal": list(b.min_legal_strata),
-                        "max_caller": list(b.max_caller_strata),
-                    }
-                    for b in ordered_bounds
-                    if b.is_inverted
-                ],
-                "misplaced": [
-                    {
-                        "symbol": b.symbol.fqn,
-                        "file": b.symbol.file_path,
-                        "line": b.symbol.line,
-                        "declared": b.declared_stratum,
-                        "feasible": list(b.feasible_strata),
-                    }
-                    for b in ordered_bounds
-                    if b.is_misplaced
-                ],
-            }
-
+            bounds_payload = {'inverted': [{'symbol': b.symbol.fqn, 'file': b.symbol.file_path, 'line': b.symbol.line, 'declared': b.declared_stratum, 'min_legal': list(b.min_legal_strata), 'max_caller': list(b.max_caller_strata)} for b in ordered_bounds if b.is_inverted], 'misplaced': [{'symbol': b.symbol.fqn, 'file': b.symbol.file_path, 'line': b.symbol.line, 'declared': b.declared_stratum, 'feasible': list(b.feasible_strata)} for b in ordered_bounds if b.is_misplaced]}
         should_execute = bool(args.execute_plan or args.apply)
         if args.emit_plan or should_execute:
             if not args.dest_dir:
-                flag_name = "--execute-plan/--apply" if should_execute else "--emit-plan"
-                raise ValueError(f"{flag_name} requires --dest-dir <dir>")
+                flag_name = '--execute-plan/--apply' if should_execute else '--emit-plan'
+                raise ValueError(f'{flag_name} requires --dest-dir <dir>')
             dest_path = Path(args.dest_dir)
             if not dest_path.is_absolute():
                 dest_path = (index.root / dest_path).resolve()
-            steps = _build_boundary_chain_steps(
-                plans,
-                root=index.root,
-                dest_dir=dest_path,
-                limit=limit,
-            )
+            steps = _build_boundary_chain_steps(plans, root=index.root, dest_dir=dest_path, limit=limit)
             if should_execute:
-                outcome = execute_boundary_plan_steps(
-                    steps,
-                    root=index.root,
-                    apply=bool(args.apply),
-                    drop_failing=bool(args.drop_failing),
-                )
+                outcome = execute_boundary_plan_steps(steps, root=index.root, apply=bool(args.apply), drop_failing=bool(args.drop_failing))
                 return QueryResult.from_lines(outcome.format_lines(), outcome.to_json_dict())
-            plan_payload: dict[str, object] = {"steps": steps}
+            plan_payload: dict[str, object] = {'steps': steps}
             return QueryResult.from_lines([json.dumps(plan_payload, indent=2)], plan_payload)
-
-        payload: dict[str, object] = {
-            "plans": [p.to_json_dict() for p in plans],
-            "stratum_audit": bounds_payload,
-        }
+        payload: dict[str, object] = {'plans': [p.to_json_dict() for p in plans], 'stratum_audit': bounds_payload}
         return QueryResult.from_lines(lines, payload)
 
 

@@ -410,17 +410,15 @@ class SubsetFamilyBase(DeclaredIntermediateBaseMixin):
 
     @property
     def body_indent(self) -> str:
-        first = self.members[0].node.body[0]
-        return " " * first.col_offset
+        return ' ' * self.members[0].node.body[0].col_offset
 
     def base_lines(self) -> tuple[str, ...]:
-        indent = self.body_indent
-        lines = list(self.class_header_lines(self.authority_spelling, indent))
+        lines = list(self.class_header_lines(self.authority_spelling, self.body_indent))
         for attribute in self.hoisted:
             statement = attribute.statements[0]
-            lines.append("")
-            lines.extend(self.source_lines[statement.lineno - 1 : statement.end_lineno])
-        return (*lines, "", "")
+            lines.append('')
+            lines.extend(self.source_lines[statement.lineno - 1:statement.end_lineno])
+        return (*lines, '', '')
 
     def rebased_header(self, member: IndexedClass, base: ast.expr) -> tuple[int, int, tuple[str, ...]]:
         """The member's header lines, its authority base renamed to the new base."""

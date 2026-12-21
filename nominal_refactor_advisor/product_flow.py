@@ -4696,30 +4696,14 @@ def compact_function_flow_projection(
     )
 
 
-def source_product_flow_projection(
-    parsed_module: ParsedModule,
-) -> SourceProductFlowProjection:
+def source_product_flow_projection(parsed_module: ParsedModule) -> SourceProductFlowProjection:
     """Collect task-local effect obligations alongside their actual compact flows.
 
     This is observation only. The source node-local effect authorities determine
     which intervals and operations are admitted; collection grants no safety.
     """
     collection = _ProductFlowCollection(parsed_module, _SourceFlowCollector)
-    compact = collection.projection
-    return SourceProductFlowProjection(
-        collection.parsed_module,
-        compact,
-        tuple(
-            site
-            for collector, _ in collection.collectors
-            for site in collector.source_evaluations
-        ),
-        tuple(
-            site
-            for collector, _ in collection.collectors
-            for site in collector.source_operations
-        ),
-    )
+    return SourceProductFlowProjection(collection.parsed_module, collection.projection, tuple((site for collector, _ in collection.collectors for site in collector.source_evaluations)), tuple((site for collector, _ in collection.collectors for site in collector.source_operations)))
 
 
 CompactProductFlowModuleProjectionFamily = declare_member('CompactProductFlowModuleProjectionFamily', (AstFreeCollectedFamily[CompactProductFlowModuleProjection],), item_type=CompactProductFlowModuleProjection, cache_payload_max_bytes=5000000, isolate_build_shard=True, stable_cache_digest_for_checkout=classmethod(lambda cls, items, relocation: fast_portable_cache_digest(items, relocation, file_path_types=(CompactProductFlowModuleProjection, NativeCompilationIdentity))), collect=classmethod(lambda cls, parsed_module: [_ProductFlowCollection(parsed_module, _CompactFamilyFlowCollector).projection]))

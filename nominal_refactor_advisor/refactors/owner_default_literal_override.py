@@ -262,16 +262,12 @@ def _reference_parts(expr: ast.expr) -> tuple[str, ...] | None:
     return chain if chain else None
 
 
-def find_owner_default_literal_overrides(
-    modules: Sequence[ParsedModule],
-) -> tuple[OwnerDefaultLiteralOverrideSite, ...]:
+def find_owner_default_literal_overrides(modules: Sequence[ParsedModule]) -> tuple[OwnerDefaultLiteralOverrideSite, ...]:
     """Find consumer constructor calls overriding an owner class default constant with a bare literal."""
-
     parsed_tuple = tuple(modules)
     headers = CompactModuleClassHeader.from_modules(parsed_tuple)
     class_index = CompactClassFamilyIndex.from_modules(parsed_tuple)
     class_resolver = CompactClassReferenceResolver.from_index(headers, class_index)
-
     defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]] = {}
     for module in parsed_tuple:
         if _is_test_path(module.file_path):
@@ -281,83 +277,51 @@ def find_owner_default_literal_overrides(
             for stmt in stmts:
                 match stmt:
                     case ast.ClassDef(name=cls_name, body=body):
-                        qualname = f"{prefix}.{cls_name}" if prefix else cls_name
-                        symbol = f"{module.module_name}.{qualname}"
-                        owner_defaults = _extract_class_owner_defaults(
-                            stmt,
-                            owner_symbol=symbol,
-                            owner_qualname=qualname,
-                            owner_file_path=module.file_path,
-                        )
+                        qualname = f'{prefix}.{cls_name}' if prefix else cls_name
+                        symbol = f'{module.module_name}.{qualname}'
+                        owner_defaults = _extract_class_owner_defaults(stmt, owner_symbol=symbol, owner_qualname=qualname, owner_file_path=module.file_path)
                         if owner_defaults:
                             defaults_by_symbol[symbol] = owner_defaults
                         _collect_classes(body, qualname)
-
-        _collect_classes(module.module.body, "")
-
+        _collect_classes(module.module.body, '')
     if not defaults_by_symbol:
         return ()
-
     sites: list[OwnerDefaultLiteralOverrideSite] = []
     for module in parsed_tuple:
         if _is_test_path(module.file_path):
             continue
 
-        def _walk_scope(
-            node: ast.AST,
-            enclosing_classes: frozenset[str],
-            scope_label: str,
-        ) -> None:
+        def _walk_scope(node: ast.AST, enclosing_classes: frozenset[str], scope_label: str) -> None:
             match node:
                 case ast.ClassDef(name=cls_name, body=body):
-                    next_label = f"{scope_label}.{cls_name}" if scope_label else cls_name
-                    cls_symbol = f"{module.module_name}.{next_label}"
-                    next_classes = enclosing_classes | {cls_symbol}
+                    next_label = f'{scope_label}.{cls_name}' if scope_label else cls_name
+                    next_classes = enclosing_classes | {f'{module.module_name}.{next_label}'}
                     for child in body:
                         _walk_scope(child, next_classes, next_label)
                     return
-                case ast.FunctionDef(name=fn_name, body=body) | ast.AsyncFunctionDef(
-                    name=fn_name, body=body
-                ):
-                    next_label = f"{scope_label}.{fn_name}" if scope_label else fn_name
+                case ast.FunctionDef(name=fn_name, body=body) | ast.AsyncFunctionDef(name=fn_name, body=body):
+                    next_label = f'{scope_label}.{fn_name}' if scope_label else fn_name
                     for child in body:
                         _walk_scope(child, enclosing_classes, next_label)
                     return
                 case ast.Call(func=func_expr, keywords=keywords):
                     parts = _reference_parts(func_expr)
                     if parts is not None and keywords:
-                        resolved = class_resolver.symbol_for(
-                            module_name=module.module_name,
-                            reference_parts=parts,
-                        )
+                        resolved = class_resolver.symbol_for(module_name=module.module_name, reference_parts=parts)
                         if resolved is not None and resolved not in enclosing_classes:
                             owner_defaults = defaults_by_symbol.get(resolved)
                             if owner_defaults is not None:
                                 for kw in keywords:
                                     match kw:
-                                        case ast.keyword(arg=str() as kw_arg, value=kw_val) if (
-                                            kw_arg in owner_defaults
-                                        ):
+                                        case ast.keyword(arg=str() as kw_arg, value=kw_val) if kw_arg in owner_defaults:
                                             decoded_arg = _decode_scalar_literal(kw_val)
                                             if decoded_arg is None:
                                                 continue
-                                            sites.append(
-                                                OwnerDefaultLiteralOverrideSite(
-                                                    call_file_path=module.file_path,
-                                                    caller_symbol=scope_label or "<module>",
-                                                    call_line=node.lineno,
-                                                    call_col=node.col_offset,
-                                                    owner_default=owner_defaults[kw_arg],
-                                                    arg_value=decoded_arg[0],
-                                                    arg_repr=decoded_arg[1],
-                                                )
-                                            )
+                                            sites.append(OwnerDefaultLiteralOverrideSite(call_file_path=module.file_path, caller_symbol=scope_label or '<module>', call_line=node.lineno, call_col=node.col_offset, owner_default=owner_defaults[kw_arg], arg_value=decoded_arg[0], arg_repr=decoded_arg[1]))
             for child in ast.iter_child_nodes(node):
                 _walk_scope(child, enclosing_classes, scope_label)
-
         for stmt in module.module.body:
-            _walk_scope(stmt, frozenset(), "")
-
+            _walk_scope(stmt, frozenset(), '')
     return tuple(sites)
 
 

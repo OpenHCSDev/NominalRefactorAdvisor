@@ -486,10 +486,7 @@ class AnalysisContextRootResolver:
 
     @staticmethod
     def _enclosing_repo_root(directory: Path) -> Path | None:
-        for candidate in (directory, *directory.parents):
-            if (candidate / ".git").exists() or (candidate / "pyproject.toml").is_file():
-                return candidate
-        return None
+        return next((candidate for candidate in (directory, *directory.parents) if (candidate / '.git').exists() or (candidate / 'pyproject.toml').is_file()), None)
 
     @staticmethod
     def _is_namespace_package_segment(name: str) -> bool:

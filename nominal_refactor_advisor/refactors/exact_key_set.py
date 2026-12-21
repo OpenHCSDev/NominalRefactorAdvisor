@@ -51,21 +51,9 @@ from nominal_refactor_advisor.source_location import SourceLineReference
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<!^)(?=[A-Z])")
 
 
-def _class_def_for_indexed(
-    snapshot: CodemodSourceSnapshot,
-    indexed: CompactIndexedClass,
-) -> ast.ClassDef | None:
+def _class_def_for_indexed(snapshot: CodemodSourceSnapshot, indexed: CompactIndexedClass) -> ast.ClassDef | None:
     module_node = snapshot.module_nodes_by_file_path.get(indexed.file_path)
-    if module_node is None:
-        return None
-    for node in module_node.body:
-        if (
-            isinstance(node, ast.ClassDef)
-            and node.name == indexed.simple_name
-            and abs(node.lineno - indexed.line) <= 5
-        ):
-            return node
-    return None
+    return None if module_node is None else next((node for node in module_node.body if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (abs(node.lineno - indexed.line) <= 5)), None)
 
 
 def _snake_name(class_name: str, affix: str) -> str:
@@ -298,118 +286,42 @@ class ExactKeySetDerivationProof(FilePathImportEditsFields):
     authority_kind: str
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        site_file_path: str,
-        site_line: int,
-        owner_target: SourceRewriteTarget,
-    ) -> ExactKeySetDerivationProof:
+    def proved(cls, snapshot: CodemodSourceSnapshot, site_file_path: str, site_line: int, owner_target: SourceRewriteTarget) -> ExactKeySetDerivationProof:
         module_node = snapshot.module_nodes_by_file_path.get(site_file_path)
         if module_node is None or site_file_path not in snapshot.sources_by_file_path:
-            raise NeedsInput(
-                f"source for {site_file_path} is unavailable",
-                NeededInput.PROOF,
-            )
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            site_file_path,
-            site_line,
-            site_line,
-        )
-        enclosing_node = (
-            snapshot.ast_target_nodes_by_id.get(enclosing.target_id)
-            if enclosing is not None
-            else None
-        )
-        scope_nodes: Iterable[ast.AST] = (
-            walk_function_body_nodes(enclosing_node.body)
-            if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            else ast.walk(module_node)
-        )
+            raise NeedsInput(f'source for {site_file_path} is unavailable', NeededInput.PROOF)
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(site_file_path, site_line, site_line)
+        enclosing_node = snapshot.ast_target_nodes_by_id.get(enclosing.target_id) if enclosing is not None else None
+        scope_nodes: Iterable[ast.AST] = walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node)
         extracted = _extract_set_literal_node(scope_nodes, site_line)
         if extracted is None:
-            raise NeedsInput(
-                f"no unique literal set of 2+ string keys found at {site_file_path}:{site_line}",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'no unique literal set of 2+ string keys found at {site_file_path}:{site_line}', NeededInput.SOURCE_CHANGE)
         literal_node, container_kind, key_set = extracted
-
         resolved_owner = ResolvedClassTarget.from_rewrite_target(snapshot, owner_target)
         class_index = snapshot.overlap_class_index
-        owner_symbol = class_index.symbol_for(
-            file_path=resolved_owner.file_path,
-            qualname=resolved_owner.qualname,
-        )
-        owner_indexed = (
-            class_index.class_for(owner_symbol) if owner_symbol is not None else None
-        )
-        if owner_indexed is None or "." in owner_indexed.qualname:
-            raise NeedsInput(
-                f"authority `{resolved_owner.qualname}` is not a top-level scanned class",
-                NeededInput.SOURCE_CHANGE,
-            )
-
-        # Ensure consumer doesn't shadow owner name with a different local binding.
+        owner_symbol = class_index.symbol_for(file_path=resolved_owner.file_path, qualname=resolved_owner.qualname)
+        owner_indexed = class_index.class_for(owner_symbol) if owner_symbol is not None else None
+        if owner_indexed is None or '.' in owner_indexed.qualname:
+            raise NeedsInput(f'authority `{resolved_owner.qualname}` is not a top-level scanned class', NeededInput.SOURCE_CHANGE)
         if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            local_names = {
-                node.id
-                for node in walk_function_body_nodes(enclosing_node.body)
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
-            }
+            local_names = {node.id for node in walk_function_body_nodes(enclosing_node.body) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
             if owner_indexed.simple_name in local_names:
-                raise NeedsInput(
-                    f"name `{owner_indexed.simple_name}` is shadowed locally in `{enclosing_node.name}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
-
+                raise NeedsInput(f'name `{owner_indexed.simple_name}` is shadowed locally in `{enclosing_node.name}`', NeededInput.SOURCE_CHANGE)
         dc_matches = matching_dataclass_authorities(class_index, key_set)
         df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
         if owner_indexed in df_matches:
-            authority_kind = "declared_family"
-            replacement_expr = (
-                f"frozenset({owner_indexed.simple_name}.names())"
-                if container_kind == "frozenset"
-                else f"set({owner_indexed.simple_name}.names())"
-            )
-            rationale = (
-                f"Derive exact key set from `DeclaredFamily` `{owner_indexed.qualname}` "
-                f"via `{replacement_expr}`."
-            )
-            import_edits = import_edit_for_symbol(
-                snapshot, site_file_path, owner_indexed, rationale
-            )
+            authority_kind = 'declared_family'
+            replacement_expr = f'frozenset({owner_indexed.simple_name}.names())' if container_kind == 'frozenset' else f'set({owner_indexed.simple_name}.names())'
+            rationale = f'Derive exact key set from `DeclaredFamily` `{owner_indexed.qualname}` via `{replacement_expr}`.'
+            import_edits = import_edit_for_symbol(snapshot, site_file_path, owner_indexed, rationale)
         elif owner_indexed in dc_matches:
-            authority_kind = "dataclass"
-            if container_kind == "frozenset":
-                replacement_expr = (
-                    f"frozenset(field.name for field in dataclasses.fields({owner_indexed.simple_name}))"
-                )
-            else:
-                replacement_expr = (
-                    f"{{field.name for field in dataclasses.fields({owner_indexed.simple_name})}}"
-                )
-            rationale = (
-                f"Derive exact key set from dataclass `{owner_indexed.qualname}` "
-                f"via `{replacement_expr}`."
-            )
-            import_edits = (
-                *import_dataclasses_edit(snapshot, site_file_path, rationale),
-                *import_edit_for_symbol(snapshot, site_file_path, owner_indexed, rationale),
-            )
+            authority_kind = 'dataclass'
+            replacement_expr = f'frozenset(field.name for field in dataclasses.fields({owner_indexed.simple_name}))' if container_kind == 'frozenset' else f'{{field.name for field in dataclasses.fields({owner_indexed.simple_name})}}'
+            rationale = f'Derive exact key set from dataclass `{owner_indexed.qualname}` via `{replacement_expr}`.'
+            import_edits = (*import_dataclasses_edit(snapshot, site_file_path, rationale), *import_edit_for_symbol(snapshot, site_file_path, owner_indexed, rationale))
         else:
-            raise NeedsInput(
-                f"authority `{owner_indexed.qualname}` no longer owns exact key set {sorted(key_set)}",
-                NeededInput.PROOF,
-            )
-
-        return cls(
-            file_path=site_file_path,
-            literal_node=literal_node,
-            owner=owner_indexed,
-            authority_kind=authority_kind,
-            replacement_expr=replacement_expr,
-            import_edits=import_edits,
-        )
+            raise NeedsInput(f'authority `{owner_indexed.qualname}` no longer owns exact key set {sorted(key_set)}', NeededInput.PROOF)
+        return cls(file_path=site_file_path, literal_node=literal_node, owner=owner_indexed, authority_kind=authority_kind, replacement_expr=replacement_expr, import_edits=import_edits)
 
     def rationale(self) -> str:
         return (

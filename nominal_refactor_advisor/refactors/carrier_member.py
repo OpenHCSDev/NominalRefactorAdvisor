@@ -98,8 +98,7 @@ class CarrierField:
 
     @cached_property
     def members(self) -> frozenset[str]:
-        index = self.snapshot.required_class_family_index
-        return frozenset((self.family_symbol, *index.descendant_symbols(self.family_symbol)))
+        return frozenset((self.family_symbol, *self.snapshot.required_class_family_index.descendant_symbols(self.family_symbol)))
 
     @cached_property
     def optional(self) -> bool:
@@ -269,13 +268,12 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
                     replace(file_path, keyword.value, member.source)
 
     def rewritten_use(self, carrier: CarrierField, use: AnsweredUse, replace) -> None:
-        snapshot = carrier.snapshot
-        parents = snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents
+        parents = carrier.snapshot.parsed_module_for_source_path(use.file_path).fact(ModuleNodeIndex).parents
         attribute = use.attribute
         if isinstance(attribute.ctx, ast.Store):
             assigned = parents.get(attribute)
             if not isinstance(assigned, (ast.Assign, ast.AnnAssign)) or assigned.value is None:
-                raise ValueError(f"{use.where} writes {carrier.answered.name!r} other than by assignment")
+                raise ValueError(f'{use.where} writes {carrier.answered.name!r} other than by assignment')
             member = carrier.carried(use.file_path, assigned.value, parents, use.where)
             if member is not None:
                 replace(use.file_path, assigned.value, member.source)
@@ -286,7 +284,7 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
             if rewritten is not None:
                 replace(use.file_path, compare, rewritten)
                 return
-        replace(use.file_path, attribute, f"{ast.unparse(attribute)}.{DECLARED_NAME}")
+        replace(use.file_path, attribute, f'{ast.unparse(attribute)}.{DECLARED_NAME}')
 
     def compared(self, carrier, file_path, compare: ast.Compare, attribute, parents) -> str | None:
         """The comparison asked of the member instead of its spelling, when every
@@ -329,6 +327,5 @@ class CarrierFieldBecomesMemberOperation(RepositorySourceReprovedOperation):
         name = carrier.family.node.name
         if family_path == source_path:
             return ()
-        module = snapshot.module_nodes_by_file_path[source_path]
-        binding = carrier.answered.named_class(source_path, name, (module,))
+        binding = carrier.answered.named_class(source_path, name, (snapshot.module_nodes_by_file_path[source_path],))
         return () if binding is not None and binding.symbol == carrier.family_symbol else self.required_import_mutations(source_path, import_source=snapshot.module_import_graph.required_import_source(importing_file_path=source_path, imported_file_path=family_path, imported_name=name), default_rationale=f'The field is typed by {name}.')

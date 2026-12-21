@@ -864,18 +864,11 @@ class _DiskQuerySource(_QuerySource):
     def _disk_source_text(self) -> QuerySourceText:
         return QuerySourceText.read(self.identity.path)
 
-    def prefetched_inputs(
-        self, summaries: _ModuleSummaries, roots: frozenset[str],
-    ) -> SummaryInput | None:
+    def prefetched_inputs(self, summaries: _ModuleSummaries, roots: frozenset[str]) -> SummaryInput | None:
         stat = self.source_stat
         stamp = self.stamps.sources.get(self.source_path)
-        if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size):
-            digest = stamp.source_digest
-        else:
-            digest = self._disk_source_text.digest
-        inputs = summaries.source_inputs_for(
-            self.identity, roots, source_digest=digest
-        )
+        digest = stamp.source_digest if stamp is not None and stamp.matches(stat.st_mtime_ns, stat.st_size) else self._disk_source_text.digest
+        inputs = summaries.source_inputs_for(self.identity, roots, source_digest=digest)
         self._prefetched_cache = (roots, inputs)
         return inputs
 

@@ -39,10 +39,7 @@ class NativeMroBase(AttributedStrEnum):
 
     @classmethod
     def for_python_type(cls, python_type: type) -> NativeMroBase | None:
-        for member in cls:
-            if python_type is member.python_type:
-                return member
-        return None
+        return next((member for member in cls if python_type is member.python_type), None)
 
 
 def _pure_builtin_types() -> tuple[type, ...]:

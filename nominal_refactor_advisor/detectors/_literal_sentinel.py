@@ -428,19 +428,15 @@ class LiteralSentinelCoercionDetector(IssueDetector):
     def detect_focused_report_scope(self, modules: ParsedModuleSet, config: DetectorConfig, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         return self._scan_modules(modules, includes_path)
 
-    def _scan_modules(
-        self,
-        modules: ParsedModuleSet,
-        includes_path: Callable[[Path], bool],
-    ) -> list[RefactorFinding]:
+    def _scan_modules(self, modules: ParsedModuleSet, includes_path: Callable[[Path], bool]) -> list[RefactorFinding]:
         hits: list[_CoercionHit] = []
         for mod in modules:
             if not includes_path(mod.path):
                 continue
             source = mod.source
-            if any(token not in source for token in ("class ", "self.")):
+            if any((token not in source for token in ('class ', 'self.'))):
                 continue
-            if "None" not in source and "Optional" not in source:
+            if 'None' not in source and 'Optional' not in source:
                 continue
             scanner = _ClassCoercionScanner(mod.module_name, str(mod.path))
             with mod.transient_ast() as tree:
@@ -449,46 +445,21 @@ class LiteralSentinelCoercionDetector(IssueDetector):
             hits.extend(scanner.hits)
         if not hits:
             return []
-
         enum_values = _collect_enum_member_values(modules)
-        wanted_member_names = frozenset(
-            name
-            for loc, attr_name, _lit_val, _mod_name in hits
-            for name in (attr_name, loc.symbol.rpartition(".")[2])
-            if name and not name.startswith("_")
-        )
-        reader_index = MemberReaderIndex.from_modules_for_names(
-            modules,
-            wanted_member_names,
-        )
+        wanted_member_names = frozenset((name for loc, attr_name, _lit_val, _mod_name in hits for name in (attr_name, loc.symbol.rpartition('.')[2]) if name and (not name.startswith('_'))))
+        reader_index = MemberReaderIndex.from_modules_for_names(modules, wanted_member_names)
         findings: list[RefactorFinding] = []
         for loc, attr_name, lit_val, mod_name in hits:
             owner_pkg = package_of_module(mod_name)
-            cross_enum_matches = [
-                f"`{enum_sym}` in `{enum_mod}`"
-                for enum_sym, enum_mod in enum_values.get(lit_val, ())
-                if enum_mod != mod_name
-                and (not owner_pkg or package_of_module(enum_mod) != owner_pkg)
-            ]
-            enum_note = ""
+            cross_enum_matches = [f'`{enum_sym}` in `{enum_mod}`' for enum_sym, enum_mod in enum_values.get(lit_val, ()) if enum_mod != mod_name and (not owner_pkg or package_of_module(enum_mod) != owner_pkg)]
+            enum_note = ''
             if cross_enum_matches:
-                preview = ", ".join(cross_enum_matches[:3])
-                enum_note = f" (matches cross-stratum enum member {preview})"
-            method_name = loc.symbol.rpartition(".")[2]
-            relocation_hint = reader_index.relocation_hint_for_members(
-                (attr_name, method_name),
-                mod_name,
-                local_fix_label="collapsing `None` into a hardcoded sentinel literal",
-            )
-            reloc_suffix = f" {relocation_hint}" if relocation_hint else ""
-            summary = (
-                f"`{loc.symbol}` coerces `self.{attr_name}` from "
-                f"`None` to hardcoded literal `{lit_val!r}`{enum_note}. "
-                "Do not collapse `None` into a hardcoded domain sentinel; relocate the field to "
-                "its owning layer or model the absent state nominally."
-                f"{reloc_suffix}"
-            )
-            findings.append(self.build_finding(summary, (loc,)))
+                preview = ', '.join(cross_enum_matches[:3])
+                enum_note = f' (matches cross-stratum enum member {preview})'
+            method_name = loc.symbol.rpartition('.')[2]
+            relocation_hint = reader_index.relocation_hint_for_members((attr_name, method_name), mod_name, local_fix_label='collapsing `None` into a hardcoded sentinel literal')
+            reloc_suffix = f' {relocation_hint}' if relocation_hint else ''
+            findings.append(self.build_finding(f'`{loc.symbol}` coerces `self.{attr_name}` from `None` to hardcoded literal `{lit_val!r}`{enum_note}. Do not collapse `None` into a hardcoded domain sentinel; relocate the field to its owning layer or model the absent state nominally.{reloc_suffix}', (loc,)))
         return findings
 
 

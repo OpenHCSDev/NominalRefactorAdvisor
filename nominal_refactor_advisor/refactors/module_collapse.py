@@ -178,10 +178,7 @@ def declarations_module_global_dependency(
 
 
 def _class_def_metaclass_name(cls_node: ast.ClassDef) -> str | None:
-    for kw in cls_node.keywords:
-        if kw.arg == "metaclass":
-            return ExpressionReference.decoded(kw.value).terminal_name
-    return None
+    return next((ExpressionReference.decoded(kw.value).terminal_name for kw in cls_node.keywords if kw.arg == 'metaclass'), None)
 
 
 def _top_level_class_defs(statements: Sequence[ast.stmt]) -> tuple[ast.ClassDef, ...]:
@@ -961,34 +958,17 @@ def _eager_referenced_names(
     )
 
 
-def _declaration_insertion_index_and_line(
-    dest_parsed: ParsedModule,
-    dest_source: str,
-    *,
-    source_module: str,
-    referenced_by_decls: frozenset[str],
-    carried_from_modules: frozenset[str],
-) -> tuple[int, int]:
+def _declaration_insertion_index_and_line(dest_parsed: ParsedModule, dest_source: str, *, source_module: str, referenced_by_decls: frozenset[str], carried_from_modules: frozenset[str]) -> tuple[int, int]:
     """Return `(body_index, line)` after `dest_module`'s header and any later required imports."""
-
     geometry = SourceTextGeometry(dest_source)
     body = dest_parsed.module.body
-    first_script_guard_idx = next(
-        (idx for idx, stmt in enumerate(body) if is_script_guard(stmt)),
-        None,
-    )
+    first_script_guard_idx = next((idx for idx, stmt in enumerate(body) if is_script_guard(stmt)), None)
     import_scan_end = first_script_guard_idx if first_script_guard_idx is not None else len(body)
     last_required_import_idx = -1
     for idx, stmt in enumerate(body[:import_scan_end]):
         if idx == 0 and _is_module_docstring(stmt):
             continue
-        if _is_pure_top_level_import_stmt(stmt) and _top_level_import_stmt_matches(
-            dest_parsed,
-            stmt,
-            source_module=source_module,
-            referenced_by_decls=referenced_by_decls,
-            carried_from_modules=carried_from_modules,
-        ):
+        if _is_pure_top_level_import_stmt(stmt) and _top_level_import_stmt_matches(dest_parsed, stmt, source_module=source_module, referenced_by_decls=referenced_by_decls, carried_from_modules=carried_from_modules):
             last_required_import_idx = idx
     search_start = last_required_import_idx + 1 if last_required_import_idx >= 0 else 0
     for idx in range(search_start, import_scan_end):
@@ -996,11 +976,8 @@ def _declaration_insertion_index_and_line(
         if idx == 0 and _is_module_docstring(stmt):
             continue
         if not _is_pure_top_level_import_stmt(stmt):
-            return idx, geometry.node_start_line(SourceNodeSpan(stmt, Include))
-    if first_script_guard_idx is not None:
-        guard_stmt = body[first_script_guard_idx]
-        return first_script_guard_idx, geometry.node_start_line(SourceNodeSpan(guard_stmt, Include))
-    return len(body), len(dest_source.splitlines()) + 1
+            return (idx, geometry.node_start_line(SourceNodeSpan(stmt, Include)))
+    return (first_script_guard_idx, geometry.node_start_line(SourceNodeSpan(body[first_script_guard_idx], Include))) if first_script_guard_idx is not None else (len(body), len(dest_source.splitlines()) + 1)
 
 
 def _extract_statement_block_source(
@@ -1040,11 +1017,7 @@ def _actual_importer_paths(
 
 def _enclosing_repo_root(path: Path) -> Path | None:
     """Nearest enclosing repository root (`pyproject.toml` or `.git`) for `path`, if any."""
-
-    for parent in path.parents:
-        if (parent / "pyproject.toml").is_file() or (parent / ".git").exists():
-            return parent
-    return None
+    return next((parent for parent in path.parents if (parent / 'pyproject.toml').is_file() or (parent / '.git').exists()), None)
 
 
 def is_file_path_reached(
@@ -1281,167 +1254,60 @@ class InlineThinModuleOperation(_ModuleDeletionOperation):
             ),
         )
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         source_parsed = snapshot.parsed_module_for_source_path(source_path)
         source_module = source_parsed.module_name
         dest_path = self._resolve_destination_path(snapshot, source_parsed)
         dest_parsed = snapshot.parsed_module_for_source_path(dest_path)
-        _require_not_public_or_dynamic_entry(
-            snapshot,
-            source_parsed,
-            verb_label="inline thin module",
-            dest_parsed=dest_parsed,
-            allow_public_prefixes=self.allow_internal,
-        )
+        _require_not_public_or_dynamic_entry(snapshot, source_parsed, verb_label='inline thin module', dest_parsed=dest_parsed, allow_public_prefixes=self.allow_internal)
         dest_module = dest_parsed.module_name
-
         source_classifier = _TopLevelStatementClassifier(allow_docstring=True)
         for idx, stmt in enumerate(source_parsed.module.body):
-            source_classifier.classify(stmt, is_first=(idx == 0))
+            source_classifier.classify(stmt, is_first=idx == 0)
         if source_classifier.side_effect_lines:
-            lines_text = ", ".join(str(line) for line in source_classifier.side_effect_lines[:4])
-            raise ValueError(
-                f"cannot inline {source_module!r}: top-level side-effect statement(s) at line(s) {lines_text}"
-            )
-
-        # Case A: pure re-export stub with zero local declarations -> delegate to DissolveModuleOperation.
+            lines_text = ', '.join((str(line) for line in source_classifier.side_effect_lines[:4]))
+            raise ValueError(f'cannot inline {source_module!r}: top-level side-effect statement(s) at line(s) {lines_text}')
         if not source_classifier.declarations:
-            return DissolveModuleOperation(
-                target=self.target,
-                successor_path=dest_path,
-                rationale=self.rationale,
-            ).source_edits_from_snapshot(snapshot)
-
-        _require_no_module_identity_bound_declarations(
-            snapshot,
-            source_parsed,
-            dest_parsed,
-            source_classifier.declarations,
-            source_classifier.class_defs,
-        )
-
-        # Case B: atomic single-stage inline of declarations + imports into dest.
+            return DissolveModuleOperation(target=self.target, successor_path=dest_path, rationale=self.rationale).source_edits_from_snapshot(snapshot)
+        _require_no_module_identity_bound_declarations(snapshot, source_parsed, dest_parsed, source_classifier.declarations, source_classifier.class_defs)
         dest_classifier = _TopLevelStatementClassifier(allow_docstring=True)
         for idx, stmt in enumerate(dest_parsed.module.body):
-            dest_classifier.classify(stmt, is_first=(idx == 0))
-        if (
-            "annotations" in source_classifier.future_names
-            and "annotations" not in dest_classifier.future_names
-        ):
-            raise ValueError(
-                f"cannot inline {source_module!r} into {dest_module!r}: "
-                f"{source_module!r} uses `from __future__ import annotations` while {dest_module!r} does not"
-            )
-
+            dest_classifier.classify(stmt, is_first=idx == 0)
+        if 'annotations' in source_classifier.future_names and 'annotations' not in dest_classifier.future_names:
+            raise ValueError(f'cannot inline {source_module!r} into {dest_module!r}: {source_module!r} uses `from __future__ import annotations` while {dest_module!r} does not')
         moved_names = tuple(dict.fromkeys(source_classifier.declared_names))
         moved_name_set = frozenset(moved_names)
         dest_declared_set = frozenset(dest_classifier.declared_names)
         decl_collisions = sorted(moved_name_set & dest_declared_set)
         if decl_collisions:
-            raise ValueError(
-                f"cannot inline {source_module!r} into {dest_module!r}: "
-                f"top-level name collision on {', '.join(decl_collisions)}"
-            )
-
+            raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: top-level name collision on {', '.join(decl_collisions)}")
         dest_import_sigs = _top_level_import_signatures(dest_parsed)
-        dest_source_import_removals, dest_imported_from_source = (
-            self._validate_and_remove_dest_source_imports(
-                dest_parsed=dest_parsed,
-                source_module=source_module,
-                moved_name_set=moved_name_set,
-            )
-        )
+        dest_source_import_removals, dest_imported_from_source = self._validate_and_remove_dest_source_imports(dest_parsed=dest_parsed, source_module=source_module, moved_name_set=moved_name_set)
         non_source_dest_import_names = frozenset(dest_import_sigs) - dest_imported_from_source
         import_collisions = sorted(moved_name_set & non_source_dest_import_names)
         if import_collisions:
-            raise ValueError(
-                f"cannot inline {source_module!r} into {dest_module!r}: "
-                f"moved declaration(s) collide with existing import(s) {', '.join(import_collisions)}"
-            )
-
+            raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: moved declaration(s) collide with existing import(s) {', '.join(import_collisions)}")
         referenced_by_decls = _referenced_names_in_nodes(source_classifier.declarations)
-        carried_import_edits, carried_runtime_targets, carried_from_modules = (
-            self._build_carried_import_edits(
-                snapshot=snapshot,
-                source_parsed=source_parsed,
-                dest_parsed=dest_parsed,
-                source_classifier=source_classifier,
-                referenced_by_decls=referenced_by_decls,
-                dest_declared_set=dest_declared_set,
-                dest_import_sigs=dest_import_sigs,
-                dest_imported_from_source=dest_imported_from_source,
-            )
-        )
-
-        cycle = _would_introduce_import_cycle_without_source(
-            snapshot.module_import_graph,
-            dest_module=dest_module,
-            deleted_source_module=source_module,
-            added_targets=carried_runtime_targets,
-        )
+        carried_import_edits, carried_runtime_targets, carried_from_modules = self._build_carried_import_edits(snapshot=snapshot, source_parsed=source_parsed, dest_parsed=dest_parsed, source_classifier=source_classifier, referenced_by_decls=referenced_by_decls, dest_declared_set=dest_declared_set, dest_import_sigs=dest_import_sigs, dest_imported_from_source=dest_imported_from_source)
+        cycle = _would_introduce_import_cycle_without_source(snapshot.module_import_graph, dest_module=dest_module, deleted_source_module=source_module, added_targets=carried_runtime_targets)
         if cycle is not None:
-            raise ValueError(
-                f"cannot inline {source_module!r} into {dest_module!r}: "
-                f"merging imports would create cycle {' -> '.join(cycle)}"
-            )
-
-        other_consumer_edits = self._redirect_other_consumers(
-            snapshot=snapshot,
-            source_path=source_path,
-            source_module=source_module,
-            dest_path=dest_path,
-            moved_names=moved_names,
-        )
-
-        dest_source = snapshot.sources_by_file_path[dest_path]
-        insertion_idx, insertion_line = _declaration_insertion_index_and_line(
-            dest_parsed,
-            dest_source,
-            source_module=source_module,
-            referenced_by_decls=referenced_by_decls,
-            carried_from_modules=carried_from_modules,
-        )
-        dest_has_future_annotations = "annotations" in dest_classifier.future_names
+            raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: merging imports would create cycle {' -> '.join(cycle)}")
+        other_consumer_edits = self._redirect_other_consumers(snapshot=snapshot, source_path=source_path, source_module=source_module, dest_path=dest_path, moved_names=moved_names)
+        insertion_idx, insertion_line = _declaration_insertion_index_and_line(dest_parsed, snapshot.sources_by_file_path[dest_path], source_module=source_module, referenced_by_decls=referenced_by_decls, carried_from_modules=carried_from_modules)
+        dest_has_future_annotations = 'annotations' in dest_classifier.future_names
         for idx, stmt in enumerate(dest_parsed.module.body[:insertion_idx]):
             if idx == 0 and _is_module_docstring(stmt):
                 continue
             if _is_pure_top_level_import_stmt(stmt):
                 continue
-            eager_refs = _eager_referenced_names(
-                stmt, future_annotations=dest_has_future_annotations
-            )
+            eager_refs = _eager_referenced_names(stmt, future_annotations=dest_has_future_annotations)
             early_moved = sorted(eager_refs & moved_name_set)
             if early_moved:
-                raise ValueError(
-                    f"cannot inline {source_module!r} into {dest_module!r}: "
-                    f"statement at line {stmt.lineno} evaluates {', '.join(early_moved)} "
-                    "before required carried imports"
-                )
-        inserted_lines = _extract_statement_block_source(
-            snapshot.sources_by_file_path[source_path],
-            tuple(source_classifier.declarations),
-        )
-        body_insertion = SourceInsertion(
-            file_path=dest_path,
-            insertion_line=insertion_line,
-            inserted_lines=(*inserted_lines, "\n", "\n"),
-            leading_boundary=SourceInsertionBoundary.PRESERVE,
-            layer=SourceInsertionLayer.BODY,
-            declared_member_names=moved_names,
-            rationale=self.rationale_text(
-                f"Inline declarations from thin module {source_module!r}."
-            ),
-        )
-        return (
-            *dest_source_import_removals,
-            *carried_import_edits,
-            body_insertion,
-            *other_consumer_edits,
-        )
+                raise ValueError(f"cannot inline {source_module!r} into {dest_module!r}: statement at line {stmt.lineno} evaluates {', '.join(early_moved)} before required carried imports")
+        inserted_lines = _extract_statement_block_source(snapshot.sources_by_file_path[source_path], tuple(source_classifier.declarations))
+        body_insertion = SourceInsertion(file_path=dest_path, insertion_line=insertion_line, inserted_lines=(*inserted_lines, '\n', '\n'), leading_boundary=SourceInsertionBoundary.PRESERVE, layer=SourceInsertionLayer.BODY, declared_member_names=moved_names, rationale=self.rationale_text(f'Inline declarations from thin module {source_module!r}.'))
+        return (*dest_source_import_removals, *carried_import_edits, body_insertion, *other_consumer_edits)
 
     def _validate_and_remove_dest_source_imports(
         self,

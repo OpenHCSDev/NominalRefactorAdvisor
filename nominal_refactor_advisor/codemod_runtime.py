@@ -468,20 +468,15 @@ class CodemodSourceSnapshot(CodemodSelectorContext):
     def release_predecessor_links(self) -> None:
         """Materialize incremental indexes from parent state, then detach predecessor links."""
         parent = self._parent_snapshot
-        parent_had_compact = (
-            parent is not None and "compact_class_index" in parent.__dict__
-        )
+        parent_had_compact = parent is not None and 'compact_class_index' in parent.__dict__
         if parent is not None:
             _ = self.module_import_graph
         if self._previous_compact_class_state is not None:
-            if parent_had_compact or "compact_class_index" in self.__dict__:
-                _ = self.compact_class_index
-            else:
-                _ = self.overlap_class_index
-            object.__setattr__(self, "_previous_compact_class_state", None)
+            _ = self.compact_class_index if parent_had_compact or 'compact_class_index' in self.__dict__ else self.overlap_class_index
+            object.__setattr__(self, '_previous_compact_class_state', None)
         if parent is not None:
-            object.__setattr__(self, "_parent_snapshot", None)
-            object.__setattr__(self, "_changed_from_parent", frozenset())
+            object.__setattr__(self, '_parent_snapshot', None)
+            object.__setattr__(self, '_changed_from_parent', frozenset())
 
     def has_heavy_product_flow(self) -> bool:
         """True when this snapshot holds a materialized product-flow repository."""
@@ -2767,27 +2762,14 @@ class CodemodSimulationReport(DataclassJsonReport):
             )
 
     @classmethod
-    def from_sequential_reports(
-        cls,
-        reports: Iterable[CodemodSimulationReport],
-    ) -> CodemodSimulationReport:
+    def from_sequential_reports(cls, reports: Iterable[CodemodSimulationReport]) -> CodemodSimulationReport:
         """Compose reports only when every source revision proves the sequence."""
-
         report_tuple = tuple(reports)
         if not report_tuple:
-            return cls(
-                rewrites=(),
-                rewritten_sources={},
-                parse_validation=CodemodParseValidationReport(
-                    backend=CodemodBackend.AST_SPAN,
-                    validated_file_paths=(),
-                    parse_valid=True,
-                ),
-                base_revisions=(),
-            )
-        backends = frozenset(report.parse_validation.backend for report in report_tuple)
+            return cls(rewrites=(), rewritten_sources={}, parse_validation=CodemodParseValidationReport(backend=CodemodBackend.AST_SPAN, validated_file_paths=(), parse_valid=True), base_revisions=())
+        backends = frozenset((report.parse_validation.backend for report in report_tuple))
         if len(backends) != 1:
-            raise ValueError("Sequential codemod reports require one backend")
+            raise ValueError('Sequential codemod reports require one backend')
         initial_revisions: dict[str, CodemodSourceRevision] = {}
         active_source_hashes: dict[str, str | None] = {}
         rewritten_sources: dict[str, str] = {}
@@ -2796,20 +2778,12 @@ class CodemodSimulationReport(DataclassJsonReport):
         validated_file_paths: set[str] = set()
         for report in report_tuple:
             for revision in report.base_revisions:
-                active_hash = active_source_hashes.setdefault(
-                    revision.file_path,
-                    revision.source_hash,
-                )
+                active_hash = active_source_hashes.setdefault(revision.file_path, revision.source_hash)
                 if active_hash != revision.source_hash:
-                    raise ValueError(
-                        "Codemod report sequence has a stale source transition for "
-                        f"{revision.file_path!r}"
-                    )
+                    raise ValueError(f'Codemod report sequence has a stale source transition for {revision.file_path!r}')
                 initial_revisions.setdefault(revision.file_path, revision)
             for file_path, source in report.rewritten_sources.items():
-                active_source_hashes[file_path] = CodemodSourceRevision.hash_source(
-                    source
-                )
+                active_source_hashes[file_path] = CodemodSourceRevision.hash_source(source)
                 rewritten_sources[file_path] = source
                 deleted_file_paths.discard(file_path)
             for file_path in report.deleted_file_paths:
@@ -2817,40 +2791,12 @@ class CodemodSimulationReport(DataclassJsonReport):
                 rewritten_sources.pop(file_path, None)
                 deleted_file_paths.add(file_path)
             for rewrite in report.text_file_rewrites:
-                active_source_hashes[rewrite.file_path] = CodemodSourceRevision.from_sources(
-                    rewrite.file_path, rewrite.after.sources(rewrite.file_path)
-                ).source_hash
+                active_source_hashes[rewrite.file_path] = CodemodSourceRevision.from_sources(rewrite.file_path, rewrite.after.sources(rewrite.file_path)).source_hash
                 first = text_file_rewrites.get(rewrite.file_path, rewrite)
                 text_file_rewrites[rewrite.file_path] = replace(first, after=rewrite.after)
             validated_file_paths.update(report.parse_validation.validated_file_paths)
-        # A file the sequence created and later deleted was never on disk: absent
-        # at the base and absent at the end is no deletion.
-        deleted_file_paths.difference_update(
-            file_path
-            for file_path, revision in initial_revisions.items()
-            if revision.source_hash is None
-        )
-        backend = report_tuple[0].parse_validation.backend
-        return cls(
-            rewrites=tuple(
-                rewrite for report in report_tuple for rewrite in report.rewrites
-            ),
-            rewritten_sources=rewritten_sources,
-            parse_validation=CodemodParseValidationReport(
-                backend=backend,
-                validated_file_paths=tuple(sorted(validated_file_paths)),
-                parse_valid=all(
-                    report.parse_validation.parse_valid for report in report_tuple
-                ),
-            ),
-            base_revisions=tuple(
-                initial_revisions[file_path] for file_path in sorted(initial_revisions)
-            ),
-            deleted_file_paths=tuple(sorted(deleted_file_paths)),
-            text_file_rewrites=tuple(
-                text_file_rewrites[file_path] for file_path in sorted(text_file_rewrites)
-            ),
-        )
+        deleted_file_paths.difference_update((file_path for file_path, revision in initial_revisions.items() if revision.source_hash is None))
+        return cls(rewrites=tuple((rewrite for report in report_tuple for rewrite in report.rewrites)), rewritten_sources=rewritten_sources, parse_validation=CodemodParseValidationReport(backend=report_tuple[0].parse_validation.backend, validated_file_paths=tuple(sorted(validated_file_paths)), parse_valid=all((report.parse_validation.parse_valid for report in report_tuple))), base_revisions=tuple((initial_revisions[file_path] for file_path in sorted(initial_revisions))), deleted_file_paths=tuple(sorted(deleted_file_paths)), text_file_rewrites=tuple((text_file_rewrites[file_path] for file_path in sorted(text_file_rewrites))))
 
     def with_creations(self, creations: Iterable[SourceFileCreation]) -> CodemodSimulationReport:
         """The same rewrites, plus each created source file no rewrite fills, as its
@@ -3178,11 +3124,7 @@ class TransactionalApplySummary(DataclassJsonReport):
         )
 
     def summary_line(self) -> str:
-        dropped_ops = self.total_ops - self.kept_ops
-        return (
-            f"Transactional apply: Kept {self.kept_ops}/{self.total_ops} ops "
-            f"({self.kept_recipes}/{self.total_recipes} recipes), dropped {dropped_ops}"
-        )
+        return f'Transactional apply: Kept {self.kept_ops}/{self.total_ops} ops ({self.kept_recipes}/{self.total_recipes} recipes), dropped {self.total_ops - self.kept_ops}'
 
     def format_detail_lines(self, *, max_items: int = 10) -> list[str]:
         lines = [self.summary_line()]
@@ -5060,10 +5002,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
         worker_count = min(4, count, os.cpu_count() or 1)
         return self._simulate_candidates_serial() if worker_count <= 1 else self._simulate_candidates_parallel(worker_count)
 
-    def _simulate_candidates_parallel(
-        self,
-        worker_count: int,
-    ) -> tuple[FindingRecipeSetSimulation, ...]:
+    def _simulate_candidates_parallel(self, worker_count: int) -> tuple[FindingRecipeSetSimulation, ...]:
         count = len(self.candidates)
         snapshot = self.source_snapshot
         if snapshot is None:
@@ -5075,112 +5014,30 @@ class CurrentSnapshotRecipeBatchEvaluation:
         active_buckets = [bucket for bucket in buckets if bucket]
         budget_s = self.frontier_budget.max_simulation_seconds
         deadline = None if budget_s is None else time.monotonic() + budget_s
-
         ordered: list[FindingRecipeSetSimulation | None] = [None] * count
 
-        def _run_simulation_bucket(
-            bucket: Sequence[int],
-        ) -> list[
-            tuple[
-                int,
-                FindingRecipeSetAssessment,
-                tuple[
-                    CodemodPlanDocument,
-                    CodemodPlanPreflightReport,
-                    CodemodSimulationReport,
-                    ArchitectureGuardReport,
-                    tuple[NominalSourceEdit, ...],
-                    dict[str, str],
-                ]
-                | None,
-            ]
-        ]:
-            payload_items: list[
-                tuple[
-                    int,
-                    FindingRecipeSetAssessment,
-                    tuple[
-                        CodemodPlanDocument,
-                        CodemodPlanPreflightReport,
-                        CodemodSimulationReport,
-                        ArchitectureGuardReport,
-                        tuple[NominalSourceEdit, ...],
-                        dict[str, str],
-                    ]
-                    | None,
-                ]
-            ] = []
+        def _run_simulation_bucket(bucket: Sequence[int]) -> list[tuple[int, FindingRecipeSetAssessment, tuple[CodemodPlanDocument, CodemodPlanPreflightReport, CodemodSimulationReport, ArchitectureGuardReport, tuple[NominalSourceEdit, ...], dict[str, str]] | None]]:
+            payload_items: list[tuple[int, FindingRecipeSetAssessment, tuple[CodemodPlanDocument, CodemodPlanPreflightReport, CodemodSimulationReport, ArchitectureGuardReport, tuple[NominalSourceEdit, ...], dict[str, str]] | None]] = []
             for idx in bucket:
-                if deadline is not None and time.monotonic() >= deadline:
-                    sim = self._budget_exhausted_simulation(idx)
-                else:
-                    sim = self._simulate_recipe_set((idx,))
+                sim = self._budget_exhausted_simulation(idx) if deadline is not None and time.monotonic() >= deadline else self._simulate_recipe_set((idx,))
                 doc_sim = sim.document_simulation
                 if doc_sim is None:
                     payload_items.append((idx, sim.assessment, None))
                 else:
-                    payload_items.append(
-                        (
-                            idx,
-                            sim.assessment,
-                            (
-                                doc_sim.document,
-                                doc_sim.preflight_report,
-                                doc_sim.simulation,
-                                doc_sim.architecture_guard_report,
-                                doc_sim.edit_batch.edits,
-                                dict(
-                                    doc_sim.after_snapshot_projection.source_overlay_by_file_path
-                                ),
-                            ),
-                        )
-                    )
+                    payload_items.append((idx, sim.assessment, (doc_sim.document, doc_sim.preflight_report, doc_sim.simulation, doc_sim.architecture_guard_report, doc_sim.edit_batch.edits, dict(doc_sim.after_snapshot_projection.source_overlay_by_file_path))))
             return payload_items
-
-        bucket_results = fork_run_tasks(
-            [
-                (lambda bucket=bucket: _run_simulation_bucket(bucket))
-                for bucket in active_buckets
-            ],
-            memory_cost=SynthesisWorkerMemoryCost.here(),
-            flush_sqlite=False,
-            initialize_scan_cache=False,
-            worker_label="candidate simulation worker",
-        )
+        bucket_results = fork_run_tasks([lambda bucket=bucket: _run_simulation_bucket(bucket) for bucket in active_buckets], memory_cost=SynthesisWorkerMemoryCost.here(), flush_sqlite=False, initialize_scan_cache=False, worker_label='candidate simulation worker')
         for payload_val in bucket_results:
             for idx, assessment, doc_tuple in payload_val:
                 if doc_tuple is None:
                     sim = FindingRecipeSetSimulation(assessment)
                 else:
-                    (
-                        doc,
-                        preflight,
-                        rewrite_sim,
-                        guard_report,
-                        edits,
-                        overlay,
-                    ) = doc_tuple
-                    doc_sim = CodemodPlanDocumentSimulation(
-                        document=doc,
-                        preflight_report=preflight,
-                        simulation=rewrite_sim,
-                        architecture_guard_report=guard_report,
-                        after_snapshot_projection=CodemodAfterSnapshotProjection(
-                            base_snapshot=snapshot,
-                            source_overlay_by_file_path=overlay,
-                        ),
-                        edit_batch=NominalEditBatch(
-                            compiler=snapshot,
-                            edits=edits,
-                        ),
-                    )
-                    sim = FindingRecipeSetSimulation(
-                        assessment=assessment,
-                        document_simulation=doc_sim,
-                    )
+                    doc, preflight, rewrite_sim, guard_report, edits, overlay = doc_tuple
+                    doc_sim = CodemodPlanDocumentSimulation(document=doc, preflight_report=preflight, simulation=rewrite_sim, architecture_guard_report=guard_report, after_snapshot_projection=CodemodAfterSnapshotProjection(base_snapshot=snapshot, source_overlay_by_file_path=overlay), edit_batch=NominalEditBatch(compiler=snapshot, edits=edits))
+                    sim = FindingRecipeSetSimulation(assessment=assessment, document_simulation=doc_sim)
                 ordered[idx] = sim
-                self.recipe_set_simulation_cache[(idx,)] = sim
-        return tuple(cast(FindingRecipeSetSimulation, item) for item in ordered)
+                self.recipe_set_simulation_cache[idx,] = sim
+        return tuple((cast(FindingRecipeSetSimulation, item) for item in ordered))
 
     @cached_property
     def pair_assessments(self) -> tuple[FindingRecipeCandidatePairAssessment, ...]:
@@ -5194,13 +5051,7 @@ class CurrentSnapshotRecipeBatchEvaluation:
         evaluations: list[FindingRecipeEvaluation] = []
         for index, candidate in enumerate(self.candidates):
             simulation_assessment = self.candidate_simulations[index].assessment
-            if not simulation_assessment.proved:
-                evaluation = self.unproved_evaluation(
-                    index,
-                    simulation_assessment.reason,
-                )
-            else:
-                evaluation = candidate.record.evaluation
+            evaluation = self.unproved_evaluation(index, simulation_assessment.reason) if not simulation_assessment.proved else candidate.record.evaluation
             evaluations.append(evaluation)
         return tuple(evaluations)
 
@@ -5424,24 +5275,19 @@ class CurrentSnapshotRecipeBatchEvaluation:
             truncated=False,
         )
 
-    def maximal_compatible_sets(
-        self, component: tuple[int, ...]
-    ) -> tuple[tuple[int, ...], ...]:
+    def maximal_compatible_sets(self, component: tuple[int, ...]) -> tuple[tuple[int, ...], ...]:
         """The maximal pairwise-compatible subsets of one conflict component.
 
-        Enumerates maximal cliques of the component's compatibility graph directly
-        with Tomita-pivoted Bron–Kerbosch, capped at one past
-        `frontier_budget.max_candidate_batches` so downstream batch enumeration
-        detects truncation without materializing an exponential power set.
-        """
-
+            Enumerates maximal cliques of the component's compatibility graph directly
+            with Tomita-pivoted Bron–Kerbosch, capped at one past
+            `frontier_budget.max_candidate_batches` so downstream batch enumeration
+            detects truncation without materializing an exponential power set.
+            """
         if not component:
             return ()
         comp_set = set(component)
         pos = {vertex: rank for rank, vertex in enumerate(component)}
-        compat: dict[int, set[int]] = {
-            vertex: comp_set - {vertex} for vertex in component
-        }
+        compat: dict[int, set[int]] = {vertex: comp_set - {vertex} for vertex in component}
         for assessment in self.pair_assessments:
             if assessment.disposition.compatible:
                 continue
@@ -5449,40 +5295,26 @@ class CurrentSnapshotRecipeBatchEvaluation:
             if left in comp_set and right in comp_set:
                 compat[left].discard(right)
                 compat[right].discard(left)
-
         limit = self.frontier_budget.max_candidate_batches + 1
         maximal: list[tuple[int, ...]] = []
 
-        def _bron_kerbosch(
-            chosen: list[int],
-            candidates: set[int],
-            excluded: set[int],
-        ) -> None:
+        def _bron_kerbosch(chosen: list[int], candidates: set[int], excluded: set[int]) -> None:
             if len(maximal) >= limit:
                 return
-            if not candidates and not excluded:
+            if not candidates and (not excluded):
                 if chosen:
                     maximal.append(tuple(sorted(chosen, key=pos.__getitem__)))
                 return
-            union = candidates | excluded
-            pivot = max(
-                union,
-                key=lambda vertex: (len(candidates & compat[vertex]), -pos[vertex]),
-            )
+            pivot = max(candidates | excluded, key=lambda vertex: (len(candidates & compat[vertex]), -pos[vertex]))
             for vertex in sorted(candidates - compat[pivot], key=pos.__getitem__):
                 if len(maximal) >= limit:
                     return
                 neighbors = compat[vertex]
                 chosen.append(vertex)
-                _bron_kerbosch(
-                    chosen,
-                    candidates & neighbors,
-                    excluded & neighbors,
-                )
+                _bron_kerbosch(chosen, candidates & neighbors, excluded & neighbors)
                 chosen.pop()
                 candidates.remove(vertex)
                 excluded.add(vertex)
-
         _bron_kerbosch([], set(component), set())
         return tuple(maximal)
 

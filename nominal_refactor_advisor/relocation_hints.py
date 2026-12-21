@@ -95,42 +95,31 @@ class MemberReaderIndex:
                     found.add(mod_name)
         return tuple(sorted(found))
 
-    def relocation_hint_for_members(
-        self,
-        member_names: Sequence[str],
-        owner_module: str,
-        *,
-        local_fix_label: str,
-    ) -> str:
+    def relocation_hint_for_members(self, member_names: Sequence[str], owner_module: str, *, local_fix_label: str) -> str:
         """Return a relocation prescription when all external readers live outside owner's package."""
-        cleaned = tuple(dict.fromkeys(n for n in member_names if n and not n.startswith("_")))
+        cleaned = tuple(dict.fromkeys((n for n in member_names if n and (not n.startswith('_')))))
         if not cleaned:
-            return ""
+            return ''
         external_mods = self.external_reader_modules(cleaned, owner_module)
         if not external_mods:
-            return ""
+            return ''
         owner_pkg = package_of_module(owner_module)
         reader_pkgs: set[str] = set()
         for mod_name in external_mods:
             pkg = package_of_module(mod_name)
-            if owner_pkg and (pkg == owner_pkg or pkg.startswith(f"{owner_pkg}.")):
-                return ""
+            if owner_pkg and (pkg == owner_pkg or pkg.startswith(f'{owner_pkg}.')):
+                return ''
             reader_pkgs.add(pkg or mod_name)
         if not reader_pkgs:
-            return ""
+            return ''
         sorted_pkgs = sorted(reader_pkgs)
-        pkgs_preview = ", ".join(f"`{p}`" for p in sorted_pkgs[:4])
+        pkgs_preview = ', '.join((f'`{p}`' for p in sorted_pkgs[:4]))
         if len(sorted_pkgs) > 4:
-            pkgs_preview += f" (+{len(sorted_pkgs) - 4} more)"
-        names_preview = "/".join(f"`{n}`" for n in cleaned[:3])
+            pkgs_preview += f' (+{len(sorted_pkgs) - 4} more)'
+        names_preview = '/'.join((f'`{n}`' for n in cleaned[:3]))
         if len(cleaned) > 3:
-            names_preview += f" (+{len(cleaned) - 3} more)"
-        owner_label = owner_pkg or owner_module
-        return (
-            f"All {len(external_mods)} external caller module(s) of {names_preview} live in "
-            f"{pkgs_preview} (outside `{owner_label}`) — relocate the field/method there "
-            f"rather than {local_fix_label}."
-        )
+            names_preview += f' (+{len(cleaned) - 3} more)'
+        return f'All {len(external_mods)} external caller module(s) of {names_preview} live in {pkgs_preview} (outside `{owner_pkg or owner_module}`) — relocate the field/method there rather than {local_fix_label}.'
 
 
 def format_member_relocation_hint(

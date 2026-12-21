@@ -181,18 +181,12 @@ def _free_loaded_names_of_function(
     return frozenset(loaded)
 
 
-def _class_body_insert_line(
-    source: str,
-    class_node: ast.ClassDef,
-) -> tuple[int, str]:
+def _class_body_insert_line(source: str, class_node: ast.ClassDef) -> tuple[int, str]:
     """Return `(1-based insertion_line, method_indent)` at the end of `class_node`."""
-
     lines = source.splitlines()
     header_line = lines[class_node.lineno - 1]
-    class_indent = header_line[: len(header_line) - len(header_line.lstrip(" \t"))]
-    method_indent = class_indent + "    "
-    end_line = class_node.end_lineno or class_node.lineno
-    return end_line + 1, method_indent
+    class_indent = header_line[:len(header_line) - len(header_line.lstrip(' \t'))]
+    return ((class_node.end_lineno or class_node.lineno) + 1, class_indent + '    ')
 
 
 def _class_node_in_module(
@@ -490,102 +484,42 @@ class OwnedSingleDispatchProof:
             f"{len(self.arms)} registered subclass override(s)."
         )
 
-    def edits(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        rationale: str,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def edits(self, snapshot: CodemodSourceSnapshot, rationale: str) -> tuple[NominalSourceEdit, ...]:
         edits: list[NominalSourceEdit] = []
         imports_by_file: dict[str, list[RequestedImportStatement]] = {}
         for req in self.required_imports:
             asname = None if req.local_name == req.imported_name else req.local_name
-            stmt = ast.ImportFrom(
-                module=req.module_name,
-                names=[ast.alias(name=req.imported_name, asname=asname)],
-                level=0,
-            )
-            imports_by_file.setdefault(req.file_path, []).append(
-                RequestedImportStatement(stmt)
-            )
+            stmt = ast.ImportFrom(module=req.module_name, names=[ast.alias(name=req.imported_name, asname=asname)], level=0)
+            imports_by_file.setdefault(req.file_path, []).append(RequestedImportStatement(stmt))
         for dest_file, additions in imports_by_file.items():
-            edits.append(
-                ModuleImportMutation(
-                    file_path=dest_file,
-                    additions=tuple(additions),
-                    rationale=rationale,
-                )
-            )
-        for fn_node, owner_cls in (
-            (self.dispatcher, self.base_class),
-            *((arm.function, arm.target_class) for arm in self.arms),
-        ):
+            edits.append(ModuleImportMutation(file_path=dest_file, additions=tuple(additions), rationale=rationale))
+        for fn_node, owner_cls in ((self.dispatcher, self.base_class), *((arm.function, arm.target_class) for arm in self.arms)):
             dest_parsed = snapshot.parsed_module_for_source_path(owner_cls.file_path)
             dest_source = snapshot.sources_by_file_path[owner_cls.file_path]
             class_node = _class_node_in_module(dest_parsed, owner_cls.qualname)
             if class_node is None:
-                raise NeedsInput(
-                    f"could not locate `{owner_cls.qualname}` in `{owner_cls.file_path}`",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'could not locate `{owner_cls.qualname}` in `{owner_cls.file_path}`', NeededInput.PROOF)
             insert_line, indent = _class_body_insert_line(dest_source, class_node)
             method_lines = _method_lines_from_function(fn_node, self.method_name, indent)
-            edits.append(
-                SourceInsertion(
-                    file_path=owner_cls.file_path,
-                    insertion_line=insert_line,
-                    inserted_lines=method_lines,
-                    rationale=rationale,
-                    declared_member_names=(self.method_name,),
-                )
-            )
-        source = snapshot.sources_by_file_path[self.source_path]
-        geometry = SourceTextGeometry(source)
+            edits.append(SourceInsertion(file_path=owner_cls.file_path, insertion_line=insert_line, inserted_lines=method_lines, rationale=rationale, declared_member_names=(self.method_name,)))
+        geometry = SourceTextGeometry(snapshot.sources_by_file_path[self.source_path])
         replacements: list[SourceTextSpanReplacement] = []
         for call in self.calls:
             c_start, c_end = geometry.required_node_offsets(call.call_node)
             recv_src = ast.unparse(call.call_node.args[0])
             if not isinstance(call.call_node.args[0], RECEIVER_EXPRESSION_NODES):
-                recv_src = f"({recv_src})"
+                recv_src = f'({recv_src})'
             rest_parts = [ast.unparse(arg) for arg in call.call_node.args[1:]]
-            rest_parts.extend(ast.unparse(kw) for kw in call.call_node.keywords)
+            rest_parts.extend((ast.unparse(kw) for kw in call.call_node.keywords))
             replacement = f"{recv_src}.{self.method_name}({', '.join(rest_parts)})"
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=c_start,
-                    end_offset=c_end,
-                    replacement_source=replacement,
-                )
-            )
-        obsolete_nodes: tuple[ast.AST, ...] = (
-            self.dispatcher,
-            *(arm.function for arm in self.arms),
-        )
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=c_start, end_offset=c_end, replacement_source=replacement))
+        obsolete_nodes: tuple[ast.AST, ...] = (self.dispatcher, *(arm.function for arm in self.arms))
         if replacements:
-            edits.append(
-                geometry.nominal_edit(
-                    file_path=self.source_path,
-                    replacements=tuple(replacements),
-                    rationale=rationale,
-                )
-            )
+            edits.append(geometry.nominal_edit(file_path=self.source_path, replacements=tuple(replacements), rationale=rationale))
         for fn_node in (self.dispatcher, *(arm.function for arm in self.arms)):
             start_line = statement_start_line(fn_node)
-            end_line = fn_node.end_lineno or fn_node.lineno
-            edits.append(
-                SourceSpanDeletion(
-                    file_path=self.source_path,
-                    span=SourceLineSpan(start_line=start_line, end_line=end_line),
-                    rationale=rationale,
-                )
-            )
-        edits.extend(
-            obsolete_import_edits(
-                snapshot,
-                self.source_path,
-                obsolete_nodes,
-                rationale,
-            )
-        )
+            edits.append(SourceSpanDeletion(file_path=self.source_path, span=SourceLineSpan(start_line=start_line, end_line=fn_node.end_lineno or fn_node.lineno), rationale=rationale))
+        edits.extend(obsolete_import_edits(snapshot, self.source_path, obsolete_nodes, rationale))
         return tuple(edits)
 
 

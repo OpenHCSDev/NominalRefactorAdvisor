@@ -148,12 +148,7 @@ def _single_param_is_none_probe(node: ast.AST):
 
 def _single_target_assign_probe(node: ast.AST):
     node = as_ast(node, ast.Assign)
-    if node is None:
-        return ''
-    _result = ''
-    if len(node.targets) == 1:
-        _result = _NameOnlyProbe.extract(node.targets[0])
-    return _result
+    return '' if node is None else _NameOnlyProbe.extract(node.targets[0]) if len(node.targets) == 1 else ''
 
 
 def _is_pure_default_fill_if(stmt: ast.If, param: str) -> bool:
@@ -267,8 +262,7 @@ class ModeBagParametersDetector(PerModuleIssueDetector):
             return []
         candidates: list[_ModeBagSignature] = []
         for definition in scoped_definitions(module):
-            name = definition.node.name
-            if _is_dunder(name) or _has_skipped_decorator(definition.node):
+            if _is_dunder(definition.node.name) or _has_skipped_decorator(definition.node):
                 continue
             sig = _ModeBagSignature.from_definition(definition)
             if sig.is_candidate:
@@ -379,11 +373,7 @@ class RepeatedSiblingPredicateDetector(PerModuleIssueDetector):
                 methods_by_name = {m.name: m for m in methods}
                 matched_method_nodes = [methods_by_name[name] for name, _ in ordered if name in methods_by_name]
                 narrowing_losses = narrowing_loss_sites(ast.parse(display_expr, mode='eval').body, matched_method_nodes)
-                if narrowing_losses:
-                    narrowed_expr = narrowing_losses[0][2]
-                    summary = f'`{class_symbol}` repeats Optional/type-narrowing guard `{display_expr}` across {len(ordered)} sibling methods ({method_names}); a `-> bool` helper would lose static narrowing for `{narrowed_expr}` — extract a helper that returns the narrowed value (or `None`) instead.'
-                else:
-                    summary = f'`{class_symbol}` repeats non-trivial predicate `{display_expr}` across {len(ordered)} sibling methods ({method_names}); extract one shared predicate helper (`nra codemod extract-predicate {module.file_path} {class_qualname} {display_expr!r} <helper_name>`).'
+                summary = f'`{class_symbol}` repeats Optional/type-narrowing guard `{display_expr}` across {len(ordered)} sibling methods ({method_names}); a `-> bool` helper would lose static narrowing for `{narrowing_losses[0][2]}` — extract a helper that returns the narrowed value (or `None`) instead.' if narrowing_losses else f'`{class_symbol}` repeats non-trivial predicate `{display_expr}` across {len(ordered)} sibling methods ({method_names}); extract one shared predicate helper (`nra codemod extract-predicate {module.file_path} {class_qualname} {display_expr!r} <helper_name>`).'
                 findings.append(self.build_finding(summary, evidence))
         for (root, key), class_map in sorted(family_hits.items()):
             if (root, key) in emitted_class_keys or len(class_map) < 2:

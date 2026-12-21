@@ -281,10 +281,7 @@ def _decorator_is_inert_for_move(context: CodemodSelectorContext, source_module:
 
 
 def _metaclass_short_name(class_node: ast.ClassDef) -> str | None:
-    for kw in class_node.keywords:
-        if kw.arg == "metaclass":
-            return ast.unparse(kw.value).rpartition(".")[2]
-    return None
+    return next((ast.unparse(kw.value).rpartition('.')[2] for kw in class_node.keywords if kw.arg == 'metaclass'), None)
 
 
 def _class_declares_external_registry_target(class_node: ast.ClassDef) -> bool:
@@ -1550,176 +1547,42 @@ class _WiresPackageInit(DestinationRegistrationWiring):
         return source_module_name.rpartition('.')[0] == dest_pkg and _destination_package_init_path(destination_table.file_path) is not None
 
     @classmethod
-    def wiring_edits(
-        cls,
-        context: CodemodSelectorContext,
-        *,
-        source_table: ModuleSymbolTable,
-        destination_table: ModuleSymbolTable,
-        source_already_imports_destination: bool,
-        source_already_imports_destination_package: bool,
-        source_is_emptied: bool,
-        destination_imports_source: bool,
-        destination_is_new: bool,
-        rationale: str,
-        destination_runtime_import_sources: tuple[str, ...] = (),
-        source_runtime_import_sources: tuple[str, ...] = (),
-        source_retained_import_sources: tuple[str, ...],
-        needs_registration_wiring: bool = True,
-        self_owned_complete_registration_move: bool = False,
-        wire_source_for_left_behind_subclasses: bool = False,
-    ) -> tuple[ModuleImportMutation, ...]:
+    def wiring_edits(cls, context: CodemodSelectorContext, *, source_table: ModuleSymbolTable, destination_table: ModuleSymbolTable, source_already_imports_destination: bool, source_already_imports_destination_package: bool, source_is_emptied: bool, destination_imports_source: bool, destination_is_new: bool, rationale: str, destination_runtime_import_sources: tuple[str, ...]=(), source_runtime_import_sources: tuple[str, ...]=(), source_retained_import_sources: tuple[str, ...], needs_registration_wiring: bool=True, self_owned_complete_registration_move: bool=False, wire_source_for_left_behind_subclasses: bool=False) -> tuple[ModuleImportMutation, ...]:
         import_graph = context.module_import_graph
-        dest_module_name = import_graph.module_name_for_file_path(
-            destination_table.file_path
-        )
-        source_module_name = import_graph.module_name_for_file_path(
-            source_table.file_path
-        )
-        added_dest_edges = (
-            ((dest_module_name, destination_runtime_import_sources),)
-            if dest_module_name is not None and destination_runtime_import_sources
-            else ()
-        )
-        added_source_edges = (
-            ((source_module_name, source_runtime_import_sources),)
-            if source_module_name is not None and source_runtime_import_sources
-            else ()
-        )
+        dest_module_name = import_graph.module_name_for_file_path(destination_table.file_path)
+        source_module_name = import_graph.module_name_for_file_path(source_table.file_path)
+        added_dest_edges = ((dest_module_name, destination_runtime_import_sources),) if dest_module_name is not None and destination_runtime_import_sources else ()
+        added_source_edges = ((source_module_name, source_runtime_import_sources),) if source_module_name is not None and source_runtime_import_sources else ()
         added_edges = (*added_dest_edges, *added_source_edges)
-        retained_edges = (
-            ((source_module_name, source_retained_import_sources),)
-            if source_module_name is not None
-            else ()
-        )
+        retained_edges = ((source_module_name, source_retained_import_sources),) if source_module_name is not None else ()
         pkg_edits_list: list[ModuleImportMutation] = []
-        skip_eager_pkg_init = (
-            not needs_registration_wiring
-            and not wire_source_for_left_behind_subclasses
-            and self_owned_complete_registration_move
-        )
+        skip_eager_pkg_init = not needs_registration_wiring and (not wire_source_for_left_behind_subclasses) and self_owned_complete_registration_move
         if not skip_eager_pkg_init:
             pkg_init_path = _destination_package_init_path(destination_table.file_path)
-            if dest_module_name is None or "." not in dest_module_name or pkg_init_path is None:
-                raise ValueError(
-                    f"Package __init__.py registration wiring requires a package submodule destination; "
-                    f"got {destination_table.file_path!r}"
-                )
+            if dest_module_name is None or '.' not in dest_module_name or pkg_init_path is None:
+                raise ValueError(f'Package __init__.py registration wiring requires a package submodule destination; got {destination_table.file_path!r}')
             if pkg_init_path not in context.sources_by_file_path:
-                raise ValueError(
-                    f"Package __init__.py {pkg_init_path!r} is missing from the source index"
-                )
+                raise ValueError(f'Package __init__.py {pkg_init_path!r} is missing from the source index')
             pkg_init_table = ModuleSymbolTable.indexed(context, pkg_init_path)
-            pkg_module_name = dest_module_name.rpartition(".")[0]
-            if not _package_init_runtime_imports_module(
-                context, destination_table.file_path, dest_module_name
-            ):
-                cycle = import_graph.runtime_cycle_for_added_edge(
-                    pkg_module_name,
-                    dest_module_name,
-                    added_runtime_import_sources=added_edges,
-                    retained_runtime_import_sources=retained_edges,
-                )
+            pkg_module_name = dest_module_name.rpartition('.')[0]
+            if not _package_init_runtime_imports_module(context, destination_table.file_path, dest_module_name):
+                cycle = import_graph.runtime_cycle_for_added_edge(pkg_module_name, dest_module_name, added_runtime_import_sources=added_edges, retained_runtime_import_sources=retained_edges)
                 if cycle is not None:
-                    raise NeedsInput(
-                        f"wiring `{dest_module_name}` into `{pkg_init_path}` creates a top-level "
-                        f"import cycle: {' -> '.join(cycle)} (importing any submodule of "
-                        f"`{pkg_module_name}` runs `{pkg_init_path}` first)",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-                pkg_edits_list.append(
-                    ModuleImportMutation.from_source(
-                        file_path=pkg_init_path,
-                        import_source=_registration_import_source(
-                            dest_module_name,
-                            target_explicit_names=pkg_init_table.explicit_names,
-                        ),
-                        scope=ModuleImportScope.RUNTIME,
-                        rationale=rationale
-                        or (
-                            f"Register destination submodule {dest_module_name!r} "
-                            f"in package init {pkg_init_path!r}."
-                        ),
-                    )
-                )
+                    raise NeedsInput(f"wiring `{dest_module_name}` into `{pkg_init_path}` creates a top-level import cycle: {' -> '.join(cycle)} (importing any submodule of `{pkg_module_name}` runs `{pkg_init_path}` first)", NeededInput.SOURCE_CHANGE)
+                pkg_edits_list.append(ModuleImportMutation.from_source(file_path=pkg_init_path, import_source=_registration_import_source(dest_module_name, target_explicit_names=pkg_init_table.explicit_names), scope=ModuleImportScope.RUNTIME, rationale=rationale or f'Register destination submodule {dest_module_name!r} in package init {pkg_init_path!r}.'))
             if wire_source_for_left_behind_subclasses and source_module_name is not None:
-                cls._append_source_pkg_init_wiring(
-                    pkg_edits_list,
-                    import_graph=import_graph,
-                    pkg_init_path=pkg_init_path,
-                    pkg_init_table=pkg_init_table,
-                    pkg_module_name=pkg_module_name,
-                    source_module_name=source_module_name,
-                    added_edges=added_edges,
-                    retained_edges=retained_edges,
-                    rationale=rationale,
-                )
+                cls._append_source_pkg_init_wiring(pkg_edits_list, import_graph=import_graph, pkg_init_path=pkg_init_path, pkg_init_table=pkg_init_table, pkg_module_name=pkg_module_name, source_module_name=source_module_name, added_edges=added_edges, retained_edges=retained_edges, rationale=rationale)
         pkg_edits = tuple(pkg_edits_list)
-        downstream = super().wiring_edits(
-            context,
-            source_table=source_table,
-            destination_table=destination_table,
-            source_already_imports_destination=source_already_imports_destination,
-            source_already_imports_destination_package=source_already_imports_destination_package,
-            source_is_emptied=source_is_emptied,
-            destination_imports_source=destination_imports_source,
-            destination_is_new=destination_is_new,
-            rationale=rationale,
-            destination_runtime_import_sources=destination_runtime_import_sources,
-            source_runtime_import_sources=source_runtime_import_sources,
-            source_retained_import_sources=source_retained_import_sources,
-            needs_registration_wiring=needs_registration_wiring,
-            self_owned_complete_registration_move=self_owned_complete_registration_move,
-            wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses,
-        )
+        downstream = super().wiring_edits(context, source_table=source_table, destination_table=destination_table, source_already_imports_destination=source_already_imports_destination, source_already_imports_destination_package=source_already_imports_destination_package, source_is_emptied=source_is_emptied, destination_imports_source=destination_imports_source, destination_is_new=destination_is_new, rationale=rationale, destination_runtime_import_sources=destination_runtime_import_sources, source_runtime_import_sources=source_runtime_import_sources, source_retained_import_sources=source_retained_import_sources, needs_registration_wiring=needs_registration_wiring, self_owned_complete_registration_move=self_owned_complete_registration_move, wire_source_for_left_behind_subclasses=wire_source_for_left_behind_subclasses)
         fallback_source_edits: tuple[ModuleImportMutation, ...] = ()
-        needs_source_fallback = (
-            not skip_eager_pkg_init
-            and not source_is_emptied
-            and not source_already_imports_destination_package
-        )
-        if (
-            needs_source_fallback
-            and dest_module_name is not None
-            and not any(
-                edit.file_path == source_table.file_path for edit in downstream
-            )
-        ):
+        if (not skip_eager_pkg_init and (not source_is_emptied) and (not source_already_imports_destination_package)) and dest_module_name is not None and (not any((edit.file_path == source_table.file_path for edit in downstream))):
             if destination_imports_source:
-                raise ValueError(
-                    f"Cannot wire runtime import of {dest_module_name!r} into "
-                    f"{source_table.file_path!r} while {destination_table.file_path!r} "
-                    "imports source-local declarations: source and destination would import each other"
-                )
+                raise ValueError(f'Cannot wire runtime import of {dest_module_name!r} into {source_table.file_path!r} while {destination_table.file_path!r} imports source-local declarations: source and destination would import each other')
             if source_module_name is not None:
-                src_cycle = import_graph.runtime_cycle_for_added_edge(
-                    source_module_name,
-                    dest_module_name,
-                    added_runtime_import_sources=added_edges,
-                    retained_runtime_import_sources=retained_edges,
-                )
+                src_cycle = import_graph.runtime_cycle_for_added_edge(source_module_name, dest_module_name, added_runtime_import_sources=added_edges, retained_runtime_import_sources=retained_edges)
                 if src_cycle is not None:
-                    raise NeedsInput(
-                        f"wiring runtime import of `{dest_module_name}` into "
-                        f"`{source_table.file_path}` creates a top-level import cycle: "
-                        f"{' -> '.join(src_cycle)}",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-            fallback_source_edits = (
-                ModuleImportMutation.from_source(
-                    file_path=source_table.file_path,
-                    import_source=_registration_import_source(
-                        dest_module_name,
-                        target_explicit_names=source_table.explicit_names,
-                    ),
-                    scope=ModuleImportScope.RUNTIME,
-                    rationale=rationale
-                    or (
-                        f"Ensure importing {source_table.file_path!r} loads "
-                        f"registered destination {dest_module_name!r}."
-                    ),
-                ),
-            )
+                    raise NeedsInput(f"wiring runtime import of `{dest_module_name}` into `{source_table.file_path}` creates a top-level import cycle: {' -> '.join(src_cycle)}", NeededInput.SOURCE_CHANGE)
+            fallback_source_edits = (ModuleImportMutation.from_source(file_path=source_table.file_path, import_source=_registration_import_source(dest_module_name, target_explicit_names=source_table.explicit_names), scope=ModuleImportScope.RUNTIME, rationale=rationale or f'Ensure importing {source_table.file_path!r} loads registered destination {dest_module_name!r}.'),)
         return (*pkg_edits, *downstream, *fallback_source_edits)
 
     @classmethod

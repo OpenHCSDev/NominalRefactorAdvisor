@@ -828,8 +828,7 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
 
     def _fork_resident_child(self, worker_fd: int) -> int:
         assert self.spawn_resident is not None
-        worker_signals = {signal.SIGUSR1, signal.SIGUSR2}
-        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, worker_signals)
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1, signal.SIGUSR2})
         try:
             pid = os.fork()
         except BaseException:
@@ -1274,19 +1273,11 @@ class Zygote[Request, Answer](JobCommandTarget[Request, Answer]):
         for slot in tuple(self.warm_builds.slots.values()):
             if not slot.build.needs_seed or not slot.users:
                 continue
-            # Its users already own whole-job capacity, including baseline growth
-            # measured by RunningJob.observe. Re-admitting that promised growth here
-            # can leave every admitted worker waiting for a baseline nobody starts.
-            channels = (
-                self.server.raw,
-                *(job.answers.raw for job in self.admission.running.values()),
-                *self.warm_builds.waitables(),
-            )
+            channels = (self.server.raw, *(job.answers.raw for job in self.admission.running.values()), *self.warm_builds.waitables())
             slot.start(channels)
             progress = slot.build.progress(slot.key)
             for pid in slot.waiting:
-                running = self.admission.running[pid]
-                self.server.send(ProgressedJob[Answer](running.job.job_id, progress))
+                self.server.send(ProgressedJob[Answer](self.admission.running[pid].job.job_id, progress))
 
     def _reap(self, running: RunningJob[Request], *, record_peak: bool = True) -> int:
         for key in tuple(running.leases):

@@ -177,43 +177,20 @@ class FindingRecipeClassPlanReport(DataclassJsonReport):
         return build_refactor_execution_plan(list(findings), root) if semantic_groups is None else build_refactor_execution_plan_from_groups(semantic_groups, root)
 
     @staticmethod
-    def semantic_descent_finding_groups(
-        findings: tuple[RefactorFinding, ...],
-        root: Path,
-    ) -> tuple[tuple[RefactorFinding, ...], ...] | None:
+    def semantic_descent_finding_groups(findings: tuple[RefactorFinding, ...], root: Path) -> tuple[tuple[RefactorFinding, ...], ...] | None:
         semantic_detector_ids = IssueDetector.semantic_mirror_detector_ids()
-        semantic_findings = tuple(
-            finding
-            for finding in findings
-            if finding.detector_id in semantic_detector_ids
-        )
+        semantic_findings = tuple((finding for finding in findings if finding.detector_id in semantic_detector_ids))
         if not semantic_findings:
             return None
-        ordinary_findings = tuple(
-            finding
-            for finding in findings
-            if finding.detector_id not in semantic_detector_ids
-        )
-        graph = build_finding_backed_semantic_descent_graph(
-            semantic_findings,
-        )
+        ordinary_findings = tuple((finding for finding in findings if finding.detector_id not in semantic_detector_ids))
+        graph = build_finding_backed_semantic_descent_graph(semantic_findings)
         certificate_authority = FindingDescentCertificateAuthority(graph)
         grouped: dict[tuple[str, str], list[RefactorFinding]] = defaultdict(list)
         for finding in semantic_findings:
             resolved = certificate_authority.resolved_certificate_for_finding(finding)
-            group_key = (
-                resolved.authority.name,
-                resolved.certificate.missing_derivation_path,
-            )
-            grouped[group_key].append(finding)
-        ordinary_groups = FindingRecipeClassPlanReport.ordinary_finding_groups(
-            ordinary_findings,
-            root,
-        )
-        semantic_groups = tuple(
-            tuple(group_findings)
-            for _group_key, group_findings in sorted(grouped.items())
-        )
+            grouped[resolved.authority.name, resolved.certificate.missing_derivation_path].append(finding)
+        ordinary_groups = FindingRecipeClassPlanReport.ordinary_finding_groups(ordinary_findings, root)
+        semantic_groups = tuple((tuple(group_findings) for _group_key, group_findings in sorted(grouped.items())))
         return (*semantic_groups, *ordinary_groups)
 
     @staticmethod

@@ -285,14 +285,8 @@ def carry_forward_formatting_hash(source: str) -> str:
     exact while top-of-file or between-definition comments and blank lines hash
     identically.
     """
-
     digest = hashlib.blake2s(digest_size=16)
-    ignored_types = {
-        tokenize.COMMENT,
-        tokenize.NL,
-        tokenize.ENDMARKER,
-        tokenize.ENCODING,
-    }
+    ignored_types = {tokenize.COMMENT, tokenize.NL, tokenize.ENDMARKER, tokenize.ENCODING}
     indent_depth = 0
     prev_end_line: int | None = None
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
@@ -300,24 +294,15 @@ def carry_forward_formatting_hash(source: str) -> str:
             continue
         if token.type == tokenize.INDENT:
             indent_depth += 1
-            payload = f"{token.type}:{len(token.string)}:{token.string}".encode()
+            payload = f'{token.type}:{len(token.string)}:{token.string}'.encode()
         elif token.type == tokenize.DEDENT:
             indent_depth = max(0, indent_depth - 1)
-            payload = f"{token.type}:".encode()
+            payload = f'{token.type}:'.encode()
         else:
-            line_delta = (
-                token.start[0] - prev_end_line
-                if indent_depth > 0 and prev_end_line is not None
-                else 0
-            )
-            line_span = token.end[0] - token.start[0]
-            payload = (
-                f"{token.type}:{line_delta}:{token.start[1]}:"
-                f"{line_span}:{token.end[1]}:{len(token.string)}:"
-                f"{token.string}"
-            ).encode()
+            line_delta = token.start[0] - prev_end_line if indent_depth > 0 and prev_end_line is not None else 0
+            payload = f'{token.type}:{line_delta}:{token.start[1]}:{token.end[0] - token.start[0]}:{token.end[1]}:{len(token.string)}:{token.string}'.encode()
             prev_end_line = token.end[0]
-        digest.update(len(payload).to_bytes(8, byteorder="big"))
+        digest.update(len(payload).to_bytes(8, byteorder='big'))
         digest.update(payload)
     return digest.hexdigest()
 

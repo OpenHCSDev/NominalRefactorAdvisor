@@ -171,15 +171,12 @@ def _string_literal_text(node: ast.AST) -> str | None:
 
 
 def _embedded_code_language(text: str) -> tuple[str, int, int] | None:
-    line_count = text.count("\n") + 1
+    line_count = text.count('\n') + 1
     char_count = len(text)
     if line_count < _EMBEDDED_CODE_MIN_LINES and char_count < _EMBEDDED_CODE_MIN_CHARS:
         return None
     lowered = text.lower()
-    for language in _FOREIGN_CODE_LANGUAGES:
-        if language.matches(lowered):
-            return language.label, line_count, char_count
-    return None
+    return next(((language.label, line_count, char_count) for language in _FOREIGN_CODE_LANGUAGES if language.matches(lowered)), None)
 
 
 _OPTIONAL_PATH_READ_METHODS = frozenset({"read_text", "read_bytes"})
@@ -296,10 +293,7 @@ def _is_explicit_optional_path_read(
 
 
 def _is_filesystem_discovery_iterable(iterable: ast.expr) -> bool:
-    for node in ast.walk(iterable):
-        if isinstance(node, ast.Attribute) and node.attr in _FILESYSTEM_DISCOVERY_SOURCES or (isinstance(node, ast.Name) and node.id in {'os', 'glob'}):
-            return True
-    return False
+    return any((isinstance(node, ast.Attribute) and node.attr in _FILESYSTEM_DISCOVERY_SOURCES or (isinstance(node, ast.Name) and node.id in {'os', 'glob'}) for node in ast.walk(iterable)))
 
 
 def _is_empty_or_sentinel_fallback(expr: ast.expr) -> bool:

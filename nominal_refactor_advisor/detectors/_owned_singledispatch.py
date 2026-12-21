@@ -82,99 +82,45 @@ def _register_call_target_and_arg(dec: ast.expr) -> tuple[str, ast.expr] | None:
     return (func.value.id, dec.args[0]) if isinstance(func, ast.Attribute) and func.attr == 'register' and isinstance(func.value, ast.Name) else None
 
 
-def _collect_module_singledispatch_sites(
-    module: ParsedModule,
-) -> tuple[OwnedSingleDispatchSite, ...]:
-    if "singledispatch" not in module.source:
+def _collect_module_singledispatch_sites(module: ParsedModule) -> tuple[OwnedSingleDispatchSite, ...]:
+    if 'singledispatch' not in module.source:
         return ()
     dispatchers: dict[str, tuple[int, str, bool]] = {}
-    registered_by_dispatcher: dict[str, list[tuple[tuple[str, ...], int]]] = defaultdict(
-        list
-    )
+    registered_by_dispatcher: dict[str, list[tuple[tuple[str, ...], int]]] = defaultdict(list)
 
-    def _visit_block(
-        statements: Sequence[ast.stmt],
-        *,
-        enclosing_class: str | None = None,
-    ) -> None:
+    def _visit_block(statements: Sequence[ast.stmt], *, enclosing_class: str | None=None) -> None:
         for stmt in statements:
             if isinstance(stmt, ast.ClassDef):
                 _visit_block(stmt.body, enclosing_class=stmt.name)
                 continue
             if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            qualname = (
-                f"{enclosing_class}.{stmt.name}"
-                if enclosing_class is not None
-                else stmt.name
-            )
+            qualname = f'{enclosing_class}.{stmt.name}' if enclosing_class is not None else stmt.name
             for dec in stmt.decorator_list:
                 dec_name = _decorator_simple_name(dec)
                 if dec_name in _DISPATCH_DECORATOR_NAMES:
-                    dispatchers[qualname] = (
-                        stmt.lineno,
-                        dec_name,
-                        dec_name == "singledispatchmethod"
-                        or enclosing_class is not None,
-                    )
+                    dispatchers[qualname] = (stmt.lineno, dec_name, dec_name == 'singledispatchmethod' or enclosing_class is not None)
                     continue
                 reg_call = _register_call_target_and_arg(dec)
                 if reg_call is not None:
                     base_name, first_arg = reg_call
-                    target_name = (
-                        f"{enclosing_class}.{base_name}"
-                        if enclosing_class is not None
-                        and f"{enclosing_class}.{base_name}" in dispatchers
-                        else base_name
-                    )
+                    target_name = f'{enclosing_class}.{base_name}' if enclosing_class is not None and f'{enclosing_class}.{base_name}' in dispatchers else base_name
                     for chain in _extract_registered_type_chains(first_arg):
-                        registered_by_dispatcher[target_name].append(
-                            (chain, stmt.lineno)
-                        )
-                elif (
-                    isinstance(dec, ast.Attribute)
-                    and dec.attr == "register"
-                    and isinstance(dec.value, ast.Name)
-                ):
-                    target_name = (
-                        f"{enclosing_class}.{dec.value.id}"
-                        if enclosing_class is not None
-                        and f"{enclosing_class}.{dec.value.id}" in dispatchers
-                        else dec.value.id
-                    )
-                    is_method = enclosing_class is not None
-                    if target_name in dispatchers:
-                        is_method = dispatchers[target_name][2]
-                    ann = _first_dispatched_parameter_annotation(
-                        stmt, is_method=is_method
-                    )
+                        registered_by_dispatcher[target_name].append((chain, stmt.lineno))
+                elif isinstance(dec, ast.Attribute) and dec.attr == 'register' and isinstance(dec.value, ast.Name):
+                    target_name = f'{enclosing_class}.{dec.value.id}' if enclosing_class is not None and f'{enclosing_class}.{dec.value.id}' in dispatchers else dec.value.id
+                    is_method = dispatchers[target_name][2] if target_name in dispatchers else enclosing_class is not None
+                    ann = _first_dispatched_parameter_annotation(stmt, is_method=is_method)
                     if ann is not None:
                         for chain in _extract_registered_type_chains(ann):
-                            registered_by_dispatcher[target_name].append(
-                                (chain, stmt.lineno)
-                            )
-
+                            registered_by_dispatcher[target_name].append((chain, stmt.lineno))
     _visit_block(module.module.body)
     found: list[OwnedSingleDispatchSite] = []
-    for dispatcher_name, (line, decorator_name, _is_method) in sorted(
-        dispatchers.items(), key=lambda item: (item[1][0], item[0])
-    ):
+    for dispatcher_name, (line, decorator_name, _is_method) in sorted(dispatchers.items(), key=lambda item: (item[1][0], item[0])):
         regs = registered_by_dispatcher.get(dispatcher_name, ())
         if not regs:
             continue
-        found.append(
-            OwnedSingleDispatchSite(
-                file_path=module.file_path,
-                lineno=line,
-                symbol=dispatcher_name,
-                group=dispatcher_name,
-                detail=tuple(".".join(chain) for chain, _ln in regs),
-                module_name=module.module_name,
-                dispatcher_name=dispatcher_name,
-                decorator_name=decorator_name,
-                registered_targets=tuple(regs),
-            )
-        )
+        found.append(OwnedSingleDispatchSite(file_path=module.file_path, lineno=line, symbol=dispatcher_name, group=dispatcher_name, detail=tuple(('.'.join(chain) for chain, _ln in regs)), module_name=module.module_name, dispatcher_name=dispatcher_name, decorator_name=decorator_name, registered_targets=tuple(regs)))
     return tuple(found)
 
 

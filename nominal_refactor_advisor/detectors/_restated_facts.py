@@ -892,56 +892,22 @@ class NamedAttributeDetector(
             f"{sites[0].symbol}: {_listed(spelled)}."
         )
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "direct attribute access needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('direct attribute access needs source context and evidence locations', (NeededInput.PROOF,))
         match = _SUMMARY_GROUP_RE.match(finding.summary)
         if match is None:
-            return self.rejected_evaluation(
-                "could not extract receiver expression from named_attribute finding summary",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('could not extract receiver expression from named_attribute finding summary', (NeededInput.PROOF,))
         receiver_source = match.group(1)
-        primary = finding.evidence[0]
-        file_path = primary.file_path
-        site_lines = tuple(
-            dict.fromkeys(
-                loc.line for loc in finding.evidence if loc.file_path == file_path
-            )
-        )
+        file_path = finding.evidence[0].file_path
+        site_lines = tuple(dict.fromkeys((loc.line for loc in finding.evidence if loc.file_path == file_path)))
         snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            min(site_lines),
-            max(site_lines),
-        )
-        if enclosing is not None:
-            target = SourceRewriteTarget(target_id=enclosing.target_id)
-        else:
-            target = SourceRewriteTarget(file_path=file_path)
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(file_path, min(site_lines), max(site_lines))
+        target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)
         try:
-            proof = DirectAttributeAccessProof.proved(
-                snapshot,
-                target,
-                receiver_source,
-                site_lines,
-            )
-            operation = DirectAttributeAccessOperation(
-                target=target,
-                receiver_source=receiver_source,
-                site_lines=site_lines,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
+            proof = DirectAttributeAccessProof.proved(snapshot, target, receiver_source, site_lines)
+            operation = DirectAttributeAccessOperation(target=target, receiver_source=receiver_source, site_lines=site_lines)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
@@ -987,57 +953,22 @@ class AbsentAttributeProbeDetector(
             f"no class it can be binds or stores the name: {_listed(f'`{symbol}`' for symbol in classes)}."
         )
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "absent attribute probe folding needs source context and evidence locations",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('absent attribute probe folding needs source context and evidence locations', (NeededInput.PROOF,))
         match = _ABSENT_SUMMARY_GROUP_RE.match(finding.summary)
         if match is None:
-            return self.rejected_evaluation(
-                "could not extract receiver expression from absent_attribute_probe summary",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('could not extract receiver expression from absent_attribute_probe summary', (NeededInput.PROOF,))
         receiver_source = match.group(1)
-        primary = finding.evidence[0]
-        file_path = primary.file_path
-        site_lines = tuple(
-            dict.fromkeys(
-                loc.line for loc in finding.evidence if loc.file_path == file_path
-            )
-        )
+        file_path = finding.evidence[0].file_path
+        site_lines = tuple(dict.fromkeys((loc.line for loc in finding.evidence if loc.file_path == file_path)))
         snapshot = context.execution_snapshot()
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            file_path,
-            min(site_lines),
-            max(site_lines),
-        )
-        target = (
-            SourceRewriteTarget(target_id=enclosing.target_id)
-            if enclosing is not None
-            else SourceRewriteTarget(file_path=file_path)
-        )
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(file_path, min(site_lines), max(site_lines))
+        target = SourceRewriteTarget(target_id=enclosing.target_id) if enclosing is not None else SourceRewriteTarget(file_path=file_path)
         try:
-            proof = FoldAbsentAttributeProbeProof.proved(
-                snapshot,
-                target,
-                receiver_source,
-                site_lines,
-            )
-            operation = FoldAbsentAttributeProbeOperation(
-                target=target,
-                receiver_source=receiver_source,
-                site_lines=site_lines,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
+            proof = FoldAbsentAttributeProbeProof.proved(snapshot, target, receiver_source, site_lines)
+            operation = FoldAbsentAttributeProbeOperation(target=target, receiver_source=receiver_source, site_lines=site_lines)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
@@ -1181,84 +1112,36 @@ class ExactKeySetDetector(
         declared = self.declared(sites, context)
         return {} if not declared else {"authority_evidence": declared[0]}
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "deriving an exact key set needs source context and evidence location",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('deriving an exact key set needs source context and evidence location', (NeededInput.PROOF,))
         site_loc = finding.evidence[0]
         snapshot = context.execution_snapshot()
         module_node = snapshot.module_nodes_by_file_path.get(site_loc.file_path)
         if module_node is None:
-            return self.rejected_evaluation(
-                f"source for {site_loc.file_path} is unavailable",
-                (NeededInput.PROOF,),
-            )
-        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(
-            site_loc.file_path,
-            site_loc.line,
-            site_loc.line,
-        )
-        enclosing_node = (
-            snapshot.ast_target_nodes_by_id.get(enclosing.target_id)
-            if enclosing is not None
-            else None
-        )
-        scope_nodes: Iterable[ast.AST] = (
-            walk_function_body_nodes(enclosing_node.body)
-            if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            else ast.walk(module_node)
-        )
+            return self.rejected_evaluation(f'source for {site_loc.file_path} is unavailable', (NeededInput.PROOF,))
+        enclosing = snapshot.source_index.targets_by_file.smallest_enclosing_target(site_loc.file_path, site_loc.line, site_loc.line)
+        enclosing_node = snapshot.ast_target_nodes_by_id.get(enclosing.target_id) if enclosing is not None else None
+        scope_nodes: Iterable[ast.AST] = walk_function_body_nodes(enclosing_node.body) if isinstance(enclosing_node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ast.walk(module_node)
         extracted = _extract_set_literal_node(scope_nodes, site_loc.line)
         if extracted is None:
-            return self.rejected_evaluation(
-                f"no unique literal set of 2+ string keys found at {site_loc.file_path}:{site_loc.line}; "
-                "declare a record class or family for these keys",
-                (NeededInput.SOURCE_CHANGE,),
-            )
+            return self.rejected_evaluation(f'no unique literal set of 2+ string keys found at {site_loc.file_path}:{site_loc.line}; declare a record class or family for these keys', (NeededInput.SOURCE_CHANGE,))
         _lit_node, _container_kind, key_set = extracted
         class_index = snapshot.overlap_class_index
         df_matches = matching_declared_family_authorities(snapshot, class_index, key_set)
         dc_matches = matching_dataclass_authorities(class_index, key_set)
-        candidates = df_matches if len(df_matches) == 1 else (
-            dc_matches if len(dc_matches) == 1 and not df_matches else ()
-        )
+        candidates = df_matches if len(df_matches) == 1 else dc_matches if len(dc_matches) == 1 and (not df_matches) else ()
         if not candidates:
             all_matches = (*df_matches, *dc_matches)
             if len(all_matches) > 1:
-                names = ", ".join(c.qualname for c in all_matches[:4])
-                return self.rejected_evaluation(
-                    f"multiple scanned authorities match key set {sorted(key_set)} ({names}); "
-                    "pick the owning declaration",
-                    (NeededInput.OWNER_PICK,),
-                )
-            return self.rejected_evaluation(
-                f"no scanned dataclass or DeclaredFamily owns exact key set {sorted(key_set)}; "
-                "declare a record class or family for these keys",
-                (NeededInput.SOURCE_CHANGE,),
-            )
-        owner = candidates[0]
-        owner_target = source_rewrite_target(owner)
+                names = ', '.join((c.qualname for c in all_matches[:4]))
+                return self.rejected_evaluation(f'multiple scanned authorities match key set {sorted(key_set)} ({names}); pick the owning declaration', (NeededInput.OWNER_PICK,))
+            return self.rejected_evaluation(f'no scanned dataclass or DeclaredFamily owns exact key set {sorted(key_set)}; declare a record class or family for these keys', (NeededInput.SOURCE_CHANGE,))
+        owner_target = source_rewrite_target(candidates[0])
         try:
-            proof = ExactKeySetDerivationProof.proved(
-                snapshot,
-                site_loc.file_path,
-                site_loc.line,
-                owner_target,
-            )
-            operation = DeriveExactKeySetOperation(
-                target=owner_target,
-                site=site_loc.line_reference,
-            )
-            recipe = RefactorRecipe(
-                recipe_id=f"{finding.stable_id}-{operation.operation_key()}",
-                reason=proof.rationale(),
-            ).with_proved_operation(operation, snapshot)
+            proof = ExactKeySetDerivationProof.proved(snapshot, site_loc.file_path, site_loc.line, owner_target)
+            operation = DeriveExactKeySetOperation(target=owner_target, site=site_loc.line_reference)
+            recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{operation.operation_key()}', reason=proof.rationale()).with_proved_operation(operation, snapshot)
         except ValueError as error:
             return self.stopped_evaluation(error)
         return self.executable_evaluation(recipe)
@@ -1521,12 +1404,7 @@ def _probe_owner_context_from_files(
 def _has_optional_ast_field_decoder(qualified_name: str, field_name: str) -> bool:
     """Whether a registered `OptionalAstFieldDecoder` owns `(qualified_name, field_name)`."""
     module_name, _, short_name = qualified_name.rpartition('.')
-    if module_name not in {'ast', '_ast'}:
-        return False
-    for decoder in OptionalAstFieldDecoder.for_field(field_name):
-        if short_name in decoder.classes_with(field_name) or any((base.__name__ == short_name for node_type, owned in decoder.fields.items() if owned == field_name for base in node_type.__mro__)):
-            return True
-    return False
+    return False if module_name not in {'ast', '_ast'} else any((short_name in decoder.classes_with(field_name) or any((base.__name__ == short_name for node_type, owned in decoder.fields.items() if owned == field_name for base in node_type.__mro__)) for decoder in OptionalAstFieldDecoder.for_field(field_name)))
 
 
 class ForeignAbsenceProbeDetector(

@@ -516,8 +516,8 @@ class OverlapClass(ResolvedClassTarget):
 
     def preserves_dataclass_kw_only_from(self, snapshot: CodemodSourceSnapshot, owners: tuple[OverlapClass, ...], moved_fields: tuple[str, ...]) -> bool:
         """Whether composing `owners` preserves this dataclass's keyword-only contract
-            and Python `dataclasses` non-default-after-default positional field ordering
-            when field order (`before == after`) is unchanged."""
+                and Python `dataclasses` non-default-after-default positional field ordering
+                when field order (`before == after`) is unchanged."""
         if not moved_fields:
             return True
         if _composing_breaks_dataclass_default_order(snapshot, self, owners, moved_fields):
@@ -527,8 +527,7 @@ class OverlapClass(ResolvedClassTarget):
             return bool(not self.facts.dataclass_declaration.moves_keyword_only_field(moved_fields) or (self.option('kw_only') == 'True' and all((not field.binding.allows_positional for owner in owners for field in owner.facts.dataclass_declaration.fields if field.name in moved_set))))
         if self.option('kw_only') != 'True' or any((owner.option('kw_only') == 'True' for owner in owners)):
             return False
-        verdicts = snapshot.class_overlap_verdicts
-        class_index = verdicts.class_index
+        class_index = snapshot.class_overlap_verdicts.class_index
         return not any((OverlapClass.for_symbol(snapshot, symbol).facts.dataclass_declaration.generates_construction and OverlapClass.for_symbol(snapshot, symbol).option('kw_only') != 'True' for symbol in class_index.descendant_symbols(self.symbol)))
 
     @property
@@ -1094,9 +1093,8 @@ class KeywordBinders:
     @staticmethod
     def receiving_call(site: ClassReferenceSite) -> tuple[ast.Call, ast.expr] | None:
         """The call the class is handed to, with the argument that carries it:
-            directly, inside a type form (`tuple[X, ...]`), or by keyword."""
-        module = site.source.parsed_module
-        parents = module.syntax_index.parent_index
+                directly, inside a type form (`tuple[X, ...]`), or by keyword."""
+        parents = site.source.parsed_module.syntax_index.parent_index
         argument: ast.AST = site.node
         parent = parents.get(argument)
         while isinstance(parent, ast.Tuple) or (isinstance(parent, ast.Subscript) and parent.slice is argument):
@@ -1159,35 +1157,15 @@ class KeywordBinders:
             for name in cls.method_names
         )
 
-    def _method_declaration_node(
-        self, declaring_symbol: str, method_name: str
-    ) -> tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef] | None:
-        class_index = self.snapshot.class_overlap_verdicts.class_index
-        declaring_class = class_index.class_for(declaring_symbol)
+    def _method_declaration_node(self, declaring_symbol: str, method_name: str) -> tuple[ParsedModule, ast.FunctionDef | ast.AsyncFunctionDef] | None:
+        declaring_class = self.snapshot.class_overlap_verdicts.class_index.class_for(declaring_symbol)
         if declaring_class is None:
             return None
         declaring_module = self._parsed_by_path.get(declaring_class.file_path)
         if declaring_module is None:
             return None
-        class_node = next(
-            (
-                node
-                for node in ast.walk(declaring_module.module)
-                if isinstance(node, ast.ClassDef)
-                and node.name == declaring_class.simple_name
-                and node.lineno == declaring_class.line
-            ),
-            None,
-        )
-        if class_node is None:
-            return None
-        for statement in class_node.body:
-            if (
-                isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and statement.name == method_name
-            ):
-                return declaring_module, statement
-        return None
+        class_node = next((node for node in ast.walk(declaring_module.module) if isinstance(node, ast.ClassDef) and node.name == declaring_class.simple_name and (node.lineno == declaring_class.line)), None)
+        return None if class_node is None else next(((declaring_module, statement) for statement in class_node.body if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == method_name), None)
 
     @staticmethod
     def _is_transparent_decorator(decorator: ast.expr) -> str | None:
@@ -1389,28 +1367,15 @@ class KeywordBinders:
                 return params[position]
         return None
 
-    def _dataclass_stores_without_positional_call(
-        self,
-        class_symbol: str,
-        call: ast.Call,
-        argument: ast.expr,
-        depth: int,
-        seen_dataclass_fields: frozenset[tuple[str, str]],
-    ) -> bool:
+    def _dataclass_stores_without_positional_call(self, class_symbol: str, call: ast.Call, argument: ast.expr, depth: int, seen_dataclass_fields: frozenset[tuple[str, str]]) -> bool:
         """Prove a scanned `@dataclass` constructor stores `argument` in a field that is never
-        called positionally or handed to an unproved callee."""
-
+            called positionally or handed to an unproved callee."""
         class_index = self.snapshot.class_overlap_verdicts.class_index
         indexed = class_index.class_for(class_symbol)
         if indexed is None or indexed.dataclass_declaration is None:
             return False
-        verdicts = self.snapshot.class_overlap_verdicts
-        mro = verdicts.linearized(class_symbol)
-        if any(
-            (cls_facts := class_index.class_for(sym)) is not None
-            and any(member in cls_facts.method_names for member in ("__init__", "__new__"))
-            for sym in mro
-        ):
+        mro = self.snapshot.class_overlap_verdicts.linearized(class_symbol)
+        if any(((cls_facts := class_index.class_for(sym)) is not None and any((member in cls_facts.method_names for member in ('__init__', '__new__'))) for sym in mro)):
             return False
         field_name = self._dataclass_field_for_argument(class_symbol, call, argument)
         if field_name is None:
@@ -1422,24 +1387,13 @@ class KeywordBinders:
         if cached is not None:
             return cached
         next_seen = seen_dataclass_fields | {cache_key}
-        related_symbols = (
-            frozenset(sym for sym in mro if sym in class_index.classes_by_symbol)
-            | frozenset(class_index.descendant_symbols(class_symbol))
-        )
-        related_simple_names = frozenset(
-            sym.rpartition(".")[2] for sym in related_symbols
-        )
-        related_modules = frozenset(
-            sym.rpartition(".")[0] for sym in related_symbols
-        )
+        related_symbols = frozenset((sym for sym in mro if sym in class_index.classes_by_symbol)) | frozenset(class_index.descendant_symbols(class_symbol))
+        related_simple_names = frozenset((sym.rpartition('.')[2] for sym in related_symbols))
+        related_modules = frozenset((sym.rpartition('.')[0] for sym in related_symbols))
         suspect_sites: list[tuple[ParsedModule, ast.Attribute, ast.AST | None, ReceiverSpan]] = []
-        related_name_pattern = re.compile(
-            r"\b(?:" + "|".join(re.escape(name) for name in sorted(related_simple_names)) + r")\b"
-        )
+        related_name_pattern = re.compile('\\b(?:' + '|'.join((re.escape(name) for name in sorted(related_simple_names))) + ')\\b')
         for parsed in self.snapshot.parsed_modules:
-            if parsed.module_name not in related_modules and not related_name_pattern.search(
-                parsed.source
-            ):
+            if parsed.module_name not in related_modules and (not related_name_pattern.search(parsed.source)):
                 continue
             parents = parsed.syntax_index.parent_index
             for idx in parsed.syntax_index.node_indices_by_type.get(ast.Attribute, ()):
@@ -1447,7 +1401,7 @@ class KeywordBinders:
                 assert isinstance(attr_node, ast.Attribute)
                 if attr_node.attr != field_name or not isinstance(attr_node.ctx, ast.Load):
                     continue
-                if isinstance(attr_node.value, ast.Name) and attr_node.value.id == "self":
+                if isinstance(attr_node.value, ast.Name) and attr_node.value.id == 'self':
                     cur: ast.AST | None = parents.get(attr_node)
                     enclosing_cls: ast.ClassDef | None = None
                     while cur is not None:
@@ -1455,35 +1409,22 @@ class KeywordBinders:
                             enclosing_cls = cur
                             break
                         cur = parents.get(cur)
-                    if enclosing_cls is not None and f"{parsed.module_name}.{enclosing_cls.name}" not in related_symbols:
+                    if enclosing_cls is not None and f'{parsed.module_name}.{enclosing_cls.name}' not in related_symbols:
                         continue
                 parent = parents.get(attr_node)
                 if isinstance(parent, ast.Compare):
                     continue
-                if isinstance(parent, ast.Call) and parent.func is attr_node and not parent.args:
+                if isinstance(parent, ast.Call) and parent.func is attr_node and (not parent.args):
                     continue
-                if (
-                    isinstance(parent, ast.Attribute)
-                    and parent.value is attr_node
-                    and isinstance(parent.ctx, ast.Load)
-                    and parent.attr not in ("__init__", "__new__", "__call__")
-                ):
+                if isinstance(parent, ast.Attribute) and parent.value is attr_node and isinstance(parent.ctx, ast.Load) and (parent.attr not in ('__init__', '__new__', '__call__')):
                     grandparent = parents.get(parent)
                     if not (isinstance(grandparent, ast.Call) and grandparent.func is parent):
                         continue
-                suspect_sites.append(
-                    (parsed, attr_node, parent, ReceiverSpan.of(parsed.file_path, attr_node.value))
-                )
+                suspect_sites.append((parsed, attr_node, parent, ReceiverSpan.of(parsed.file_path, attr_node.value)))
         if not suspect_sites:
             return True
-        receiver_answers = self.snapshot.type_checker.receiver_types(
-            tuple(span for _, _, _, span in suspect_sites)
-        )
-        has_dynamic_getattr = any(
-            class_index.declared_member(sym, "__getattr__").answer(DeclaringClass())
-            or class_index.declared_member(sym, "__getattribute__").answer(DeclaringClass())
-            for sym in related_symbols
-        )
+        receiver_answers = self.snapshot.type_checker.receiver_types(tuple((span for _, _, _, span in suspect_sites)))
+        has_dynamic_getattr = any((class_index.declared_member(sym, '__getattr__').answer(DeclaringClass()) or class_index.declared_member(sym, '__getattribute__').answer(DeclaringClass()) for sym in related_symbols))
         known_related_attr_set: set[str] = set()
         for sym in related_symbols:
             known_related_attr_set.update(class_index.construction_parameters(sym))
@@ -1495,54 +1436,25 @@ class KeywordBinders:
             answer = receiver_answers.get(span)
             if isinstance(answer, InferredReceiverType):
                 candidates = (*answer.classes, *answer.families)
-                if candidates and not any(sym in related_symbols for sym in candidates):
+                if candidates and (not any((sym in related_symbols for sym in candidates))):
                     continue
-                if not candidates and answer.spelled and not any(
-                    tok in answer.spelled for tok in ("Any", "Unknown", "object")
-                ):
+                if not candidates and answer.spelled and (not any((tok in answer.spelled for tok in ('Any', 'Unknown', 'object')))):
                     continue
-                if not candidates and not has_dynamic_getattr and isinstance(attr_node.value, ast.Name):
-                    # Unannotated/Any local variable: if the same scope accesses an attribute on it
-                    # that does not exist anywhere on `related_symbols`, it cannot be one of them.
+                if not candidates and (not has_dynamic_getattr) and isinstance(attr_node.value, ast.Name):
                     parents = parsed.syntax_index.parent_index
                     scope: ast.AST | None = parents.get(attr_node)
-                    while scope is not None and not isinstance(
-                        scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)
-                    ):
+                    while scope is not None and (not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module))):
                         scope = parents.get(scope)
                     if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         var_name = attr_node.value.id
-                        param_ann = next(
-                            (
-                                arg.annotation
-                                for arg in (
-                                    *scope.args.posonlyargs,
-                                    *scope.args.args,
-                                    *scope.args.kwonlyargs,
-                                )
-                                if arg.arg == var_name and arg.annotation is not None
-                            ),
-                            None,
-                        )
+                        param_ann = next((arg.annotation for arg in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs) if arg.arg == var_name and arg.annotation is not None), None)
                         if param_ann is not None:
                             ann_text = ast.unparse(param_ann)
-                            if not related_name_pattern.search(ann_text) and not re.search(
-                                r"\b(?:Any|object|Protocol|TypeVar)\b", ann_text
-                            ):
+                            if not related_name_pattern.search(ann_text) and (not re.search('\\b(?:Any|object|Protocol|TypeVar)\\b', ann_text)):
                                 continue
-                        accessed = {
-                            node.attr
-                            for node in ast.walk(scope)
-                            if isinstance(node, ast.Attribute)
-                            and isinstance(node.value, ast.Name)
-                            and node.value.id == var_name
-                        }
-                        if any(
-                            a not in known_related_attrs and not a.startswith("__")
-                            for a in accessed
-                        ):
+                        accessed = {node.attr for node in ast.walk(scope) if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and (node.value.id == var_name)}
+                        if any((a not in known_related_attrs and (not a.startswith('__')) for a in accessed)):
                             continue
-            # Receiver is (or may be) an instance of `class_symbol` / its hierarchy.
             parents = parsed.syntax_index.parent_index
             call_parent = parent
             if isinstance(call_parent, ast.keyword) and isinstance(parents.get(call_parent), ast.Call):
@@ -1552,25 +1464,14 @@ class KeywordBinders:
                     if call_parent.args:
                         return False
                     continue
-                if self.call_binds_by_keyword(
-                    parsed, call_parent, attr_node, depth + 1, seen_dataclass_fields=next_seen
-                ):
+                if self.call_binds_by_keyword(parsed, call_parent, attr_node, depth + 1, seen_dataclass_fields=next_seen):
                     continue
                 return False
-            if isinstance(parent, ast.Compare) and all(
-                isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq, ast.In, ast.NotIn))
-                for op in parent.ops
-            ):
+            if isinstance(parent, ast.Compare) and all((isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq, ast.In, ast.NotIn)) for op in parent.ops)):
                 continue
-            if (
-                isinstance(parent, ast.Attribute)
-                and parent.value is attr_node
-                and parent.attr not in ("__init__", "__new__", "__call__")
-            ):
+            if isinstance(parent, ast.Attribute) and parent.value is attr_node and (parent.attr not in ('__init__', '__new__', '__call__')):
                 grandparent = parents.get(parent)
                 if isinstance(grandparent, ast.Call) and grandparent.func is parent:
-                    # Calling a classmethod on `self.<field>` (e.g. `self.target._column_list(...)`):
-                    # safe if the method on the receiver hierarchy never calls `cls(...)` positionally.
                     if self._target_classmethod_safe(parent.attr, depth + 1, next_seen):
                         continue
                     return False
@@ -1698,25 +1599,15 @@ class KeywordBinders:
         return any(f"{symbol}.{attribute}" in readers for symbol in declaring)
 
     @staticmethod
-    def parameter(
-        function: ast.FunctionDef | ast.AsyncFunctionDef,
-        call: ast.Call,
-        argument: ast.expr,
-        *,
-        skip_first_positional: bool = False,
-    ) -> str | None:
+    def parameter(function: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, argument: ast.expr, *, skip_first_positional: bool=False) -> str | None:
         """The parameter of a function or classmethod that `argument` binds at `call`."""
-
         positional = [item.arg for item in (*function.args.posonlyargs, *function.args.args)]
         if skip_first_positional:
             positional = positional[1:]
         if argument in call.args:
             index = call.args.index(argument)
             return positional[index] if index < len(positional) else None
-        for keyword in call.keywords:
-            if keyword.value is argument and keyword.arg in (*positional, *(item.arg for item in function.args.kwonlyargs)):
-                return keyword.arg
-        return None
+        return next((keyword.arg for keyword in call.keywords if keyword.value is argument and keyword.arg in (*positional, *(item.arg for item in function.args.kwonlyargs))), None)
 
 
 @dataclass(frozen=True)
@@ -3255,52 +3146,11 @@ class ClassComposition:
 
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         restating = self.restating
-        rationale = self.composed.rationale(
-            KeptDocumentation.composing(self.restated).rationale(rationale)
-        )
+        rationale = self.composed.rationale(KeptDocumentation.composing(self.restated).rationale(rationale))
         source = self.snapshot.sources_by_file_path[restating.file_path]
         header = ClassHeaderSpanSourceAuthority(restating.node, source)
-        deletion = StatementDeletionSource(
-            source=source, node=restating.node, file_path=restating.file_path
-        )
-        same_module = self.owner.file_path == restating.file_path
-        return (
-            *(
-                self.relocation.source_edits(
-                    f"Declare `{self.owner.qualname}` before `{restating.qualname}` "
-                    "composes it."
-                )
-                if same_module
-                else self.owner_import_edits(rationale)
-            ),
-            *header.source_edits(
-                header.with_base_items(self.composed.header_bases(header)),
-                file_path=restating.file_path,
-                rationale=rationale,
-            ),
-            *(
-                ()
-                if self.keyword_only is None
-                else self.keyword_only.decorator_edits(rationale)
-            ),
-            *deletion.physical_edits(
-                file_path=restating.file_path,
-                replacements=deletion.replacements_for_statements(
-                    self.restated.written_statements
-                ),
-                rationale=rationale,
-            ),
-            *obsolete_import_edits(
-                self.snapshot,
-                restating.file_path,
-                (*self.restated.statements, *self.composed.redundant_bases),
-                rationale,
-            ),
-            *self.composed.descendant_edits(
-                rationale,
-                skip_obsolete_import_paths=frozenset((restating.file_path,)),
-            ),
-        )
+        deletion = StatementDeletionSource(source=source, node=restating.node, file_path=restating.file_path)
+        return (*(self.relocation.source_edits(f'Declare `{self.owner.qualname}` before `{restating.qualname}` composes it.') if self.owner.file_path == restating.file_path else self.owner_import_edits(rationale)), *header.source_edits(header.with_base_items(self.composed.header_bases(header)), file_path=restating.file_path, rationale=rationale), *(() if self.keyword_only is None else self.keyword_only.decorator_edits(rationale)), *deletion.physical_edits(file_path=restating.file_path, replacements=deletion.replacements_for_statements(self.restated.written_statements), rationale=rationale), *obsolete_import_edits(self.snapshot, restating.file_path, (*self.restated.statements, *self.composed.redundant_bases), rationale), *self.composed.descendant_edits(rationale, skip_obsolete_import_paths=frozenset((restating.file_path,))))
 
     def owner_import_edits(self, rationale: str) -> tuple[ModuleImportMutation, ...]:
         return owner_import(self.snapshot, self.owner, self.restating, rationale).edits()
@@ -3609,28 +3459,16 @@ class BaseFold:
     restated: tuple[RestatedDeclarations, ...]
 
     @classmethod
-    def require(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        base_reference: SourceRewriteTarget,
-        member_names: tuple[str, ...],
-    ) -> Self:
+    def require(cls, snapshot: CodemodSourceSnapshot, base_reference: SourceRewriteTarget, member_names: tuple[str, ...]) -> Self:
         base = OverlapClass.require(snapshot, base_reference)
-        class_index = snapshot.class_overlap_verdicts.class_index
-        child_symbols = tuple(sorted(class_index.children_by_symbol.get(base.symbol, ())))
+        child_symbols = tuple(sorted(snapshot.class_overlap_verdicts.class_index.children_by_symbol.get(base.symbol, ())))
         if len(child_symbols) < 2:
-            raise ValueError(f"`{base.qualname}` has fewer than two direct children")
+            raise ValueError(f'`{base.qualname}` has fewer than two direct children')
         candidate = require_verdict(snapshot, child_symbols, PromoteToSharedBase)
         if not frozenset(member_names) <= frozenset(candidate.shared_names):
-            raise ValueError(
-                f"{sorted(frozenset(member_names) - frozenset(candidate.shared_names))} "
-                "are not restated by every child"
-            )
-        children = tuple(OverlapClass.for_symbol(snapshot, symbol) for symbol in child_symbols)
-        restated = tuple(
-            RestatedDeclarations.require(snapshot, children[0], child, member_names)
-            for child in children
-        )
+            raise ValueError(f'{sorted(frozenset(member_names) - frozenset(candidate.shared_names))} are not restated by every child')
+        children = tuple((OverlapClass.for_symbol(snapshot, symbol) for symbol in child_symbols))
+        restated = tuple((RestatedDeclarations.require(snapshot, children[0], child, member_names) for child in children))
         fold = cls(snapshot, base, children, restated)
         fold.require_dataclass_family()
         fold.require_lookup()
@@ -3639,9 +3477,7 @@ class BaseFold:
             restatement.require_no_owner_bound_values(snapshot)
             fold.require_movable(restatement)
         family = fold.family_symbols
-        ClassReferenceSites(
-            snapshot, frozenset((base.symbol, *fold.descendant_symbols))
-        ).require_keyword_construction()
+        ClassReferenceSites(snapshot, frozenset((base.symbol, *fold.descendant_symbols))).require_keyword_construction()
         require_no_positional_self_construction(snapshot, family)
         return fold
 
@@ -3657,12 +3493,7 @@ class BaseFold:
 
     @cached_property
     def family_symbols(self) -> tuple[str, ...]:
-        class_index = self.snapshot.class_overlap_verdicts.class_index
-        return (
-            self.base.symbol,
-            *class_index.ancestor_symbols(self.base.symbol),
-            *self.descendant_symbols,
-        )
+        return (self.base.symbol, *self.snapshot.class_overlap_verdicts.class_index.ancestor_symbols(self.base.symbol), *self.descendant_symbols)
 
     @property
     def frozen(self) -> str:
@@ -5518,24 +5349,9 @@ class OwnerExtension:
 
     def source_edits(self, rationale: str) -> tuple[NominalSourceEdit, ...]:
         owner = self.owner
-        source = self.snapshot.sources_by_file_path[owner.file_path]
-        body = ClassBodySourceAuthority(owner.node, source)
-        # The anchor's is the only copy, so it keeps every docstring it carries.
+        body = ClassBodySourceAuthority(owner.node, self.snapshot.sources_by_file_path[owner.file_path])
         documentation = KeptDocumentation((self.anchor,), self.restated.deleted_names)
-        return (
-            *body.geometry.physical_edits(
-                file_path=owner.file_path,
-                replacements=(
-                    body.declaration_block_replacement(
-                        self.restated.member_sources(self.snapshot, body.indentation, documentation)
-                    ),
-                ),
-                rationale=rationale,
-            ),
-            *required_name_imports(
-                self.snapshot, self.restated.statements, self.anchor, owner, rationale
-            ),
-        )
+        return (*body.geometry.physical_edits(file_path=owner.file_path, replacements=(body.declaration_block_replacement(self.restated.member_sources(self.snapshot, body.indentation, documentation)),), rationale=rationale), *required_name_imports(self.snapshot, self.restated.statements, self.anchor, owner, rationale))
 
 
 @dataclass(frozen=True, kw_only=True)

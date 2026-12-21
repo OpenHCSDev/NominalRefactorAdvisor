@@ -122,29 +122,17 @@ class RequireAbsentDeclarationOperation(MaintenanceRequirementOperation):
 
     forbidden: SourceRewriteTarget
 
-    def requirement_resolution(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> AbsentDeclarationRequirementResolution:
+    def requirement_resolution(self, snapshot: CodemodSourceSnapshot) -> AbsentDeclarationRequirementResolution:
         _scope_id, scope = self.target_digest(snapshot)
         if not scope.node_kind.is_module:
-            raise ValueError("Absent-declaration scope must be a module")
+            raise ValueError('Absent-declaration scope must be a module')
         target = self.forbidden.optional_target_id(snapshot.source_index)
         if target is not None:
-            declaration = snapshot.source_index.target_by_id[target]
-            raise ValueError(
-                f"Competing declaration still exists: {declaration.qualname!r}"
-            )
-        candidates = self.forbidden.candidate_targets(
-            snapshot.source_index,
-            self.forbidden.optional_file_path(snapshot.source_index),
-        )
+            raise ValueError(f'Competing declaration still exists: {snapshot.source_index.target_by_id[target].qualname!r}')
+        candidates = self.forbidden.candidate_targets(snapshot.source_index, self.forbidden.optional_file_path(snapshot.source_index))
         if candidates:
-            raise ValueError("Competing declaration target is ambiguous")
-        return AbsentDeclarationRequirementResolution(
-            scope=scope.file_path,
-            absent_qualname=self.forbidden.qualname or "",
-        )
+            raise ValueError('Competing declaration target is ambiguous')
+        return AbsentDeclarationRequirementResolution(scope=scope.file_path, absent_qualname=self.forbidden.qualname or '')
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -185,15 +185,10 @@ def _explicit_metaclass_identity(owner: OverlapClass) -> str:
     return '' if meta_kw is None else owner.facts.metaclass_names[0] if owner.facts.metaclass_names else ast.unparse(meta_kw.value)
 
 
-def _explicit_metaclass_keyword_text(
-    snapshot: CodemodSourceSnapshot, owner: OverlapClass
-) -> str:
+def _explicit_metaclass_keyword_text(snapshot: CodemodSourceSnapshot, owner: OverlapClass) -> str:
     """Exact `metaclass=...` keyword text as `owner`'s class header spells it, or `""`."""
-    meta_kw = next((kw for kw in owner.node.keywords if kw.arg == "metaclass"), None)
-    if meta_kw is None:
-        return ""
-    source = snapshot.sources_by_file_path[owner.file_path]
-    return f"metaclass={ClassHeaderSpanSourceAuthority.item_source_in(source, meta_kw.value)}"
+    meta_kw = next((kw for kw in owner.node.keywords if kw.arg == 'metaclass'), None)
+    return '' if meta_kw is None else f'metaclass={ClassHeaderSpanSourceAuthority.item_source_in(snapshot.sources_by_file_path[owner.file_path], meta_kw.value)}'
 
 
 def _dotted_name_parts(expr: ast.expr) -> tuple[str, ...]:
@@ -1561,22 +1556,19 @@ def _class_def_in_module(module: ParsedModule, qualname: str) -> ast.ClassDef | 
     return found
 
 
-def _class_def_and_module(
-    snapshot: CodemodSourceSnapshot, symbol: str
-) -> tuple[ast.ClassDef, ParsedModule] | None:
+def _class_def_and_module(snapshot: CodemodSourceSnapshot, symbol: str) -> tuple[ast.ClassDef, ParsedModule] | None:
     verdicts = snapshot.class_overlap_verdicts
-    index = verdicts.class_index
-    if index.class_for(symbol) is not None:
+    if verdicts.class_index.class_for(symbol) is not None:
         owner = OverlapClass.for_symbol(snapshot, symbol)
-        return owner.node, snapshot.parsed_module_for_source_path(owner.file_path)
+        return (owner.node, snapshot.parsed_module_for_source_path(owner.file_path))
     indexed = verdicts.ancestor(symbol)
     if indexed is not None:
         parsed = InstalledModule.parsed(indexed.module_name)
         if parsed is not None:
             node = _class_def_in_module(parsed, indexed.qualname)
             if node is not None:
-                return node, parsed
-    module_name, _, class_name = symbol.rpartition(".")
+                return (node, parsed)
+    module_name, _, class_name = symbol.rpartition('.')
     if not module_name or not class_name:
         return None
     parsed = InstalledModule.parsed(module_name)
@@ -1586,17 +1578,12 @@ def _class_def_and_module(
     return None if node is None else (node, parsed)
 
 
-def _init_subclass_function_def(
-    snapshot: CodemodSourceSnapshot, symbol: str
-) -> tuple[ast.FunctionDef, ParsedModule] | None:
+def _init_subclass_function_def(snapshot: CodemodSourceSnapshot, symbol: str) -> tuple[ast.FunctionDef, ParsedModule] | None:
     located = _class_def_and_module(snapshot, symbol)
     if located is None:
         return None
     class_node, parsed = located
-    for stmt in class_node.body:
-        if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init_subclass__":
-            return stmt, parsed
-    return None
+    return next(((stmt, parsed) for stmt in class_node.body if isinstance(stmt, ast.FunctionDef) and stmt.name == '__init_subclass__'), None)
 
 
 def _is_dataclass_class_def(node: ast.ClassDef) -> bool:
@@ -1717,27 +1704,12 @@ def _body_only_binds_receiver_attrs(
     return True
 
 
-def _method_body_is_pure_read(
-    method: ast.FunctionDef,
-    *,
-    allowed_calls: frozenset[str],
-    allow_yield: bool = True,
-) -> bool:
+def _method_body_is_pure_read(method: ast.FunctionDef, *, allowed_calls: frozenset[str], allow_yield: bool=True) -> bool:
     """Whether `method` only computes and returns/yields values from reads and local containers."""
-
     local_containers: set[str] = set()
     params = [a.arg for a in (*method.args.posonlyargs, *method.args.args)]
     receiver_name = params[0] if params else None
-    for stmt in method.body:
-        if not _pure_helper_stmt(
-            stmt,
-            local_containers=local_containers,
-            allowed_calls=allowed_calls,
-            receiver_name=receiver_name,
-            allow_yield=allow_yield,
-        ):
-            return False
-    return True
+    return all((not not _pure_helper_stmt(stmt, local_containers=local_containers, allowed_calls=allowed_calls, receiver_name=receiver_name, allow_yield=allow_yield) for stmt in method.body))
 
 
 def _dotted_local_container(expr: ast.expr) -> str | None:
@@ -2025,14 +1997,8 @@ def _metaclass_inert_for_empty_composite(snapshot: CodemodSourceSnapshot, meta: 
     new_params = [arg.arg for arg in (*new_fn.args.posonlyargs, *new_fn.args.args)]
     if len(new_params) < 3:
         return False
-    bases_param = new_params[2]
-    filter_var, filter_callee = _declaration_filter_new_pattern(new_fn.body, bases_param)
-    if filter_var is None or filter_callee is None or (not _declaration_filter_returns_empty_for_meta_and_plain(meta_module, filter_callee, meta_name=meta_node.name)):
-        return False
-    for base_sym in direct_bases:
-        if not _base_excluded_from_family_declaration_filter(snapshot, base_sym, meta):
-            return False
-    return True
+    filter_var, filter_callee = _declaration_filter_new_pattern(new_fn.body, new_params[2])
+    return False if filter_var is None or filter_callee is None or (not _declaration_filter_returns_empty_for_meta_and_plain(meta_module, filter_callee, meta_name=meta_node.name)) else all((not not _base_excluded_from_family_declaration_filter(snapshot, base_sym, meta) for base_sym in direct_bases))
 
 
 def _metaclass_only_validates_own_namespace_prefix(

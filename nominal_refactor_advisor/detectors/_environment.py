@@ -977,8 +977,7 @@ def _fixed_key_authority_wrapper_fact_for_scope(scope: _FunctionScope) -> _Fixed
         key_expression = call.args[0]
     if key_expression is None:
         return None
-    dynamic_parameters = scope.parameter_names - _INSTANCE_PARAMETER_NAMES
-    if _expression_uses_parameters(key_expression, dynamic_parameters):
+    if _expression_uses_parameters(key_expression, scope.parameter_names - _INSTANCE_PARAMETER_NAMES):
         return None
     environment_key = _LiteralResolver.for_scope(scope).string(key_expression)
     return None if environment_key is None else _FixedKeyAuthorityWrapperFact(file_path=scope.module.file_path, line=scope.node.lineno, symbol=scope.symbol, environment_key=environment_key, selector_chain=selector_chain)

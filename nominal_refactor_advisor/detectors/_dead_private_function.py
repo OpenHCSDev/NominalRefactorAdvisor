@@ -454,12 +454,7 @@ class DeadPrivateMethodDetector(
         )
 
     def restates(self, site: RestatingSite, context: _PrivateMethodScanContext) -> bool:
-        if site.group in context.referenced_names:
-            return False
-        for base_name in site.detail[2:]:
-            if base_name not in context.defined_classes or base_name in context.classes_with_external_base:
-                return False
-        return True
+        return False if site.group in context.referenced_names else all((not (base_name not in context.defined_classes or base_name in context.classes_with_external_base) for base_name in site.detail[2:]))
 
     restated = RestatedFact(
         fact="The private method has zero references (attribute reads, name loads, imports, or string literals) anywhere in the scanned repository: dead code left behind after refactoring.",

@@ -268,10 +268,7 @@ class SingleSiteFamilyDetector(
             if not any((name in source for name in needed_all)):
                 continue
             batch = module.in_memory_family_batch(SingleSiteFamilySiteFamily)
-            if batch is not None and batch.items:
-                uses = batch.items[0].facts
-            else:
-                uses = SingleSiteFamilySiteFamily.facts(module)
+            uses = batch.items[0].facts if batch is not None and batch.items else SingleSiteFamilySiteFamily.facts(module)
             if needed_confined:
                 for name in uses.named:
                     if name in needed_confined:

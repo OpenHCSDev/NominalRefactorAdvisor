@@ -212,14 +212,8 @@ def _mro_has_behavior(
     return False
 
 
-def partial_sibling_capability_candidates(
-    class_index: CompactClassFamilyIndex,
-    *,
-    includes_path: Callable[[Path], bool] | None = None,
-    focused_symbols: frozenset[str] | None = None,
-) -> tuple[PartialSiblingCapabilityCandidate, ...]:
+def partial_sibling_capability_candidates(class_index: CompactClassFamilyIndex, *, includes_path: Callable[[Path], bool] | None=None, focused_symbols: frozenset[str] | None=None) -> tuple[PartialSiblingCapabilityCandidate, ...]:
     """Find under-hoisted behavior-bearing capabilities attached via MI on partial majorities."""
-
     classes = class_index.classes_by_symbol
     unique_paths = {c.file_path for c in classes.values()}
     in_scope_paths: frozenset[str] | None = None
@@ -232,14 +226,12 @@ def partial_sibling_capability_candidates(
         in_scope_syms = {sym for sym in focused_symbols if sym in classes}
         if not in_scope_syms:
             return ()
-        in_scope_paths = frozenset(classes[sym].file_path for sym in in_scope_syms)
+        in_scope_paths = frozenset((classes[sym].file_path for sym in in_scope_syms))
     elif includes_path is not None:
-        in_scope_paths = frozenset(p for p in unique_paths if includes_path(Path(p)))
+        in_scope_paths = frozenset((p for p in unique_paths if includes_path(Path(p))))
         if not in_scope_paths:
             return ()
-        in_scope_syms = {
-            sym for sym, c in classes.items() if c.file_path in in_scope_paths
-        }
+        in_scope_syms = {sym for sym, c in classes.items() if c.file_path in in_scope_paths}
         if not in_scope_syms:
             return ()
     if in_scope_syms is not None:
@@ -260,32 +252,17 @@ def partial_sibling_capability_candidates(
                             relevant_syms.add(b)
                             relevant_syms.update(class_index.descendant_symbols(b))
                             relevant_syms.update(class_index.ancestor_symbols(b))
-
-    test_paths = frozenset(
-        p for p in unique_paths if PythonSourcePathPolicy.is_test_path(Path(p))
-    )
+    test_paths = frozenset((p for p in unique_paths if PythonSourcePathPolicy.is_test_path(Path(p))))
     authority = ClassMroAuthority(classes, DeclaredBases())
     sym_universe = relevant_syms if relevant_syms is not None else classes.keys()
-    mros: dict[str, tuple[str, ...]] = {
-        sym: tuple(decl.symbol for decl in authority.lookup_prefix(sym)) or (sym,)
-        for sym in sym_universe
-    }
-    mro_sets: dict[str, frozenset[str]] = {
-        sym: frozenset(mro) for sym, mro in mros.items()
-    }
+    mros: dict[str, tuple[str, ...]] = {sym: tuple((decl.symbol for decl in authority.lookup_prefix(sym))) or (sym,) for sym in sym_universe}
+    mro_sets: dict[str, frozenset[str]] = {sym: frozenset(mro) for sym, mro in mros.items()}
     descendants: dict[str, set[str]] = {sym: set() for sym in sym_universe}
     for sub, mro in mros.items():
         for anc in mro[1:]:
             if anc in descendants:
                 descendants[anc].add(sub)
-
-    concrete_leaves = frozenset(
-        sym
-        for sym, desc in descendants.items()
-        if not desc
-        and not classes[sym].is_abstract
-        and classes[sym].file_path not in test_paths
-    )
+    concrete_leaves = frozenset((sym for sym, desc in descendants.items() if not desc and (not classes[sym].is_abstract) and (classes[sym].file_path not in test_paths)))
     behavior_bearing: dict[str, bool] = {}
     method_bearing: dict[str, bool] = {}
 
@@ -302,38 +279,21 @@ def partial_sibling_capability_candidates(
             val = _mro_has_methods(sym, mros, classes)
             method_bearing[sym] = val
         return val
-
-    raw_hits: list[
-        tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]
-    ] = []
-    base_iter = (
-        sorted(relevant_bases)
-        if relevant_bases is not None
-        else sorted(descendants.keys())
-    )
+    raw_hits: list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]] = []
+    base_iter = sorted(relevant_bases) if relevant_bases is not None else sorted(descendants.keys())
     for base_sym in base_iter:
         desc = descendants[base_sym]
-        base_decl = classes[base_sym]
-        if not _is_public_top_level_class(base_decl):
+        if not _is_public_top_level_class(classes[base_sym]):
             continue
         base_leaves = desc & concrete_leaves
         if len(base_leaves) < _MIN_BASE_LEAVES:
             continue
-        if in_scope_syms is not None and not (
-            base_sym in in_scope_syms
-            or not desc.isdisjoint(in_scope_syms)
-            or any(
-                b in in_scope_syms
-                for leaf in base_leaves
-                for b in classes[leaf].resolved_base_symbols
-            )
-        ):
+        if in_scope_syms is not None and (not (base_sym in in_scope_syms or not desc.isdisjoint(in_scope_syms) or any((b in in_scope_syms for leaf in base_leaves for b in classes[leaf].resolved_base_symbols)))):
             continue
         base_mro = mro_sets[base_sym]
         attach_by_mixin: dict[str, set[str]] = defaultdict(set)
         for sub_sym in base_leaves:
-            sub_decl = classes[sub_sym]
-            direct_bases = sub_decl.resolved_base_symbols
+            direct_bases = classes[sub_sym].resolved_base_symbols
             if len(direct_bases) < 2:
                 continue
             for mixin_sym in direct_bases:
@@ -346,123 +306,62 @@ def partial_sibling_capability_candidates(
                 mixin_mro = mro_sets[mixin_sym]
                 if base_sym in mixin_mro:
                     continue
-                other_brings_base = any(
-                    other != mixin_sym
-                    and other in mro_sets
-                    and base_sym in mro_sets[other]
-                    and mixin_sym not in mro_sets[other]
-                    and other not in mixin_mro
-                    for other in direct_bases
-                )
+                other_brings_base = any((other != mixin_sym and other in mro_sets and (base_sym in mro_sets[other]) and (mixin_sym not in mro_sets[other]) and (other not in mixin_mro) for other in direct_bases))
                 if other_brings_base:
                     attach_by_mixin[mixin_sym].add(sub_sym)
-
         for mixin_sym, attach_sites in sorted(attach_by_mixin.items()):
             if len(attach_sites) < _MIN_DIRECT_LEAF_MI_SITES:
                 continue
-            direct_both_count = sum(
-                1
-                for site in attach_sites
-                if base_sym in classes[site].resolved_base_symbols
-            )
+            direct_both_count = sum((1 for site in attach_sites if base_sym in classes[site].resolved_base_symbols))
             if direct_both_count < _MIN_DIRECT_LEAF_MI_SITES:
                 continue
-            mixin_leaves = descendants[mixin_sym] & concrete_leaves
-            # Paper 1 Fig. 2 / Prop. 4.2: when M also serves concrete leaves outside Base,
-            # A_Base and A_M cross (orthogonal MI composition), never under-hoisted slop.
-            if mixin_leaves - base_leaves:
+            if (descendants[mixin_sym] & concrete_leaves) - base_leaves:
                 continue
-            with_m = frozenset(
-                leaf for leaf in base_leaves if mixin_sym in mro_sets[leaf]
-            )
+            with_m = frozenset((leaf for leaf in base_leaves if mixin_sym in mro_sets[leaf]))
             without_m = frozenset(base_leaves - with_m)
             if not without_m:
                 continue
-            if (
-                len(with_m) * _MIN_DOMINANCE_DENOMINATOR
-                < len(base_leaves) * _MIN_DOMINANCE_NUMERATOR
-            ):
+            if len(with_m) * _MIN_DOMINANCE_DENOMINATOR < len(base_leaves) * _MIN_DOMINANCE_NUMERATOR:
                 continue
-            if _has_mutually_exclusive_sibling_partition(
-                mixin_sym, without_m, mros, mro_sets, classes
-            ):
+            if _has_mutually_exclusive_sibling_partition(mixin_sym, without_m, mros, mro_sets, classes):
                 continue
-            if _is_partitioned_by_sub_family(
-                base_sym, mixin_sym, with_m, without_m, descendants, mro_sets
-            ):
+            if _is_partitioned_by_sub_family(base_sym, mixin_sym, with_m, without_m, descendants, mro_sets):
                 continue
-            raw_hits.append(
-                (base_sym, mixin_sym, with_m, without_m, frozenset(attach_sites))
-            )
-
-    # 1. Tightest-Base: drop (B_high, M) when a descendant (B_low, M) covers the exact same with_m.
-    by_mixin: dict[
-        str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]
-    ] = defaultdict(list)
+            raw_hits.append((base_sym, mixin_sym, with_m, without_m, frozenset(attach_sites)))
+    by_mixin: dict[str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]] = defaultdict(list)
     for hit in raw_hits:
         by_mixin[hit[1]].append(hit)
-    tight_base: list[
-        tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]
-    ] = []
+    tight_base: list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]] = []
     for hits in by_mixin.values():
         for hit in hits:
             base_sym, _, with_m, _, _ = hit
-            dominated = any(
-                other[0] != base_sym
-                and other[0] in descendants[base_sym]
-                and other[2] == with_m
-                for other in hits
-            )
+            dominated = any((other[0] != base_sym and other[0] in descendants[base_sym] and (other[2] == with_m) for other in hits))
             if not dominated:
                 tight_base.append(hit)
-
-    # 2. Per-Mixin Subsumption: drop (B_sub, M) when another surviving (B_sup, M) covers a strict superset of with_m.
-    by_mixin_tight: dict[
-        str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]
-    ] = defaultdict(list)
+    by_mixin_tight: dict[str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]] = defaultdict(list)
     for hit in tight_base:
         by_mixin_tight[hit[1]].append(hit)
-    subsumed_by_mixin: list[
-        tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]
-    ] = []
+    subsumed_by_mixin: list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]] = []
     for hits in by_mixin_tight.values():
         for hit in hits:
             base_sym, _, with_m, _, _ = hit
-            strictly_covered = any(
-                other[0] != base_sym and with_m < other[2] for other in hits
-            )
+            strictly_covered = any((other[0] != base_sym and with_m < other[2] for other in hits))
             if not strictly_covered:
                 subsumed_by_mixin.append(hit)
-
-    # 3. Tightest-Mixin: drop (B, M_high) when a descendant (B, M_low) covers the exact same with_m.
-    by_base: dict[
-        str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]
-    ] = defaultdict(list)
+    by_base: dict[str, list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]]] = defaultdict(list)
     for hit in subsumed_by_mixin:
         by_base[hit[0]].append(hit)
-    tight_both: list[
-        tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]
-    ] = []
+    tight_both: list[tuple[str, str, frozenset[str], frozenset[str], frozenset[str]]] = []
     for hits in by_base.values():
         for hit in hits:
             _, mixin_sym, with_m, _, _ = hit
-            dominated = any(
-                other[1] != mixin_sym
-                and other[1] in descendants[mixin_sym]
-                and other[2] == with_m
-                for other in hits
-            )
+            dominated = any((other[1] != mixin_sym and other[1] in descendants[mixin_sym] and (other[2] == with_m) for other in hits))
             if not dominated:
                 tight_both.append(hit)
-
-    # 4. Symmetric-pair deduplication: when both (B, M) and (M, B) survive, keep the wider base.
     pair_map = {(hit[0], hit[1]): hit for hit in tight_both}
     candidates: list[PartialSiblingCapabilityCandidate] = []
     for (base_sym, mixin_sym), hit in sorted(pair_map.items()):
-        if (
-            ForgottenCapabilityCandidate.for_pair(class_index, base_sym, mixin_sym)
-            is not None
-        ):
+        if ForgottenCapabilityCandidate.for_pair(class_index, base_sym, mixin_sym) is not None:
             continue
         reverse = pair_map.get((mixin_sym, base_sym))
         if reverse:
@@ -470,15 +369,7 @@ def partial_sibling_capability_candidates(
             reverse_total = len(reverse[2]) + len(reverse[3])
             if (base_total, base_sym) < (reverse_total, mixin_sym):
                 continue
-        candidates.append(
-            PartialSiblingCapabilityCandidate(
-                base=classes[base_sym],
-                mixin=classes[mixin_sym],
-                with_mixin_leaves=tuple(classes[s] for s in sorted(hit[2])),
-                omitted_leaves=tuple(classes[s] for s in sorted(hit[3])),
-                attachment_sites=tuple(classes[s] for s in sorted(hit[4])),
-            )
-        )
+        candidates.append(PartialSiblingCapabilityCandidate(base=classes[base_sym], mixin=classes[mixin_sym], with_mixin_leaves=tuple((classes[s] for s in sorted(hit[2]))), omitted_leaves=tuple((classes[s] for s in sorted(hit[3]))), attachment_sites=tuple((classes[s] for s in sorted(hit[4])))))
     return tuple(candidates)
 
 

@@ -257,24 +257,19 @@ class NativePythonSyntaxIndex:
             )
         )
 
-    def statement_for(self, node: Node, *, elif_as_if: bool = False) -> ast.stmt:
+    def statement_for(self, node: Node, *, elif_as_if: bool=False) -> ast.stmt:
         """Parse one native statement fragment with original source lines."""
-
         cache_key = (node, elif_as_if)
         cached = self._statements_by_node.get(cache_key)
         if cached is not None:
             return cached
-        source = self.source_for(node).decode("utf-8")
-        if elif_as_if and node.type == "elif_clause":
-            source = "if" + source.removeprefix("elif")
+        source = self.source_for(node).decode('utf-8')
+        if elif_as_if and node.type == 'elif_clause':
+            source = 'if' + source.removeprefix('elif')
         if node.start_point.column:
-            # Preserve the original indentation bytes, including indentation
-            # inside multiline string values.  A synthetic outer block makes
-            # the fragment parseable without destructive text dedenting.
-            wrapped = "if True:\n" + " " * node.start_point.column + source
-            wrapper = ast.parse(wrapped).body[0]
+            wrapper = ast.parse('if True:\n' + ' ' * node.start_point.column + source).body[0]
             if not isinstance(wrapper, ast.If):
-                raise TypeError("statement wrapper did not parse as an if block")
+                raise TypeError('statement wrapper did not parse as an if block')
             statement = wrapper.body[0]
             ast.increment_lineno(statement, node.start_point.row - 1)
         else:

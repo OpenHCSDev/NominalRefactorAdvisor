@@ -241,14 +241,7 @@ class _FunctionHasSchemaDictProbe(NonNestedScopeVisitor):
                 if key_node is None:
                     valid = False
                     break
-                if isinstance(key_node, ast.Constant):
-                    key_text = (
-                        key_node.value
-                        if isinstance(key_node.value, str)
-                        else None
-                    )
-                else:
-                    key_text = CompactValueExpression.project(key_node).constant_string
+                key_text = (key_node.value if isinstance(key_node.value, str) else None) if isinstance(key_node, ast.Constant) else CompactValueExpression.project(key_node).constant_string
                 if not key_text:
                     valid = False
                     break

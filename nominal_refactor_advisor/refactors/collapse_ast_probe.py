@@ -110,26 +110,20 @@ def _is_self_generic_visit_call(stmt: ast.stmt, param_name: str) -> bool:
 
 
 def _has_self_visit_call(node: ast.AST) -> bool:
-    for call in collect_ast_nodes(node, ast.Call):
-        if self_attr_name(call.func) in {"visit", "generic_visit"}:
-            return True
-    return False
+    return any((self_attr_name(call.func) in {'visit', 'generic_visit'} for call in collect_ast_nodes(node, ast.Call)))
 
 
 def _has_super_or_cls_self_escape(node: ast.AST, allowed_attrs: frozenset[str]) -> bool:
     for name in collect_ast_nodes(node, ast.Name):
-        if name.id == "super":
+        if name.id == 'super':
             return True
     parent_attrs: set[int] = set()
     for attr in collect_ast_nodes(node, ast.Attribute):
-        if name_id(attr.value) == "self":
+        if name_id(attr.value) == 'self':
             if attr.attr not in allowed_attrs:
                 return True
             parent_attrs.add(id(attr.value))
-    for name in collect_ast_nodes(node, ast.Name):
-        if name.id == "self" and id(name) not in parent_attrs:
-            return True
-    return False
+    return any((name.id == 'self' and id(name) not in parent_attrs for name in collect_ast_nodes(node, ast.Name)))
 
 
 def _strip_param_del_stmts(stmts: Sequence[ast.stmt], param_name: str) -> list[ast.stmt]:
@@ -147,10 +141,7 @@ def _strip_param_del_stmts(stmts: Sequence[ast.stmt], param_name: str) -> list[a
 
 
 def _has_return_stmt(stmts: Sequence[ast.stmt]) -> bool:
-    for s in stmts:
-        if collect_ast_nodes(s, ast.Return):
-            return True
-    return False
+    return any((collect_ast_nodes(s, ast.Return) for s in stmts))
 
 
 _ClassMethodWrapper = declare_record('_ClassMethodWrapper', [('name', 'str'), ('node_arg_index', 'int'), ('wrap_kind', 'str'), ('result_attr', 'str'), ('init_arg_names', 'tuple[str, ...]'), ('kwonly_arg_names', 'tuple[str, ...]')])
@@ -422,8 +413,7 @@ def _inspect_probe_class(cls_node: ast.ClassDef) -> _ProbePlan | None:
         vparam = vfn.args.args[1].arg
         vbody = _strip_param_del_stmts(statements_after_docstring(vfn.body), vparam)
         if len(vbody) == 1:
-            stmt0 = vbody[0]
-            assign0 = as_ast(stmt0, ast.Assign)
+            assign0 = as_ast(vbody[0], ast.Assign)
             if assign0 is not None and len(assign0.targets) == 1 and (self_attr_name(assign0.targets[0]) == res_attr):
                 if constant_bool(default_expr) is False and constant_bool(assign0.value) is True:
                     return _ProbePlan(class_name=cls_node.name, mode='inline_is_ast', ast_type_name=ast_type_name, result_attr=res_attr, result_attrs=(res_attr,), getter_methods=frozenset(getter_names), default_expr_src=default_src, init_params=(), mutates_param_attr=None, needed_semantic_imports=frozenset({'is_ast'}), needs_singledispatch=False, helper_name='', helper_source='', classmethods=tuple(parsed_cms), list_mode=False)

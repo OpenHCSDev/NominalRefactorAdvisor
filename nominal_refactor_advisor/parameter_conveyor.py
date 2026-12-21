@@ -404,49 +404,30 @@ class ClosedParameterConveyorComponentBuilder(
             )
         return tuple(seeds)
 
-    def _reachable_participants(
-        self,
-        authority: CompactProductAuthority,
-        root_edges: tuple[ConstructedProductCallEdge, ...],
-    ) -> tuple[frozenset[str], tuple[ForwardedProductCallEdge, ...]]:
+    def _reachable_participants(self, authority: CompactProductAuthority, root_edges: tuple[ConstructedProductCallEdge, ...]) -> tuple[frozenset[str], tuple[ForwardedProductCallEdge, ...]]:
         participants = {edge.callee_symbol for edge in root_edges}
         pending: deque[ParameterConveyorCallEdge] = deque(root_edges)
         visited_mappings: set[tuple[str, tuple[tuple[str, str], ...]]] = set()
-        edges: dict[
-            tuple[CompactFunctionCallIdentity, tuple[tuple[str, str], ...]],
-            ForwardedProductCallEdge,
-        ] = {}
+        edges: dict[tuple[CompactFunctionCallIdentity, tuple[tuple[str, str], ...]], ForwardedProductCallEdge] = {}
         while pending:
             incoming_edge = pending.popleft()
             caller_symbol = incoming_edge.callee_symbol
             caller_mapping = incoming_edge.field_mapping
-            mapping_identity = caller_symbol, caller_mapping
+            mapping_identity = (caller_symbol, caller_mapping)
             if mapping_identity in visited_mappings:
                 continue
             visited_mappings.add(mapping_identity)
             caller_parameters_by_field = dict(caller_mapping)
-            first_field = authority.field_names[0]
-            candidate_edges = self.calls_by_value_projection.get(
-                (
-                    caller_symbol,
-                    LexicalValueReference(caller_parameters_by_field[first_field]),
-                ),
-                (),
-            )
+            candidate_edges = self.calls_by_value_projection.get((caller_symbol, LexicalValueReference(caller_parameters_by_field[authority.field_names[0]])), ())
             for call_edge in candidate_edges:
-                edge = self._forwarded_edge(
-                    authority,
-                    call_edge,
-                    caller_parameters_by_field,
-                )
+                edge = self._forwarded_edge(authority, call_edge, caller_parameters_by_field)
                 if edge is None:
                     continue
-                edge_mapping = edge.field_mapping
-                edges[(self.call_identity(call_edge), edge_mapping)] = edge
+                edges[self.call_identity(call_edge), edge.field_mapping] = edge
                 if edge.callee_symbol not in participants:
                     participants.add(edge.callee_symbol)
                 pending.append(edge)
-        return frozenset(participants), tuple(edges.values())
+        return (frozenset(participants), tuple(edges.values()))
 
     def _constructed_edge(
         self,

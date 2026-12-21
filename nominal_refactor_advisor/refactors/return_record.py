@@ -191,15 +191,11 @@ def _collect_caller_unpacks(
     return sorted(unpacks, key=lambda item: item[0].lineno)
 
 
-def _anchor_start_offset(
-    anchor_node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-    geometry: SourceTextGeometry,
-) -> int:
+def _anchor_start_offset(anchor_node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, geometry: SourceTextGeometry) -> int:
     start, _ = geometry.required_node_offsets(anchor_node)
     if anchor_node.decorator_list:
         dec_start, _ = geometry.required_node_offsets(anchor_node.decorator_list[0])
-        line_idx = anchor_node.decorator_list[0].lineno - 1
-        return min(start, dec_start, geometry.line_offsets[line_idx])
+        return min(start, dec_start, geometry.line_offsets[anchor_node.decorator_list[0].lineno - 1])
     return start
 
 
@@ -373,120 +369,57 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
             )
         return matches[0]
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         desired_stem, field_names = self._validate_inputs()
         fn_node, enclosing_cls = self._target_function(snapshot)
         returns = _collect_function_returns(fn_node)
         if not returns:
-            raise NeedsInput(
-                f"{self.target.file_path}:{fn_node.lineno} `{fn_node.name}` has no return statements",
-                NeededInput.SOURCE_CHANGE,
-            )
-
-        target_source = snapshot.sources_by_file_path[self.target.file_path]
-        target_geom = SourceTextGeometry(target_source)
+            raise NeedsInput(f'{self.target.file_path}:{fn_node.lineno} `{fn_node.name}` has no return statements', NeededInput.SOURCE_CHANGE)
+        target_geom = SourceTextGeometry(snapshot.sources_by_file_path[self.target.file_path])
         target_module = snapshot.module_nodes_by_file_path[self.target.file_path]
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
-
         for ret in returns:
             ret_values = optional_values(ret)
             elts = _tuple_elements(ret_values[0]) if ret_values else None
             if elts is None or len(elts) != len(field_names):
-                raise NeedsInput(
-                    f"{self.target.file_path}:{ret.lineno} return statement does not return a "
-                    f"{len(field_names)}-tuple",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'{self.target.file_path}:{ret.lineno} return statement does not return a {len(field_names)}-tuple', NeededInput.SOURCE_CHANGE)
             r_start, r_end = target_geom.required_node_offsets(ret_values[0])
-            args_rendered = ", ".join(
-                f"{fname}={ast.unparse(elt)}"
-                for fname, elt in zip(field_names, elts, strict=True)
-            )
-            replacements_by_file[self.target.file_path].append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=r_start,
-                    end_offset=r_end,
-                    replacement_source=f"{self.record_name}({args_rendered})",
-                )
-            )
-
-        ann_types: tuple[str, ...] = tuple("object" for _ in field_names)
+            args_rendered = ', '.join((f'{fname}={ast.unparse(elt)}' for fname, elt in zip(field_names, elts, strict=True)))
+            replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=r_start, end_offset=r_end, replacement_source=f'{self.record_name}({args_rendered})'))
+        ann_types: tuple[str, ...] = tuple(('object' for _ in field_names))
         for ret_ann in declared_annotations(fn_node):
             parsed_anns = _tuple_return_annotations(ret_ann)
             if parsed_anns is not None and len(parsed_anns) == len(field_names):
                 ann_types = parsed_anns
             a_start, a_end = target_geom.required_node_offsets(ret_ann)
-            replacements_by_file[self.target.file_path].append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=a_start,
-                    end_offset=a_end,
-                    replacement_source=self.record_name,
-                )
-            )
-
-        anchor_node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef = (
-            enclosing_cls if enclosing_cls is not None else fn_node
-        )
+            replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=a_start, end_offset=a_end, replacement_source=self.record_name))
+        anchor_node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef = enclosing_cls if enclosing_cls is not None else fn_node
         anchor_start = _anchor_start_offset(anchor_node, target_geom)
-        field_lines = "\n".join(
-            f"    {fname}: {ftype}"
-            for fname, ftype in zip(field_names, ann_types, strict=True)
-        )
-        needs_dc_import = "dataclass" not in ModuleImportScope.RUNTIME.bindings(target_module)
+        field_lines = '\n'.join((f'    {fname}: {ftype}' for fname, ftype in zip(field_names, ann_types, strict=True)))
+        needs_dc_import = 'dataclass' not in ModuleImportScope.RUNTIME.bindings(target_module)
         imp_offset = _import_insert_offset(target_module, target_geom) if needs_dc_import else -1
-        record_decl = f"@dataclass(frozen=True)\nclass {self.record_name}:\n{field_lines}\n\n\n"
+        record_decl = f'@dataclass(frozen=True)\nclass {self.record_name}:\n{field_lines}\n\n\n'
         if needs_dc_import and imp_offset == anchor_start:
-            record_decl = f"from dataclasses import dataclass\n\n\n{record_decl}"
+            record_decl = f'from dataclasses import dataclass\n\n\n{record_decl}'
         elif needs_dc_import:
-            prefix = "\n" if imp_offset > 0 else ""
-            suffix = "" if imp_offset > 0 else "\n"
-            replacements_by_file[self.target.file_path].append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=imp_offset,
-                    end_offset=imp_offset,
-                    replacement_source=f"{prefix}from dataclasses import dataclass{suffix}",
-                )
-            )
-        replacements_by_file[self.target.file_path].append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=anchor_start,
-                end_offset=anchor_start,
-                replacement_source=record_decl,
-            )
-        )
-
+            prefix = '\n' if imp_offset > 0 else ''
+            suffix = '' if imp_offset > 0 else '\n'
+            replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=imp_offset, end_offset=imp_offset, replacement_source=f'{prefix}from dataclasses import dataclass{suffix}'))
+        replacements_by_file[self.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=anchor_start, end_offset=anchor_start, replacement_source=record_decl))
         for file_path, module in snapshot.module_nodes_by_file_path.items():
             caller_geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            caller_defs: list[
-                tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]
-            ] = []
-            _collect_func_defs(module, "", caller_defs, None)
+            caller_defs: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, ast.ClassDef | None]] = []
+            _collect_func_defs(module, '', caller_defs, None)
             for _qual, caller_fn, _cls in caller_defs:
                 if file_path == self.target.file_path and caller_fn is fn_node:
                     continue
-                edits = _rewrite_caller_scope(
-                    scope_node=caller_fn,
-                    target_fn_name=fn_node.name,
-                    field_names=field_names,
-                    desired_stem=desired_stem,
-                    geometry=caller_geom,
-                    file_path=file_path,
-                )
+                edits = _rewrite_caller_scope(scope_node=caller_fn, target_fn_name=fn_node.name, field_names=field_names, desired_stem=desired_stem, geometry=caller_geom, file_path=file_path)
                 if edits:
                     replacements_by_file[file_path].extend(edits)
-
         nullable_fields = _nullable_field_names(field_names, ann_types)
-        default_rationale = (
-            f"Introduce frozen return record `{self.record_name}` for `{fn_node.name}`."
-        )
+        default_rationale = f'Introduce frozen return record `{self.record_name}` for `{fn_node.name}`.'
         if nullable_fields:
-            default_rationale = (
-                f"{default_rationale} "
-                f"{_flat_nullable_record_diagnostic(self.record_name, nullable_fields)}"
-            )
+            default_rationale = f'{default_rationale} {_flat_nullable_record_diagnostic(self.record_name, nullable_fields)}'
         rationale = self.rationale or default_rationale
         out_edits: list[PhysicalSourceEdit] = []
         for file_path, reps in sorted(replacements_by_file.items()):
@@ -494,11 +427,5 @@ class IntroduceReturnRecordOperation(RepositorySourceReprovedOperation):
                 continue
             ordered = tuple(sorted(reps, key=lambda r: (r.start_offset, r.end_offset)))
             geom = SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            out_edits.extend(
-                geom.physical_edits(
-                    file_path=file_path,
-                    replacements=ordered,
-                    rationale=rationale,
-                )
-            )
+            out_edits.extend(geom.physical_edits(file_path=file_path, replacements=ordered, rationale=rationale))
         return tuple(out_edits)

@@ -629,10 +629,7 @@ class StdlibObjectProbe(AttributeProbeExemption):
             return callee.id in cls.BUILTIN_CONSTRUCTORS
         while isinstance(callee, ast.Attribute):
             callee = callee.value
-        if not isinstance(callee, ast.Name) or callee.id not in probe.imported_modules:
-            return False
-        module = probe.imported_modules[callee.id]
-        return module.partition(".")[0] in sys.stdlib_module_names
+        return False if not isinstance(callee, ast.Name) or callee.id not in probe.imported_modules else probe.imported_modules[callee.id].partition('.')[0] in sys.stdlib_module_names
 
 
 class StdlibExceptionProbe(AttributeProbeExemption):

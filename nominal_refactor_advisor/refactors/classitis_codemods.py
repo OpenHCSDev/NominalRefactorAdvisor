@@ -251,10 +251,7 @@ def _union_expr_visitor_fn(_target: ast.AST) -> tuple[bool, list[ast.expr]] | No
             if not _name_probe_is_union:
                 return result
             _tuple_probe_is_tuple, _tuple_probe_elts = _tuple_elts_visitor_fn(node.slice)
-            if _tuple_probe_is_tuple:
-                result = (False, _tuple_probe_elts)
-            else:
-                result = (False, [node.slice])
+            result = (False, _tuple_probe_elts) if _tuple_probe_is_tuple else (False, [node.slice])
     return result
 
 
@@ -300,8 +297,7 @@ class _BaseBodyPartitioner(ast.NodeVisitor):
     def partition(self, body: Sequence[ast.stmt]) -> None:
         for idx, stmt in enumerate(body):
             self._current_index = idx
-            end_ln = stmt.end_lineno or stmt.lineno
-            self._current_stmt_lines = list(self._src_lines[stmt.lineno - 1 : end_ln])
+            self._current_stmt_lines = list(self._src_lines[stmt.lineno - 1:stmt.end_lineno or stmt.lineno])
             self.visit(stmt)
 
     def visit_Pass(self, node: ast.Pass) -> None:
@@ -642,154 +638,64 @@ def _deduce_variant_class_name(base_name: str, bound_names: frozenset[str]) -> s
     return f"{base_name}Variant{idx}"
 
 
-def _validate_stateful_leaf_family(
-    snapshot: CodemodSourceSnapshot,
-    base: OverlapClass,
-    parsed_by_path: Mapping[str, ParsedModule],
-    explicit_targets: Sequence[SourceRewriteTarget],
-) -> _StatefulLeafFamilyPlan:
+def _validate_stateful_leaf_family(snapshot: CodemodSourceSnapshot, base: OverlapClass, parsed_by_path: Mapping[str, ParsedModule], explicit_targets: Sequence[SourceRewriteTarget]) -> _StatefulLeafFamilyPlan:
     """Validate and extract a stateful thin-leaf hierarchy collapsible to enum-tagged owner."""
     index = snapshot.overlap_class_index
     base_parsed = parsed_by_path[base.file_path]
-
-    uses_df = any(
-        (_CollapseAstProbe().name_id(b) or "").rsplit(".", 1)[-1] == DeclaredFamily.__name__
-        for b in base.node.bases
-    )
-    kw_refusal = _class_keyword_refusal_reason(
-        base.node,
-        allow_standard_metaclass=True,
-        allow_declared_name=uses_df,
-    )
+    uses_df = any(((_CollapseAstProbe().name_id(b) or '').rsplit('.', 1)[-1] == DeclaredFamily.__name__ for b in base.node.bases))
+    kw_refusal = _class_keyword_refusal_reason(base.node, allow_standard_metaclass=True, allow_declared_name=uses_df)
     if kw_refusal:
-        raise NeedsInput(f"`{base.qualname}` {kw_refusal}", NeededInput.PROOF)
-
-    for reason in (
-        _registered_family_refusal_reason(snapshot, base),
-        _open_extension_ancestor_refusal_reason(snapshot, base),
-    ):
+        raise NeedsInput(f'`{base.qualname}` {kw_refusal}', NeededInput.PROOF)
+    for reason in (_registered_family_refusal_reason(snapshot, base), _open_extension_ancestor_refusal_reason(snapshot, base)):
         if reason:
             raise NeedsInput(reason, NeededInput.SOURCE_CHANGE)
-
-    # A failed MRO proof is not evidence that inherited protocols are absent.
     base_mro = snapshot.class_overlap_verdicts.linearized(base.symbol)
     for anc_sym in base_mro:
         anc_facts = index.classes_by_symbol.get(anc_sym)
         if anc_facts is None:
-            if anc_sym == "builtins.object":
+            if anc_sym == 'builtins.object':
                 continue
-            raise NeedsInput(
-                f"Inherited provider `{anc_sym}` needs its complete constructor and "
-                "record protocol before adding a tag.", NeededInput.PROOF,
-            )
-        for constructor_hook in ("__init__", "__new__", "__post_init__"):
+            raise NeedsInput(f'Inherited provider `{anc_sym}` needs its complete constructor and record protocol before adding a tag.', NeededInput.PROOF)
+        for constructor_hook in ('__init__', '__new__', '__post_init__'):
             if constructor_hook in anc_facts.method_names:
-                raise NeedsInput(
-                    f"`{anc_facts.qualname}.{constructor_hook}` needs its complete "
-                    "constructor binding proof before adding a tag.", NeededInput.PROOF,
-                )
+                raise NeedsInput(f'`{anc_facts.qualname}.{constructor_hook}` needs its complete constructor binding proof before adding a tag.', NeededInput.PROOF)
         anc_leaf = anc_facts.simple_name
         if anc_leaf == DeclaredFamily.__name__:
             uses_df = True
             continue
         if anc_leaf in _ENUM_BASES:
-            raise NeedsInput(
-                f"`{base.qualname}` already inherits from `{anc_leaf}`.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{base.qualname}` already inherits from `{anc_leaf}`.', NeededInput.PROOF)
         anc_cls = OverlapClass.for_symbol(snapshot, anc_sym)
         if _node_accesses_subclasses_dunder(anc_cls.node):
-            raise NeedsInput(
-                f"`{anc_cls.qualname}` calls `.__subclasses__()`; collapsing leaves would break discovery.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{anc_cls.qualname}` calls `.__subclasses__()`; collapsing leaves would break discovery.', NeededInput.PROOF)
         init_sub_finder = _InitSubclassFinder()
         for stmt in anc_cls.node.body:
             init_sub_finder.visit(stmt)
         if init_sub_finder.found:
-            raise NeedsInput(
-                f"`{anc_cls.qualname}` defines `__init_subclass__`; collapsing leaves would break registration.",
-                NeededInput.PROOF,
-            )
-
+            raise NeedsInput(f'`{anc_cls.qualname}` defines `__init_subclass__`; collapsing leaves would break registration.', NeededInput.PROOF)
     if uses_df:
-        df_hit = _find_declared_family_usage_hit(
-            snapshot,
-            frozenset({base.facts.simple_name}),
-        )
+        df_hit = _find_declared_family_usage_hit(snapshot, frozenset({base.facts.simple_name}))
         if df_hit is not None:
             hit_path, hit_line, hit_expr = df_hit
-            raise NeedsInput(
-                f"`{hit_path}:{hit_line}` calls/reads `DeclaredFamily` API `{hit_expr}`; "
-                f"collapsing leaves of `{base.qualname}` would break `DeclaredFamily` registration.",
-                NeededInput.PROOF,
-            )
-
-    all_direct_syms = sorted(
-        (
-            sym
-            for sym in index.children_by_symbol.get(base.symbol, ())
-            if sym != base.symbol and sym in index.classes_by_symbol
-        ),
-        key=lambda s: (
-            index.classes_by_symbol[s].file_path,
-            index.classes_by_symbol[s].line,
-        ),
-    )
-    if explicit_targets:
-        leaf_objs = tuple(OverlapClass.require(snapshot, tgt) for tgt in explicit_targets)
-    else:
-        leaf_objs = tuple(OverlapClass.for_symbol(snapshot, sym) for sym in all_direct_syms)
-    is_subset = bool(explicit_targets) and (
-        frozenset(leaf.symbol for leaf in leaf_objs) < frozenset(all_direct_syms)
-    )
-
+            raise NeedsInput(f'`{hit_path}:{hit_line}` calls/reads `DeclaredFamily` API `{hit_expr}`; collapsing leaves of `{base.qualname}` would break `DeclaredFamily` registration.', NeededInput.PROOF)
+    all_direct_syms = sorted((sym for sym in index.children_by_symbol.get(base.symbol, ()) if sym != base.symbol and sym in index.classes_by_symbol), key=lambda s: (index.classes_by_symbol[s].file_path, index.classes_by_symbol[s].line))
+    leaf_objs = tuple((OverlapClass.require(snapshot, tgt) for tgt in explicit_targets)) if explicit_targets else tuple((OverlapClass.for_symbol(snapshot, sym) for sym in all_direct_syms))
+    is_subset = bool(explicit_targets) and frozenset((leaf.symbol for leaf in leaf_objs)) < frozenset(all_direct_syms)
     if len(leaf_objs) < 2:
-        raise NeedsInput(
-            f"`{base.qualname}` needs at least 2 thin leaf subclasses (found {len(leaf_objs)}).",
-            NeededInput.PROOF,
-        )
-
-    base_params = (
-        _dataclass_params_for_class(snapshot, base)
-        if _has_dataclass_decorator(base.node)
-        else ()
-    )
-    base_param_names = frozenset(p.name for p in base_params)
-
-    raw_leaf_info: list[
-        tuple[
-            OverlapClass,
-            ParsedModule,
-            tuple[_DataclassFieldDecl, ...],
-            tuple[_ParamSpec, ...],
-            Mapping[str, str],
-            Mapping[str, str],
-            bool,
-            Mapping[str, _TrivialTagMethodDecl],
-        ]
-    ] = []
+        raise NeedsInput(f'`{base.qualname}` needs at least 2 thin leaf subclasses (found {len(leaf_objs)}).', NeededInput.PROOF)
+    base_params = _dataclass_params_for_class(snapshot, base) if _has_dataclass_decorator(base.node) else ()
+    base_param_names = frozenset((p.name for p in base_params))
+    raw_leaf_info: list[tuple[OverlapClass, ParsedModule, tuple[_DataclassFieldDecl, ...], tuple[_ParamSpec, ...], Mapping[str, str], Mapping[str, str], bool, Mapping[str, _TrivialTagMethodDecl]]] = []
     class_attr_order: list[str] = []
     class_attr_types: dict[str, str] = {}
-
     for leaf in leaf_objs:
         if index.descendant_symbols(leaf.symbol):
-            raise NeedsInput(
-                f"Leaf `{leaf.qualname}` has subclasses; collapse or flatten them first.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'Leaf `{leaf.qualname}` has subclasses; collapse or flatten them first.', NeededInput.PROOF)
         if len(leaf.node.bases) != 1:
-            raise NeedsInput(
-                f"Leaf `{leaf.qualname}` has multiple bases; cannot collapse into single owner.",
-                NeededInput.PROOF,
-            )
-        leaf_kw_refusal = _class_keyword_refusal_reason(
-            leaf.node,
-            allow_standard_metaclass=False,
-            allow_declared_name=uses_df,
-        )
+            raise NeedsInput(f'Leaf `{leaf.qualname}` has multiple bases; cannot collapse into single owner.', NeededInput.PROOF)
+        leaf_kw_refusal = _class_keyword_refusal_reason(leaf.node, allow_standard_metaclass=False, allow_declared_name=uses_df)
         if leaf_kw_refusal:
-            raise NeedsInput(f"Leaf `{leaf.qualname}` {leaf_kw_refusal}", NeededInput.PROOF)
+            raise NeedsInput(f'Leaf `{leaf.qualname}` {leaf_kw_refusal}', NeededInput.PROOF)
         reg_reason = _registered_family_refusal_reason(snapshot, leaf)
         if reg_reason:
             raise NeedsInput(reg_reason, NeededInput.SOURCE_CHANGE)
@@ -797,40 +703,21 @@ def _validate_stateful_leaf_family(
         if open_reason:
             raise NeedsInput(open_reason, NeededInput.SOURCE_CHANGE)
         leaf_parsed = parsed_by_path[leaf.file_path]
-        str_reason = _string_import_refusal_reason(
-            snapshot, leaf_parsed.module_name, leaf.facts.simple_name
-        )
+        str_reason = _string_import_refusal_reason(snapshot, leaf_parsed.module_name, leaf.facts.simple_name)
         if str_reason:
             raise NeedsInput(str_reason, NeededInput.PROOF)
-
-        fields, methods, trivial_decls, unsupported = _extract_dataclass_body_parts_with_decls(
-            leaf.node, leaf_parsed.source
-        )
+        fields, methods, trivial_decls, unsupported = _extract_dataclass_body_parts_with_decls(leaf.node, leaf_parsed.source)
         if unsupported:
-            raise NeedsInput(f"Leaf `{leaf.qualname}` has {unsupported}.", NeededInput.PROOF)
+            raise NeedsInput(f'Leaf `{leaf.qualname}` has {unsupported}.', NeededInput.PROOF)
         if methods:
-            raise NeedsInput(
-                f"Leaf `{leaf.qualname}` defines method(s) {', '.join(methods)}; "
-                "lift shared behavior to base before collapsing.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f"Leaf `{leaf.qualname}` defines method(s) {', '.join(methods)}; lift shared behavior to base before collapsing.", NeededInput.PROOF)
         trivial_by_name = {d.name: d for d in trivial_decls}
-        overridden = tuple(f.name for f in fields if f.name in base_param_names)
+        overridden = tuple((f.name for f in fields if f.name in base_param_names))
         if overridden:
-            raise NeedsInput(
-                f"Leaf `{leaf.qualname}` overrides inherited fields {overridden}; "
-                "the renderer retains the base declarations, so their variant-specific "
-                "descriptor/default contracts need a preservation proof.", NeededInput.PROOF,
-            )
-        extra_fields = tuple(f for f in fields if f.name not in base_param_names)
+            raise NeedsInput(f'Leaf `{leaf.qualname}` overrides inherited fields {overridden}; the renderer retains the base declarations, so their variant-specific descriptor/default contracts need a preservation proof.', NeededInput.PROOF)
+        extra_fields = tuple((f for f in fields if f.name not in base_param_names))
         if len(extra_fields) > _MAX_STATEFUL_LEAF_EXTRA_FIELDS:
-            raise NeedsInput(
-                f"Leaf `{leaf.qualname}` declares {len(extra_fields)} extra fields "
-                f"(max {_MAX_STATEFUL_LEAF_EXTRA_FIELDS}).",
-                NeededInput.PROOF,
-            )
-
-        # Extract any constant ClassVar / literal class attributes on the leaf.
+            raise NeedsInput(f'Leaf `{leaf.qualname}` declares {len(extra_fields)} extra fields (max {_MAX_STATEFUL_LEAF_EXTRA_FIELDS}).', NeededInput.PROOF)
         attr_extractor = _ClassBodyAttrExtractor(leaf_parsed.source)
         attr_extractor.inspect_class(leaf.node)
         leaf_class_attrs: dict[str, str] = {}
@@ -839,107 +726,41 @@ def _validate_stateful_leaf_family(
         for attr_name in attr_extractor.attr_order:
             if attr_name in dc_field_names:
                 continue
-            if attr_name not in attr_extractor.attr_values or not attr_extractor.attr_is_pure.get(
-                attr_name, False
-            ):
-                raise NeedsInput(
-                    f"Leaf `{leaf.qualname}` has non-constant class attribute `{attr_name}`.",
-                    NeededInput.SOURCE_CHANGE,
-                )
+            if attr_name not in attr_extractor.attr_values or not attr_extractor.attr_is_pure.get(attr_name, False):
+                raise NeedsInput(f'Leaf `{leaf.qualname}` has non-constant class attribute `{attr_name}`.', NeededInput.SOURCE_CHANGE)
             leaf_class_attrs[attr_name] = attr_extractor.attr_values[attr_name]
-            ann_t = attr_extractor.attr_annotations.get(attr_name, "")
+            ann_t = attr_extractor.attr_annotations.get(attr_name, '')
             if ann_t:
                 leaf_class_attr_types[attr_name] = ann_t
                 if attr_name not in class_attr_types:
                     class_attr_types[attr_name] = ann_t
             if attr_name not in class_attr_order:
                 class_attr_order.append(attr_name)
-
         if not _has_dataclass_decorator(leaf.node):
-            raise NeedsInput(
-                f"Leaf `{leaf.qualname}` needs its actual dataclass constructor, "
-                "equality and mutability metadata before tagging; annotations alone "
-                "do not declare instance fields or generated methods.", NeededInput.PROOF,
-            )
-        ctor_params = (
-            _dataclass_params_for_class(snapshot, leaf)
-            if _has_dataclass_decorator(leaf.node)
-            else base_params
-        )
-        raw_leaf_info.append(
-            (
-                leaf,
-                leaf_parsed,
-                extra_fields,
-                ctor_params,
-                leaf_class_attrs,
-                leaf_class_attr_types,
-                _class_is_frozen_dataclass(leaf.node),
-                trivial_by_name,
-            )
-        )
-
-    # Every constant class attribute carried on leaves must be present on all leaves.
+            raise NeedsInput(f'Leaf `{leaf.qualname}` needs its actual dataclass constructor, equality and mutability metadata before tagging; annotations alone do not declare instance fields or generated methods.', NeededInput.PROOF)
+        ctor_params = _dataclass_params_for_class(snapshot, leaf) if _has_dataclass_decorator(leaf.node) else base_params
+        raw_leaf_info.append((leaf, leaf_parsed, extra_fields, ctor_params, leaf_class_attrs, leaf_class_attr_types, _class_is_frozen_dataclass(leaf.node), trivial_by_name))
     for attr_name in class_attr_order:
-        if not all(attr_name in info[4] for info in raw_leaf_info):
-            raise NeedsInput(
-                f"Class attribute `{attr_name}` is not defined on all collapsed leaves of `{base.qualname}`.",
-                NeededInput.PROOF,
-            )
-
-    # Derive enum member names cleanly using the existing naming rule.
-    affix = _extract_affix_keyword(base.node) if uses_df else ""
-    leaf_simple_names = tuple(info[0].facts.simple_name for info in raw_leaf_info)
-    member_name_map = _derive_member_names(
-        leaf_simple_names,
-        base.facts.simple_name,
-        affix,
-    )
+        if not all((attr_name in info[4] for info in raw_leaf_info)):
+            raise NeedsInput(f'Class attribute `{attr_name}` is not defined on all collapsed leaves of `{base.qualname}`.', NeededInput.PROOF)
+    affix = _extract_affix_keyword(base.node) if uses_df else ''
+    leaf_simple_names = tuple((info[0].facts.simple_name for info in raw_leaf_info))
+    member_name_map = _derive_member_names(leaf_simple_names, base.facts.simple_name, affix)
     if len(member_name_map) != len(raw_leaf_info):
-        raise NeedsInput(
-            f"Could not derive unique Enum member names for leaves of `{base.qualname}`.",
-            NeededInput.PROOF,
-        )
-
+        raise NeedsInput(f'Could not derive unique Enum member names for leaves of `{base.qualname}`.', NeededInput.PROOF)
     specs: list[_StatefulLeafSpec] = []
     for info in raw_leaf_info:
         member_name = member_name_map[info[0].facts.simple_name]
         leaf, leaf_parsed, extra_fields, ctor_params, c_attrs, c_types, is_frozen, triv_map = info
-        specs.append(
-            _StatefulLeafSpec(
-                cls_obj=leaf,
-                module_name=leaf_parsed.module_name,
-                enum_member=member_name,
-                tag_value=member_name.lower(),
-                extra_fields=extra_fields,
-                constructor_params=ctor_params,
-                class_attrs=c_attrs,
-                class_attr_types=c_types,
-                is_frozen=is_frozen,
-                trivial_methods=triv_map,
-            )
-        )
-
-    # A tag cannot replace per-variant field presence, order or mutability.
+        specs.append(_StatefulLeafSpec(cls_obj=leaf, module_name=leaf_parsed.module_name, enum_member=member_name, tag_value=member_name.lower(), extra_fields=extra_fields, constructor_params=ctor_params, class_attrs=c_attrs, class_attr_types=c_types, is_frozen=is_frozen, trivial_methods=triv_map))
     first_leaf = specs[0]
-    first_schema = tuple(decl.name for decl in first_leaf.extra_fields)
+    first_schema = tuple((decl.name for decl in first_leaf.extra_fields))
     for spec in specs[1:]:
-        schema = tuple(decl.name for decl in spec.extra_fields)
+        schema = tuple((decl.name for decl in spec.extra_fields))
         if schema != first_schema:
-            raise NeedsInput(
-                f"`{first_leaf.simple_name}` declares payload fields {first_schema}, "
-                f"but `{spec.simple_name}` declares {schema}; one tagged owner would "
-                "erase per-variant field presence or order. Keep the nominal variants.",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{first_leaf.simple_name}` declares payload fields {first_schema}, but `{spec.simple_name}` declares {schema}; one tagged owner would erase per-variant field presence or order. Keep the nominal variants.', NeededInput.SOURCE_CHANGE)
         if spec.is_frozen != first_leaf.is_frozen:
-            raise NeedsInput(
-                f"`{first_leaf.simple_name}` and `{spec.simple_name}` have different "
-                "dataclass mutability contracts; one owner cannot preserve both.",
-                NeededInput.SOURCE_CHANGE,
-            )
-
-    # Only identical payload contracts can share one declaration; never widen them.
+            raise NeedsInput(f'`{first_leaf.simple_name}` and `{spec.simple_name}` have different dataclass mutability contracts; one owner cannot preserve both.', NeededInput.SOURCE_CHANGE)
     field_order: list[str] = []
     decls_by_field: dict[str, list[tuple[_StatefulLeafSpec, _DataclassFieldDecl]]] = defaultdict(list)
     for spec in specs:
@@ -947,11 +768,8 @@ def _validate_stateful_leaf_family(
             if fdecl.name not in decls_by_field:
                 field_order.append(fdecl.name)
             decls_by_field[fdecl.name].append((spec, fdecl))
-
     unified_fields: list[_DataclassFieldDecl] = []
-    receiver_types = DeclaredReceiverTyping.from_modules(
-        ParsedModuleSet.of(snapshot.parsed_modules)
-    ).scanned_instance_typing(allowed_stub_roots=frozenset({"builtins"}))
+    receiver_types = DeclaredReceiverTyping.from_modules(ParsedModuleSet.of(snapshot.parsed_modules)).scanned_instance_typing(allowed_stub_roots=frozenset({'builtins'}))
     for fname in field_order:
         entries = decls_by_field[fname]
         first_spec, first_decl = entries[0]
@@ -959,59 +777,24 @@ def _validate_stateful_leaf_family(
             declaration.require_initializer_identity()
         for other_spec, other_decl in entries[1:]:
             if first_decl.normalized_type != other_decl.normalized_type:
-                raise NeedsInput(
-                    f"Field `{fname}` has incompatible types across leaves: "
-                    f"`{first_spec.simple_name}` ({first_decl.annotation_src}) vs "
-                    f"`{other_spec.simple_name}` ({other_decl.annotation_src}).",
-                    NeededInput.PROOF,
-                )
-        first_type = receiver_types.member_read(
-            first_spec.cls_obj.symbol, fname, DeclaredInstance((first_spec.cls_obj.symbol,))
-        )
+                raise NeedsInput(f'Field `{fname}` has incompatible types across leaves: `{first_spec.simple_name}` ({first_decl.annotation_src}) vs `{other_spec.simple_name}` ({other_decl.annotation_src}).', NeededInput.PROOF)
+        first_type = receiver_types.member_read(first_spec.cls_obj.symbol, fname, DeclaredInstance((first_spec.cls_obj.symbol,)))
         if not first_type.declared_items():
-            raise NeedsInput(
-                f"Field `{first_spec.simple_name}.{fname}` needs its declared type "
-                "identity before sharing an annotation.", NeededInput.PROOF,
-            )
+            raise NeedsInput(f'Field `{first_spec.simple_name}.{fname}` needs its declared type identity before sharing an annotation.', NeededInput.PROOF)
         for other_spec, other_decl in entries[1:]:
-            other_type = receiver_types.member_read(
-                other_spec.cls_obj.symbol, fname, DeclaredInstance((other_spec.cls_obj.symbol,))
-            )
+            other_type = receiver_types.member_read(other_spec.cls_obj.symbol, fname, DeclaredInstance((other_spec.cls_obj.symbol,)))
             if first_type != other_type:
-                raise NeedsInput(
-                    f"Field `{fname}` has different or unprojected declared type identities "
-                    f"on `{first_spec.simple_name}` and `{other_spec.simple_name}`; "
-                    "equal annotation spelling does not prove one field contract.", NeededInput.PROOF,
-                )
+                raise NeedsInput(f'Field `{fname}` has different or unprojected declared type identities on `{first_spec.simple_name}` and `{other_spec.simple_name}`; equal annotation spelling does not prove one field contract.', NeededInput.PROOF)
             if other_decl.constructor_contract() != first_decl.constructor_contract():
-                raise NeedsInput(
-                    f"Field `{fname}` has different default or keyword-only contracts "
-                    f"on `{first_spec.simple_name}` and `{other_spec.simple_name}`; "
-                    "one owner cannot replace those constructor obligations.",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f'Field `{fname}` has different default or keyword-only contracts on `{first_spec.simple_name}` and `{other_spec.simple_name}`; one owner cannot replace those constructor obligations.', NeededInput.SOURCE_CHANGE)
         if first_decl.kw_only:
-            raise NeedsInput(
-                f"Field `{first_spec.simple_name}.{fname}` is keyword-only; this "
-                "owner renderer does not preserve that constructor protocol.",
-                NeededInput.SOURCE_CHANGE,
-            )
-        # Find AST nodes for annotation/default so we can copy any needed imports to base's module.
+            raise NeedsInput(f'Field `{first_spec.simple_name}.{fname}` is keyword-only; this owner renderer does not preserve that constructor protocol.', NeededInput.SOURCE_CHANGE)
         ann_finder = _FieldAnnAssignFinder(fname)
         for stmt in first_spec.cls_obj.node.body:
             ann_finder.visit(stmt)
             if ann_finder.expr_nodes:
                 break
-        expr_nodes = ann_finder.expr_nodes
-
-        unified_fields.append(
-            replace(
-                first_decl,
-                source_module_path=first_spec.cls_obj.file_path,
-                source_expr_nodes=tuple(expr_nodes),
-            )
-        )
-
+        unified_fields.append(replace(first_decl, source_module_path=first_spec.cls_obj.file_path, source_expr_nodes=tuple(ann_finder.expr_nodes)))
     base_member_names = _all_mro_non_init_method_names(snapshot, base)
     trivial_method_order: list[str] = []
     for spec in specs:
@@ -1023,35 +806,16 @@ def _validate_stateful_leaf_family(
         defining = [spec.trivial_methods[mname] for spec in specs if mname in spec.trivial_methods]
         prop_flags = {d.is_property for d in defining}
         if len(prop_flags) > 1:
-            raise NeedsInput(
-                f"Trivial method `{mname}` mixes `@property` and plain method across leaves of `{base.qualname}`.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'Trivial method `{mname}` mixes `@property` and plain method across leaves of `{base.qualname}`.', NeededInput.PROOF)
         is_prop = next(iter(prop_flags))
         all_define = len(defining) == len(specs)
-        if not all_define and not (is_subset and mname in base_member_names):
+        if not all_define and (not (is_subset and mname in base_member_names)):
             missing_leaves = [s.simple_name for s in specs if mname not in s.trivial_methods]
-            raise NeedsInput(
-                f"Trivial method `{mname}` is missing on leaf(ves) {', '.join(missing_leaves)} "
-                f"and not defined on `{base.qualname}`.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f"Trivial method `{mname}` is missing on leaf(ves) {', '.join(missing_leaves)} and not defined on `{base.qualname}`.", NeededInput.PROOF)
         norm_rets = {d.normalized_return_type for d in defining if d.normalized_return_type}
-        ret_ann = ""
-        if len(norm_rets) == 1:
-            ret_ann = next((d.return_type_src for d in defining if d.return_type_src), "")
+        ret_ann = next((d.return_type_src for d in defining if d.return_type_src), '') if len(norm_rets) == 1 else ''
         trivial_method_meta[mname] = (is_prop, ret_ann, all_define)
-
-    return _StatefulLeafFamilyPlan(
-        specs=tuple(specs),
-        unified_fields=tuple(unified_fields),
-        class_attr_order=tuple(class_attr_order),
-        class_attr_types=class_attr_types,
-        trivial_method_order=tuple(trivial_method_order),
-        trivial_method_meta=trivial_method_meta,
-        uses_df=uses_df,
-        is_subset=is_subset,
-    )
+    return _StatefulLeafFamilyPlan(specs=tuple(specs), unified_fields=tuple(unified_fields), class_attr_order=tuple(class_attr_order), class_attr_types=class_attr_types, trivial_method_order=tuple(trivial_method_order), trivial_method_meta=trivial_method_meta, uses_df=uses_df, is_subset=is_subset)
 
 
 def _render_kind_enum_and_owner_lines(
@@ -1428,7 +1192,7 @@ class _StatefulLeafRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
             else:
                 arm_src = _source_segment_single_line(self._source, arm)
                 if not arm_src:
-                    self.unsafe_reason = f"multiline union annotation at line {node.lineno} cannot be safely rewritten."
+                    self.unsafe_reason = f'multiline union annotation at line {node.lineno} cannot be safely rewritten.'
                     return True
                 if arm_src == self._base_name:
                     if not seen_base:
@@ -1439,14 +1203,9 @@ class _StatefulLeafRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         if not has_leaf:
             return False
         if _single_line_end_col(node) is None:
-            self.unsafe_reason = f"multiline union annotation at line {node.lineno} cannot be safely rewritten."
+            self.unsafe_reason = f'multiline union annotation at line {node.lineno} cannot be safely rewritten.'
             return True
-        if len(rewritten_arms) == 1:
-            replacement = rewritten_arms[0]
-        elif is_pipe_union:
-            replacement = " | ".join(rewritten_arms)
-        else:
-            replacement = f"Union[{', '.join(rewritten_arms)}]"
+        replacement = rewritten_arms[0] if len(rewritten_arms) == 1 else ' | '.join(rewritten_arms) if is_pipe_union else f"Union[{', '.join(rewritten_arms)}]"
         self.span_edits.append(_TextSpanEdit.for_node(node, replacement))
         self.needs_base_import = True
         return True
@@ -1473,13 +1232,10 @@ class _StatefulLeafRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         if not target_names:
             return False
         if _single_line_end_col(node) is None:
-            self.unsafe_reason = f"multiline `isinstance(...)` at line {node.lineno} cannot be safely rewritten."
+            self.unsafe_reason = f'multiline `isinstance(...)` at line {node.lineno} cannot be safely rewritten.'
             return True
         if not _simple_subject_expr(subject_expr):
-            self.unsafe_reason = (
-                f"`isinstance(...)` at line {node.lineno} tests a non-trivial expression; "
-                "bind it to a local variable first."
-            )
+            self.unsafe_reason = f'`isinstance(...)` at line {node.lineno} tests a non-trivial expression; bind it to a local variable first.'
             return True
         subj_src = _source_segment_single_line(self._source, subject_expr)
         self.visit(subject_expr)
@@ -1490,37 +1246,22 @@ class _StatefulLeafRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         for name in target_names:
             self.rewritten_leaves.add(name)
         self.needs_base_import = True
-
         covers_all = frozenset(target_names) >= self._all_collapsed_leaves
-        if covers_all and not other_exprs:
-            replacement = f"isinstance({subj_src}, {self._base_name})"
+        if covers_all and (not other_exprs):
+            replacement = f'isinstance({subj_src}, {self._base_name})'
         else:
             self.needs_kind_import = True
             if len(target_names) == 1:
-                member = self._specs_by_leaf[target_names[0]].enum_member
-                kind_check = (
-                    f"(isinstance({subj_src}, {self._base_name}) and "
-                    f"{subj_src}.{self._kind_field_name} is {self._kind_enum_name}.{member})"
-                )
+                kind_check = f'(isinstance({subj_src}, {self._base_name}) and {subj_src}.{self._kind_field_name} is {self._kind_enum_name}.{self._specs_by_leaf[target_names[0]].enum_member})'
             else:
-                members_csv = ", ".join(
-                    f"{self._kind_enum_name}.{self._specs_by_leaf[n].enum_member}"
-                    for n in target_names
-                )
-                kind_check = (
-                    f"(isinstance({subj_src}, {self._base_name}) and "
-                    f"{subj_src}.{self._kind_field_name} in ({members_csv}))"
-                )
+                members_csv = ', '.join((f'{self._kind_enum_name}.{self._specs_by_leaf[n].enum_member}' for n in target_names))
+                kind_check = f'(isinstance({subj_src}, {self._base_name}) and {subj_src}.{self._kind_field_name} in ({members_csv}))'
             if other_exprs:
                 other_segs = [_source_segment_single_line(self._source, e) for e in other_exprs]
-                if len(other_segs) == 1:
-                    other_check = f"isinstance({subj_src}, {other_segs[0]})"
-                else:
-                    other_check = f"isinstance({subj_src}, ({', '.join(other_segs)}))"
-                replacement = f"({kind_check} or {other_check})"
+                other_check = f'isinstance({subj_src}, {other_segs[0]})' if len(other_segs) == 1 else f"isinstance({subj_src}, ({', '.join(other_segs)}))"
+                replacement = f'({kind_check} or {other_check})'
             else:
                 replacement = kind_check
-
         self.span_edits.append(_TextSpanEdit.for_node(node, replacement))
         return True
 

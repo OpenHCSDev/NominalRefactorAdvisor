@@ -132,20 +132,14 @@ class SourceReadCorrespondence(CodemodDocumentSimulationCarrier):
         original = self.before.module
         rewritten = self.after.module
         if original.module_path_identity != rewritten.module_path_identity:
-            raise ValueError("Read correspondence requires the same module identity")
+            raise ValueError('Read correspondence requires the same module identity')
         document = self.document_simulation
         if not document.simulation.parse_validation.parse_valid:
-            raise ValueError("Read correspondence requires a parsed rendering")
-        revision = document.simulation.base_revision_by_file_path[original.file_path]
-        if not revision.matches_source(original.source):
-            raise ValueError(
-                "Read correspondence requires the original document revision"
-            )
-        expected = document.required_after_snapshot.sources_by_file_path[
-            rewritten.file_path
-        ]
-        if rewritten.source != expected:
-            raise ValueError("Read correspondence requires the exact rewritten source")
+            raise ValueError('Read correspondence requires a parsed rendering')
+        if not document.simulation.base_revision_by_file_path[original.file_path].matches_source(original.source):
+            raise ValueError('Read correspondence requires the original document revision')
+        if rewritten.source != document.required_after_snapshot.sources_by_file_path[rewritten.file_path]:
+            raise ValueError('Read correspondence requires the exact rewritten source')
 
     @cached_property
     def before_geometry(self) -> SourceTextGeometry:

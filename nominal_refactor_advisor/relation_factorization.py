@@ -195,11 +195,8 @@ def _validate_relation_limits(
 
 
 def _is_laminar(relation: RequiredRelation) -> bool:
-    scopes = tuple(relation.consumers_for(key) for key in relation.implementation_keys)
-    for left, right in combinations(scopes, 2):
-        if left & right and not (left <= right or right <= left):
-            return False
-    return True
+    scopes = tuple((relation.consumers_for(key) for key in relation.implementation_keys))
+    return all((not (left & right and (not (left <= right or right <= left))) for left, right in combinations(scopes, 2)))
 
 
 def _expected_parent_maps(

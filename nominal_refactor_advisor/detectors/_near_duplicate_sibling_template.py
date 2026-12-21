@@ -392,27 +392,21 @@ def _in_scope(file_path: str, in_scope_paths: frozenset[str]) -> bool:
     return not in_scope_paths or file_path in in_scope_paths
 
 
-def _match_template_duplicates(
-    all_blocks: Sequence[TemplateBlockRecord],
-    in_scope_paths: frozenset[str],
-) -> tuple[list[tuple[str, tuple[SourceLocation, ...]]], set[tuple[str, str]]]:
+def _match_template_duplicates(all_blocks: Sequence[TemplateBlockRecord], in_scope_paths: frozenset[str]) -> tuple[list[tuple[str, tuple[SourceLocation, ...]]], set[tuple[str, str]]]:
     """Find in-scope template blocks sharing >= 4 structural clauses with another method/class."""
     clause_to_indices: dict[str, list[int]] = defaultdict(list)
     block_sets: list[frozenset[str]] = [frozenset(b.clauses) for b in all_blocks]
     for idx, cset in enumerate(block_sets):
         for clause in cset:
             clause_to_indices[clause].append(idx)
-
     matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
     flagged_methods: set[tuple[str, str]] = set()
-
     for idx, block in enumerate(all_blocks):
         if not _in_scope(block.location.file_path, in_scope_paths):
             continue
         owner_key = (block.location.file_path, block.location.symbol)
         if owner_key in flagged_methods:
             continue
-
         candidate_hits: dict[int, int] = defaultdict(int)
         for clause in block_sets[idx]:
             posting = clause_to_indices[clause]
@@ -421,13 +415,11 @@ def _match_template_duplicates(
             for other_idx in posting:
                 if other_idx != idx:
                     candidate_hits[other_idx] += 1
-
         best_peers: list[tuple[int, float, int, tuple[str, ...]]] = []
         for other_idx, raw_shared in candidate_hits.items():
             if raw_shared < _MIN_SHARED_CLAUSES:
                 continue
-            other = all_blocks[other_idx]
-            if other.location.symbol == block.location.symbol:
+            if all_blocks[other_idx].location.symbol == block.location.symbol:
                 continue
             shared = block_sets[idx] & block_sets[other_idx]
             shared_count = len(shared)
@@ -437,29 +429,18 @@ def _match_template_duplicates(
             if containment < _MIN_TEMPLATE_CONTAINMENT and shared_count < _STRONG_SHARED_CLAUSES:
                 continue
             best_peers.append((shared_count, containment, other_idx, tuple(sorted(shared))))
-
         if not best_peers:
             continue
         best_peers.sort(key=lambda item: (-item[0], -item[1], all_blocks[item[2]].location.symbol))
         top_shared, top_containment, top_idx, shared_clauses = best_peers[0]
         top_peer = all_blocks[top_idx]
-        peer_names = ", ".join(
-            f"`{all_blocks[p_idx].location.symbol}`" for _, _, p_idx, _ in best_peers[:3]
-        )
-        sample = "; ".join(shared_clauses[:2])
+        peer_names = ', '.join((f'`{all_blocks[p_idx].location.symbol}`' for _, _, p_idx, _ in best_peers[:3]))
+        sample = '; '.join(shared_clauses[:2])
         if len(sample) > 110:
-            sample = sample[:107] + "..."
-        summary = (
-            f"`{block.location.symbol}` duplicates a multi-clause template block with "
-            f"{peer_names} ({top_shared} shared structural clause(s), "
-            f"{top_containment:.0%} overlap; e.g. `{sample}`): hoist one parameterized "
-            "template helper onto the shared owner/renderer and call it everywhere."
-        )
-        evidence = (block.location, top_peer.location)
-        matches.append((summary, evidence))
+            sample = sample[:107] + '...'
+        matches.append((f'`{block.location.symbol}` duplicates a multi-clause template block with {peer_names} ({top_shared} shared structural clause(s), {top_containment:.0%} overlap; e.g. `{sample}`): hoist one parameterized template helper onto the shared owner/renderer and call it everywhere.', (block.location, top_peer.location)))
         flagged_methods.add(owner_key)
-
-    return matches, flagged_methods
+    return (matches, flagged_methods)
 
 
 def _match_sibling_body_duplicates(

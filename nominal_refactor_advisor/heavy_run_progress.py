@@ -188,33 +188,7 @@ ResidentSecondSlotMemoryBlocker = declare_record('ResidentSecondSlotMemoryBlocke
 ResidentReserveMemoryBlocker = declare_record('ResidentReserveMemoryBlocker', [('blocker_kind', 'ClassVar[str]', 'memory_reserve'), ('available_kib', 'int'), ('reserve_kib', 'int'), ('slot_pss_kib', 'int')], _bases=(ResidentQueueBlocker,), namespace={'describe': lambda self: f'host available memory {self.available_kib} KiB below reserve {self.reserve_kib} KiB (warm slot PSS {self.slot_pss_kib} KiB)'})
 
 
-@dataclass(frozen=True)
-class ResidentBudgetMemoryBlocker(ResidentQueueBlocker):
-    """An idle slot exists, but expected growth exceeds remaining host budget."""
-
-    blocker_kind: ClassVar[str] = "memory_budget"
-
-    expected_growth_kib: int
-    host_budget_kib: int
-    reserved_growth_kib: int
-
-    @property
-    def shortfall_kib(self) -> int:
-        remaining_kib = self.host_budget_kib - self.reserved_growth_kib
-        return max(0, self.expected_growth_kib - remaining_kib)
-
-    def describe(self) -> str:
-        remaining_kib = self.host_budget_kib - self.reserved_growth_kib
-        return (
-            f"expected growth {self.expected_growth_kib} KiB exceeds remaining "
-            f"host budget {remaining_kib} KiB "
-            f"(budget {self.host_budget_kib} KiB, "
-            f"reservations {self.reserved_growth_kib} KiB, "
-            f"shortfall {self.shortfall_kib} KiB)"
-        )
-
-    def _extra_summary_fields(self) -> dict[str, object]:
-        return {"shortfall_kib": self.shortfall_kib}
+ResidentBudgetMemoryBlocker = declare_record('ResidentBudgetMemoryBlocker', [('blocker_kind', 'ClassVar[str]', 'memory_budget'), ('expected_growth_kib', 'int'), ('host_budget_kib', 'int'), ('reserved_growth_kib', 'int')], _bases=(ResidentQueueBlocker,), namespace={'shortfall_kib': property(lambda self: max(0, self.expected_growth_kib - (self.host_budget_kib - self.reserved_growth_kib))), 'describe': lambda self: f'expected growth {self.expected_growth_kib} KiB exceeds remaining host budget {self.host_budget_kib - self.reserved_growth_kib} KiB (budget {self.host_budget_kib} KiB, reservations {self.reserved_growth_kib} KiB, shortfall {self.shortfall_kib} KiB)', '_extra_summary_fields': lambda self: {'shortfall_kib': self.shortfall_kib}})
 
 
 @dataclass(frozen=True)

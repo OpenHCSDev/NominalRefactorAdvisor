@@ -90,8 +90,7 @@ class SpellingOwner:
 
     @cached_property
     def members(self) -> frozenset[str]:
-        index = self.snapshot.compact_class_index
-        return frozenset((self.family_symbol, *index.descendant_symbols(self.family_symbol)))
+        return frozenset((self.family_symbol, *self.snapshot.compact_class_index.descendant_symbols(self.family_symbol)))
 
     @cached_property
     def by_spelling(self) -> Mapping[str, str]:

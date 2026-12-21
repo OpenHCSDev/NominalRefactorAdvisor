@@ -159,181 +159,78 @@ class ArgvBuildersQueryVerb(_OptionalTargetQueryVerb):
         return ' '.join(hit.flags[:4]) if len(hit.flags) >= 2 else ''
 
     @classmethod
-    def execute(
-        cls,
-        index: RepositoryQueryIndex,
-        args: argparse.Namespace,
-    ) -> QueryResult:
+    def execute(cls, index: RepositoryQueryIndex, args: argparse.Namespace) -> QueryResult:
         target, _root_path = cls._split_target_and_root(args)
         subtrees = normalize_subtree_prefixes(args.in_subtrees)
-        req_flags = tuple(
-            norm
-            for raw in args.flags
-            if (norm := cls._normalize_flag(str(raw)))
-        )
+        req_flags = tuple((norm for raw in args.flags if (norm := cls._normalize_flag(str(raw)))))
         req_flag_set = frozenset(req_flags)
         min_flags = max(0, int(args.min_flags))
-
         family_cls: QueryClassRecord | None = None
         if target:
             cls_matches = index.find_classes(target)
             if subtrees and len(cls_matches) > 1:
-                scoped_cls = tuple(
-                    item
-                    for item in cls_matches
-                    if matches_subtrees(
-                        index.relpath(index.module_source_path(item.owner_module)),
-                        subtrees,
-                    )
-                )
+                scoped_cls = tuple((item for item in cls_matches if matches_subtrees(index.relpath(index.module_source_path(item.owner_module)), subtrees)))
                 if scoped_cls:
                     cls_matches = scoped_cls
             if len(cls_matches) > 1:
                 return QueryResult.ambiguous_classes(index, target, cls_matches)
             if len(cls_matches) == 1:
                 family_cls = cls_matches[0]
-
-        family_contract = (
-            cls._collect_family_contract(index, family_cls)
-            if family_cls is not None
-            else None
-        )
+        family_contract = cls._collect_family_contract(index, family_cls) if family_cls is not None else None
         needle = target.lower()
-
         hits: list[_ArgvBuilderHit] = []
         for mod in index.modules:
             mod_rel = index.relpath(mod.source_path)
-            if subtrees and not matches_subtrees(mod_rel, subtrees):
+            if subtrees and (not matches_subtrees(mod_rel, subtrees)):
                 continue
             for lineno, scope, kind, flags, refs, preview in mod.argv_builders:
                 if len(flags) < min_flags:
                     continue
-                if req_flag_set and not req_flag_set.issubset(flags):
+                if req_flag_set and (not req_flag_set.issubset(flags)):
                     continue
                 matched_reasons: tuple[str, ...] = ()
                 if family_contract is not None:
-                    (
-                        owner_rel,
-                        owner_name,
-                        owner_module,
-                        member_names,
-                        member_fqn_to_wire,
-                        member_short_to_wire,
-                        family_flags,
-                    ) = family_contract
-                    matched_reasons = cls._match_family_site(
-                        mod_rel=mod_rel,
-                        flags=flags,
-                        refs=refs,
-                        preview=preview,
-                        owner_rel=owner_rel,
-                        owner_name=owner_name,
-                        owner_module=owner_module,
-                        member_names=member_names,
-                        member_fqn_to_wire=member_fqn_to_wire,
-                        member_short_to_wire=member_short_to_wire,
-                        family_flags=family_flags,
-                    )
+                    owner_rel, owner_name, owner_module, member_names, member_fqn_to_wire, member_short_to_wire, family_flags = family_contract
+                    matched_reasons = cls._match_family_site(mod_rel=mod_rel, flags=flags, refs=refs, preview=preview, owner_rel=owner_rel, owner_name=owner_name, owner_module=owner_module, member_names=member_names, member_fqn_to_wire=member_fqn_to_wire, member_short_to_wire=member_short_to_wire, family_flags=family_flags)
                     if not matched_reasons:
                         continue
                 elif needle:
-                    if not cls._matches_substring_target(
-                        needle=needle,
-                        mod_rel=mod_rel,
-                        flags=flags,
-                        refs=refs,
-                        preview=preview,
-                    ):
+                    if not cls._matches_substring_target(needle=needle, mod_rel=mod_rel, flags=flags, refs=refs, preview=preview):
                         continue
-                    matched_reasons = (f"match={target}",)
-                hits.append(
-                    _ArgvBuilderHit(
-                        location=f"{mod_rel}:{lineno}",
-                        file=mod_rel,
-                        lineno=lineno,
-                        enclosing_scope=scope,
-                        builder_kind=kind,
-                        flags=flags,
-                        refs=refs,
-                        preview=preview,
-                        matched_reasons=matched_reasons,
-                    )
-                )
-
-        hits.sort(
-            key=lambda item: (
-                -len(item.matched_reasons),
-                -len(item.flags),
-                item.file,
-                item.lineno,
-            )
-        )
-
+                    matched_reasons = (f'match={target}',)
+                hits.append(_ArgvBuilderHit(location=f'{mod_rel}:{lineno}', file=mod_rel, lineno=lineno, enclosing_scope=scope, builder_kind=kind, flags=flags, refs=refs, preview=preview, matched_reasons=matched_reasons))
+        hits.sort(key=lambda item: (-len(item.matched_reasons), -len(item.flags), item.file, item.lineno))
         clusters_map: dict[str, list[_ArgvBuilderHit]] = defaultdict(list)
         for hit in hits:
             ckey = cls._cluster_key(hit)
             if ckey:
                 clusters_map[ckey].append(hit)
-        repeated_clusters = sorted(
-            ((ckey, rows) for ckey, rows in clusters_map.items() if len(rows) >= 2),
-            key=lambda kv: (-len(kv[1]), kv[0]),
-        )
-
-        scope_note = f" in {', '.join(subtrees)}" if subtrees else ""
-        flag_note = f" flags={','.join(req_flags)}" if req_flags else ""
+        repeated_clusters = sorted(((ckey, rows) for ckey, rows in clusters_map.items() if len(rows) >= 2), key=lambda kv: (-len(kv[1]), kv[0]))
+        scope_note = f" in {', '.join(subtrees)}" if subtrees else ''
+        flag_note = f" flags={','.join(req_flags)}" if req_flags else ''
         if family_cls is not None and family_contract is not None:
             owner_rel = family_contract[0]
             member_count = len(family_contract[3])
             family_flag_count = len(family_contract[6])
-            header = (
-                f"ARGV BUILDERS for {family_cls.fqn} ({owner_rel}:{family_cls.start_line}) "
-                f"— {len(hits)} sites{scope_note}{flag_note} "
-                f"(family: {member_count} members, {family_flag_count // 2} dataclass fields)"
-            )
-        elif target:
-            header = f"ARGV BUILDERS matching {target!r} — {len(hits)} sites{scope_note}{flag_note}"
+            header = f'ARGV BUILDERS for {family_cls.fqn} ({owner_rel}:{family_cls.start_line}) — {len(hits)} sites{scope_note}{flag_note} (family: {member_count} members, {family_flag_count // 2} dataclass fields)'
         else:
-            header = f"ARGV BUILDERS in {index.root} — {len(hits)} sites{scope_note}{flag_note}"
-
+            header = f'ARGV BUILDERS matching {target!r} — {len(hits)} sites{scope_note}{flag_note}' if target else f'ARGV BUILDERS in {index.root} — {len(hits)} sites{scope_note}{flag_note}'
         lines = [header]
         limit = args.limit
         shown = limit.take(hits)
         for hit in shown:
-            flag_text = ", ".join(hit.flags[:8])
-            extra_flags = f" (+{len(hit.flags) - 8})" if len(hit.flags) > 8 else ""
-            reason_tag = (
-                f"  restates=[{'; '.join(hit.matched_reasons)}]"
-                if hit.matched_reasons
-                else ""
-            )
-            flags_part = f"  flags=[{flag_text}{extra_flags}]" if hit.flags else ""
-            lines.append(
-                f"  {hit.location}  in {hit.enclosing_scope}  "
-                f"[{hit.builder_kind}]{reason_tag}{flags_part}"
-            )
-            lines.append(f"    :: {hit.preview}")
-        lines.extend(limit.more(len(hits), "  "))
+            flag_text = ', '.join(hit.flags[:8])
+            extra_flags = f' (+{len(hit.flags) - 8})' if len(hit.flags) > 8 else ''
+            reason_tag = f"  restates=[{'; '.join(hit.matched_reasons)}]" if hit.matched_reasons else ''
+            flags_part = f'  flags=[{flag_text}{extra_flags}]' if hit.flags else ''
+            lines.append(f'  {hit.location}  in {hit.enclosing_scope}  [{hit.builder_kind}]{reason_tag}{flags_part}')
+            lines.append(f'    :: {hit.preview}')
+        lines.extend(limit.more(len(hits), '  '))
         if repeated_clusters:
-            lines.append(f"  repeated command clusters ({len(repeated_clusters)}):")
+            lines.append(f'  repeated command clusters ({len(repeated_clusters)}):')
             for ckey, rows in repeated_clusters[:12]:
-                locs = ", ".join(r.location for r in rows[:4])
-                extra_locs = f", +{len(rows) - 4}" if len(rows) > 4 else ""
-                lines.append(f"    {ckey} ({len(rows)} sites): {locs}{extra_locs}")
-
-        payload: dict[str, object] = {
-            "target": family_cls.fqn if family_cls is not None else target,
-            "in_subtrees": list(subtrees),
-            "required_flags": list(req_flags),
-            "min_flags": min_flags,
-            "count": len(hits),
-            "sites": [hit.to_payload() for hit in hits],
-            "repeated_clusters": [
-                {
-                    "key": ckey,
-                    "count": len(rows),
-                    "sites": [r.location for r in rows],
-                }
-                for ckey, rows in repeated_clusters
-            ],
-        }
+                locs = ', '.join((r.location for r in rows[:4]))
+                extra_locs = f', +{len(rows) - 4}' if len(rows) > 4 else ''
+                lines.append(f'    {ckey} ({len(rows)} sites): {locs}{extra_locs}')
+        payload: dict[str, object] = {'target': family_cls.fqn if family_cls is not None else target, 'in_subtrees': list(subtrees), 'required_flags': list(req_flags), 'min_flags': min_flags, 'count': len(hits), 'sites': [hit.to_payload() for hit in hits], 'repeated_clusters': [{'key': ckey, 'count': len(rows), 'sites': [r.location for r in rows]} for ckey, rows in repeated_clusters]}
         return QueryResult.from_lines(lines, payload)

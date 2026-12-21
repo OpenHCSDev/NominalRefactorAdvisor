@@ -358,23 +358,9 @@ def _qualname_set_comp_source(expr: ast.AST) -> tuple[str, ast.expr] | None:
     return (gen.target.id, gen.iter) if isinstance(subject, ast.Name) and subject.id == gen.target.id else None
 
 
-def _subclass_or_instance_check(
-    subject: ast.expr,
-    mixin_name: str,
-    *,
-    negated: bool,
-) -> str:
-    if (
-        isinstance(subject, ast.Call)
-        and isinstance(subject.func, ast.Name)
-        and subject.func.id == "type"
-        and len(subject.args) == 1
-        and not subject.keywords
-    ):
-        expr = f"isinstance({ast.unparse(subject.args[0])}, {mixin_name})"
-    else:
-        expr = f"issubclass({ast.unparse(subject)}, {mixin_name})"
-    return f"not {expr}" if negated else expr
+def _subclass_or_instance_check(subject: ast.expr, mixin_name: str, *, negated: bool) -> str:
+    expr = f'isinstance({ast.unparse(subject.args[0])}, {mixin_name})' if isinstance(subject, ast.Call) and isinstance(subject.func, ast.Name) and (subject.func.id == 'type') and (len(subject.args) == 1) and (not subject.keywords) else f'issubclass({ast.unparse(subject)}, {mixin_name})'
+    return f'not {expr}' if negated else expr
 
 
 def _statement_line_offsets(
@@ -628,32 +614,18 @@ class RosterToCapabilityMixinOperation(RepositorySourceReprovedOperation):
         file_path = self.target.file_path
         qualname = self.target.qualname
         if self.target.target_id is not None:
-            indexed_target = snapshot.source_index.target_by_id.get(
-                self.target.target_id
-            )
+            indexed_target = snapshot.source_index.target_by_id.get(self.target.target_id)
             if indexed_target is not None:
                 file_path = indexed_target.file_path
                 qualname = indexed_target.qualname
         if file_path is None:
-            raise ValueError(
-                "roster_to_capability_mixin requires target file_path or target_id"
-            )
+            raise ValueError('roster_to_capability_mixin requires target file_path or target_id')
         resolved_path = _resolve_snapshot_file_path(snapshot, file_path)
         module = snapshot.parsed_module_for_source_path(resolved_path)
         rosters = extract_dotted_class_rosters(module)
-        if qualname is not None:
-            matched = tuple(
-                r for r in rosters if r.qualname == qualname or r.name == qualname
-            )
-        elif self.target.line is not None:
-            matched = tuple(r for r in rosters if r.line == self.target.line)
-        else:
-            matched = rosters
+        matched = tuple((r for r in rosters if r.qualname == qualname or r.name == qualname)) if qualname is not None else tuple((r for r in rosters if r.line == self.target.line)) if self.target.line is not None else rosters
         if len(matched) != 1:
-            raise ValueError(
-                f"expected exactly one dotted class roster matching {self.target!r} in "
-                f"{resolved_path}; found {len(matched)}"
-            )
+            raise ValueError(f'expected exactly one dotted class roster matching {self.target!r} in {resolved_path}; found {len(matched)}')
         return matched[0]
 
     def _rewrite_roster_module(

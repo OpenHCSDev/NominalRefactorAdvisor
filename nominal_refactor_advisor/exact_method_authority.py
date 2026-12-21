@@ -859,8 +859,7 @@ class ParallelMirroredLeafFamilyComponentBuilder:
 
     @cached_property
     def methods_by_identity(self) -> dict[tuple[str, str], CompactClassMethod]:
-        multiplicity = self.exact_method_builder.class_method_multiplicity
-        return multiplicity.unambiguous_declarations_by_handle
+        return self.exact_method_builder.class_method_multiplicity.unambiguous_declarations_by_handle
 
     @cached_property
     def roots(self) -> tuple[CompactIndexedClass, ...]:

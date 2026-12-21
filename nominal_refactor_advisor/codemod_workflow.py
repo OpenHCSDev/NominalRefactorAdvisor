@@ -4050,51 +4050,19 @@ class CodemodRefactorGoalRunner(TrajectoryScans[CodemodWorkflowScan]):
         )
         return (*stages[:-1], guarded_terminal)
 
-    def achieved_report(
-        self,
-        *,
-        terminal: (
-            CodemodRefactorTrajectoryTerminal
-            | CodemodRefactorPartialTerminal
-            | CodemodRefactorBudgetPrefix
-        ),
-        trajectory_proof: CodemodRefactorTrajectoryProof,
-    ) -> CodemodRefactorGoalReport:
+    def achieved_report(self, *, terminal: CodemodRefactorTrajectoryTerminal | CodemodRefactorPartialTerminal | CodemodRefactorBudgetPrefix, trajectory_proof: CodemodRefactorTrajectoryProof) -> CodemodRefactorGoalReport:
         """Commit a proved migration sequence once, or return its dry run."""
-
-        guarded_stages = self.stages_with_terminal_guards(
-            terminal.stages,
-            terminal.guard_report,
-        )
-        projected_report = self.report(
-            guarded_stages,
-            terminal.state.scan,
-            terminal.stop_reason,
-            trajectory_proof,
-        )
+        guarded_stages = self.stages_with_terminal_guards(terminal.stages, terminal.guard_report)
+        projected_report = self.report(guarded_stages, terminal.state.scan, terminal.stop_reason, trajectory_proof)
         if self.dry_run:
             return projected_report
         committed_scan = terminal.state.scan
-        final_snapshot = committed_scan.source_snapshot
-        if not final_snapshot.evaluate_guard_suite(
-            projected_report.replay_sequence.guard_suite
-        ).is_clean:
-            return replace(
-                projected_report,
-                stop_reason=CodemodWorkflowStopReason.ARCHITECTURE_GUARD_FAILED,
-            )
+        if not committed_scan.source_snapshot.evaluate_guard_suite(projected_report.replay_sequence.guard_suite).is_clean:
+            return replace(projected_report, stop_reason=CodemodWorkflowStopReason.ARCHITECTURE_GUARD_FAILED)
         apply_codemod_simulation(projected_report.proved_simulation)
         committed_target_findings = self.target_findings(committed_scan)
-        applied_stages = (
-            *(replace(stage, applied=True) for stage in guarded_stages[:-1]),
-            guarded_stages[-1].with_applied_target_findings(committed_target_findings),
-        )
-        return self.report(
-            applied_stages,
-            committed_scan,
-            terminal.stop_reason,
-            trajectory_proof,
-        )
+        applied_stages = (*(replace(stage, applied=True) for stage in guarded_stages[:-1]), guarded_stages[-1].with_applied_target_findings(committed_target_findings))
+        return self.report(applied_stages, committed_scan, terminal.stop_reason, trajectory_proof)
 
     def target_findings(
         self,

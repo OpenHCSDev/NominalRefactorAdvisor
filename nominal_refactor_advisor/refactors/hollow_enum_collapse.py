@@ -369,9 +369,8 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.unsafe_reason = f"line {lineno}: {reason}"
 
     def _record_span(self, node: ast.expr, replacement: str) -> None:
-        end_col = node.end_col_offset
-        if end_col is None or node.lineno != node.end_lineno:
-            self._fail(node.lineno, f"multi-line expression `{ast.unparse(node)}` cannot be rewritten inline")
+        if node.end_col_offset is None or node.lineno != node.end_lineno:
+            self._fail(node.lineno, f'multi-line expression `{ast.unparse(node)}` cannot be rewritten inline')
             return
         self.span_edits.append(_TextSpanEdit.for_node(node, replacement))
 
@@ -448,13 +447,9 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         callee = self._probe.name_id(node.func)
         if callee is not None and callee in self._member_by_leaf:
             if node.args or node.keywords:
-                self._fail(
-                    node.lineno,
-                    f"hollow leaf `{callee}(...)` is instantiated with arguments; use `collapse-hollow-subclasses` instead",
-                )
+                self._fail(node.lineno, f'hollow leaf `{callee}(...)` is instantiated with arguments; use `collapse-hollow-subclasses` instead')
                 return
-            member = self._member_by_leaf[callee]
-            self._record_span(node, f"{self._base_name}.{member}")
+            self._record_span(node, f'{self._base_name}.{self._member_by_leaf[callee]}')
             self.rewritten_leaves.add(callee)
             self.used_zero_arg_call = True
             return
@@ -486,8 +481,7 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         owner = self._probe.name_id(node.value)
         if owner is not None and owner in self._member_by_leaf:
-            member = self._member_by_leaf[owner]
-            self._record_span(node.value, f"{self._base_name}.{member}")
+            self._record_span(node.value, f'{self._base_name}.{self._member_by_leaf[owner]}')
             self.rewritten_leaves.add(owner)
             self.used_bare_class_ref = True
             return
@@ -500,8 +494,7 @@ class _HollowEnumRefRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
             self._record_span(node, self._base_name)
             self.rewritten_leaves.add(node.id)
             return
-        member = self._member_by_leaf[node.id]
-        self._record_span(node, f"{self._base_name}.{member}")
+        self._record_span(node, f'{self._base_name}.{self._member_by_leaf[node.id]}')
         self.rewritten_leaves.add(node.id)
         self.used_bare_class_ref = True
 

@@ -141,19 +141,11 @@ def _annotation_type_probe(node: ast.AST, collector: _ReferenceAndFieldCollector
             return _result
         case ast.Name():
             _result = ''
-            if node.id == SELF_TYPE_SENTINEL:
-                _result = SELF_TYPE_SENTINEL
-            else:
-                _result = collector._resolve_type_symbol(node.id)
-            return _result
+            return SELF_TYPE_SENTINEL if node.id == SELF_TYPE_SENTINEL else collector._resolve_type_symbol(node.id)
         case ast.Attribute():
             _result = ''
             dotted = _dotted_name(node)
-            if dotted.rsplit('.', 1)[-1] == SELF_TYPE_SENTINEL:
-                _result = SELF_TYPE_SENTINEL
-            else:
-                _result = collector._resolve_type_symbol(dotted)
-            return _result
+            return SELF_TYPE_SENTINEL if dotted.rsplit('.', 1)[-1] == SELF_TYPE_SENTINEL else collector._resolve_type_symbol(dotted)
         case ast.BinOp():
             _result = ''
             op_probe = _BitOrOpProbe()
@@ -316,13 +308,7 @@ def _call_callee_type_probe(node: ast.AST, collector: _ReferenceAndFieldCollecto
         case ast.Name():
             _result = ''
             special = _SpecialCalleeTypeResolver.__registry__.get(node.id)
-            if special is not None:
-                _result = special.resolve(collector, call_node)
-            elif node.id in collector._local_class_names or _looks_like_class_identifier(node.id):
-                _result = collector._resolve_type_symbol(node.id)
-            else:
-                _result = collector._local_return_types.get(node.id, ('', ''))[0]
-            return _result
+            return special.resolve(collector, call_node) if special is not None else collector._resolve_type_symbol(node.id) if node.id in collector._local_class_names or _looks_like_class_identifier(node.id) else collector._local_return_types.get(node.id, ('', ''))[0]
         case ast.Attribute():
             _result = ''
             if node.attr == '__new__' and call_node.args:
@@ -445,18 +431,10 @@ def _expr_chain_probe(node: ast.AST, collector: _ReferenceAndFieldCollector):
             for owner, attr in attr_probe.matches:
                 owner_type = collector._infer_expr_type(owner)
                 if owner_type:
-                    if attr in _FAMILY_ITER_METHOD_NAMES:
-                        _result = f'@E:{collector._family_element_type(owner_type, node)}'
-                    else:
-                        _result = f'@T:{owner_type}|.{attr}()'
-                    return _result
+                    return f'@E:{collector._family_element_type(owner_type, node)}' if attr in _FAMILY_ITER_METHOD_NAMES else f'@T:{owner_type}|.{attr}()'
                 owner_chain = collector._infer_expr_chain(owner)
                 if owner_chain:
-                    if attr in _MAPPING_VALUE_VIEWS:
-                        _result = f'{owner_chain}|values'
-                    else:
-                        _result = f'{owner_chain}|.{attr}()'
-                    return _result
+                    return f'{owner_chain}|values' if attr in _MAPPING_VALUE_VIEWS else f'{owner_chain}|.{attr}()'
                 dotted = _dotted_name(node.func)
                 if dotted:
                     head, sep, rest = dotted.partition('.')
@@ -1120,19 +1098,13 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
 
     def _lookup_local_class_member_val(self, cls_fqn: str, attr: str) -> str:
         """The value read from a field, descriptor, property or decorated callable."""
-        if attr in self._class_method_declarations.get(cls_fqn, {}):
-            value = self._local_method_value_types(cls_fqn, attr)[0]
-        else:
-            value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[0]
+        value = self._local_method_value_types(cls_fqn, attr)[0] if attr in self._class_method_declarations.get(cls_fqn, {}) else self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[0]
         value = self._bind_self_type(value, cls_fqn)
-        bound = self._lookup_local_class_member_call_val(value, "__get__")
+        bound = self._lookup_local_class_member_call_val(value, '__get__')
         return bound or value
 
     def _lookup_local_class_member_elem(self, cls_fqn: str, attr: str) -> str:
-        if attr in self._class_method_declarations.get(cls_fqn, {}):
-            value = self._local_method_value_types(cls_fqn, attr)[1]
-        else:
-            value = self._class_member_types.get(cls_fqn, {}).get(attr, ("", ""))[1]
+        value = self._local_method_value_types(cls_fqn, attr)[1] if attr in self._class_method_declarations.get(cls_fqn, {}) else self._class_member_types.get(cls_fqn, {}).get(attr, ('', ''))[1]
         return self._bind_self_type(value, cls_fqn)
 
     def _lookup_local_class_member_call_val(self, cls_fqn: str, attr: str) -> str:
@@ -1753,10 +1725,9 @@ class _ReferenceAndFieldCollector(FunctionDefVisitorMixin, ForLoopVisitor, Compr
         if self._scope_stack:
             for mod in import_modules(node):
                 for alias in node.names:
-                    if "*" in alias.name:
+                    if '*' in alias.name:
                         continue
-                    local = alias.asname or alias.name
-                    self._local_imports[local] = f"{mod}.{alias.name}"
+                    self._local_imports[alias.asname or alias.name] = f'{mod}.{alias.name}'
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         for dec in node.decorator_list:

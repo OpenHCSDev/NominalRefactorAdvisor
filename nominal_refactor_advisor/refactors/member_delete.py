@@ -240,34 +240,15 @@ class DeletedMember(FamilyMember):
         for read in self.remaining_reads():
             key = (read.file_path, read.line)
             existing = by_site.get(key)
-            if existing is None or (read.proven and not existing.proven):
+            if existing is None or (read.proven and (not existing.proven)):
                 by_site[key] = read
         remaining = sorted(by_site.values())
         if not remaining:
             return
         proven = [site for site in remaining if site.proven]
         unresolved = [site for site in remaining if not site.proven]
-        if proven and unresolved:
-            lines = [
-                f"{self.where} needs every read of it gone first; {len(remaining)} remain "
-                f"({len(proven)} proven on the family, {len(unresolved)} unresolved same-name receiver(s)):",
-                f"  proven family reads ({len(proven)}):",
-                *(f"    {site}" for site in proven),
-                f"  unresolved same-name receivers ({len(unresolved)}):",
-                *(f"    {site}" for site in unresolved),
-            ]
-        elif proven:
-            lines = [
-                f"{self.where} needs every read of it gone first; {len(proven)} proven family read(s) remain:",
-                *(f"  {site}" for site in proven),
-            ]
-        else:
-            lines = [
-                f"{self.where} needs every read of it gone first; 0 proven family reads remain, "
-                f"{len(unresolved)} unresolved same-name receiver(s) remain:",
-                *(f"  {site}" for site in unresolved),
-            ]
-        raise NeedsInput("\n".join(lines), NeededInput.SOURCE_CHANGE)
+        lines = [f'{self.where} needs every read of it gone first; {len(remaining)} remain ({len(proven)} proven on the family, {len(unresolved)} unresolved same-name receiver(s)):', f'  proven family reads ({len(proven)}):', *(f'    {site}' for site in proven), f'  unresolved same-name receivers ({len(unresolved)}):', *(f'    {site}' for site in unresolved)] if proven and unresolved else [f'{self.where} needs every read of it gone first; {len(proven)} proven family read(s) remain:', *(f'  {site}' for site in proven)] if proven else [f'{self.where} needs every read of it gone first; 0 proven family reads remain, {len(unresolved)} unresolved same-name receiver(s) remain:', *(f'  {site}' for site in unresolved)]
+        raise NeedsInput('\n'.join(lines), NeededInput.SOURCE_CHANGE)
 
     def remaining_reads(self) -> Iterator[RemainingRead]:
         """Every site that still reads the member once its declarations are gone."""

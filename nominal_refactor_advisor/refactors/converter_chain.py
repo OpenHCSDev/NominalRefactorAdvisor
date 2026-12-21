@@ -729,8 +729,7 @@ def _extract_call_rhs_default(call_node: ast.Call, *, top_imports: Mapping[str, 
     if _DC_INIT_KW in kw_map and ast.unparse(kw_map[_DC_INIT_KW]).strip() != 'True':
         return (None, 'non-init field')
     has_def = _DC_DEFAULT_KW in kw_map
-    has_fac = _DC_FACTORY_KW in kw_map
-    if has_def == has_fac:
+    if has_def == (_DC_FACTORY_KW in kw_map):
         return (None, 'field declares no single default/default_factory')
     if has_def:
         formatted = _format_validated_expr(kw_map[_DC_DEFAULT_KW])
@@ -1096,8 +1095,7 @@ def _resolve_symbol_from_parts(parts: tuple[str, ...], parsed: ParsedModule, cla
         return None
     if len(parts) == 1:
         ident = parts[0]
-        local_sym = f'{parsed.module_name}.{ident}'
-        if (rec := class_index.class_for(local_sym)) is not None:
+        if (rec := class_index.class_for(f'{parsed.module_name}.{ident}')) is not None:
             return rec
         imported = import_bindings.get(ident)
         return _lookup_class_or_installed(class_index, imported) if imported is not None else None
@@ -1107,10 +1105,7 @@ def _resolve_symbol_from_parts(parts: tuple[str, ...], parsed: ParsedModule, cla
         if (rec := _lookup_class_or_installed(class_index, candidate)) is not None:
             return rec
     dotted = '.'.join(parts)
-    if (rec := _lookup_class_or_installed(class_index, dotted)) is not None:
-        return rec
-    local_nested = f'{parsed.module_name}.{dotted}'
-    return class_index.class_for(local_nested)
+    return rec if (rec := _lookup_class_or_installed(class_index, dotted)) is not None else class_index.class_for(f'{parsed.module_name}.{dotted}')
 
 
 _NON_DATACLASS_FIELD_WRAPPERS: frozenset[str] = frozenset({"ClassVar", "InitVar"})
@@ -1458,48 +1453,24 @@ def coalesce_multiline_span_edits(
     return tuple(result)
 
 
-def _find_proved_converter_calls(
-    snapshot: CodemodSourceSnapshot,
-    parsed: ParsedModule,
-    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
-    enclosing_classes: tuple[CompactIndexedClass, ...],
-    *,
-    min_copied_fields: int,
-    custom_projectors: tuple[tuple[str, str], ...],
-    call_lines: frozenset[int],
-) -> tuple[list[_ProvedConverterCall], list[str]]:
+def _find_proved_converter_calls(snapshot: CodemodSourceSnapshot, parsed: ParsedModule, fn_node: ast.FunctionDef | ast.AsyncFunctionDef, enclosing_classes: tuple[CompactIndexedClass, ...], *, min_copied_fields: int, custom_projectors: tuple[tuple[str, str], ...], call_lines: frozenset[int]) -> tuple[list[_ProvedConverterCall], list[str]]:
     class_index = snapshot.compact_class_index
     header = CompactModuleClassHeader.from_module(parsed)
     runtime_bindings = dict(header.import_aliases)
     annotation_bindings = dict((*header.type_checking_import_aliases, *header.import_aliases))
     parsed_trees_by_path = {m.file_path: m.module for m in snapshot.parsed_modules}
-    target_mod_ctx = _build_module_default_context(
-        parsed.file_path, parsed.module_name, parsed.module
-    )
-
+    target_mod_ctx = _build_module_default_context(parsed.file_path, parsed.module_name, parsed.module)
     all_params = (*fn_node.args.posonlyargs, *fn_node.args.args, *fn_node.args.kwonlyargs)
     has_self = bool(enclosing_classes and all_params) and _is_instance_method(fn_node)
-    self_param = all_params[0].arg if has_self else ""
-    self_field_elems = (
-        _collect_class_mro_iterable_field_elems(enclosing_classes[0], snapshot, class_index)
-        if enclosing_classes and self_param
-        else {}
-    )
-    local_bindings = _LocalBindingCollector.collect_for_function(
-        fn_node,
-        module_context=target_mod_ctx,
-        self_param=self_param,
-        self_field_iterable_elems=self_field_elems,
-    )
+    self_param = all_params[0].arg if has_self else ''
+    self_field_elems = _collect_class_mro_iterable_field_elems(enclosing_classes[0], snapshot, class_index) if enclosing_classes and self_param else {}
+    local_bindings = _LocalBindingCollector.collect_for_function(fn_node, module_context=target_mod_ctx, self_param=self_param, self_field_iterable_elems=self_field_elems)
     local_shadowed = local_bindings.shadowed_names
-
     collector = _CallsProbe()
     for stmt in fn_node.body:
         collector.visit(stmt)
-
     has_introspect: bool | None = None
     cls_param_name = _classmethod_param_name(fn_node)
-
     proved_calls: list[_ProvedConverterCall] = []
     reasons: list[str] = []
     for call in collector.calls:
@@ -1523,10 +1494,9 @@ def _find_proved_converter_calls(
             continue
         target_schema, target_reason = _init_and_all_dataclass_fields(class_index, target_cls)
         if target_schema is None:
-            reasons.append(f"line {call.lineno}: {target_reason}")
+            reasons.append(f'line {call.lineno}: {target_reason}')
             continue
         _target_all_fields, target_init_fields, target_field_owners = target_schema
-
         by_src: dict[tuple[str, ...], list[tuple[str, ast.keyword]]] = defaultdict(list)
         for kw_name, kw in named_kws:
             val_parts = extract_pure_attr_chain(kw.value)
@@ -1537,55 +1507,30 @@ def _find_proved_converter_calls(
         src_parts, copied_pairs = max(by_src.items(), key=lambda item: len(item[1]))
         if len(copied_pairs) < min_copied_fields:
             continue
-        source_cls = _resolve_source_dataclass(
-            src_parts,
-            call_node=call,
-            fn_node=fn_node,
-            enclosing_classes=enclosing_classes,
-            local_bindings=local_bindings,
-            parsed=parsed,
-            snapshot=snapshot,
-            class_index=class_index,
-            import_bindings=annotation_bindings,
-        )
+        source_cls = _resolve_source_dataclass(src_parts, call_node=call, fn_node=fn_node, enclosing_classes=enclosing_classes, local_bindings=local_bindings, parsed=parsed, snapshot=snapshot, class_index=class_index, import_bindings=annotation_bindings)
         if source_cls is None:
-            reasons.append(
-                f"line {call.lineno}: source `{'.'.join(src_parts)}` type is not a resolved dataclass"
-            )
+            reasons.append(f"line {call.lineno}: source `{'.'.join(src_parts)}` type is not a resolved dataclass")
             continue
         source_schema, source_reason = _init_and_all_dataclass_fields(class_index, source_cls)
         if source_schema is None:
-            reasons.append(f"line {call.lineno}: source {source_reason}")
+            reasons.append(f'line {call.lineno}: source {source_reason}')
             continue
         source_all_fields, _source_init_fields, _source_field_owners = source_schema
-
-        copied_names = frozenset(name for name, _kw in copied_pairs)
+        copied_names = frozenset((name for name, _kw in copied_pairs))
         copied_ids = {id(kw) for _name, kw in copied_pairs}
-        override_pairs = tuple((name, kw) for name, kw in named_kws if id(kw) not in copied_ids)
-        override_kws = tuple(kw for _name, kw in override_pairs)
-        override_names = frozenset(name for name, _kw in override_pairs)
+        override_pairs = tuple(((name, kw) for name, kw in named_kws if id(kw) not in copied_ids))
+        override_kws = tuple((kw for _name, kw in override_pairs))
+        override_names = frozenset((name for name, _kw in override_pairs))
         shared_fields = source_all_fields & target_init_fields
-
         if not copied_names.issubset(shared_fields):
             bad = sorted(copied_names - shared_fields)
-            reasons.append(
-                f"line {call.lineno}: copied attribute(s) {', '.join(bad)} are not declared "
-                f"dataclass fields on both `{source_cls.qualname}` and `{target_cls.qualname}`"
-            )
+            reasons.append(f"line {call.lineno}: copied attribute(s) {', '.join(bad)} are not declared dataclass fields on both `{source_cls.qualname}` and `{target_cls.qualname}`")
             continue
         if not override_names.issubset(target_init_fields):
             bad = sorted(override_names - target_init_fields)
-            reasons.append(
-                f"line {call.lineno}: override keyword(s) {', '.join(bad)} are not init fields on `{target_cls.qualname}`"
-            )
+            reasons.append(f"line {call.lineno}: override keyword(s) {', '.join(bad)} are not init fields on `{target_cls.qualname}`")
             continue
-
-        same_type = source_cls.symbol == target_cls.symbol
-        omitted_set = (
-            target_init_fields - (copied_names | override_names)
-            if same_type
-            else shared_fields - (copied_names | override_names)
-        )
+        omitted_set = target_init_fields - (copied_names | override_names) if source_cls.symbol == target_cls.symbol else shared_fields - (copied_names | override_names)
         preserved_defaults: tuple[ResolvedFieldDefault, ...] = ()
         if omitted_set:
             ordered_omitted_specs: list[tuple[str, str, str, str]] = []
@@ -1594,73 +1539,36 @@ def _find_proved_converter_calls(
                     continue
                 owner_rec = class_index.class_for(owner_sym)
                 if owner_rec is None:
-                    ordered_omitted_specs.append((fname, "", "", ""))
+                    ordered_omitted_specs.append((fname, '', '', ''))
                 else:
-                    owner_mod = owner_rec.symbol.removesuffix(f".{owner_rec.qualname}")
-                    ordered_omitted_specs.append(
-                        (fname, owner_rec.file_path, owner_mod, owner_rec.qualname)
-                    )
-            resolved_defs, def_reason = resolve_omitted_dataclass_field_defaults(
-                ordered_omitted_specs,
-                copied_count=len(copied_names),
-                min_copied_fields=min_copied_fields,
-                target_file_path=parsed.file_path,
-                target_runtime_bindings=runtime_bindings,
-                target_top_defs=target_mod_ctx.top_defs,
-                local_shadowed=local_shadowed,
-                parsed_trees_by_path=parsed_trees_by_path,
-            )
+                    owner_mod = owner_rec.symbol.removesuffix(f'.{owner_rec.qualname}')
+                    ordered_omitted_specs.append((fname, owner_rec.file_path, owner_mod, owner_rec.qualname))
+            resolved_defs, def_reason = resolve_omitted_dataclass_field_defaults(ordered_omitted_specs, copied_count=len(copied_names), min_copied_fields=min_copied_fields, target_file_path=parsed.file_path, target_runtime_bindings=runtime_bindings, target_top_defs=target_mod_ctx.top_defs, local_shadowed=local_shadowed, parsed_trees_by_path=parsed_trees_by_path)
             if resolved_defs is None:
-                reasons.append(
-                    f"line {call.lineno}: omitted field(s) {', '.join(sorted(omitted_set))} "
-                    f"cannot preserve defaults ({def_reason})"
-                )
+                reasons.append(f"line {call.lineno}: omitted field(s) {', '.join(sorted(omitted_set))} cannot preserve defaults ({def_reason})")
                 continue
             preserved_defaults = resolved_defs
-
         if custom_projectors:
             proj_mod, proj_fn = custom_projectors[0]
         else:
             if has_introspect is None:
                 has_introspect = _snapshot_has_python_introspect(snapshot)
             if not has_introspect:
-                reasons.append(
-                    f"line {call.lineno}: projection `{source_cls.qualname}` -> "
-                    f"`{target_cls.qualname}` requires "
-                    f"`{'.'.join(CONSTRUCTOR_DATACLASS_PROJECTOR)}` "
-                    "(or pass `--projector module:fn`)"
-                )
+                reasons.append(f"line {call.lineno}: projection `{source_cls.qualname}` -> `{target_cls.qualname}` requires `{'.'.join(CONSTRUCTOR_DATACLASS_PROJECTOR)}` (or pass `--projector module:fn`)")
                 continue
             proj_mod, proj_fn = CONSTRUCTOR_DATACLASS_PROJECTOR
-
         if proj_fn in local_shadowed:
-            reasons.append(f"line {call.lineno}: `{proj_fn}` is shadowed by a local variable/parameter")
+            reasons.append(f'line {call.lineno}: `{proj_fn}` is shadowed by a local variable/parameter')
             continue
         existing_binding = runtime_bindings.get(proj_fn)
-        expected_fqn = f"{proj_mod}.{proj_fn}"
+        expected_fqn = f'{proj_mod}.{proj_fn}'
         if existing_binding is not None and existing_binding != expected_fqn:
-            reasons.append(
-                f"line {call.lineno}: `{proj_fn}` is already bound to `{existing_binding}` in module scope"
-            )
+            reasons.append(f'line {call.lineno}: `{proj_fn}` is already bound to `{existing_binding}` in module scope')
             continue
-
-        target_expr_src = ast.get_source_segment(parsed.source, call.func) or ".".join(callee_parts)
-        source_expr_src = ".".join(src_parts)
-        proved_calls.append(
-            _ProvedConverterCall(
-                call_node=call,
-                target_expr_src=target_expr_src,
-                source_expr_src=source_expr_src,
-                target_cls=target_cls,
-                source_cls=source_cls,
-                copied_fields=tuple(sorted(copied_names)),
-                override_keywords=override_kws,
-                preserved_defaults=preserved_defaults,
-                projector_module=proj_mod,
-                projector_name=proj_fn,
-            )
-        )
-    return proved_calls, reasons
+        target_expr_src = ast.get_source_segment(parsed.source, call.func) or '.'.join(callee_parts)
+        source_expr_src = '.'.join(src_parts)
+        proved_calls.append(_ProvedConverterCall(call_node=call, target_expr_src=target_expr_src, source_expr_src=source_expr_src, target_cls=target_cls, source_cls=source_cls, copied_fields=tuple(sorted(copied_names)), override_keywords=override_kws, preserved_defaults=preserved_defaults, projector_module=proj_mod, projector_name=proj_fn))
+    return (proved_calls, reasons)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1671,55 +1579,28 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
     projector: str | None = None
     call_line: int | None = None
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         if not self.target.file_path:
-            raise NeedsInput(
-                "collapse-converter-chain requires a target file path",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput('collapse-converter-chain requires a target file path', NeededInput.OPERATION)
         parsed = snapshot.parsed_module_for_source_path(self.target.file_path)
         active_line = self.call_line if self.call_line is not None else 0
-        targets = _FunctionTargetLocator.find_targets(
-            parsed.module, self.target.qualname or "", active_line
-        )
+        targets = _FunctionTargetLocator.find_targets(parsed.module, self.target.qualname or '', active_line)
         if not targets:
-            raise NeedsInput(
-                f"cannot locate function `{self.target.qualname or self.call_line}` in `{self.target.file_path}`",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput(f'cannot locate function `{self.target.qualname or self.call_line}` in `{self.target.file_path}`', NeededInput.OPERATION)
         class_index = snapshot.compact_class_index
         custom_projectors = (_parse_projector_spec(self.projector),) if self.projector else ()
         call_lines = frozenset((active_line,)) if active_line > 0 else frozenset()
         proved_calls: list[_ProvedConverterCall] = []
         reasons: list[str] = []
         for matched_fn, enclosing_cls_qualname in targets:
-            enclosing_cls = (
-                class_index.class_for(f"{parsed.module_name}.{enclosing_cls_qualname}")
-                if enclosing_cls_qualname
-                else None
-            )
+            enclosing_cls = class_index.class_for(f'{parsed.module_name}.{enclosing_cls_qualname}') if enclosing_cls_qualname else None
             enclosing_classes = (enclosing_cls,) if enclosing_cls is not None else ()
-            fn_proved, fn_reasons = _find_proved_converter_calls(
-                snapshot,
-                parsed,
-                matched_fn,
-                enclosing_classes,
-                min_copied_fields=max(self.min_copied_fields, 2),
-                custom_projectors=custom_projectors,
-                call_lines=call_lines,
-            )
+            fn_proved, fn_reasons = _find_proved_converter_calls(snapshot, parsed, matched_fn, enclosing_classes, min_copied_fields=max(self.min_copied_fields, 2), custom_projectors=custom_projectors, call_lines=call_lines)
             proved_calls.extend(fn_proved)
             reasons.extend(fn_reasons)
         if not proved_calls:
-            detail = "; ".join(reasons[:3]) if reasons else "no proved >=3-field dataclass copy calls found"
-            raise NeedsInput(
-                f"no collapsible converter chain in `{self.target.qualname or self.target.file_path}`: {detail}",
-                NeededInput.PROOF,
-            )
-
+            detail = '; '.join(reasons[:3]) if reasons else 'no proved >=3-field dataclass copy calls found'
+            raise NeedsInput(f'no collapsible converter chain in `{self.target.qualname or self.target.file_path}`: {detail}', NeededInput.PROOF)
         lines = tuple(parsed.source.splitlines(keepends=True))
         line_starts = _compute_line_starts(lines)
         raw_spans: list[tuple[int, int, SourceByteSpan, _ProvedConverterCall]] = []
@@ -1735,46 +1616,20 @@ class CollapseConverterChainOperation(RepositorySourceReprovedOperation):
             if selected and start_off < selected[-1][1]:
                 continue
             selected.append((start_off, end_off, span, item))
-
-        total_copied = sum(len(item.copied_fields) for _, _, _, item in selected)
-        rationale = self.rationale_text(
-            f"Collapse {len(selected)} hand-copied dataclass projection call(s) "
-            f"({total_copied} copied fields) onto declared dataclass projection."
-        )
-        span_edits = tuple(
-            MultilineAstSpanEdit(
-                span=span,
-                replacement=_format_replacement_call(parsed.source, item),
-            )
-            for _, _, span, item in selected
-        )
-        edits: list[NominalSourceEdit] = list(
-            coalesce_multiline_span_edits(
-                parsed.file_path,
-                parsed.source,
-                span_edits,
-                rationale,
-            )
-        )
+        total_copied = sum((len(item.copied_fields) for _, _, _, item in selected))
+        rationale = self.rationale_text(f'Collapse {len(selected)} hand-copied dataclass projection call(s) ({total_copied} copied fields) onto declared dataclass projection.')
+        span_edits = tuple((MultilineAstSpanEdit(span=span, replacement=_format_replacement_call(parsed.source, item)) for _, _, span, item in selected))
+        edits: list[NominalSourceEdit] = list(coalesce_multiline_span_edits(parsed.file_path, parsed.source, span_edits, rationale))
         import_bindings = dict(CompactModuleClassHeader.from_module(parsed).import_aliases)
         needed_import_sources: dict[str, None] = {}
         for _, _, _, item in selected:
-            expected_fqn = f"{item.projector_module}.{item.projector_name}"
-            if import_bindings.get(item.projector_name) != expected_fqn:
-                needed_import_sources[
-                    f"from {item.projector_module} import {item.projector_name}"
-                ] = None
+            if import_bindings.get(item.projector_name) != f'{item.projector_module}.{item.projector_name}':
+                needed_import_sources[f'from {item.projector_module} import {item.projector_name}'] = None
             for preserved in item.preserved_defaults:
                 for imp_src in preserved.needed_imports:
                     needed_import_sources[imp_src] = None
         for imp_src in needed_import_sources:
-            edits.append(
-                ModuleImportMutation.from_source(
-                    file_path=parsed.file_path,
-                    import_source=imp_src,
-                    rationale=rationale,
-                )
-            )
+            edits.append(ModuleImportMutation.from_source(file_path=parsed.file_path, import_source=imp_src, rationale=rationale))
         return tuple(edits)
 
 

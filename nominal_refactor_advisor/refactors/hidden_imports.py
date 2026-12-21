@@ -132,53 +132,30 @@ class NormalizeRelativeImportsOperation(RepositorySourceReprovedOperation):
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         file_path = self.target.file_path
         if file_path is None:
-            raise ValueError("normalize_relative_imports requires file_path")
+            raise ValueError('normalize_relative_imports requires file_path')
         source_file = snapshot.module_import_graph.source_file_for_path(file_path)
         if source_file is None:
-            raise NeedsInput(
-                f"{file_path!r} has no indexed package identity for relative-import resolution",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'{file_path!r} has no indexed package identity for relative-import resolution', NeededInput.PROOF)
         identity = source_file.module_path_identity
         parsed = snapshot.parsed_module_for_source_path(file_path)
         canonical_path = parsed.file_path
-        source_text = snapshot.sources_by_file_path[canonical_path]
-        source_lines = source_text.splitlines()
+        source_lines = snapshot.sources_by_file_path[canonical_path].splitlines()
         edits: list[NominalSourceEdit] = []
-        rationale = self.rationale_text(
-            f"Normalize relative imports in {file_path!r} to absolute module paths."
-        )
+        rationale = self.rationale_text(f'Normalize relative imports in {file_path!r} to absolute module paths.')
         for node in ImportFromStatement.within(ast.walk(parsed.module)):
             if node.level <= 0:
                 continue
             resolved = identity.resolve_import_from_module(imported_module=node.module, level=node.level)
             if resolved is None:
-                raise NeedsInput(
-                    f"{file_path}:{node.lineno} relative import cannot be resolved in package {identity.import_name!r}",
-                    NeededInput.PROOF,
-                )
+                raise NeedsInput(f'{file_path}:{node.lineno} relative import cannot be resolved in package {identity.import_name!r}', NeededInput.PROOF)
             line_text = source_lines[node.lineno - 1]
             match = _RELATIVE_FROM_RE.match(line_text)
             if match is None:
-                raise NeedsInput(
-                    f"{file_path}:{node.lineno} relative import header could not be matched safely",
-                    NeededInput.PROOF,
-                )
-            new_line = line_text[: match.start(2)] + resolved + line_text[match.end(2) :]
-            edits.append(
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=canonical_path,
-                    start_line=node.lineno,
-                    end_line=node.lineno,
-                    replacement_lines=(new_line.rstrip("\r\n") + "\n",),
-                    rationale=rationale,
-                )
-            )
+                raise NeedsInput(f'{file_path}:{node.lineno} relative import header could not be matched safely', NeededInput.PROOF)
+            new_line = line_text[:match.start(2)] + resolved + line_text[match.end(2):]
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=canonical_path, start_line=node.lineno, end_line=node.lineno, replacement_lines=(new_line.rstrip('\r\n') + '\n',), rationale=rationale))
         if not edits:
-            raise NeedsInput(
-                f"{file_path!r} has no relative imports to normalize",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'{file_path!r} has no relative imports to normalize', NeededInput.PROOF)
         return tuple(edits)
 
 

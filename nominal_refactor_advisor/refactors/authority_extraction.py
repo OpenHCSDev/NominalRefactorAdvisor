@@ -131,24 +131,8 @@ class ExtractAuthorityOperation(AuthoritySourceOperation):
 class DeclareAuthorityOperation(AuthoritySourceOperation):
     """Insert a declared authority boundary and derive its authority claim."""
 
-    def source_edits_from_snapshot(
-        self,
-        context: CodemodSourceSnapshot,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[PhysicalSourceEdit, ...]:
         authority_claim = self.required_authority_claim(context)
         source_path = authority_claim.file_path
-        source = context.sources_by_file_path[source_path]
-        insertion_line = ModuleImportInsertionPoint(
-            source,
-            source_path,
-            context.module_nodes_by_file_path[source_path],
-        ).line_number
-        return (
-            SourceInsertion(
-                file_path=source_path,
-                insertion_line=insertion_line,
-                inserted_lines=SourceTargetEditor.source_lines(self.authority_source),
-                rationale=self.rationale
-                or (f"Declare authority {authority_claim.claimed_symbol!r}."),
-            ),
-        )
+        insertion_line = ModuleImportInsertionPoint(context.sources_by_file_path[source_path], source_path, context.module_nodes_by_file_path[source_path]).line_number
+        return (SourceInsertion(file_path=source_path, insertion_line=insertion_line, inserted_lines=SourceTargetEditor.source_lines(self.authority_source), rationale=self.rationale or f'Declare authority {authority_claim.claimed_symbol!r}.'),)

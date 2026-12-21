@@ -73,8 +73,7 @@ def _node_line_bounds(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDe
     start_line = node.lineno
     if node.decorator_list:
         start_line = min(start_line, node.decorator_list[0].lineno)
-    end_line = node.end_lineno or node.lineno
-    return start_line, end_line
+    return (start_line, node.end_lineno or node.lineno)
 
 
 def _declared_member_names(node: ast.ClassDef) -> frozenset[str]:
@@ -293,22 +292,14 @@ def _find_direct_wrapper_calls(
 class InlineDelegatingWrapperOperation(RepositorySourceReprovedOperation):
     """Fold a single-owner delegating wrapper/facade back onto its owner class."""
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         wrapper = OverlapClass.require(snapshot, self.target)
         index = snapshot.overlap_class_index
         if index.descendant_symbols(wrapper.symbol):
-            raise NeedsInput(
-                f"`{wrapper.qualname}` has subclasses and cannot be mechanically inlined.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{wrapper.qualname}` has subclasses and cannot be mechanically inlined.', NeededInput.PROOF)
         fields = _extract_wrapper_fields(wrapper.node)
         if not fields or len(fields) > 2:
-            raise NeedsInput(
-                f"`{wrapper.qualname}` declares {len(fields)} field(s); expected 1 (facade) or 2 (bound wrapper).",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{wrapper.qualname}` declares {len(fields)} field(s); expected 1 (facade) or 2 (bound wrapper).', NeededInput.PROOF)
         owner_candidates: list[tuple[str, str]] = []
         extra_field: tuple[str, str | None] | None = None
         for fname, ftype, raw_ann in fields:
@@ -317,107 +308,41 @@ class InlineDelegatingWrapperOperation(RepositorySourceReprovedOperation):
             else:
                 extra_field = (fname, raw_ann)
         if len(owner_candidates) != 1:
-            raise NeedsInput(
-                f"`{wrapper.qualname}` does not have a single unambiguous repo owner field.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{wrapper.qualname}` does not have a single unambiguous repo owner field.', NeededInput.PROOF)
         owner_field, owner_type_name = owner_candidates[0]
         owner_syms = index.symbols_by_simple_name.get(owner_type_name, ())
         if len(owner_syms) != 1:
-            raise NeedsInput(
-                f"owner type `{owner_type_name}` resolves to {len(owner_syms)} classes.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'owner type `{owner_type_name}` resolves to {len(owner_syms)} classes.', NeededInput.PROOF)
         owner = OverlapClass.for_symbol(snapshot, owner_syms[0])
         if owner.file_path != wrapper.file_path:
-            raise NeedsInput(
-                f"wrapper `{wrapper.qualname}` and owner `{owner.qualname}` are in different files.",
-                NeededInput.PROOF,
-            )
-
-        methods = [
-            stmt
-            for stmt in wrapper.node.body
-            if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef)
-            and not (stmt.name.startswith("__") and stmt.name.endswith("__"))
-        ]
+            raise NeedsInput(f'wrapper `{wrapper.qualname}` and owner `{owner.qualname}` are in different files.', NeededInput.PROOF)
+        methods = [stmt for stmt in wrapper.node.body if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef) and (not (stmt.name.startswith('__') and stmt.name.endswith('__')))]
         if not methods:
-            raise NeedsInput(
-                f"`{wrapper.qualname}` has no non-dunder methods to fold onto `{owner.qualname}`.",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{wrapper.qualname}` has no non-dunder methods to fold onto `{owner.qualname}`.', NeededInput.PROOF)
         owner_members = _declared_member_names(owner.node)
         collisions = [m.name for m in methods if m.name in owner_members]
         if collisions:
-            raise NeedsInput(
-                f"`{owner.qualname}` already defines {', '.join(collisions)}.",
-                NeededInput.PROOF,
-            )
-
-        method_names = frozenset(m.name for m in methods)
-        call_edits = _find_direct_wrapper_calls(
-            snapshot,
-            wrapper.file_path,
-            wrapper.facts.simple_name,
-            method_names,
-            expected_ctor_args=len(fields),
-        )
-
-        wrapper_src = snapshot.sources_by_file_path[wrapper.file_path]
-        wrapper_lines = wrapper_src.splitlines(keepends=True)
-        owner_indent = " " * (owner.node.col_offset + 4)
+            raise NeedsInput(f"`{owner.qualname}` already defines {', '.join(collisions)}.", NeededInput.PROOF)
+        method_names = frozenset((m.name for m in methods))
+        call_edits = _find_direct_wrapper_calls(snapshot, wrapper.file_path, wrapper.facts.simple_name, method_names, expected_ctor_args=len(fields))
+        wrapper_lines = snapshot.sources_by_file_path[wrapper.file_path].splitlines(keepends=True)
+        owner_indent = ' ' * (owner.node.col_offset + 4)
         folded_blocks: list[list[str]] = []
         for method in methods:
             m_start, m_end = _node_line_bounds(method)
-            m_src = "".join(wrapper_lines[m_start - 1 : m_end])
-            folded_blocks.append(
-                _rewrite_method_for_owner(
-                    method,
-                    m_src,
-                    owner_field,
-                    (extra_field,) if extra_field is not None else (),
-                    owner_indent,
-                )
-            )
+            m_src = ''.join(wrapper_lines[m_start - 1:m_end])
+            folded_blocks.append(_rewrite_method_for_owner(method, m_src, owner_field, (extra_field,) if extra_field is not None else (), owner_indent))
         folded_lines: list[str] = []
         for idx, block in enumerate(folded_blocks):
             if idx > 0:
-                folded_lines.append("\n")
+                folded_lines.append('\n')
             folded_lines.extend(block)
-
-        rationale = self.rationale_text(
-            f"Folds delegating wrapper `{wrapper.qualname}` onto sole owner `{owner.qualname}` "
-            f"and deletes `{wrapper.qualname}`."
-        )
-        edits: list[NominalSourceEdit] = [
-            _append_methods_to_class_edit(
-                owner.node,
-                owner.file_path,
-                snapshot.sources_by_file_path[owner.file_path],
-                folded_lines,
-                rationale,
-            )
-        ]
+        rationale = self.rationale_text(f'Folds delegating wrapper `{wrapper.qualname}` onto sole owner `{owner.qualname}` and deletes `{wrapper.qualname}`.')
+        edits: list[NominalSourceEdit] = [_append_methods_to_class_edit(owner.node, owner.file_path, snapshot.sources_by_file_path[owner.file_path], folded_lines, rationale)]
         w_start, w_end = _node_line_bounds(wrapper.node)
-        edits.append(
-            SourceSpanEdit.from_replacement_lines(
-                file_path=wrapper.file_path,
-                start_line=w_start,
-                end_line=w_end,
-                replacement_lines=(),
-                rationale=rationale,
-            )
-        )
+        edits.append(SourceSpanEdit.from_replacement_lines(file_path=wrapper.file_path, start_line=w_start, end_line=w_end, replacement_lines=(), rationale=rationale))
         for c_path, c_line, _old, new_line in call_edits:
-            edits.append(
-                SourceSpanEdit.from_replacement_lines(
-                    file_path=c_path,
-                    start_line=c_line,
-                    end_line=c_line,
-                    replacement_lines=(new_line,),
-                    rationale=rationale,
-                )
-            )
+            edits.append(SourceSpanEdit.from_replacement_lines(file_path=c_path, start_line=c_line, end_line=c_line, replacement_lines=(new_line,), rationale=rationale))
         return tuple(edits)
 
 
@@ -1007,8 +932,7 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         end_col = node.end_col_offset
         if end_ln is None or end_col is None:
             return False
-        method_name = self._direct_aliases[node.id]
-        self._active_range_stack[-1].append((node.lineno, node.col_offset, end_ln, end_col, f'{self._owner_qualname}.{method_name}'))
+        self._active_range_stack[-1].append((node.lineno, node.col_offset, end_ln, end_col, f'{self._owner_qualname}.{self._direct_aliases[node.id]}'))
         return True
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
@@ -1031,41 +955,27 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
             self.generic_visit(node)
             return
         if not node.args:
-            self.refusal = (
-                f"`{method_name}(...)` call at `{self._file_path}:{node.lineno}` "
-                f"does not pass the owner positionally."
-            )
+            self.refusal = f'`{method_name}(...)` call at `{self._file_path}:{node.lineno}` does not pass the owner positionally.'
             return
         arg0 = node.args[0]
         if self._shape.is_starred(arg0):
-            self.refusal = (
-                f"`{method_name}(*...)` call at `{self._file_path}:{node.lineno}` "
-                f"uses starred positional arguments."
-            )
+            self.refusal = f'`{method_name}(*...)` call at `{self._file_path}:{node.lineno}` uses starred positional arguments.'
             return
         expected_first = self._first_params_by_method[method_name]
         for kw in node.keywords:
             if kw.arg == expected_first:
-                self.refusal = (
-                    f"`{method_name}(...)` call at `{self._file_path}:{node.lineno}` "
-                    f"passes `{expected_first}=` by keyword."
-                )
+                self.refusal = f'`{method_name}(...)` call at `{self._file_path}:{node.lineno}` passes `{expected_first}=` by keyword.'
                 return
         call_end_ln = node.end_lineno
         call_end_col = node.end_col_offset
         arg0_end_ln = arg0.end_lineno
         arg0_end_col = arg0.end_col_offset
         if call_end_ln is None or call_end_col is None:
-            self.refusal = (
-                f"missing column span for `{method_name}` call at `{self._file_path}:{node.lineno}`."
-            )
+            self.refusal = f'missing column span for `{method_name}` call at `{self._file_path}:{node.lineno}`.'
             return
         if arg0_end_ln is None or arg0_end_col is None:
-            self.refusal = (
-                f"missing receiver span for `{method_name}` call at `{self._file_path}:{node.lineno}`."
-            )
+            self.refusal = f'missing receiver span for `{method_name}` call at `{self._file_path}:{node.lineno}`.'
             return
-
         self._active_range_stack.append([])
         for arg in node.args:
             self.visit(arg)
@@ -1078,60 +988,27 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
                 self._active_range_stack.pop()
                 return
         inner_ranges = self._active_range_stack.pop()
-
         arg0_start_byte = self._starts[arg0.lineno - 1] + arg0.col_offset
         arg0_end_byte = self._starts[arg0_end_ln - 1] + arg0_end_col
-        recv_src = _apply_ranges_to_byte_span(
-            self._full_bytes,
-            self._starts,
-            arg0_start_byte,
-            arg0_end_byte,
-            inner_ranges,
-        )
+        recv_src = _apply_ranges_to_byte_span(self._full_bytes, self._starts, arg0_start_byte, arg0_end_byte, inner_ranges)
         needs_parens = not _AtomicUnwrapExprProbe.is_atomic(arg0)
         if not needs_parens and recv_src.isdecimal():
             needs_parens = True
         if needs_parens:
-            recv_src = f"({recv_src})"
-
-        rest_src = ""
+            recv_src = f'({recv_src})'
+        rest_src = ''
         if len(node.args) > 1 or node.keywords:
-            first_rest: ast.expr | ast.keyword = (
-                node.args[1] if len(node.args) > 1 else node.keywords[0]
-            )
-            first_rest_start = self._starts[first_rest.lineno - 1] + first_rest.col_offset
-            comma_idx = _find_arg_separator_comma(
-                self._full_bytes, arg0_end_byte, first_rest_start
-            )
+            first_rest: ast.expr | ast.keyword = node.args[1] if len(node.args) > 1 else node.keywords[0]
+            comma_idx = _find_arg_separator_comma(self._full_bytes, arg0_end_byte, self._starts[first_rest.lineno - 1] + first_rest.col_offset)
             if comma_idx < 0:
-                self.refusal = (
-                    f"could not locate argument separator in `{method_name}(...)` call "
-                    f"at `{self._file_path}:{node.lineno}`."
-                )
+                self.refusal = f'could not locate argument separator in `{method_name}(...)` call at `{self._file_path}:{node.lineno}`.'
                 return
             call_end_byte = self._starts[call_end_ln - 1] + call_end_col
-            rest_start_byte = _skip_inline_spaces_after_comma(
-                self._full_bytes, comma_idx + 1, call_end_byte - 1
-            )
-            rest_src = _apply_ranges_to_byte_span(
-                self._full_bytes,
-                self._starts,
-                rest_start_byte,
-                call_end_byte - 1,
-                inner_ranges,
-            )
-
+            rest_start_byte = _skip_inline_spaces_after_comma(self._full_bytes, comma_idx + 1, call_end_byte - 1)
+            rest_src = _apply_ranges_to_byte_span(self._full_bytes, self._starts, rest_start_byte, call_end_byte - 1, inner_ranges)
         if mod_alias:
             self.rewritten_module_aliases.add(mod_alias)
-        self._active_range_stack[-1].append(
-            (
-                node.lineno,
-                node.col_offset,
-                call_end_ln,
-                call_end_col,
-                f"{recv_src}.{method_name}({rest_src})",
-            )
-        )
+        self._active_range_stack[-1].append((node.lineno, node.col_offset, call_end_ln, call_end_col, f'{recv_src}.{method_name}({rest_src})'))
 
     def _visit_func_signature_in_enclosing_scope(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef
@@ -1314,29 +1191,16 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
         rewriter.visit(tree)
         return rewriter
 
-    def rewrite_moved_function_lines(
-        self,
-        fn: ast.FunctionDef | ast.AsyncFunctionDef,
-        first_arg: ast.arg,
-        owner_indent: str,
-    ) -> list[str]:
+    def rewrite_moved_function_lines(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, first_arg: ast.arg, owner_indent: str) -> list[str]:
         """Rewrite `fn` into a method on `owner` using exact UTF-8 AST spans."""
         other_params = _all_parameter_names(fn.args) - {first_arg.arg}
-        if first_arg.arg != "self" and "self" in other_params:
-            raise NeedsInput(
-                f"`{fn.name}` already has a parameter named `self`.",
-                NeededInput.PROOF,
-            )
+        if first_arg.arg != 'self' and 'self' in other_params:
+            raise NeedsInput(f'`{fn.name}` already has a parameter named `self`.', NeededInput.PROOF)
         arg_end_ln = first_arg.end_lineno
         arg_end_col = first_arg.end_col_offset
         if arg_end_ln is None or arg_end_col is None:
-            raise NeedsInput(
-                f"missing source span for first parameter of `{fn.name}`.",
-                NeededInput.PROOF,
-            )
-        self._active_range_stack[0].append(
-            (first_arg.lineno, first_arg.col_offset, arg_end_ln, arg_end_col, "self")
-        )
+            raise NeedsInput(f'missing source span for first parameter of `{fn.name}`.', NeededInput.PROOF)
+        self._active_range_stack[0].append((first_arg.lineno, first_arg.col_offset, arg_end_ln, arg_end_col, 'self'))
         for default in fn.args.defaults:
             self.visit(default)
         for kw_default in fn.args.kw_defaults:
@@ -1352,15 +1216,7 @@ class _MovedFunctionScopeRewriter(FunctionDefVisitorMixin, ast.NodeVisitor):
                 raise NeedsInput(self.refusal, NeededInput.PROOF)
         self._deferred_depth -= 1
         f_start, f_end = _node_line_bounds(fn)
-        span_start = self._starts[f_start - 1]
-        span_end = self._starts[f_end]
-        rewritten = _apply_ranges_to_byte_span(
-            self._full_bytes,
-            self._starts,
-            span_start,
-            span_end,
-            self._active_range_stack[0],
-        )
+        rewritten = _apply_ranges_to_byte_span(self._full_bytes, self._starts, self._starts[f_start - 1], self._starts[f_end], self._active_range_stack[0])
         return reindent_source_lines(rewritten.splitlines(keepends=True), owner_indent)
 
 

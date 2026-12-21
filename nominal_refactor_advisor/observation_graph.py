@@ -112,31 +112,9 @@ class ObservationGraph:
     def fibers(self) -> tuple[ObservationFiber, ...]:
         grouped: dict[_FiberGroupKey, list[StructuralObservation]] = {}
         for observation in self.observations:
-            key = (
-                observation.observation_kind,
-                observation.execution_level,
-                observation.fiber_key,
-            )
-            grouped.setdefault(key, []).append(observation)
-        fibers = [
-            ObservationFiber(
-                observation_kind=kind,
-                execution_level=execution_level,
-                fiber_key=fiber_key,
-                observations=sorted_tuple(
-                    items, key=lambda item: (item.file_path, item.line)
-                ),
-            )
-            for (kind, execution_level, fiber_key), items in grouped.items()
-        ]
-        return sorted_tuple(
-            fibers,
-            key=lambda item: (
-                item.observation_kind,
-                item.execution_level,
-                item.fiber_key,
-            ),
-        )
+            grouped.setdefault((observation.observation_kind, observation.execution_level, observation.fiber_key), []).append(observation)
+        fibers = [ObservationFiber(observation_kind=kind, execution_level=execution_level, fiber_key=fiber_key, observations=sorted_tuple(items, key=lambda item: (item.file_path, item.line))) for (kind, execution_level, fiber_key), items in grouped.items()]
+        return sorted_tuple(fibers, key=lambda item: (item.observation_kind, item.execution_level, item.fiber_key))
 
     @cached_property
     def _fibers_by_axis(self) -> dict[_ObservationAxis, tuple[ObservationFiber, ...]]:
@@ -182,39 +160,14 @@ class ObservationGraph:
         )
 
     @cached_property
-    def _witness_groups_by_axis(
-        self,
-    ) -> _WitnessGroupsByAxis:
-        grouped_by_axis: dict[
-            _ObservationAxis, dict[str, list[StructuralObservation]]
-        ] = {}
+    def _witness_groups_by_axis(self) -> _WitnessGroupsByAxis:
+        grouped_by_axis: dict[_ObservationAxis, dict[str, list[StructuralObservation]]] = {}
         for observation in self.observations:
-            axis = (observation.observation_kind, observation.execution_level)
-            grouped_by_axis.setdefault(axis, {}).setdefault(
-                observation.nominal_witness, []
-            ).append(observation)
-
+            grouped_by_axis.setdefault((observation.observation_kind, observation.execution_level), {}).setdefault(observation.nominal_witness, []).append(observation)
         groups_by_axis: _WitnessGroupsByAxis = {}
         for (observation_kind, execution_level), grouped in grouped_by_axis.items():
-            groups = [
-                NominalWitnessGroup(
-                    observation_kind=observation_kind,
-                    execution_level=execution_level,
-                    nominal_witness=nominal_witness,
-                    observations=sorted_tuple(
-                        items,
-                        key=lambda item: (
-                            item.file_path,
-                            item.line,
-                            item.owner_symbol,
-                        ),
-                    ),
-                )
-                for nominal_witness, items in grouped.items()
-            ]
-            groups_by_axis[(observation_kind, execution_level)] = sorted_tuple(
-                groups, key=lambda item: item.nominal_witness
-            )
+            groups = [NominalWitnessGroup(observation_kind=observation_kind, execution_level=execution_level, nominal_witness=nominal_witness, observations=sorted_tuple(items, key=lambda item: (item.file_path, item.line, item.owner_symbol))) for nominal_witness, items in grouped.items()]
+            groups_by_axis[observation_kind, execution_level] = sorted_tuple(groups, key=lambda item: item.nominal_witness)
         return groups_by_axis
 
     def coherence_cohorts_for(

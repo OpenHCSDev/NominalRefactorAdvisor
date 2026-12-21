@@ -2659,19 +2659,10 @@ class CapturedReferenceKernel(
         )
         return receiver.item_write_effect(owner, query, occurrence, key)
 
-    def _annotation_mutation_resolution(
-        self,
-        context: tuple[CapturedSlotQuery, ContextualMutation],
-        mutation: CompactMutation[CompactVariableAnnotationTarget],
-    ) -> CapturedReferenceResolution | None:
+    def _annotation_mutation_resolution(self, context: tuple[CapturedSlotQuery, ContextualMutation], mutation: CompactMutation[CompactVariableAnnotationTarget]) -> CapturedReferenceResolution | None:
         """Resolve an entry-owned annotation store without replaying its operands."""
-
         query, occurrence = context
-        flow = occurrence.source.context.flow
-        if not flow.entry_annotation_namespace_is_active(mutation):
+        if not occurrence.source.context.flow.entry_annotation_namespace_is_active(mutation):
             return self._item_mutation_resolution(context, mutation)
         local_namespace = occurrence.source.frame.locals
-        if isinstance(local_namespace, OpenCapturedReference):
-            return local_namespace
-        annotation_namespace = local_namespace.annotation_namespace
-        return annotation_namespace.resolve_annotation_mutation(context, mutation, self, occurrence, query)
+        return local_namespace if isinstance(local_namespace, OpenCapturedReference) else local_namespace.annotation_namespace.resolve_annotation_mutation(context, mutation, self, occurrence, query)

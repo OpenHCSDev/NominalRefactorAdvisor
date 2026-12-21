@@ -648,56 +648,21 @@ class RepositoryUnitDelta:
     compiler_interface_changed: frozenset[str] | None = None
 
     @classmethod
-    def from_module_sets(
-        cls,
-        base_modules: ParsedModuleSet,
-        head_modules: ParsedModuleSet,
-        *,
-        changed_module_names: Iterable[str] | None = None,
-        compiler_interface_changed: Iterable[str] | None = None,
-    ) -> RepositoryUnitDelta:
+    def from_module_sets(cls, base_modules: ParsedModuleSet, head_modules: ParsedModuleSet, *, changed_module_names: Iterable[str] | None=None, compiler_interface_changed: Iterable[str] | None=None) -> RepositoryUnitDelta:
         base_by_name = {module.module_name: module for module in base_modules}
         head_by_name = {module.module_name: module for module in head_modules}
-        if changed_module_names is None:
-            candidates = (
-                (frozenset(base_by_name) ^ frozenset(head_by_name))
-                | frozenset(
-                    name
-                    for name in frozenset(base_by_name) & frozenset(head_by_name)
-                    if base_by_name[name].source_signature != head_by_name[name].source_signature
-                )
-            )
-        else:
-            candidates = frozenset(changed_module_names)
-        added = frozenset(name for name in candidates if name in head_by_name and name not in base_by_name)
-        removed = frozenset(name for name in candidates if name in base_by_name and name not in head_by_name)
+        candidates = frozenset(base_by_name) ^ frozenset(head_by_name) | frozenset((name for name in frozenset(base_by_name) & frozenset(head_by_name) if base_by_name[name].source_signature != head_by_name[name].source_signature)) if changed_module_names is None else frozenset(changed_module_names)
+        added = frozenset((name for name in candidates if name in head_by_name and name not in base_by_name))
+        removed = frozenset((name for name in candidates if name in base_by_name and name not in head_by_name))
         deltas: dict[str, ModuleUnitDelta] = {}
         for name in sorted(candidates):
             base_mod = base_by_name.get(name)
             head_mod = head_by_name.get(name)
-            base_units = (
-                ModuleDeclarationUnits.empty(name)
-                if base_mod is None
-                else ModuleDeclarationUnits.from_parsed_module(base_mod)
-            )
-            head_units = (
-                ModuleDeclarationUnits.empty(name)
-                if head_mod is None
-                else ModuleDeclarationUnits.from_parsed_module(head_mod)
-            )
+            base_units = ModuleDeclarationUnits.empty(name) if base_mod is None else ModuleDeclarationUnits.from_parsed_module(base_mod)
+            head_units = ModuleDeclarationUnits.empty(name) if head_mod is None else ModuleDeclarationUnits.from_parsed_module(head_mod)
             deltas[name] = ModuleUnitDelta.between(name, base_units, head_units)
-        compiler_set = (
-            None
-            if compiler_interface_changed is None
-            else frozenset(compiler_interface_changed)
-        )
-        return cls(
-            changed_modules=candidates,
-            added_modules=added,
-            removed_modules=removed,
-            module_deltas=deltas,
-            compiler_interface_changed=compiler_set,
-        )
+        compiler_set = None if compiler_interface_changed is None else frozenset(compiler_interface_changed)
+        return cls(changed_modules=candidates, added_modules=added, removed_modules=removed, module_deltas=deltas, compiler_interface_changed=compiler_set)
 
     @property
     def interface_changed_modules(self) -> frozenset[str]:
@@ -977,90 +942,39 @@ class SourceDependencyGraph:
                     referencers.add(owner)
         return frozenset(referencers)
 
-    def invalidation_plan(
-        self,
-        changed_modules: Iterable[str],
-        *,
-        unit_delta: RepositoryUnitDelta | None = None,
-        base_graph: SourceDependencyGraph | None = None,
-    ) -> DependencyInvalidationPlan:
+    def invalidation_plan(self, changed_modules: Iterable[str], *, unit_delta: RepositoryUnitDelta | None=None, base_graph: SourceDependencyGraph | None=None) -> DependencyInvalidationPlan:
         """Compute the exact affected module sets for `changed_modules`."""
-
         changed = frozenset(changed_modules)
         direct_importers: set[str] = set()
         for mod in changed:
             direct_importers.update(self.reverse_import_graph.neighbors.get(mod, ()))
             if base_graph is not None:
                 direct_importers.update(base_graph.reverse_import_graph.neighbors.get(mod, ()))
-
         transitive = set(self.reverse_import_graph.closure_from(changed))
         if base_graph is not None:
             transitive.update(base_graph.reverse_import_graph.closure_from(changed))
-
         if unit_delta is None:
             family = set(self.class_family_modules_for(changed, class_names=None))
             if base_graph is not None:
                 family.update(base_graph.class_family_modules_for(changed, class_names=None))
         elif unit_delta.changed_classes:
-            family = set(
-                self.class_family_modules_for(changed, class_names=unit_delta.changed_classes)
-            )
+            family = set(self.class_family_modules_for(changed, class_names=unit_delta.changed_classes))
             if base_graph is not None:
-                family.update(
-                    base_graph.class_family_modules_for(
-                        changed, class_names=unit_delta.changed_classes
-                    )
-                )
+                family.update(base_graph.class_family_modules_for(changed, class_names=unit_delta.changed_classes))
         else:
             family = set()
-
-        symbol_names = (
-            unit_delta.interface_changed_names if unit_delta is not None else frozenset()
-        )
-        member_names = (
-            unit_delta.changed_member_names if unit_delta is not None else frozenset()
-        )
-        referencers = set(
-            self.symbol_referencing_modules(
-                changed,
-                symbol_names=symbol_names,
-                member_names=member_names,
-            )
-        )
+        symbol_names = unit_delta.interface_changed_names if unit_delta is not None else frozenset()
+        member_names = unit_delta.changed_member_names if unit_delta is not None else frozenset()
+        referencers = set(self.symbol_referencing_modules(changed, symbol_names=symbol_names, member_names=member_names))
         if base_graph is not None:
-            referencers.update(
-                base_graph.symbol_referencing_modules(
-                    changed,
-                    symbol_names=symbol_names,
-                    member_names=member_names,
-                )
-            )
-
-        interface_changed = (
-            unit_delta.interface_changed_modules if unit_delta is not None else changed
-        )
+            referencers.update(base_graph.symbol_referencing_modules(changed, symbol_names=symbol_names, member_names=member_names))
+        interface_changed = unit_delta.interface_changed_modules if unit_delta is not None else changed
         interface_importers: set[str] = set()
         for mod in interface_changed:
             interface_importers.update(self.reverse_import_graph.neighbors.get(mod, ()))
             if base_graph is not None:
-                interface_importers.update(
-                    base_graph.reverse_import_graph.neighbors.get(mod, ())
-                )
-        interface_affected = (
-            changed
-            | interface_importers
-            | family
-            | referencers
-        )
-        return DependencyInvalidationPlan(
-            changed_modules=changed,
-            direct_importers=frozenset(direct_importers),
-            transitive_importers=frozenset(transitive),
-            family_modules=frozenset(family),
-            symbol_referencers=frozenset(referencers),
-            interface_changed_modules=interface_changed,
-            interface_affected_modules=frozenset(interface_affected),
-        )
+                interface_importers.update(base_graph.reverse_import_graph.neighbors.get(mod, ()))
+        return DependencyInvalidationPlan(changed_modules=changed, direct_importers=frozenset(direct_importers), transitive_importers=frozenset(transitive), family_modules=frozenset(family), symbol_referencers=frozenset(referencers), interface_changed_modules=interface_changed, interface_affected_modules=frozenset(changed | interface_importers | family | referencers))
 
 
 def _module_family_content_signature(module: ParsedModule, family: type[CollectedFamily[object]]) -> str | None:
@@ -1650,10 +1564,7 @@ ExecutedUnits = declare_record('ExecutedUnits', [('units', 'frozenset[CodeUnit]'
 
 
 def _code_loaded_names(code: types.CodeType) -> frozenset[str]:
-    names: set[str] = set()
-    for instr in dis.get_instructions(code):
-        if instr.opname in _LOAD_OPNAMES and instr.argval is not None:
-            names.add(str(instr.argval))
+    names: set[str] = {str(instr.argval) for instr in dis.get_instructions(code) if instr.opname in _LOAD_OPNAMES and instr.argval is not None}
     return frozenset(names)
 
 
@@ -1944,11 +1855,8 @@ class BuildReads(_ObservedReadSurface):
         return frozenset(closed)
 
     def _module_to_path(self, module_name: str) -> str | None:
-        rel = module_name.replace(".", "/")
-        for candidate in (f"{rel}.py", f"{rel}/__init__.py"):
-            if candidate in self.modules:
-                return candidate
-        return None
+        rel = module_name.replace('.', '/')
+        return next((candidate for candidate in (f'{rel}.py', f'{rel}/__init__.py') if candidate in self.modules), None)
 
     def _resolve_family_members(self, base_name: str) -> tuple[tuple[str, str], ...]:
         seen: set[tuple[str, str]] = set()

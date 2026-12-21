@@ -241,24 +241,14 @@ def _quoted_annotation_unwrapper_fn(expr: ast.expr) -> ast.expr:
     match expr:
         case ast.Constant() as node:
             try:
-                text = node.value + ''
-                unwrapped = ast.parse(text, mode='eval').body
+                unwrapped = ast.parse(node.value + '', mode='eval').body
             except (SyntaxError, TypeError):
                 unwrapped = None
     return expr if unwrapped is None else unwrapped
 
 
-def _element_type_assignable(
-    snapshot: CodemodSourceSnapshot,
-    sub_mod: ParsedModule,
-    sub_elem: ast.expr,
-    sub_line: int,
-    root_mod: ParsedModule,
-    root_elem: ast.expr,
-    root_line: int,
-) -> bool:
+def _element_type_assignable(snapshot: CodemodSourceSnapshot, sub_mod: ParsedModule, sub_elem: ast.expr, sub_line: int, root_mod: ParsedModule, root_elem: ast.expr, root_line: int) -> bool:
     """Whether `sub_elem` matches or is a scanned subclass of `root_elem`."""
-
     sub_expr = _quoted_annotation_unwrapper_fn(sub_elem)
     root_expr = _quoted_annotation_unwrapper_fn(root_elem)
     if ast.unparse(sub_expr) == ast.unparse(root_expr):
@@ -266,12 +256,7 @@ def _element_type_assignable(
     bindings = snapshot.module_binding_proof
     sub_w = bindings.reference_or_builtin_witness_at(sub_mod, sub_expr, line=sub_line)
     root_w = bindings.reference_or_builtin_witness_at(root_mod, root_expr, line=root_line)
-    if sub_w is None or root_w is None:
-        return False
-    if sub_w.qualified_name == root_w.qualified_name:
-        return True
-    index = snapshot.compact_class_index
-    return root_w.qualified_name in index.ancestor_symbols(sub_w.qualified_name)
+    return False if sub_w is None or root_w is None else True if sub_w.qualified_name == root_w.qualified_name else root_w.qualified_name in snapshot.compact_class_index.ancestor_symbols(sub_w.qualified_name)
 
 
 def _resolve_zero_one_hierarchy(
@@ -525,31 +510,15 @@ class _ActivePushedLoop:
         )
         return ("", *(f"    {line}" if line else "" for line in held_method.splitlines()))
 
-    def call_site_replacements(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        method_name: str,
-    ) -> tuple[tuple[str, SourceTextSpanReplacement], ...]:
+    def call_site_replacements(self, snapshot: CodemodSourceSnapshot, method_name: str) -> tuple[tuple[str, SourceTextSpanReplacement], ...]:
         geom = SourceTextGeometry(snapshot.sources_by_file_path[self.consumer.file_path])
         call_start, call_end = geom.required_node_offsets(self.consumer.call_expr)
         call_src = geom.source[call_start:call_end]
         if isinstance(self.consumer.call_expr, ast.Await):
-            call_src = f"({call_src})"
-        span_start, span_end, indent = _statement_full_line_span(
-            geom, self.consumer.for_stmt
-        )
-        args_text = ", ".join(self.consumer.call_arg_exprs)
-        replacement = f"{indent}{call_src}.{method_name}({args_text})\n"
-        return (
-            (
-                self.consumer.file_path,
-                SourceTextSpanReplacement(
-                    start_offset=span_start,
-                    end_offset=span_end,
-                    replacement_source=replacement,
-                ),
-            ),
-        )
+            call_src = f'({call_src})'
+        span_start, span_end, indent = _statement_full_line_span(geom, self.consumer.for_stmt)
+        args_text = ', '.join(self.consumer.call_arg_exprs)
+        return ((self.consumer.file_path, SourceTextSpanReplacement(start_offset=span_start, end_offset=span_end, replacement_source=f'{indent}{call_src}.{method_name}({args_text})\n')),)
 
     def owner_pick_hint(self) -> str:
         return "; also supply `hoisted_name` for the pushed `for`-loop method (defaults to `apply`)"
@@ -782,21 +751,16 @@ _SIGNATURE_PRESERVING_DECORATORS: frozenset[str] = frozenset(
 
 def _call_compatible_with_function(call: ast.Call, fn: FunctionNode) -> bool:
     """Whether `call` can bind statically to `fn` without raising TypeError on argument shape."""
-
     kw = CallKeywords.of(call.keywords)
-    if kw.splats or any(isinstance(arg, ast.Starred) for arg in call.args):
+    if kw.splats or any((isinstance(arg, ast.Starred) for arg in call.args)):
         return True
-    dec_names = tuple(
-        ExpressionReference.decoded(dec).terminal_name for dec in fn.decorator_list
-    )
-    if any(name not in _SIGNATURE_PRESERVING_DECORATORS for name in dec_names):
+    dec_names = tuple((ExpressionReference.decoded(dec).terminal_name for dec in fn.decorator_list))
+    if any((name not in _SIGNATURE_PRESERVING_DECORATORS for name in dec_names)):
         return True
-    if "staticmethod" in dec_names:
+    if 'staticmethod' in dec_names:
         bound_counts: tuple[int, ...] = (0,)
-    elif "classmethod" in dec_names:
-        bound_counts = (1,)
     else:
-        bound_counts = (1, 0)
+        bound_counts = (1,) if 'classmethod' in dec_names else (1, 0)
     pos_count = len(call.args)
     kw_names = frozenset(kw.named)
     args = fn.args
@@ -804,39 +768,26 @@ def _call_compatible_with_function(call: ast.Call, fn: FunctionNode) -> bool:
     has_kwarg = bool(args.kwarg)
     all_pos = (*args.posonlyargs, *args.args)
     pos_defaults_start = len(all_pos) - len(args.defaults)
-    required_kwonly = frozenset(
-        arg.arg
-        for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True)
-        if default is None
-    )
-    kwonly_names = frozenset(arg.arg for arg in args.kwonlyargs)
+    required_kwonly = frozenset((arg.arg for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True) if default is None))
+    kwonly_names = frozenset((arg.arg for arg in args.kwonlyargs))
     for bound in bound_counts:
-        if bound > len(all_pos) and not has_vararg:
+        if bound > len(all_pos) and (not has_vararg):
             continue
         rem_pos = all_pos[bound:]
-        if pos_count > len(rem_pos) and not has_vararg:
+        if pos_count > len(rem_pos) and (not has_vararg):
             continue
         rem_posonly_len = max(0, len(args.posonlyargs) - bound)
-        filled_regular = {
-            arg.arg
-            for idx, arg in enumerate(rem_pos[: min(pos_count, len(rem_pos))])
-            if idx >= rem_posonly_len
-        }
+        filled_regular = {arg.arg for idx, arg in enumerate(rem_pos[:min(pos_count, len(rem_pos))]) if idx >= rem_posonly_len}
         if kw_names & filled_regular:
             continue
-        available_regular = {
-            arg.arg
-            for idx, arg in enumerate(rem_pos)
-            if idx >= rem_posonly_len and arg.arg not in filled_regular
-        }
-        if not has_kwarg and not kw_names.issubset(available_regular | kwonly_names):
+        available_regular = {arg.arg for idx, arg in enumerate(rem_pos) if idx >= rem_posonly_len and arg.arg not in filled_regular}
+        if not has_kwarg and (not kw_names.issubset(available_regular | kwonly_names)):
             continue
         if not required_kwonly.issubset(kw_names):
             continue
         missing_required_pos = False
         for idx in range(pos_count, len(rem_pos)):
-            orig_idx = bound + idx
-            if orig_idx >= pos_defaults_start:
+            if bound + idx >= pos_defaults_start:
                 continue
             if idx < rem_posonly_len or rem_pos[idx].arg not in kw_names:
                 missing_required_pos = True
@@ -957,98 +908,44 @@ def _resolved_non_reaching_receiver(
     )
 
 
-def _collect_closed_consumers(
-    snapshot: CodemodSourceSnapshot,
-    source_path: str,
-    enclosure: FunctionEnclosure,
-    function: FunctionNode,
-    hierarchy: _ResolvedZeroOneHierarchy,
-) -> tuple[_ZeroOneConsumer, ...]:
+def _collect_closed_consumers(snapshot: CodemodSourceSnapshot, source_path: str, enclosure: FunctionEnclosure, function: FunctionNode, hierarchy: _ResolvedZeroOneHierarchy) -> tuple[_ZeroOneConsumer, ...]:
     """Prove every reference to `function` (or its overriding hierarchy) is a closed iterable/loop call."""
-
-    is_private = function.name.startswith("_")
+    is_private = function.name.startswith('_')
     is_async = isinstance(function, ast.AsyncFunctionDef)
     bindings = snapshot.module_binding_proof
     source_module = snapshot.parsed_module_for_source_path(source_path)
     owner_symbol = enclosure.declaring_class_symbol(snapshot)
     consumers: list[_ZeroOneConsumer] = []
-
     if owner_symbol is None:
         if enclosure.enclosing_function_chain():
-            raise NeedsInput(
-                f"`{function.name}` is nested inside another function; cannot prove closed callers",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{function.name}` is nested inside another function; cannot prove closed callers', NeededInput.PROOF)
         if _module_exports_name(source_module.module, function.name):
-            raise NeedsInput(
-                f"`{function.name}` is listed in `__all__`; callers are not closed",
-                NeededInput.PROOF,
-            )
-        target_symbol = f"{source_module.module_name}.{function.name}"
+            raise NeedsInput(f'`{function.name}` is listed in `__all__`; callers are not closed', NeededInput.PROOF)
+        target_symbol = f'{source_module.module_name}.{function.name}'
         for mod in snapshot.parsed_modules:
             if function.name not in mod.source:
                 continue
             node_index = mod.fact(ModuleNodeIndex)
-            candidates: tuple[ast.Name | ast.Attribute, ...] = (
-                *(
-                    name_node
-                    for name_node in node_index.names_by_id.get(function.name, ())
-                    if isinstance(name_node.ctx, ast.Load)
-                ),
-                *node_index.attributes_by_attr.get(function.name, ()),
-            )
+            candidates: tuple[ast.Name | ast.Attribute, ...] = (*(name_node for name_node in node_index.names_by_id.get(function.name, ()) if isinstance(name_node.ctx, ast.Load)), *node_index.attributes_by_attr.get(function.name, ()))
             for node in candidates:
-                witness = bindings.reference_or_builtin_witness_at(
-                    mod, node, line=node.lineno
-                )
+                witness = bindings.reference_or_builtin_witness_at(mod, node, line=node.lineno)
                 if witness is None or witness.qualified_name != target_symbol:
                     continue
                 parent = node_index.parents.get(node)
                 if not (isinstance(parent, ast.Call) and parent.func is node):
-                    raise NeedsInput(
-                        f"{mod.file_path}:{node.lineno} references `{function.name}` as a value; callers are not closed",
-                        NeededInput.PROOF,
-                    )
-                consumers.append(
-                    _classify_consumer_use(
-                        mod,
-                        node_index,
-                        parent,
-                        is_async=is_async,
-                        function_name=function.name,
-                        source_path=hierarchy.family_file_path,
-                    )
-                )
-        if not is_private and not consumers:
-            raise NeedsInput(
-                f"public function `{function.name}` has no scanned callers; cannot prove callers are closed",
-                NeededInput.PROOF,
-            )
+                    raise NeedsInput(f'{mod.file_path}:{node.lineno} references `{function.name}` as a value; callers are not closed', NeededInput.PROOF)
+                consumers.append(_classify_consumer_use(mod, node_index, parent, is_async=is_async, function_name=function.name, source_path=hierarchy.family_file_path))
+        if not is_private and (not consumers):
+            raise NeedsInput(f'public function `{function.name}` has no scanned callers; cannot prove callers are closed', NeededInput.PROOF)
         return tuple(consumers)
-
-    index = snapshot.compact_class_index
-    classes = index.classes_by_symbol
+    classes = snapshot.compact_class_index.classes_by_symbol
     reaching_symbols = hierarchy.reaching_symbols
-    scanned_module_names = frozenset(m.module_name for m in snapshot.parsed_modules)
-    scanned_top_level_packages = frozenset(
-        m.module_name.split(".", 1)[0] for m in snapshot.parsed_modules
-    )
+    scanned_module_names = frozenset((m.module_name for m in snapshot.parsed_modules))
+    scanned_top_level_packages = frozenset((m.module_name.split('.', 1)[0] for m in snapshot.parsed_modules))
     owner_qualname = classes[owner_symbol].qualname
-    reaching_files = frozenset(
-        (
-            hierarchy.family_file_path,
-            *(
-                classes[sym].file_path
-                for sym in reaching_symbols
-                if sym in classes
-            ),
-        )
-    )
-
+    reaching_files = frozenset((hierarchy.family_file_path, *(classes[sym].file_path for sym in reaching_symbols if sym in classes)))
     definite_hits: list[tuple[ParsedModule, ModuleNodeIndex, ast.Attribute, ast.Call | None]] = []
-    deferred_checks: list[
-        tuple[ParsedModule, ModuleNodeIndex, ast.Attribute, ast.Call | None, ReceiverSpan]
-    ] = []
+    deferred_checks: list[tuple[ParsedModule, ModuleNodeIndex, ast.Attribute, ast.Call | None, ReceiverSpan]] = []
     for mod in snapshot.parsed_modules:
         if function.name not in mod.source:
             continue
@@ -1058,107 +955,42 @@ def _collect_closed_consumers(
             continue
         reaching_class_ranges: list[tuple[int, int]] = []
         if mod.file_path in reaching_files:
-            for _cls_idx, cls_node in mod.syntax_index.indexed_nodes_of_type(
-                ast.ClassDef
-            ):
-                sym = f"{mod.module_name}.{cls_node.name}"
+            for _cls_idx, cls_node in mod.syntax_index.indexed_nodes_of_type(ast.ClassDef):
+                sym = f'{mod.module_name}.{cls_node.name}'
                 if sym in reaching_symbols:
-                    reaching_class_ranges.append(
-                        (cls_node.lineno, cls_node.end_lineno or cls_node.lineno)
-                    )
-        local_owner_qualnames = hierarchy.owner_qualnames_by_file.get(
-            mod.file_path, frozenset()
-        )
+                    reaching_class_ranges.append((cls_node.lineno, cls_node.end_lineno or cls_node.lineno))
+        local_owner_qualnames = hierarchy.owner_qualnames_by_file.get(mod.file_path, frozenset())
         for node in attr_nodes:
             parent = node_index.parents.get(node)
-            parent_call = (
-                parent if isinstance(parent, ast.Call) and parent.func is node else None
-            )
-            if isinstance(node.value, ast.Name) and node.value.id in ("self", "cls"):
-                if any(lo <= node.lineno <= hi for lo, hi in reaching_class_ranges):
+            parent_call = parent if isinstance(parent, ast.Call) and parent.func is node else None
+            if isinstance(node.value, ast.Name) and node.value.id in ('self', 'cls'):
+                if any((lo <= node.lineno <= hi for lo, hi in reaching_class_ranges)):
                     definite_hits.append((mod, node_index, node, parent_call))
                     continue
-            if (
-                isinstance(node.value, ast.Name)
-                and node.value.id in local_owner_qualnames
-            ):
+            if isinstance(node.value, ast.Name) and node.value.id in local_owner_qualnames:
                 definite_hits.append((mod, node_index, node, parent_call))
                 continue
-            witness = bindings.reference_or_builtin_witness_at(
-                mod, node.value, line=node.lineno
-            )
+            witness = bindings.reference_or_builtin_witness_at(mod, node.value, line=node.lineno)
             if witness is not None and witness.qualified_name in reaching_symbols:
                 definite_hits.append((mod, node_index, node, parent_call))
                 continue
-            if _resolved_non_reaching_receiver(
-                node.value,
-                node_index.parents,
-                witness,
-                reaching_symbols,
-                classes,
-                scanned_module_names,
-                scanned_top_level_packages,
-            ):
+            if _resolved_non_reaching_receiver(node.value, node_index.parents, witness, reaching_symbols, classes, scanned_module_names, scanned_top_level_packages):
                 continue
-            if parent_call is not None and not _call_compatible_with_hierarchy(
-                parent_call, hierarchy.members
-            ):
+            if parent_call is not None and (not _call_compatible_with_hierarchy(parent_call, hierarchy.members)):
                 continue
-            deferred_checks.append(
-                (
-                    mod,
-                    node_index,
-                    node,
-                    parent_call,
-                    ReceiverSpan.of(mod.file_path, node.value),
-                )
-            )
-
-    inferred_receivers = (
-        snapshot.type_checker.receiver_types(
-            tuple(dict.fromkeys(span for _, _, _, _, span in deferred_checks))
-        )
-        if deferred_checks
-        else {}
-    )
-    receiver_proof = MethodOwnerReceiverProof(
-        snapshot.compact_class_index,
-        snapshot.declared_receiver_typing,
-        reaching_symbols,
-    )
+            deferred_checks.append((mod, node_index, node, parent_call, ReceiverSpan.of(mod.file_path, node.value)))
+    inferred_receivers = snapshot.type_checker.receiver_types(tuple(dict.fromkeys((span for _, _, _, _, span in deferred_checks)))) if deferred_checks else {}
+    receiver_proof = MethodOwnerReceiverProof(snapshot.compact_class_index, snapshot.declared_receiver_typing, reaching_symbols)
     all_hits = list(definite_hits)
     for mod, node_index, node, parent_call, span in deferred_checks:
-        if receiver_proof.reaches(
-            inferred_receivers.get(span),
-            mod,
-            node.value,
-            method_name=function.name,
-            line=node.lineno,
-        ):
+        if receiver_proof.reaches(inferred_receivers.get(span), mod, node.value, method_name=function.name, line=node.lineno):
             all_hits.append((mod, node_index, node, parent_call))
-
     for mod, node_index, node, parent_call in all_hits:
         if parent_call is None:
-            raise NeedsInput(
-                f"{mod.file_path}:{node.lineno} references `.{function.name}` as a value; callers are not closed",
-                NeededInput.PROOF,
-            )
-        consumers.append(
-            _classify_consumer_use(
-                mod,
-                node_index,
-                parent_call,
-                is_async=is_async,
-                function_name=function.name,
-                source_path=hierarchy.family_file_path,
-            )
-        )
-
-    if not is_private and not consumers:
-        raise NeedsInput(
-            f"public method `{owner_qualname}.{function.name}` has no scanned callers; cannot prove callers are closed",
-            NeededInput.PROOF,
-        )
+            raise NeedsInput(f'{mod.file_path}:{node.lineno} references `.{function.name}` as a value; callers are not closed', NeededInput.PROOF)
+        consumers.append(_classify_consumer_use(mod, node_index, parent_call, is_async=is_async, function_name=function.name, source_path=hierarchy.family_file_path))
+    if not is_private and (not consumers):
+        raise NeedsInput(f'public method `{owner_qualname}.{function.name}` has no scanned callers; cannot prove callers are closed', NeededInput.PROOF)
     return tuple(consumers)
 
 

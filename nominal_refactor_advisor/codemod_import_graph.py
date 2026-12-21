@@ -86,10 +86,7 @@ _TopLevelRuntimeImportSpec = declare_record('_TopLevelRuntimeImportSpec', [('lin
 def _runtime_import_specs_visitor_probe(node: ast.AST, identity: PythonModulePathIdentity, lineno: int) -> list[_TopLevelRuntimeImportSpec]:
     match node:
         case ast.Import():
-            _result: list[_TopLevelRuntimeImportSpec] = []
-            for alias in node.names:
-                _result.append(_TopLevelRuntimeImportSpec(lineno, alias.name, ''))
-            return _result
+            return [_TopLevelRuntimeImportSpec(lineno, alias.name, '') for alias in node.names]
         case ast.ImportFrom():
             _result: list[_TopLevelRuntimeImportSpec] = []
             resolved_module = identity.resolve_import_from_module(imported_module=node.module, level=node.level)

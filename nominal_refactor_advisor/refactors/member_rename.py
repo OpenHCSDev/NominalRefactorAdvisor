@@ -438,54 +438,23 @@ class RenamedMember(FamilyMember):
     shadow_only: bool = False
 
     @classmethod
-    def require(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        member_name: str,
-        new_name: str,
-        *,
-        shadow_only: bool = False,
-    ) -> RenamedMember:
+    def require(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, member_name: str, new_name: str, *, shadow_only: bool=False) -> RenamedMember:
         cls.note_receiver_typing()
         source_class = ResolvedClassTarget.from_rewrite_target(snapshot, target)
         if not new_name.isidentifier() or keyword_module.iskeyword(new_name):
-            raise NeedsInput(f"renaming needs a Python identifier for the new name, not {new_name!r}", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput(f'renaming needs a Python identifier for the new name, not {new_name!r}', NeededInput.SOURCE_CHANGE)
         if new_name == member_name:
-            raise NeedsInput(f"renaming needs a new name other than {member_name!r}", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput(f'renaming needs a new name other than {member_name!r}', NeededInput.SOURCE_CHANGE)
         for name in (member_name, new_name):
-            if name.startswith("__"):
-                raise NeedsInput(
-                    f"renaming needs a name the runtime does not read by spelling; {name!r} is a dunder "
-                    "or a private name Python mangles per class",
-                    NeededInput.PROOF,
-                )
-        declaration = next(
-            (
-                statement for statement in source_class.node.body
-                if declared_name(statement) == member_name
-            ),
-            None,
-        )
+            if name.startswith('__'):
+                raise NeedsInput(f'renaming needs a name the runtime does not read by spelling; {name!r} is a dunder or a private name Python mangles per class', NeededInput.PROOF)
+        declaration = next((statement for statement in source_class.node.body if declared_name(statement) == member_name), None)
         renamed: RenamedMember
-        if declaration is None:
-            renamed = RenamedInstanceAttribute.from_constructor(
-                snapshot, source_class, member_name, new_name, shadow_only=shadow_only
-            )
-        else:
-            renamed = cls(snapshot, source_class, declaration, member_name, new_name, shadow_only=shadow_only)
+        renamed = RenamedInstanceAttribute.from_constructor(snapshot, source_class, member_name, new_name, shadow_only=shadow_only) if declaration is None else cls(snapshot, source_class, declaration, member_name, new_name, shadow_only=shadow_only)
         if (field_declaration := renamed._annotated_dataclass_field) is not None:
-            renamed = RenamedDataclassField(
-                snapshot, source_class, field_declaration, member_name, new_name, shadow_only=shadow_only
-            )
-        CodemodProgress.phase(f"proving every lookup of {member_name!r} stays inside its family")
-        NeedsInput.every(
-            renamed.require_dispatch_inside_family,
-            renamed.require_free_new_name,
-            renamed.require_no_name_strings,
-            renamed.require_field_constructions,
-            lambda: renamed.field_keywords,
-        )
+            renamed = RenamedDataclassField(snapshot, source_class, field_declaration, member_name, new_name, shadow_only=shadow_only)
+        CodemodProgress.phase(f'proving every lookup of {member_name!r} stays inside its family')
+        NeedsInput.every(renamed.require_dispatch_inside_family, renamed.require_free_new_name, renamed.require_no_name_strings, renamed.require_field_constructions, lambda: renamed.field_keywords)
         return renamed
 
     @property
@@ -527,22 +496,9 @@ class RenamedMember(FamilyMember):
         if not self.shadow_only:
             super().require_dispatch_inside_family()
             return
-        if self._is_function_declaration() and not self._is_property_declaration():
-            raise NeedsInput(
-                f"{self.where} with --shadow-only applies to non-method shadowing members "
-                "(fields, class attributes, or properties), not method overrides",
-                NeededInput.SOURCE_CHANGE,
-            )
-        refused: list[ValueError] = []
-        for _symbol, owner, spelled in self.foreign_bases:
-            if spelled.split("[", 1)[0].rsplit(".", 1)[-1] in self.NAME_KEYED_BASES:
-                refused.append(
-                    NeedsInput(
-                        f"{self.where} needs every construction and key of `{spelled}` ({owner!r}); "
-                        "its members are built and read by name",
-                        NeededInput.PROOF,
-                    )
-                )
+        if self._is_function_declaration() and (not self._is_property_declaration()):
+            raise NeedsInput(f'{self.where} with --shadow-only applies to non-method shadowing members (fields, class attributes, or properties), not method overrides', NeededInput.SOURCE_CHANGE)
+        refused: list[ValueError] = [NeedsInput(f'{self.where} needs every construction and key of `{spelled}` ({owner!r}); its members are built and read by name', NeededInput.PROOF) for _symbol, owner, spelled in self.foreign_bases if spelled.split('[', 1)[0].rsplit('.', 1)[-1] in self.NAME_KEYED_BASES]
         NeedsInput.refuse_all(refused)
 
     def require_free_new_name(self) -> None:

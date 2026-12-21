@@ -49,9 +49,7 @@ def _end_line_of(stmt: ast.stmt) -> int:
 
 
 def _all_param_names(args: ast.arguments) -> tuple[str, ...]:
-    names: list[str] = []
-    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-        names.append(arg.arg)
+    names: list[str] = [arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
     if args.vararg:
         names.append(args.vararg.arg)
     if args.kwarg:

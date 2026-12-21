@@ -249,15 +249,9 @@ def _staticmethod_wrapper_reader_probe(node: ast.AST, target: ast.AST) -> ast.ex
 def _key_extractor_binding_checker_probe(node: ast.AST, value: ast.AST):
     match node:
         case ast.Assign():
-            _result = False
-            if node.value is value and len(node.targets) == 1 and (name_id(node.targets[0]) == _KEY_EXTRACTOR_ATTRIBUTE):
-                _result = True
-            return _result
+            return True if node.value is value and len(node.targets) == 1 and (name_id(node.targets[0]) == _KEY_EXTRACTOR_ATTRIBUTE) else False
         case ast.AnnAssign():
-            _result = False
-            if node.value is value and name_id(node.target) == _KEY_EXTRACTOR_ATTRIBUTE:
-                _result = True
-            return _result
+            return True if node.value is value and name_id(node.target) == _KEY_EXTRACTOR_ATTRIBUTE else False
         case _:
             return False
 
@@ -1108,9 +1102,8 @@ class ClassAttributeReaders:
 
     def _call_return_iterable_type_family(self, module: ParsedModule, scope: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call) -> str | None:
         """The scanned class `C` when `call` invokes a scanned function or classmethod
-            whose return annotation is an iterable of `type[C]` (such as `cls.declared_engines()`)."""
-        verdicts = self.snapshot.class_overlap_verdicts
-        class_index = verdicts.class_index
+                whose return annotation is an iterable of `type[C]` (such as `cls.declared_engines()`)."""
+        class_index = self.snapshot.class_overlap_verdicts.class_index
         match call.func:
             case ast.Attribute(value=recv_expr, attr=method_name):
                 owner_sym: str | None = None
@@ -1820,10 +1813,7 @@ class ClassAttributeReaders:
             case ast.Starred(value=inner):
                 return self._expr_class_bound(module, inner, scope, depth + 1, seen)
             case ast.GeneratorExp(elt=ast.Name(id=elt_name), generators=gens) | ast.ListComp(elt=ast.Name(id=elt_name), generators=gens) | ast.SetComp(elt=ast.Name(id=elt_name), generators=gens) if gens:
-                for gen in reversed(gens):
-                    if isinstance(gen.target, ast.Name) and gen.target.id == elt_name:
-                        return ClassReceiverBound(dataclass_only=True) if any((self._test_requires_dataclass(module, guard, elt_name) for guard in gen.ifs)) else self._expr_class_bound(module, gen.iter, scope, depth + 1, seen)
-                return None
+                return next((ClassReceiverBound(dataclass_only=True) if any((self._test_requires_dataclass(module, guard, elt_name) for guard in gen.ifs)) else self._expr_class_bound(module, gen.iter, scope, depth + 1, seen) for gen in reversed(gens) if isinstance(gen.target, ast.Name) and gen.target.id == elt_name), None)
             case ast.Name(id=name):
                 if scope.var_guarded_is_dataclass(self, module, name):
                     return ClassReceiverBound(dataclass_only=True)
@@ -2326,51 +2316,27 @@ class BasesReaders(ClassAttributeReaders):
             cur = parents.get(cur)
         return None if enclosing_fn is None or enclosing_cls is None or (not enclosing_fn.args.args) or (enclosing_fn.args.args[0].arg != name_node.id) else None if not any((isinstance(dec, ast.Name) and dec.id == 'classmethod' for dec in enclosing_fn.decorator_list)) else f'{module.module_name}.{enclosing_cls.name}'
 
-    def unaffected(
-        self,
-        module: ParsedModule,
-        read: ast.expr,
-        parent: ast.AST | None,
-        orders: dict[str, tuple[str, ...]],
-    ) -> bool:
+    def unaffected(self, module: ParsedModule, read: ast.expr, parent: ast.AST | None, orders: dict[str, tuple[str, ...]]) -> bool:
         match parent:
-            case ast.Compare(
-                left=tested, ops=[ast.In() | ast.NotIn()], comparators=[comparator]
-            ) if comparator is read:
+            case ast.Compare(left=tested, ops=[ast.In() | ast.NotIn()], comparators=[comparator]) if comparator is read:
                 named = self.named(module, tested)
                 if named is not None and named not in orders:
                     return True
                 if isinstance(tested, ast.Name):
                     enclosing_cls = self._enclosing_classmethod_owner(module, tested)
                     if enclosing_cls is not None:
-                        class_index = self.snapshot.class_overlap_verdicts.class_index
-                        possible = {enclosing_cls, *class_index.descendant_symbols(enclosing_cls)}
+                        possible = {enclosing_cls, *self.snapshot.class_overlap_verdicts.class_index.descendant_symbols(enclosing_cls)}
                         if possible.isdisjoint(orders):
                             return True
                 return False
-            case ast.comprehension(
-                iter=iterated, target=ast.Name(id=element), ifs=tests
-            ) if iterated is read:
-                if any(
-                    self.excludes(module, test, element, orders) for test in tests
-                ):
+            case ast.comprehension(iter=iterated, target=ast.Name(id=element), ifs=tests) if iterated is read:
+                if any((self.excludes(module, test, element, orders) for test in tests)):
                     return True
                 parents = module.syntax_index.parent_index
                 gen = parents.get(parent)
                 call = parents.get(gen) if isinstance(gen, ast.GeneratorExp) else None
-                return (
-                    isinstance(gen, ast.GeneratorExp)
-                    and len(gen.generators) == 1
-                    and isinstance(call, ast.Call)
-                    and isinstance(call.func, ast.Name)
-                    and call.func.id == "any"
-                    and call.args == [gen]
-                    and not call.keywords
-                    and self.excludes(module, gen.elt, element, orders)
-                )
-            case ast.For(
-                iter=iterated, target=ast.Name(id=element), body=body
-            ) if iterated is read:
+                return isinstance(gen, ast.GeneratorExp) and len(gen.generators) == 1 and isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and (call.func.id == 'any') and (call.args == [gen]) and (not call.keywords) and self.excludes(module, gen.elt, element, orders)
+            case ast.For(iter=iterated, target=ast.Name(id=element), body=body) if iterated is read:
                 return self._for_loop_skips_all_dropped(module, element, body, orders)
         return False
 

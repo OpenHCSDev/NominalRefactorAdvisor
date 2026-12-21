@@ -608,21 +608,8 @@ class DataclassInstanceFieldRunProjection:
             override_entries=tuple(override_entries),
         )
 
-    def render_replacement_source(
-        self,
-        geometry: SourceTextGeometry,
-        authority: DataclassPayloadAuthorityTarget,
-        dataclasses_reference: DataclassesModuleReference,
-        owner_source: str,
-    ) -> str | None:
-        indentation = " " * self.first_key_node.col_offset
-        return self._render_entries(
-            geometry,
-            authority,
-            dataclasses_reference,
-            owner_source,
-            indentation,
-        )
+    def render_replacement_source(self, geometry: SourceTextGeometry, authority: DataclassPayloadAuthorityTarget, dataclasses_reference: DataclassesModuleReference, owner_source: str) -> str | None:
+        return self._render_entries(geometry, authority, dataclasses_reference, owner_source, ' ' * self.first_key_node.col_offset)
 
     def _render_entries(
         self,
@@ -859,8 +846,7 @@ class DataclassFieldNameValuePairsProjectionTarget(
         instance = DataclassInstanceFieldProjection(owner_node=owner_node)
         if not instance.owner_has_nominal_authority_type(context, authority, function, authority_import_source):
             return None
-        source = context.sources_by_file_path[function.source_path]
-        owner_source = SourceTextGeometry(source).segment_for_node(owner_node)
+        owner_source = SourceTextGeometry(context.sources_by_file_path[function.source_path]).segment_for_node(owner_node)
         return None if owner_source is None else cls(source_path=function.source_path, function_qualname=function.function_qualname, target=function.target, node=function.node, collection_node=collection, owner_source=owner_source)
 
     def derived_source(self, dataclasses_reference: DataclassesModuleReference, authority: DataclassPayloadAuthorityTarget) -> str:
@@ -1097,30 +1083,10 @@ class SourceDerivedDataclassProjectionOperation(
 ):
     """Replay one exact dataclass projection from its current declarations."""
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         derivation = self.required_derivation(snapshot)
-        edits = tuple(
-            edit
-            for import_source in derivation.import_sources
-            for edit in self.required_import_mutations(
-                derivation.projection.source_path,
-                import_source=import_source,
-                default_rationale=(
-                    "Import a declaration required by the dataclass-derived projection."
-                ),
-            )
-        )
-        replacement = derivation.source_replacement
-        replacement_edits = PatchTargetOperation(
-            target=SourceRewriteTarget(
-                target_id=derivation.projection.target.target_id,
-            ),
-            replacements=(replacement,),
-            rationale=("Replace mirrored fields with an authority-owned projection."),
-        ).source_edits(snapshot)
+        edits = tuple((edit for import_source in derivation.import_sources for edit in self.required_import_mutations(derivation.projection.source_path, import_source=import_source, default_rationale='Import a declaration required by the dataclass-derived projection.')))
+        replacement_edits = PatchTargetOperation(target=SourceRewriteTarget(target_id=derivation.projection.target.target_id), replacements=(derivation.source_replacement,), rationale='Replace mirrored fields with an authority-owned projection.').source_edits(snapshot)
         return (*edits, *replacement_edits)
 
     derivation_cls: ClassVar[type[SourceDerivedDataclassProjection]]

@@ -428,13 +428,8 @@ def finding_spec_factory_for_constructor_name(
     return finding_spec_factory_by_constructor_name().get(constructor_name)
 
 
-def finding_spec_factory_for_defaults(
-    defaults: FindingSpecSemanticDefaults,
-) -> FindingSpecFactory | None:
-    for factory in FINDING_SPEC_FACTORIES:
-        if factory.semantic_defaults == defaults:
-            return factory
-    return None
+def finding_spec_factory_for_defaults(defaults: FindingSpecSemanticDefaults) -> FindingSpecFactory | None:
+    return next((factory for factory in FINDING_SPEC_FACTORIES if factory.semantic_defaults == defaults), None)
 
 
 def detector_config_option(default: int, help_text: str) -> int:
@@ -3508,12 +3503,7 @@ class SyntaxProjectionAuthority:
         return tuple(nodes)
 
     def class_annassign_target_names(self, node: ast.ClassDef) -> tuple[str, ...]:
-        field_names: list[str] = []
-        for statement in node.body:
-            if isinstance(statement, ast.AnnAssign) and isinstance(
-                statement.target, ast.Name
-            ):
-                field_names.append(statement.target.id)
+        field_names: list[str] = [statement.target.id for statement in node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)]
         return tuple(field_names)
 
     def concrete_indexed_descendant_classes(
@@ -3579,8 +3569,7 @@ class SyntaxProjectionAuthority:
         }
 
     def indexed_class_for_simple_name(self, module: ParsedModule, class_index: ClassFamilyIndex, class_name: str) -> IndexedClass | None:
-        module_local_symbol = f'{module.module_name}.{class_name}'
-        indexed_class = class_index.class_for(module_local_symbol)
+        indexed_class = class_index.class_for(f'{module.module_name}.{class_name}')
         if indexed_class is not None:
             return indexed_class
         symbols = class_index.symbols_by_simple_name.get(class_name, ())
@@ -3655,30 +3644,10 @@ class DispatchAlgebraAuthority:
                 return stripped_suffix
         return None
 
-    def derived_registry_key_block(
-        self,
-        class_names: Sequence[str],
-        *,
-        registry_key_attr_name: str = DEFAULT_REGISTRY_KEY_ATTRIBUTE,
-    ) -> str:
+    def derived_registry_key_block(self, class_names: Sequence[str], *, registry_key_attr_name: str=DEFAULT_REGISTRY_KEY_ATTRIBUTE) -> str:
         stripped_suffix = self.derivable_registry_key_suffix(class_names)
-        source_name = _NAME_LITERAL
-        if stripped_suffix:
-            source_name = f'name.removesuffix("{stripped_suffix}")'
-        return "\n".join(
-            (
-                f'    __registry_key__ = "{registry_key_attr_name}"',
-                "    __skip_if_no_key__ = True",
-                "",
-                "    @staticmethod",
-                "    def _registry_key(name: str, cls):",
-                "        del cls",
-                f'        tokens = re.findall(r"{_CLASS_NAME_TOKEN_PATTERN}", {source_name})',
-                '        return "_".join(token.lower() for token in tokens)',
-                "",
-                "    __key_extractor__ = _registry_key",
-            )
-        )
+        source_name = f'name.removesuffix("{stripped_suffix}")' if stripped_suffix else _NAME_LITERAL
+        return '\n'.join((f'    __registry_key__ = "{registry_key_attr_name}"', '    __skip_if_no_key__ = True', '', '    @staticmethod', '    def _registry_key(name: str, cls):', '        del cls', f'        tokens = re.findall(r"{_CLASS_NAME_TOKEN_PATTERN}", {source_name})', '        return "_".join(token.lower() for token in tokens)', '', '    __key_extractor__ = _registry_key'))
 
     def declared_registry_key_block(
         self, key_attr_name: str, *, key_type_name: str | None = None
@@ -3752,38 +3721,26 @@ def _call_uses_iteration_variable(node: ast.AST, iteration_variable_name: str) -
     )
 
 
-def _comprehension_builder_names(
-    module: ParsedModule,
-    family_name: str,
-) -> tuple[str, ...]:
+def _comprehension_builder_names(module: ParsedModule, family_name: str) -> tuple[str, ...]:
     builder_names: set[str] = set()
     for subnode in module.syntax_index.breadth_first_nodes:
-        if not isinstance(
-            subnode, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-        ):
+        if not isinstance(subnode, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             continue
         if len(subnode.generators) != 1:
             continue
         generator = subnode.generators[0]
         if generator.ifs or not isinstance(generator.iter, ast.Name):
             continue
-        if generator.iter.id != family_name or not isinstance(
-            generator.target, ast.Name
-        ):
+        if generator.iter.id != family_name or not isinstance(generator.target, ast.Name):
             continue
         iteration_variable_name = generator.target.id
         candidate_calls: list[ast.Call] = []
-        if isinstance(subnode, ast.DictComp):
-            candidate_nodes = (subnode.key, subnode.value)
-        else:
-            candidate_nodes = (subnode.elt,)
+        candidate_nodes = (subnode.key, subnode.value) if isinstance(subnode, ast.DictComp) else (subnode.elt,)
         for candidate_node in candidate_nodes:
             if candidate_node is None:
                 continue
             for nested in _walk_nodes(candidate_node):
-                if isinstance(nested, ast.Call) and _call_uses_iteration_variable(
-                    nested, iteration_variable_name
-                ):
+                if isinstance(nested, ast.Call) and _call_uses_iteration_variable(nested, iteration_variable_name):
                     candidate_calls.append(nested)
         for call in candidate_calls:
             call_name = ExpressionReference.decoded(call.func).terminal_name
@@ -5141,25 +5098,15 @@ def _module_union_type_aliases(
     return aliases
 
 
-def _resolved_isinstance_type_names(
-    node: ast.AST,
-    *,
-    module: ParsedModule,
-    class_index: ClassFamilyIndex,
-) -> ResolvedTypeNamePartition:
-    if isinstance(node, ast.Tuple):
-        items = node.elts
-    else:
-        items = (node,)
+def _resolved_isinstance_type_names(node: ast.AST, *, module: ParsedModule, class_index: ClassFamilyIndex) -> ResolvedTypeNamePartition:
+    items = node.elts if isinstance(node, ast.Tuple) else (node,)
     concrete_names: list[str] = []
     abstract_names: list[str] = []
     for item in items:
         type_name = ExpressionReference.decoded(item).terminal_name
-        if type_name in {None, "None", "NoneType"}:
+        if type_name in {None, 'None', 'NoneType'}:
             continue
-        indexed_class = SYNTAX_PROJECTION_AUTHORITY.indexed_class_for_simple_name(
-            module, class_index, type_name
-        )
+        indexed_class = SYNTAX_PROJECTION_AUTHORITY.indexed_class_for_simple_name(module, class_index, type_name)
         if indexed_class is None:
             continue
         display_name = CLASS_INDEX_PROJECTION.display_name(indexed_class, class_index)

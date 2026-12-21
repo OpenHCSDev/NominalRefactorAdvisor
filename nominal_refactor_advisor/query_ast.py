@@ -184,12 +184,7 @@ def _dataclass_decorator_flags(decorator: ast.expr) -> tuple[bool, bool, bool, b
 
 def _single_dispatch_attr_probe(node: ast.AST):
     node = as_ast(node, ast.Attribute)
-    if node is None:
-        return ''
-    _result = ''
-    if node.attr == 'register':
-        _result = _bare_name_id(node.value)
-    return _result
+    return '' if node is None else _bare_name_id(node.value) if node.attr == 'register' else ''
 
 
 def _singledispatch_register_owner(decorator: ast.expr) -> str:
@@ -342,30 +337,12 @@ class _ClassMemberStmtProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
         self._members = members
 
     def _record_function(self, stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        is_prop = any(_is_property_decorator(d) for d in stmt.decorator_list)
-        is_abs = any(_is_abstractmethod_decorator(d) for d in stmt.decorator_list)
-        is_cls = any(_decorator_label(d) == "classmethod" for d in stmt.decorator_list)
-        is_static = any(
-            _decorator_label(d) == "staticmethod" for d in stmt.decorator_list
-        )
-        if is_prop:
-            kind = "property"
-        elif is_cls:
-            kind = "classmethod"
-        elif is_static:
-            kind = "staticmethod"
-        else:
-            kind = "method"
-        self._members.append(
-            (
-                stmt.name,
-                kind,
-                stmt.lineno,
-                _function_signature(stmt),
-                is_abs,
-                True,
-            )
-        )
+        is_prop = any((_is_property_decorator(d) for d in stmt.decorator_list))
+        is_abs = any((_is_abstractmethod_decorator(d) for d in stmt.decorator_list))
+        is_cls = any((_decorator_label(d) == 'classmethod' for d in stmt.decorator_list))
+        is_static = any((_decorator_label(d) == 'staticmethod' for d in stmt.decorator_list))
+        kind = 'property' if is_prop else 'classmethod' if is_cls else 'staticmethod' if is_static else 'method'
+        self._members.append((stmt.name, kind, stmt.lineno, _function_signature(stmt), is_abs, True))
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._record_function(node)
@@ -831,15 +808,9 @@ _STMT_CONTAINER_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers", "
 def _type_checking_guard_test_probe(node: ast.AST):
     match node:
         case ast.Name():
-            _result = False
-            if node.id == 'TYPE_CHECKING':
-                _result = True
-            return _result
+            return True if node.id == 'TYPE_CHECKING' else False
         case ast.Attribute():
-            _result = False
-            if node.attr == 'TYPE_CHECKING':
-                _result = True
-            return _result
+            return True if node.attr == 'TYPE_CHECKING' else False
         case _:
             return False
 
@@ -917,38 +888,26 @@ class _TopLevelImportStatementCollector(ShallowAstNodeProbe):
             elif enclosing_symbol:
                 self.symbol_local_imports.add((enclosing_symbol, alias.name))
 
-    def record_import_from(
-        self,
-        stmt: ast.ImportFrom,
-        *,
-        top_level: bool,
-        enclosing_symbol: str = "",
-    ) -> None:
+    def record_import_from(self, stmt: ast.ImportFrom, *, top_level: bool, enclosing_symbol: str='') -> None:
         mods = import_modules(stmt)
-        resolved = self._identity.resolve_import_from_module(
-            imported_module=mods[0] if mods else None,
-            level=stmt.level,
-        )
+        resolved = self._identity.resolve_import_from_module(imported_module=mods[0] if mods else None, level=stmt.level)
         if not resolved:
             return
-        imported_names = tuple(alias.name for alias in stmt.names)
+        imported_names = tuple((alias.name for alias in stmt.names))
         self.edges.append((resolved, imported_names, stmt.lineno, top_level))
         if top_level:
             if self._in_type_checking:
                 self.type_checking_imports.add(resolved)
             for alias in stmt.names:
-                if "*" in alias.name:
+                if '*' in alias.name:
                     continue
-                local = alias.asname or alias.name
-                self.top_bindings[local] = f"{resolved}.{alias.name}"
+                self.top_bindings[alias.asname or alias.name] = f'{resolved}.{alias.name}'
         elif enclosing_symbol:
             for alias in stmt.names:
-                if "*" in alias.name:
+                if '*' in alias.name:
                     self.symbol_local_imports.add((enclosing_symbol, resolved))
                 else:
-                    self.symbol_local_imports.add(
-                        (enclosing_symbol, f"{resolved}.{alias.name}")
-                    )
+                    self.symbol_local_imports.add((enclosing_symbol, f'{resolved}.{alias.name}'))
 
     def walk_top_level(self, stmts: Sequence[ast.stmt]) -> None:
         for stmt in stmts:

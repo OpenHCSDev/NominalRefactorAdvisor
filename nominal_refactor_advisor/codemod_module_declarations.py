@@ -415,12 +415,8 @@ class ModuleSymbolTable:
 
     def first_script_guard_start_line(self) -> int | None:
         """Return the 1-based start line of the first top-level ``if __name__ == "__main__":`` guard."""
-
         geometry = SourceTextGeometry(self.source)
-        for statement in self.module.body:
-            if is_script_guard(statement):
-                return geometry.node_start_line(SourceNodeSpan(statement, Include))
-        return None
+        return next((geometry.node_start_line(SourceNodeSpan(statement, Include)) for statement in self.module.body if is_script_guard(statement)), None)
 
     @staticmethod
     def bound_names_for_statement(statement: ast.stmt) -> tuple[str, ...]:
@@ -968,10 +964,7 @@ def _conditional_branch_statement_probe(node: ast.AST):
 
 
 def _all_conditional_branch_declarations(statements: Iterable[ast.stmt]) -> bool:
-    for stmt in statements:
-        if not _conditional_branch_statement_probe(stmt):
-            return False
-    return True
+    return all((not not _conditional_branch_statement_probe(stmt) for stmt in statements))
 
 
 def _conditional_declaration_probe(node: ast.AST) -> tuple[ast.If, tuple[str, ...]] | None:
@@ -1089,12 +1082,7 @@ class CarryingSourceTopLevelDeclaration(WrappedSourceTopLevelDeclaration):
     @cached_property
     def source_spans(self) -> tuple[SourceNodeSpan, ...]:
         base_spans = self.declaration.source_spans
-        last_span = base_spans[-1]
-        extended_last = ExtendedNodeSpan(
-            last_span.node,
-            decorator_policy=Include,
-            through=self.carried[-1],
-        )
+        extended_last = ExtendedNodeSpan(base_spans[-1].node, decorator_policy=Include, through=self.carried[-1])
         return (*base_spans[:-1], extended_last)
 
     @property

@@ -533,68 +533,25 @@ class RegistryMutatingDecoratorFactory:
     key_parameter_index: int
 
     @classmethod
-    def from_function(
-        cls,
-        function: ast.FunctionDef,
-        registry_names: frozenset[str],
-    ) -> RegistryMutatingDecoratorFactory | None:
+    def from_function(cls, function: ast.FunctionDef, registry_names: frozenset[str]) -> RegistryMutatingDecoratorFactory | None:
         parameters = (*function.args.posonlyargs, *function.args.args)
-        parameter_names = tuple(parameter.arg for parameter in parameters)
-        nested_functions = tuple(
-            statement
-            for statement in function.body
-            if isinstance(statement, ast.FunctionDef)
-        )
-        returned_factory_names = {
-            statement.value.id
-            for statement in function.body
-            if isinstance(statement, ast.Return)
-            and isinstance(statement.value, ast.Name)
-        }
-        nested_function = next(
-            (
-                candidate
-                for candidate in nested_functions
-                if candidate.name in returned_factory_names
-            ),
-            None,
-        )
+        parameter_names = tuple((parameter.arg for parameter in parameters))
+        nested_functions = tuple((statement for statement in function.body if isinstance(statement, ast.FunctionDef)))
+        returned_factory_names = {statement.value.id for statement in function.body if isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name)}
+        nested_function = next((candidate for candidate in nested_functions if candidate.name in returned_factory_names), None)
         if nested_function is None:
             return None
-        registered_parameters = (
-            *nested_function.args.posonlyargs,
-            *nested_function.args.args,
-        )
+        registered_parameters = (*nested_function.args.posonlyargs, *nested_function.args.args)
         if not registered_parameters:
             return None
         registered_parameter_name = registered_parameters[0].arg
-        returns_registered_class = any(
-            isinstance(statement, ast.Return)
-            and isinstance(statement.value, ast.Name)
-            and statement.value.id == registered_parameter_name
-            for statement in nested_function.body
-        )
+        returns_registered_class = any((isinstance(statement, ast.Return) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name) for statement in nested_function.body))
         if not returns_registered_class:
             return None
         for statement in nested_function.body:
-            if not (
-                isinstance(statement, ast.Assign)
-                and len(statement.targets) == 1
-                and isinstance(statement.targets[0], ast.Subscript)
-                and isinstance(statement.targets[0].value, ast.Name)
-                and statement.targets[0].value.id in registry_names
-                and isinstance(statement.targets[0].slice, ast.Name)
-                and statement.targets[0].slice.id in parameter_names
-                and isinstance(statement.value, ast.Name)
-                and statement.value.id == registered_parameter_name
-            ):
+            if not (isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Subscript) and isinstance(statement.targets[0].value, ast.Name) and (statement.targets[0].value.id in registry_names) and isinstance(statement.targets[0].slice, ast.Name) and (statement.targets[0].slice.id in parameter_names) and isinstance(statement.value, ast.Name) and (statement.value.id == registered_parameter_name)):
                 continue
-            key_parameter_name = statement.targets[0].slice.id
-            return cls(
-                function_name=function.name,
-                registry_name=statement.targets[0].value.id,
-                key_parameter_index=parameter_names.index(key_parameter_name),
-            )
+            return cls(function_name=function.name, registry_name=statement.targets[0].value.id, key_parameter_index=parameter_names.index(statement.targets[0].slice.id))
         return None
 
     def shape_for_class(
@@ -1102,12 +1059,10 @@ class TypeArgumentResolver:
 
     def qualified_names_of_test(self, call: ast.Call) -> tuple[str, ...] | None:
         """Qualified classes one `isinstance` call of this module tests, if resolved."""
-
         arguments = BuiltinCallName.isinstance_arguments(call)
         if arguments is None:
             return None
-        parents = self.parsed_module.syntax_index.parent_by_node
-        ancestors = tuple(self._ancestors(parents, call))
+        ancestors = tuple(self._ancestors(self.parsed_module.syntax_index.parent_by_node, call))
         return self.qualified_names(arguments[1], self.scope_at(ancestors))
 
     @staticmethod
@@ -1713,56 +1668,29 @@ def _subject_reading(subject: ast.expr, ancestors: Sequence[ast.AST], resolver: 
     return _own_class_boundary_coercer_reading(function, subject, outside, ancestors[-1], resolver).or_imported_alias(alias_name)
 
 
-def _element_reading(
-    subject: ast.Name, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver
-) -> SubjectReading:
+def _element_reading(subject: ast.Name, ancestors: Sequence[ast.AST], resolver: TypeArgumentResolver) -> SubjectReading:
     """`ForeignSubject` when iterating `typing.get_args(...)` (including sliced
     `Annotated` metadata like `get_args(tp)[1:]`), or `ForeignUnionSubject` when
     the tested name is a `for` target bound only there, iterating a parameter
     whose elements are annotated as a union with a foreign member."""
-
     probe = _ForeignObjectAstProbe(subject.id)
     for position in range(len(ancestors) - 2, -1, -1):
         iterable = probe.extract_bound_iter(ancestors[position], ancestors[position + 1])
-        if iterable is not None and _is_get_args_iterable(
-            iterable, resolver, ancestors[: position + 1]
-        ):
+        if iterable is not None and _is_get_args_iterable(iterable, resolver, ancestors[:position + 1]):
             return ForeignSubject()
-
-    loop_at = next(
-        (
-            position
-            for position in range(len(ancestors) - 1, -1, -1)
-            if isinstance(ancestors[position], ast.For | ast.AsyncFor)
-            and isinstance(ancestors[position].target, ast.Name)
-            and ancestors[position].target.id == subject.id
-            and any(statement is ancestors[position + 1] for statement in ancestors[position].body)
-        ),
-        None,
-    )
+    loop_at = next((position for position in range(len(ancestors) - 1, -1, -1) if isinstance(ancestors[position], ast.For | ast.AsyncFor) and isinstance(ancestors[position].target, ast.Name) and (ancestors[position].target.id == subject.id) and any((statement is ancestors[position + 1] for statement in ancestors[position].body))), None)
     if loop_at is None or not LEXICAL_SCOPE_BINDING_AUTHORITY.bound_once(subject, ancestors):
         return SubjectReading()
     loop = ancestors[loop_at]
     if not isinstance(loop.iter, ast.Name):
         return SubjectReading()
-    function = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(loop.iter, ancestors[: loop_at + 1])
+    function = LEXICAL_SCOPE_BINDING_AUTHORITY.bound_parameter(loop.iter, ancestors[:loop_at + 1])
     if function is None or isinstance(function, ast.Lambda):
         return SubjectReading()
-    outside = ancestors[: next((i for i, a in enumerate(ancestors) if a is function), len(ancestors))]
+    outside = ancestors[:next((i for i, a in enumerate(ancestors) if a is function), len(ancestors))]
     vararg = function.args.vararg
-    if vararg is not None and vararg.arg == loop.iter.id:
-        element = vararg.annotation
-    else:
-        element = _iterated_element(
-            LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, loop.iter.id),
-            resolver,
-            outside,
-        )
-    names = (
-        None
-        if element is None
-        else _annotation_member_names(element, resolver, outside)
-    )
+    element = vararg.annotation if vararg is not None and vararg.arg == loop.iter.id else _iterated_element(LEXICAL_SCOPE_BINDING_AUTHORITY.declared_annotation(function, loop.iter.id), resolver, outside)
+    names = None if element is None else _annotation_member_names(element, resolver, outside)
     if names is not None and len(names) >= 2:
         return ForeignUnionSubject(names)
     alias_name = None if names is None else _imported_alias_name(names)

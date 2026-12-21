@@ -399,35 +399,25 @@ class AdapterBindChainAuthority(FunctionRewriteAuthority):
     def replacement(self, fold: AdapterFold, fresh: str) -> SourceTextSpanReplacement:
         chain = fold.chain
         statement = chain.statement
-        start, end = self.geometry.line_span_offsets(
-            statement.lineno, statement.end_lineno or statement.lineno
-        )
+        start, end = self.geometry.line_span_offsets(statement.lineno, statement.end_lineno or statement.lineno)
         if self.geometry.span_contains_comment(SourceTextSpan(start, end)):
-            raise ValueError("Bind chain rewrite would discard a comment")
-        line = self.geometry.lines[statement.lineno - 1]
-        indentation = line[: statement.col_offset]
+            raise ValueError('Bind chain rewrite would discard a comment')
+        indentation = self.geometry.lines[statement.lineno - 1][:statement.col_offset]
         if indentation.strip():
-            raise ValueError("Bind chain does not begin its own line")
-        step = " " * (statement.body[0].col_offset - statement.col_offset)
-        reads = [f"{name} = {fresh}.{prop}" for name, prop in fold.properties]
-        decode = f"{fresh} = {self.reference.class_name}.decoded({chain.subject})"
+            raise ValueError('Bind chain does not begin its own line')
+        step = ' ' * (statement.body[0].col_offset - statement.col_offset)
+        reads = [f'{name} = {fresh}.{prop}' for name, prop in fold.properties]
+        decode = f'{fresh} = {self.reference.class_name}.decoded({chain.subject})'
         match chain.guard:
             case None:
-                lines = [decode, f"if {fresh} is not None:", *(step + r for r in reads)]
+                lines = [decode, f'if {fresh} is not None:', *(step + r for r in reads)]
             case _:
-                lines = [
-                    decode,
-                    f"if {fresh} is None:",
-                    step + ast.unparse(chain.guard),
-                    *reads,
-                ]
-        text = "\n".join(indentation + item for item in lines)
-        if not self.fit.fits("", text, ""):
-            raise ValueError("Bind chain rewrite would exceed the line length")
-        trailer = "\n" if self.geometry.source[start:end].endswith("\n") else ""
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=start, end_offset=end, replacement_source=text + trailer
-        )
+                lines = [decode, f'if {fresh} is None:', step + ast.unparse(chain.guard), *reads]
+        text = '\n'.join((indentation + item for item in lines))
+        if not self.fit.fits('', text, ''):
+            raise ValueError('Bind chain rewrite would exceed the line length')
+        trailer = '\n' if self.geometry.source[start:end].endswith('\n') else ''
+        return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text + trailer)
 
 
 def _structural_conjunct_free_chain(head: ast.If) -> tuple[str, tuple[tuple[ast.expr, tuple[tuple[str, ast.expr], ...]], ...], ast.stmt | None] | None:

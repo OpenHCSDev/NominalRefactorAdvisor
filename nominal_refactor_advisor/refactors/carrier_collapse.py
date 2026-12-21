@@ -264,49 +264,17 @@ class _ClosedCarrierCollapseSourceRewrite:
         }
 
     def source_edits(self) -> tuple[NominalSourceEdit, ...]:
-        call_replacements = tuple(
-            (edge.resolved_call.context.file_path, self._call_replacement(edge))
-            for edge in self.component.edges
-        )
+        call_replacements = tuple(((edge.resolved_call.context.file_path, self._call_replacement(edge)) for edge in self.component.edges))
         call_spans_by_file_path: dict[str, list[SourceTextSpan]] = defaultdict(list)
-        replacements_by_file_path: dict[
-            str,
-            list[SourceTextSpanReplacement],
-        ] = defaultdict(list)
+        replacements_by_file_path: dict[str, list[SourceTextSpanReplacement]] = defaultdict(list)
         for file_path, replacement in call_replacements:
-            call_spans_by_file_path[file_path].append(
-                SourceTextSpan(replacement.start_offset, replacement.end_offset)
-            )
+            call_spans_by_file_path[file_path].append(SourceTextSpan(replacement.start_offset, replacement.end_offset))
             replacements_by_file_path[file_path].append(replacement)
         for rewrite in self.participant_rewrites:
-            geometry = self.geometries_by_file_path[rewrite.target.file_path]
-            parameter_span = geometry.function_parameter_span(rewrite.node)
-            replacements_by_file_path[rewrite.target.file_path].append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=parameter_span.start_offset,
-                    end_offset=parameter_span.end_offset,
-                    replacement_source=rewrite.rewritten_arguments_source,
-                )
-            )
-            replacements_by_file_path[rewrite.target.file_path].extend(
-                self._participant_name_replacements(
-                    rewrite,
-                    call_spans_by_file_path.get(rewrite.target.file_path, ()),
-                )
-            )
-        physical_edits = tuple(
-            edit
-            for file_path, replacements in sorted(replacements_by_file_path.items())
-            for edit in self.geometries_by_file_path[file_path].physical_edits(
-                file_path=file_path,
-                replacements=replacements,
-                rationale=self.rationale
-                or (
-                    "Replace a closed flat parameter component with its existing "
-                    "nominal carrier."
-                ),
-            )
-        )
+            parameter_span = self.geometries_by_file_path[rewrite.target.file_path].function_parameter_span(rewrite.node)
+            replacements_by_file_path[rewrite.target.file_path].append(SourceTextSpanReplacement.from_offsets(start_offset=parameter_span.start_offset, end_offset=parameter_span.end_offset, replacement_source=rewrite.rewritten_arguments_source))
+            replacements_by_file_path[rewrite.target.file_path].extend(self._participant_name_replacements(rewrite, call_spans_by_file_path.get(rewrite.target.file_path, ())))
+        physical_edits = tuple((edit for file_path, replacements in sorted(replacements_by_file_path.items()) for edit in self.geometries_by_file_path[file_path].physical_edits(file_path=file_path, replacements=replacements, rationale=self.rationale or 'Replace a closed flat parameter component with its existing nominal carrier.')))
         return (*self.import_mutations, *physical_edits)
 
     @cached_property

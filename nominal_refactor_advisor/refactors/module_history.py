@@ -173,33 +173,24 @@ class _HistoryImportBoundary(ModuleNameRedirect):
         source_name = self.source_module_name(graph)
         return graph.unique_source_file_for_module_name(f'{source_name}.{name}') is not None
 
-    def _validate_consumer_edits(
-        self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]
-    ) -> None:
+    def _validate_consumer_edits(self, context: CodemodSelectorContext, *, excluded_paths: frozenset[str]) -> None:
         super()._validate_consumer_edits(context, excluded_paths=excluded_paths)
-        import_graph = context.module_import_graph
-        source_name = self.source_module_name(import_graph)
+        source_name = self.source_module_name(context.module_import_graph)
         original = context.parsed_module_for_source_path(self.source_path)
-        source_names = ModuleSymbolTable(
-            file_path=original.file_path, source=original.source, module=original.module
-        ).explicit_names
+        source_names = ModuleSymbolTable(file_path=original.file_path, source=original.source, module=original.module).explicit_names
         for source, parsed in FilesReachingModule(context, source_name):
             if source.file_path in excluded_paths:
                 continue
             for statement in parsed.fact(ModuleNodeIndex).import_froms():
-                if source.module_path_identity.resolve_import_from_module(
-                    imported_module=statement.module, level=statement.level
-                ) != source_name:
+                if source.module_path_identity.resolve_import_from_module(imported_module=statement.module, level=statement.level) != source_name:
                     continue
                 for alias in statement.names:
-                    if alias.name == "*":
-                        raise ValueError("Historical star imports need an explicit import-order proof")
+                    if alias.name == '*':
+                        raise ValueError('Historical star imports need an explicit import-order proof')
                     if not self.requires_original_binding(alias.name):
                         continue
                     if not self.has_original_binding(alias.name, source_names, context):
-                        raise ValueError(
-                            f"Historical import {source_name}.{alias.name} has no recorded provider binding"
-                        )
+                        raise ValueError(f'Historical import {source_name}.{alias.name} has no recorded provider binding')
 
 
 _HistoryModuleRedirect = declare_record('_HistoryModuleRedirect', _bases=(_HistoryImportBoundary, WholeModuleNameRedirect), namespace={'requires_original_binding': lambda self, name: True})

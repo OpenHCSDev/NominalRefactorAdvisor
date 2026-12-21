@@ -167,9 +167,7 @@ def _string_literal_collector(_root: ast.AST):
                 raw = _node.value
                 if raw.__class__ is not str:
                     return
-                end_lineno = _node.end_lineno or _node.lineno
-                end_col = _node.end_col_offset or _node.col_offset
-                literals.append(_CollectedStringLiteral(lineno=_node.lineno, col_offset=_node.col_offset, end_lineno=end_lineno, end_col_offset=end_col, value=str(raw), in_joined_str=_in_joined_str))
+                literals.append(_CollectedStringLiteral(lineno=_node.lineno, col_offset=_node.col_offset, end_lineno=_node.end_lineno or _node.lineno, end_col_offset=_node.end_col_offset or _node.col_offset, value=str(raw), in_joined_str=_in_joined_str))
             case ast.Module() | ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef():
                 _visit_scoped(_node)
             case _:

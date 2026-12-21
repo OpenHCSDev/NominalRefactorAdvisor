@@ -45,11 +45,7 @@ DefiningDef = declare_member('DefiningDef', (DefinedOrAbsent[tuple[CompactIndexe
 
 
 def _lookup_definition(root: ast.AST, line: int) -> list[ast.FunctionDef]:
-    _result: list[ast.FunctionDef] = []
-    for node in iter_ast_nodes(root, ast.FunctionDef):
-        if node.name == LOOKUP_NAME and node.lineno == line:
-            _result.append(node)
-    return _result
+    return [node for node in iter_ast_nodes(root, ast.FunctionDef) if node.name == LOOKUP_NAME and node.lineno == line]
 
 
 class _RaisedClassNames(ast.NodeVisitor):
@@ -182,24 +178,13 @@ class RaisedLookupError:
         return ast.parse(installed.read_text(encoding="utf-8"))
 
     @classmethod
-    def declared_in(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        module: ast.Module,
-        owner: CompactIndexedClass,
-        name: str,
-    ) -> RaisedLookupError:
+    def declared_in(cls, snapshot: CodemodSourceSnapshot, module: ast.Module, owner: CompactIndexedClass, name: str) -> RaisedLookupError:
         _binding_declared, _binding_imported_from = _top_level_binding(module.body, name)
         if _binding_declared:
-            scanned = owner.file_path in snapshot.module_nodes_by_file_path
-            return cls(name, owner.module_name, owner.file_path if scanned else None)
+            return cls(name, owner.module_name, owner.file_path if owner.file_path in snapshot.module_nodes_by_file_path else None)
         if len(_binding_imported_from) == 1:
             return cls(name, _binding_imported_from[0], None)
-        raise NeedsInput(
-            f"`{name}`, raised by `{owner.qualname}.{LOOKUP_NAME}`, is neither declared "
-            f"nor imported by name once at the top of {owner.module_name}",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'`{name}`, raised by `{owner.qualname}.{LOOKUP_NAME}`, is neither declared nor imported by name once at the top of {owner.module_name}', NeededInput.SOURCE_CHANGE)
 
     def import_source(self, snapshot: CodemodSourceSnapshot, source_path: str) -> str:
         return DeclaredNameImport.scanned_import_source(snapshot, source_path, self.declaring_file_path, self.name) if self.declaring_file_path is not None else f'from {self.module_name} import {self.name}'

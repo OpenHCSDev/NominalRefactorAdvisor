@@ -1867,10 +1867,7 @@ class ResolvedStarImportOrigin(CompactModuleStarImportOrigin):
 
     def settlement_in(self, authority: CompactRepositoryPublicExposureIndex, name: str, untouched: UntouchedSettlement) -> StarNameSettlement:
         exposure = self.exposure_in(authority, name)
-        if exposure.proves_public_exposure:
-            origin_projection = authority.projections_by_module_name[self.module_name]
-            return NameSettled(dict(origin_projection.import_aliases).get(name, f'{self.module_name}.{name}'))
-        return NameUncertain() if exposure.introduces_uncertainty else untouched
+        return NameSettled(dict(authority.projections_by_module_name[self.module_name].import_aliases).get(name, f'{self.module_name}.{name}')) if exposure.proves_public_exposure else NameUncertain() if exposure.introduces_uncertainty else untouched
 
     def within(self, module_names: Collection[str]) -> bool:
         return self.module_name in module_names
@@ -2176,17 +2173,13 @@ class CompactRepositoryPublicExposureIndex(RepositoryPublicExposureAuthority):
             for symbol, reexports in grouped.items()
         }
 
-    def exposure_for(
-        self,
-        module_name: str,
-        binding_name: str,
-    ) -> CompactPublicNameExposure:
+    def exposure_for(self, module_name: str, binding_name: str) -> CompactPublicNameExposure:
         pending = deque(((module_name, binding_name),))
         visited: set[tuple[str, str]] = set()
         unresolved = False
         while pending:
             current_module, current_name = pending.popleft()
-            binding = current_module, current_name
+            binding = (current_module, current_name)
             if binding in visited:
                 continue
             visited.add(binding)
@@ -2199,19 +2192,10 @@ class CompactRepositoryPublicExposureIndex(RepositoryPublicExposureAuthority):
                 return exposure
             if exposure.introduces_uncertainty:
                 unresolved = True
-            symbol = f"{current_module}.{current_name}"
-            pending.extend(self.named_reexports_by_target_symbol.get(symbol, ()))
-            if any(
-                origin.leaves_open(consumer, current_name)
-                for consumer in self.module_projections
-                for origin in consumer.star_import_origins
-            ):
+            pending.extend(self.named_reexports_by_target_symbol.get(f'{current_module}.{current_name}', ()))
+            if any((origin.leaves_open(consumer, current_name) for consumer in self.module_projections for origin in consumer.star_import_origins)):
                 unresolved = True
-        return (
-            CompactPublicNameExposure.UNRESOLVED
-            if unresolved
-            else CompactPublicNameExposure.PRIVATE
-        )
+        return CompactPublicNameExposure.UNRESOLVED if unresolved else CompactPublicNameExposure.PRIVATE
 
     def star_import_origins_for(
         self,
@@ -3655,25 +3639,16 @@ class CompactClassFamilyIndex(ClassDeclarationIndex[CompactIndexedClass]):
             )
         )
 
-    def direct_or_absent_value_declaration(
-        self,
-        class_symbol: str,
-        member_name: str,
-    ) -> CompactClassMemberDeclaration | None:
+    def direct_or_absent_value_declaration(self, class_symbol: str, member_name: str) -> CompactClassMemberDeclaration | None:
         """Require a direct value or proved absence throughout the native MRO."""
-
-        owner = self.classes_by_symbol[class_symbol]
-        direct = owner.direct_value_writes_by_name.get(member_name)
+        direct = self.classes_by_symbol[class_symbol].direct_value_writes_by_name.get(member_name)
         if direct is not None:
             return direct
         resolution = self.mro_authority.resolve(class_symbol)
         mro_type = resolution.require_mro_type()
-        inherited = any(
-            member_name in ancestor.direct_value_writes_by_name
-            for ancestor in mro_type.declarations[1:]
-        )
+        inherited = any((member_name in ancestor.direct_value_writes_by_name for ancestor in mro_type.declarations[1:]))
         if inherited:
-            raise ValueError("Class value is inherited rather than directly declared")
+            raise ValueError('Class value is inherited rather than directly declared')
         return None
 
     @cached_property
@@ -5348,21 +5323,13 @@ def register_base_modules_for_class_digests(modules: Iterable[ParsedModule]) -> 
         registry[module.file_path] = module
 
 
-def _seed_class_body_digests_from_baseline(
-    file_path: str,
-    cache: dict[
-        tuple[str, str, tuple[object, ...]],
-        tuple[int, tuple[ClassBodyDeclarationDigest, ...]],
-    ],
-) -> None:
+def _seed_class_body_digests_from_baseline(file_path: str, cache: dict[tuple[str, str, tuple[object, ...]], tuple[int, tuple[ClassBodyDeclarationDigest, ...]]]) -> None:
     seeded = _seeded_class_digest_paths()
     if file_path in seeded:
         return
     seeded.add(file_path)
     base_module = _base_modules_for_class_digests().get(file_path)
-    if base_module is None or not base_module.has_family_batch(
-        CompactModuleClassProjectionFamily
-    ):
+    if base_module is None or not base_module.has_family_batch(CompactModuleClassProjectionFamily):
         return
     items = base_module.family_batch(CompactModuleClassProjectionFamily).items
     if not items:
@@ -5371,24 +5338,19 @@ def _seed_class_body_digests_from_baseline(
     if not base_proj.classes:
         return
     source_lines = base_module.source_segments.lines
-    spans = tuple(
-        (cls_rec, span)
-        for cls_rec in base_proj.classes
-        if (span := cls_rec.line_span()) is not None
-    )
+    spans = tuple(((cls_rec, span) for cls_rec in base_proj.classes if (span := cls_rec.line_span()) is not None))
     if not spans:
         return
-    lines = tuple(start for _cls_rec, (start, _end) in spans)
+    lines = tuple((start for _cls_rec, (start, _end) in spans))
     scopes = ClassBodyModuleScope.for_lines(base_module, lines)
     for cls_rec, (start_line, end_line) in spans:
         scope = scopes.get(start_line)
         if scope is None:
             continue
-        class_src = "".join(source_lines[start_line - 1 : end_line])
+        class_src = ''.join(source_lines[start_line - 1:end_line])
         names = tuple(sorted(set(_CLASS_BODY_IDENT_RE.findall(class_src))))
         scope_key = scope.digest_scope_key(names)
-        key = (scope.module_name, class_src, scope_key)
-        cache.setdefault(key, (cls_rec.line, cls_rec.body_declarations))
+        cache.setdefault((scope.module_name, class_src, scope_key), (cls_rec.line, cls_rec.body_declarations))
 
 
 def _binding_snapshot_slice_key(
@@ -5804,16 +5766,12 @@ def _field_role_class_signature(
     )
 
 
-def _try_incremental_field_declaration_settlement(
-    projections: tuple[ClassProjectionT, ...],
-) -> tuple[ClassProjectionT, ...] | None:
+def _try_incremental_field_declaration_settlement(projections: tuple[ClassProjectionT, ...]) -> tuple[ClassProjectionT, ...] | None:
     slot = _base_field_decl_settlement_slot()
     base_entry = slot[0]
     if base_entry is None:
         return None
-    base_by_path, settled_by_raw_id, base_index, touched_modules, touched_symbols = (
-        base_entry
-    )
+    base_by_path, settled_by_raw_id, base_index, touched_modules, touched_symbols = base_entry
     if len(projections) != len(base_by_path):
         return None
     changed: list[tuple[ClassProjectionT, CompactModuleClassHeader]] = []
@@ -5837,15 +5795,9 @@ def _try_incremental_field_declaration_settlement(
     changed_module_names: set[str] = set()
     for projection, old_projection in changed:
         changed_module_names.add(projection.module_name)
-        if (
-            projection.field_declaration_wrappers
-            != old_projection.field_declaration_wrappers
-            or projection.field_declaration_constants
-            != old_projection.field_declaration_constants
-        ):
+        if projection.field_declaration_wrappers != old_projection.field_declaration_wrappers or projection.field_declaration_constants != old_projection.field_declaration_constants:
             return None
-        mod_touched = projection.module_name in touched_modules
-        if mod_touched and projection.import_aliases != old_projection.import_aliases:
+        if projection.module_name in touched_modules and projection.import_aliases != old_projection.import_aliases:
             return None
         old_sigs = {c.symbol: _field_role_class_signature(c) for c in old_projection.classes}
         new_sigs = {c.symbol: _field_role_class_signature(c) for c in projection.classes}
@@ -5859,10 +5811,7 @@ def _try_incremental_field_declaration_settlement(
             for member in indexed_class.dataclass_declaration.fields:
                 call = member.declaration_call
                 if call is not None:
-                    if any(
-                        call.callee.startswith(f"{mod}.")
-                        for mod in changed_module_names
-                    ):
+                    if any((call.callee.startswith(f'{mod}.') for mod in changed_module_names)):
                         return None
     result: list[ClassProjectionT] = []
     changed_any = False
@@ -5877,14 +5826,8 @@ def _try_incremental_field_declaration_settlement(
         if not projection.has_unsettled_field_declarations:
             result.append(projection)
             continue
-        settled_classes = tuple(
-            indexed_class.with_settled_field_declarations(base_index)
-            for indexed_class in projection.classes
-        )
-        if all(
-            settled is original
-            for settled, original in zip(settled_classes, projection.classes)
-        ):
+        settled_classes = tuple((indexed_class.with_settled_field_declarations(base_index) for indexed_class in projection.classes))
+        if all((settled is original for settled, original in zip(settled_classes, projection.classes))):
             result.append(projection)
         else:
             changed_any = True
@@ -8469,28 +8412,20 @@ def lazy_getattr_aliases(
 _IDENTIFIER_RE: re.Pattern[str] = re.compile(r"[A-Za-z_]\w*")
 
 @cache
-def _installed_source_presence(
-    module_name: str,
-    repo_root: Path | None,
-) -> tuple[bool, frozenset[str]] | None:
+def _installed_source_presence(module_name: str, repo_root: Path | None) -> tuple[bool, frozenset[str]] | None:
     located = InstalledModule.located_source(module_name, repo_root=repo_root)
     if located is None:
         return None
     _path, source = located
-    has_star = "import *" in source
-    if has_star:
+    if 'import *' in source:
         return (True, frozenset())
     tokens = set(_IDENTIFIER_RE.findall(source))
-    stub_located = InstalledModule.located_source(
-        module_name, stub=True, repo_root=repo_root
-    )
+    stub_located = InstalledModule.located_source(module_name, stub=True, repo_root=repo_root)
     if stub_located is not None:
         _stub_path, stub_source = stub_located
-        if "import *" in stub_source:
+        if 'import *' in stub_source:
             return (True, frozenset())
-        tokens.update(
-            _IDENTIFIER_RE.findall(stub_source)
-        )
+        tokens.update(_IDENTIFIER_RE.findall(stub_source))
     return (False, frozenset(tokens))
 
 def _installed_source_may_provide(

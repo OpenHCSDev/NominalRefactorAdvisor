@@ -92,94 +92,52 @@ class DeclaredCapabilityRequirementOperation(RepositorySourceReprovedOperation):
 
     preflight_passed_message = 'Every override declares the class it requires'
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
-        class_name, _, method_name = (self.target.qualname or "").rpartition(".")
+        class_name, _, method_name = (self.target.qualname or '').rpartition('.')
         if not class_name:
-            raise ValueError("declared_capability_requirement requires a Class.method target_qualname")
-        base = ResolvedClassTarget.from_rewrite_target(
-            snapshot, SourceRewriteTarget.for_symbol(source_path, class_name)
-        )
+            raise ValueError('declared_capability_requirement requires a Class.method target_qualname')
+        base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
         index = snapshot.required_class_family_index
         base_symbol = base.required_symbol(snapshot)
         classes = index.classes_by_symbol
         family = (base_symbol, *index.descendant_symbols(base_symbol), *index.ancestor_symbols(base_symbol))
         bound = [symbol for symbol in family if self.attribute_name in classes[symbol].member_binding_names]
         if bound:
-            raise ValueError(f"{sorted(bound)!r} already bind {self.attribute_name!r}")
+            raise ValueError(f'{sorted(bound)!r} already bind {self.attribute_name!r}')
         base_method = next((node for node in base.node.body if _binds(node, method_name)), None)
         if base_method is None:
-            raise ValueError(f"`{base.qualname}` declares no {method_name!r}")
-        answer = RequirementAnswer.of(base_method, f"{base.qualname}.{method_name}")
+            raise ValueError(f'`{base.qualname}` declares no {method_name!r}')
+        answer = RequirementAnswer.of(base_method, f'{base.qualname}.{method_name}')
         if not (isinstance(answer.returned, ast.Constant) and answer.returned.value is True):
-            raise ValueError(f"`{base.qualname}.{method_name}` does not answer True by default")
+            raise ValueError(f'`{base.qualname}.{method_name}` does not answer True by default')
         geometries: dict[str, SourceTextGeometry] = {}
         replacements: dict[str, list[tuple[int, int, str]]] = {}
 
         def geometry(file_path: str) -> SourceTextGeometry:
-            return geometries.setdefault(
-                file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            )
-
+            return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
         for symbol in index.descendant_symbols(base_symbol):
             declaration = classes[symbol]
             if method_name not in declaration.member_binding_names:
                 continue
-            node = ResolvedClassTarget.from_rewrite_target(
-                snapshot,
-                SourceRewriteTarget(file_path=declaration.file_path, qualname=declaration.qualname),
-            ).node
-            where = f"{declaration.qualname}.{method_name}"
+            node = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=declaration.file_path, qualname=declaration.qualname)).node
+            where = f'{declaration.qualname}.{method_name}'
             overrides = [statement for statement in node.body if _binds(statement, method_name)]
             if len(overrides) != 1:
-                raise ValueError(f"{where} is bound more than once")
+                raise ValueError(f'{where} is bound more than once')
             override = RequirementAnswer.of(overrides[0], where)
             required = ast.unparse(override.required(where))
-            text = f"{self.attribute_name} = {required}"
+            text = f'{self.attribute_name} = {required}'
             if override.docstring is not None:
-                text += f"\n{_quoted(override.docstring)}"
-            replacements.setdefault(declaration.file_path, []).append(
-                (*_whole_lines(geometry(declaration.file_path), override.method), _indented(text, override.method))
-            )
+                text += f'\n{_quoted(override.docstring)}'
+            replacements.setdefault(declaration.file_path, []).append((*_whole_lines(geometry(declaration.file_path), override.method), _indented(text, override.method)))
         if not replacements:
-            raise ValueError(f"no descendant of `{base.qualname}` overrides {method_name!r}")
+            raise ValueError(f'no descendant of `{base.qualname}` overrides {method_name!r}')
         assert isinstance(base_method, ast.FunctionDef)
         start, _end = _whole_lines(geometry(source_path), base_method)
-        declared = (
-            f"{self.attribute_name}: ClassVar[type] = object\n"
-            f"\"\"\"The class `{method_name}` requires its argument to be; every class is an object.\"\"\"\n"
-        )
-        returned = base_method.body[-1]
-        replacements.setdefault(source_path, []).extend((
-            (start, start, _indented(declared, base_method) + "\n\n"),
-            (
-                *geometry(source_path).required_node_offsets(returned),
-                f"return issubclass({answer.parameter}, cls.{self.attribute_name})",
-            ),
-        ))
-        edits = [
-            geometry(file_path).nominal_edit(
-                file_path=file_path,
-                replacements=tuple(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=start, end_offset=end, replacement_source=text
-                    )
-                    for start, end, text in spans
-                ),
-                rationale=self.rationale
-                or f"Each member of `{base.qualname}` declares the class {method_name!r} requires.",
-            )
-            for file_path, spans in replacements.items()
-        ]
-        edits.extend(
-            self.required_import_mutations(
-                source_path,
-                import_source="from typing import ClassVar",
-                default_rationale="The requirement is a class variable.",
-            )
-        )
+        replacements.setdefault(source_path, []).extend(((start, start, _indented(f'{self.attribute_name}: ClassVar[type] = object\n"""The class `{method_name}` requires its argument to be; every class is an object."""\n', base_method) + '\n\n'), (*geometry(source_path).required_node_offsets(base_method.body[-1]), f'return issubclass({answer.parameter}, cls.{self.attribute_name})')))
+        edits = [geometry(file_path).nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for start, end, text in spans)), rationale=self.rationale or f'Each member of `{base.qualname}` declares the class {method_name!r} requires.') for file_path, spans in replacements.items()]
+        edits.extend(self.required_import_mutations(source_path, import_source='from typing import ClassVar', default_rationale='The requirement is a class variable.'))
         return tuple(edits)
 
 

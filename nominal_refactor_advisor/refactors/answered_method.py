@@ -424,26 +424,23 @@ class AnsweredMethod:
     @cached_property
     def _family_reachable_file_paths(self) -> frozenset[str] | None:
         """Scanned files that can hold a runtime instance of `self.family` through
-        declaration, import, producer return, or transitive callee flow.
+            declaration, import, producer return, or transitive callee flow.
 
-        Returns ``None`` when no scanned module outside `self.family`'s declarations
-        produces or references the family (conservative fallback for library-only
-        classes and single-module tests).
-        """
-
+            Returns ``None`` when no scanned module outside `self.family`'s declarations
+            produces or references the family (conservative fallback for library-only
+            classes and single-module tests).
+            """
         snapshot = self.snapshot
         if len(snapshot.parsed_modules) <= 1:
             return None
         adjacency = _snapshot_import_adjacency(snapshot)
         graph = snapshot.module_import_graph
         classes = snapshot.compact_class_index.classes_by_symbol
-
         declaring_modules: set[str] = set()
         family_names: set[str] = set()
         reexport_family: dict[str, set[str]] = {}
         reexport_ancestors: dict[str, set[str]] = {}
         tracked_declaring_modules: set[str] = set()
-
         for symbol in self.family:
             cls = classes.get(symbol)
             if cls is None:
@@ -451,39 +448,33 @@ class AnsweredMethod:
             mod_name = adjacency.module_by_file.get(cls.file_path)
             if mod_name is None:
                 continue
-            short = cls.qualname.split(".", 1)[0]
+            short = cls.qualname.split('.', 1)[0]
             declaring_modules.add(mod_name)
             tracked_declaring_modules.add(mod_name)
             family_names.add(short)
             reexport_family.setdefault(mod_name, set()).add(short)
-
         registry_ancestors: set[str] = set()
         ancestor_names: set[str] = set()
         for symbol in self.lineage - self.family:
             cls = classes.get(symbol)
             if cls is None:
                 continue
-            has_custom_meta = any(
-                meta not in {"ABCMeta", "abc.ABCMeta", "type"}
-                for meta in cls.metaclass_names
-            )
-            has_init_subclass = "__init_subclass__" in cls.direct_declared_member_names
+            has_custom_meta = any((meta not in {'ABCMeta', 'abc.ABCMeta', 'type'} for meta in cls.metaclass_names))
+            has_init_subclass = '__init_subclass__' in cls.direct_declared_member_names
             anc_parsed = adjacency.parsed_by_file.get(cls.file_path)
-            uses_subclasses = anc_parsed is not None and "__subclasses__" in anc_parsed.source
+            uses_subclasses = anc_parsed is not None and '__subclasses__' in anc_parsed.source
             if not (has_custom_meta or has_init_subclass or uses_subclasses):
                 continue
             mod_name = adjacency.module_by_file.get(cls.file_path)
             if mod_name is None:
                 continue
-            short = cls.qualname.split(".", 1)[0]
+            short = cls.qualname.split('.', 1)[0]
             registry_ancestors.add(symbol)
             tracked_declaring_modules.add(mod_name)
             ancestor_names.add(short)
             reexport_ancestors.setdefault(mod_name, set()).add(short)
-
         if not declaring_modules:
             return None
-
         producers: set[str] = set()
         for mod_name in tracked_declaring_modules:
             parsed = adjacency.parsed_by_module.get(mod_name)
@@ -495,19 +486,14 @@ class AnsweredMethod:
                 continue
             mod_family_names = reexport_family.get(mod_name, frozenset())
             mod_anc_names = reexport_ancestors.get(mod_name, frozenset())
-            if _declaring_module_produces_family(
-                parsed,
-                family_class_names=frozenset(mod_family_names),
-                ancestor_class_names=frozenset(mod_anc_names),
-            ):
+            if _declaring_module_produces_family(parsed, family_class_names=frozenset(mod_family_names), ancestor_class_names=frozenset(mod_anc_names)):
                 producers.add(mod_name)
-
         pending_sources = list(tracked_declaring_modules)
         while pending_sources:
             src_mod = pending_sources.pop()
             src_family = reexport_family.get(src_mod, frozenset())
             src_anc = reexport_ancestors.get(src_mod, frozenset())
-            if not src_family and not src_anc:
+            if not src_family and (not src_anc):
                 continue
             for importer in adjacency.importers_of.get(src_mod, ()):
                 if importer in producers:
@@ -517,23 +503,17 @@ class AnsweredMethod:
                     continue
                 source_file = graph.source_file_for_path(parsed.file_path)
                 fact = parsed.fact(_ModuleSymbolAccessFact)
-                if any(
-                    src_mod in graph.known_import_targets(imported)
-                    for imported in fact.import_targets
-                ):
+                if any((src_mod in graph.known_import_targets(imported) for imported in fact.import_targets)):
                     producers.add(importer)
                     continue
                 added_reexport = False
                 for level, raw_mod, pairs in fact.from_imports:
-                    resolved = source_file.module_path_identity.resolve_import_from_module(
-                        imported_module=raw_mod,
-                        level=level,
-                    )
+                    resolved = source_file.module_path_identity.resolve_import_from_module(imported_module=raw_mod, level=level)
                     if resolved is None:
                         continue
                     if resolved == src_mod:
                         for orig, bound in pairs:
-                            if orig == "*":
+                            if orig == '*':
                                 producers.add(importer)
                                 if src_family - reexport_family.get(importer, set()):
                                     reexport_family.setdefault(importer, set()).update(src_family)
@@ -556,33 +536,17 @@ class AnsweredMethod:
                                     added_reexport = True
                     else:
                         for orig, _bound in pairs:
-                            if orig != "*" and f"{resolved}.{orig}" == src_mod:
+                            if orig != '*' and f'{resolved}.{orig}' == src_mod:
                                 producers.add(importer)
                                 break
                 if added_reexport:
                     pending_sources.append(importer)
-
         if not producers:
             return None
-        if registry_ancestors or self._family_has_self_or_method_escape():
-            escaping = set(producers)
-        else:
-            escaping = {
-                mod_name
-                for mod_name in producers
-                if mod_name not in adjacency.parsed_by_module
-                or self._module_may_escape_family(
-                    adjacency.parsed_by_module[mod_name],
-                    reexport_family.get(mod_name, set()) | family_names,
-                )
-            }
+        escaping = set(producers) if registry_ancestors or self._family_has_self_or_method_escape() else {mod_name for mod_name in producers if mod_name not in adjacency.parsed_by_module or self._module_may_escape_family(adjacency.parsed_by_module[mod_name], reexport_family.get(mod_name, set()) | family_names)}
         up = _transitive_module_closure(escaping, adjacency.importers_of)
         reachable_mods = declaring_modules | producers | _transitive_module_closure(up, adjacency.imports_of)
-        return frozenset(
-            adjacency.parsed_by_module[mod_name].file_path
-            for mod_name in reachable_mods
-            if mod_name in adjacency.parsed_by_module
-        )
+        return frozenset((adjacency.parsed_by_module[mod_name].file_path for mod_name in reachable_mods if mod_name in adjacency.parsed_by_module))
 
     def _family_has_self_or_method_escape(self) -> bool:
         """Conservative check: if any class in `self.family` declares methods or a
@@ -1226,26 +1190,20 @@ class AnsweredMethod:
 
     def _value_outside_family_reason(self, parsed: ParsedModule, expression: ast.expr, parents: Mapping[ast.AST, ast.AST], *, unchecked: bool) -> str | None:
         """Return why `expression` can hold a non-None runtime value outside `self.family`,
-            or None when proved inside `self.family` (or left to mypy in checked code)."""
+                or None when proved inside `self.family` (or left to mypy in checked code)."""
         if ast.unparse(expression) == 'None':
             return None
         direct_sym = self.class_symbol(parsed.file_path, expression, parents)
         if direct_sym is not None:
             return None if direct_sym in self.family else f"{parsed.file_path}:{expression.lineno} populates with `{direct_sym}` (outside `{self.symbol}`'s family)"
-        typing = self.snapshot.declared_receiver_typing
-        declared = ProbeOwnerResolver.of(parsed).owner(expression).path.declared(typing)
+        declared = ProbeOwnerResolver.of(parsed).owner(expression).path.declared(self.snapshot.declared_receiver_typing)
         outside = declared.outside_family_symbols(self.family)
         return (None if not outside else f"{parsed.file_path}:{expression.lineno} populates with `{', '.join(outside)}` (outside `{self.symbol}`'s family)" if unchecked or not any((self.may_be_family(sym) for sym in outside)) else None) if outside is not None else f"{parsed.file_path}:{expression.lineno} populates in unchecked code with `{ast.unparse(expression)}` (not proved to be in `{self.symbol}`'s family)" if unchecked else None
 
     def _holder_field_violation(self, holder_symbol: str, field_name: str) -> str | None:
         """Whether any construction, default, `replace(...)`, or attribute write in the
-        snapshot populates `holder_symbol.<field_name>` outside `self.family`."""
-
-        cache_key = ("answered_method_holder_field_violation", self.symbol, holder_symbol, field_name)
-        return self.snapshot.retained_operation_derivation(
-            cache_key,
-            lambda: self._compute_holder_field_violation(holder_symbol, field_name),
-        )
+            snapshot populates `holder_symbol.<field_name>` outside `self.family`."""
+        return self.snapshot.retained_operation_derivation(('answered_method_holder_field_violation', self.symbol, holder_symbol, field_name), lambda: self._compute_holder_field_violation(holder_symbol, field_name))
 
     def _compute_holder_field_violation(self, holder_symbol: str, field_name: str) -> str | None:
         typing = self.snapshot.declared_receiver_typing
@@ -1959,10 +1917,7 @@ class _AttributeDeclarations:
     attribute: str
 
     def may_spell(self) -> bool:
-        for parsed in self.method.snapshot.parsed_modules:
-            if self.attribute in parsed.source and self._module_may_spell(parsed):
-                return True
-        return False
+        return any((self.attribute in parsed.source and self._module_may_spell(parsed) for parsed in self.method.snapshot.parsed_modules))
 
     def _module_may_spell(self, parsed: ParsedModule) -> bool:
         syntax_index = parsed.syntax_index
@@ -2029,9 +1984,8 @@ class _AttributeDeclarations:
         if assignment is None or assignment.single_name != self.attribute:
             return False
         if assignment.values:
-            return any(self._value_spells(value) for value in assignment.values)
-        symbol = f"{parsed.module_name}.{definition.name}"
-        given = self.method._field_literal_names(_FieldNameSource(symbol, self.attribute))
+            return any((self._value_spells(value) for value in assignment.values))
+        given = self.method._field_literal_names(_FieldNameSource(f'{parsed.module_name}.{definition.name}', self.attribute))
         return given is None or self.method.name in given
 
     def _value_spells(self, value: ast.expr) -> bool:
@@ -2260,20 +2214,7 @@ class _PassedName(_LookupNames):
         return given is not None and method.name in given
 
     def _given(self, method: AnsweredMethod) -> tuple[str, ...] | None:
-        cache_key = (
-            _PassedName,
-            self.file_path,
-            self.expression.lineno,
-            self.expression.col_offset,
-        )
-        return method.snapshot.derived(
-            cache_key,
-            lambda: passed_parameter_literals(
-                method.snapshot,
-                method.snapshot.parsed_module_for_source_path(self.file_path),
-                self.expression,
-            ),
-        )
+        return method.snapshot.derived((_PassedName, self.file_path, self.expression.lineno, self.expression.col_offset), lambda: passed_parameter_literals(method.snapshot, method.snapshot.parsed_module_for_source_path(self.file_path), self.expression))
 
 
 _AttributeName = declare_record('_AttributeName', [('attribute', 'str')], _bases=(_UnboundedNames,), namespace={'reaches': lambda self, method: method.attribute_may_spell(self.attribute)})
@@ -3189,12 +3130,7 @@ def _name_origin_bindings_in(node_index: ModuleNodeIndex, scope: ast.AST, name: 
 
 def _name_origin_parameter_annotation(node_index: ModuleNodeIndex, read: ast.expr, name: str) -> str | None:
     function = next(FunctionDefinition.within((node_index.scope_of(read),)), None)
-    if function is None:
-        return None
-    for argument in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs):
-        if argument.arg == name:
-            return "".join(ast.unparse(child) for child in ast.iter_child_nodes(argument))
-    return None
+    return None if function is None else next((''.join((ast.unparse(child) for child in ast.iter_child_nodes(argument))) for argument in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs) if argument.arg == name), None)
 
 
 def _name_origin_from_strings(node_index: ModuleNodeIndex, expression: ast.expr, depth: int) -> bool:
@@ -3506,8 +3442,7 @@ def _class_field_default_values(
 
 def _constructor_field_slot(snapshot: CodemodSourceSnapshot, class_symbol: str, field_name: str) -> tuple[int | None, str] | None:
     """Resolve how `class_symbol(...)` accepts `field_name`: `(positional_index, kw_name)`."""
-    compact = snapshot.compact_class_index
-    mro = compact.declared_mro_authority.resolve(class_symbol).mro_type
+    mro = snapshot.compact_class_index.declared_mro_authority.resolve(class_symbol).mro_type
     if mro is None:
         return None
     for decl in mro.declarations:

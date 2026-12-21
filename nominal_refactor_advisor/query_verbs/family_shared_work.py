@@ -367,8 +367,7 @@ def _score_stmt_match(a: _StmtDigest, b: _StmtDigest, label_a: str, label_b: str
         div_list.extend(body_div)
         div_list.extend(else_div)
         return (1 + total_inner_stmts, 1 + body_loc + else_loc, tuple(div_list[:6]))
-    kinds_compatible = a.kind == b.kind or (a.kind in _ASSIGN_COMPATIBLE and b.kind in _ASSIGN_COMPATIBLE)
-    if not kinds_compatible:
+    if not (a.kind == b.kind or (a.kind in _ASSIGN_COMPATIBLE and b.kind in _ASSIGN_COMPATIBLE)):
         return (0, 0, ())
     shared_ops = a.all_ops & b.all_ops
     shared_lhs = a.lhs_names & b.lhs_names
@@ -448,31 +447,25 @@ def _align_digest_sequences(
     return (total_stmts, total_loc, tuple(div_notes[:8]), tuple(pairs))
 
 
-def _select_dense_pair_window(
-    seq_a: Sequence[_StmtDigest],
-    seq_b: Sequence[_StmtDigest],
-    pairs: Sequence[tuple[int, int, int, int, tuple[str, ...]]],
-) -> Sequence[tuple[int, int, int, int, tuple[str, ...]]]:
+def _select_dense_pair_window(seq_a: Sequence[_StmtDigest], seq_b: Sequence[_StmtDigest], pairs: Sequence[tuple[int, int, int, int, tuple[str, ...]]]) -> Sequence[tuple[int, int, int, int, tuple[str, ...]]]:
     """Select the contiguous slice of aligned top-level pairs maximizing shared LOC minus huge unmatched gaps."""
     n = len(pairs)
     if n <= 1:
         return pairs
-    best_score = -10**9
+    best_score = -10 ** 9
     best_slice = (0, n)
     for start in range(n):
         cum_shared = 0
         for end in range(start, n):
             cum_shared += pairs[end][3]
-            ia0, jb0 = pairs[start][0], pairs[start][1]
-            ia1, jb1 = pairs[end][0], pairs[end][1]
-            span_a = seq_a[ia1].end_line - seq_a[ia0].start_line + 1
-            span_b = seq_b[jb1].end_line - seq_b[jb0].start_line + 1
-            unmatched_gap = max(0, min(span_a, span_b) - cum_shared)
+            ia0, jb0 = (pairs[start][0], pairs[start][1])
+            ia1, jb1 = (pairs[end][0], pairs[end][1])
+            unmatched_gap = max(0, min(seq_a[ia1].end_line - seq_a[ia0].start_line + 1, seq_b[jb1].end_line - seq_b[jb0].start_line + 1) - cum_shared)
             score = cum_shared * 10 - unmatched_gap * 4
             if score > best_score:
                 best_score = score
                 best_slice = (start, end + 1)
-    return pairs[best_slice[0] : best_slice[1]]
+    return pairs[best_slice[0]:best_slice[1]]
 
 
 def _record_mutated_receiver(node: ast.AST, out: set[str]) -> None:
@@ -1269,14 +1262,9 @@ def _collect_top_only_fn(node: ast.AST, out: list[ast.FunctionDef | ast.AsyncFun
             del node, out
 
 
-def find_singledispatch_matrices(
-    index: RepositoryQueryIndex,
-    subtrees: Sequence[str] = (),
-) -> list[SingledispatchMatrixRow]:
+def find_singledispatch_matrices(index: RepositoryQueryIndex, subtrees: Sequence[str]=()) -> list[SingledispatchMatrixRow]:
     """Discover `@singledispatch` operation x receiver-type clusters across modules."""
-    known_short_classes = frozenset(rec.short_name for rec in index.classes_by_fqn.values())
-
-    # Pre-count callers by callee short name across indexed call sites
+    known_short_classes = frozenset((rec.short_name for rec in index.classes_by_fqn.values()))
     callers_by_short_op: dict[str, set[str]] = defaultdict(set)
     for sites in index.call_sites_by_path.values():
         for site in sites:
@@ -1284,41 +1272,36 @@ def find_singledispatch_matrices(
             caller_scope = site[3]
             if callee_short and caller_scope:
                 callers_by_short_op[callee_short].add(caller_scope)
-
     rows: list[SingledispatchMatrixRow] = []
     for mod in index.modules:
         rel_file = index.relpath(mod.source_path)
-        if subtrees and not matches_subtrees(rel_file, subtrees):
+        if subtrees and (not matches_subtrees(rel_file, subtrees)):
             continue
         try:
-            src_text = Path(mod.source_path).read_text(encoding="utf-8")
+            src_text = Path(mod.source_path).read_text(encoding='utf-8')
         except OSError:
             continue
-        if "singledispatch" not in src_text:
+        if 'singledispatch' not in src_text:
             continue
         try:
             tree = ast.parse(src_text, filename=mod.source_path)
         except SyntaxError:
             continue
-
-        base_ops: dict[str, tuple[int, int, int]] = {}  # op_name -> (start_ln, end_ln, stmt_count)
+        base_ops: dict[str, tuple[int, int, int]] = {}
         handlers_by_op: dict[str, list[_DispatchHandlerInfo]] = defaultdict(list)
-
         fn_nodes: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         for top in tree.body:
             _collect_dispatch_candidate_fns(top, fn_nodes)
-
         for fn_node in fn_nodes:
             if not fn_node.decorator_list:
                 continue
             dec_start = min((d.lineno for d in fn_node.decorator_list), default=fn_node.lineno)
             end_ln = max(_node_end_line(fn_node), fn_node.lineno)
             stmt_cnt = max(_count_ast_statements(fn_node.body), 1)
-            if any(_is_singledispatch_decorator(d) for d in fn_node.decorator_list):
+            if any((_is_singledispatch_decorator(d) for d in fn_node.decorator_list)):
                 base_ops[fn_node.name] = (dec_start, end_ln, stmt_cnt)
                 continue
-
-            reg_op = ""
+            reg_op = ''
             reg_types: list[str] = []
             for dec in fn_node.decorator_list:
                 op_name, explicit_types = _extract_register_decorator(dec)
@@ -1333,31 +1316,15 @@ def find_singledispatch_matrices(
                         if rt not in reg_types:
                             reg_types.append(rt)
                 if reg_types:
-                    handlers_by_op[reg_op].append(
-                        _DispatchHandlerInfo(
-                            op_name=reg_op,
-                            receiver_types=tuple(reg_types),
-                            handler_name=fn_node.name,
-                            start_line=dec_start,
-                            end_line=end_ln,
-                            stmt_count=stmt_cnt,
-                        )
-                    )
-
+                    handlers_by_op[reg_op].append(_DispatchHandlerInfo(op_name=reg_op, receiver_types=tuple(reg_types), handler_name=fn_node.name, start_line=dec_start, end_line=end_ln, stmt_count=stmt_cnt))
         active_ops = [op for op in base_ops if handlers_by_op.get(op)]
         if len(active_ops) < 3:
             continue
-
-        # Connected components over shared receiver types
-        types_by_op: dict[str, frozenset[str]] = {
-            op: frozenset(rt for h in handlers_by_op[op] for rt in h.receiver_types)
-            for op in active_ops
-        }
+        types_by_op: dict[str, frozenset[str]] = {op: frozenset((rt for h in handlers_by_op[op] for rt in h.receiver_types)) for op in active_ops}
         ops_by_type: dict[str, set[str]] = defaultdict(set)
         for op, rtypes in types_by_op.items():
             for rt in rtypes:
                 ops_by_type[rt].add(op)
-
         visited_ops: set[str] = set()
         for seed_op in active_ops:
             if seed_op in visited_ops:
@@ -1369,35 +1336,28 @@ def find_singledispatch_matrices(
                 cur = queue.pop()
                 comp_ops.append(cur)
                 for rt in types_by_op[cur]:
-                    # Only bridge through types shared by >= 2 operations!
                     if len(ops_by_type[rt]) < 2:
                         continue
                     for nxt in ops_by_type[rt]:
                         if nxt not in visited_ops:
                             visited_ops.add(nxt)
                             queue.append(nxt)
-
             if len(comp_ops) < 3:
                 continue
             comp_ops.sort(key=lambda op: base_ops[op][0])
-
             type_freq: dict[str, int] = defaultdict(int)
             for op in comp_ops:
                 for rt in types_by_op[op]:
                     type_freq[rt] += 1
-            ordered_types = tuple(
-                sorted(type_freq, key=lambda rt: (-type_freq[rt], rt))
-            )
-            shared_type_count = sum(1 for rt in ordered_types if type_freq[rt] >= 2)
+            ordered_types = tuple(sorted(type_freq, key=lambda rt: (-type_freq[rt], rt)))
+            shared_type_count = sum((1 for rt in ordered_types if type_freq[rt] >= 2))
             if shared_type_count < 1 or (len(comp_ops) < 4 and len(ordered_types) < 2):
                 continue
-
             intervals: list[tuple[int, int]] = []
             repeated_stmts = 0
             raw_loc = 0
             matrix_cells: list[tuple[str, tuple[str, ...]]] = []
             distinct_callers: set[str] = set()
-
             for op in comp_ops:
                 b_start, b_end, b_stmts = base_ops[op]
                 intervals.append((b_start, b_end))
@@ -1411,35 +1371,12 @@ def find_singledispatch_matrices(
                     for rt in h.receiver_types:
                         if rt not in op_types_seen:
                             op_types_seen.append(rt)
-                op_types_ordered = tuple(rt for rt in ordered_types if rt in op_types_seen)
+                op_types_ordered = tuple((rt for rt in ordered_types if rt in op_types_seen))
                 matrix_cells.append((op, op_types_ordered))
-                distinct_callers.update(
-                    c for c in callers_by_short_op.get(op, ()) if not c.endswith(f".{op}")
-                )
-
-            # Shared/removable work estimate: eliminating repeated `@singledispatch` plumbing
-            # and per-type field/state decoding across N operations (~68% of raw cluster LOC,
-            # matching the measured -201 net LOC on `layer_cache.py`'s ~295-LOC 9-op cluster).
+                distinct_callers.update((c for c in callers_by_short_op.get(op, ()) if not c.endswith(f'.{op}')))
             shared_work_loc = max(int(round(raw_loc * 0.68)), len(comp_ops) * 4)
             spans = _coalesce_line_spans(rel_file, intervals)
-            foreign_types = tuple(rt for rt in ordered_types if rt not in known_short_classes)
-            first_ln = base_ops[comp_ops[0]][0]
-
-            rows.append(
-                SingledispatchMatrixRow(
-                    location=f"{rel_file}:{first_ln}",
-                    owner_module=mod.import_name,
-                    rel_file=rel_file,
-                    operations=tuple(comp_ops),
-                    receiver_types=ordered_types,
-                    foreign_types=foreign_types,
-                    matrix_cells=tuple(matrix_cells),
-                    source_spans=spans,
-                    repeated_statements=repeated_stmts,
-                    shared_work_loc=shared_work_loc,
-                    caller_count=len(distinct_callers),
-                )
-            )
-
+            foreign_types = tuple((rt for rt in ordered_types if rt not in known_short_classes))
+            rows.append(SingledispatchMatrixRow(location=f'{rel_file}:{base_ops[comp_ops[0]][0]}', owner_module=mod.import_name, rel_file=rel_file, operations=tuple(comp_ops), receiver_types=ordered_types, foreign_types=foreign_types, matrix_cells=tuple(matrix_cells), source_spans=spans, repeated_statements=repeated_stmts, shared_work_loc=shared_work_loc, caller_count=len(distinct_callers)))
     rows.sort(key=lambda r: (-r.shared_work_loc, -len(r.operations), r.location))
     return rows

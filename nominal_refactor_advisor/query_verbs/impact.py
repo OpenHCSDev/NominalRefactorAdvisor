@@ -29,10 +29,8 @@ class _ImpactMethodRow:
     is_abstract: bool
 
     def format_lines(self) -> tuple[str, str]:
-        abs_tag = " [abstract]" if self.is_abstract else ""
-        header = f"  [{self.role:<8s}] {self.class_short}  ({self.file}:{self.line}){abs_tag}"
-        sig = f"             {self.signature}"
-        return (header, sig)
+        abs_tag = ' [abstract]' if self.is_abstract else ''
+        return (f'  [{self.role:<8s}] {self.class_short}  ({self.file}:{self.line}){abs_tag}', f'             {self.signature}')
 
 
 
@@ -41,10 +39,7 @@ _ImpactCallerRow = declare_record('_ImpactCallerRow', [('file', 'str'), ('line',
 
 
 def _find_declared_member(cls_rec: QueryClassRecord, member_name: str) -> ClassMemberTuple | None:
-    for member in cls_rec.members:
-        if member[0] == member_name:
-            return member
-    return None
+    return next((member for member in cls_rec.members if member[0] == member_name), None)
 
 
 def _member_row(

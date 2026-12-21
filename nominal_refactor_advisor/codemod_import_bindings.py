@@ -320,27 +320,7 @@ class FromModuleImportBindingIdentity(ModuleImportBindingIdentity):
     def _alias_source_names(self) -> tuple[str, str]:
         return (self.imported_name, self.imported_name)
 
-    def _render_source_for_alias(
-        self,
-        import_graph: SourceModuleImportGraph,
-        *,
-        importing_file_path: str,
-        scope: ModuleImportScope,
-        alias: ast.alias,
-    ) -> str:
-        imported_file = import_graph.unique_source_file_for_module_name(
-            self.module_name
-        )
-        module_reference = self.module_name
-        if imported_file is not None:
-            module_reference = scope.required_module_reference(
-                import_graph,
-                importing_file_path=importing_file_path,
-                imported_file_path=imported_file.file_path,
-                imported_name=self.imported_name,
-            )
-        return ImportFromSource(
-            module_name=module_reference,
-            aliases=(alias,),
-            layout=ImportLayout.fitted(importing_file_path),
-        ).source
+    def _render_source_for_alias(self, import_graph: SourceModuleImportGraph, *, importing_file_path: str, scope: ModuleImportScope, alias: ast.alias) -> str:
+        imported_file = import_graph.unique_source_file_for_module_name(self.module_name)
+        module_reference = scope.required_module_reference(import_graph, importing_file_path=importing_file_path, imported_file_path=imported_file.file_path, imported_name=self.imported_name) if imported_file is not None else self.module_name
+        return ImportFromSource(module_name=module_reference, aliases=(alias,), layout=ImportLayout.fitted(importing_file_path)).source

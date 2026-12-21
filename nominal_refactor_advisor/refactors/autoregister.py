@@ -154,24 +154,9 @@ class RegistryKeyDeclarationRewriteMixin:
             )
         return tuple(replacements)
 
-    def registry_key_declaration_replacement(
-        self,
-        targets: ClassMemberPromotionTargets,
-        target: ResolvedClassTarget,
-        entry: SourceClassKeyEntry,
-        registry_key_attribute: str,
-    ) -> SourceTextMutation:
-        body = ClassBodyTailSourceAuthority(
-            target.node, targets.source_for(target.file_path)
-        )
-        member = f"{body.indentation}{registry_key_attribute} = {entry.key_source}\n"
-        return body.geometry.nominal_edit(
-            file_path=target.file_path,
-            replacements=(body.member_insertion_replacement((member,)),),
-            rationale=self.rationale_text(
-                f"Declare registry key on {target.qualname!r}."
-            ),
-        )
+    def registry_key_declaration_replacement(self, targets: ClassMemberPromotionTargets, target: ResolvedClassTarget, entry: SourceClassKeyEntry, registry_key_attribute: str) -> SourceTextMutation:
+        body = ClassBodyTailSourceAuthority(target.node, targets.source_for(target.file_path))
+        return body.geometry.nominal_edit(file_path=target.file_path, replacements=(body.member_insertion_replacement((f'{body.indentation}{registry_key_attribute} = {entry.key_source}\n',)),), rationale=self.rationale_text(f'Declare registry key on {target.qualname!r}.'))
 
     @staticmethod
     def declaration_matches_value(statement: ast.stmt, expected: ast.expr) -> bool:
@@ -291,29 +276,11 @@ class DeriveAutoregisterInstanceViewOperation(
             f"{indent}    }}\n"
         )
 
-    def assignment_replacement(
-        self,
-        source_path: str,
-        component: AutoRegisterInstanceViewComponent,
-    ) -> PhysicalSourceEdit:
+    def assignment_replacement(self, source_path: str, component: AutoRegisterInstanceViewComponent) -> PhysicalSourceEdit:
         statement = component.assignment
-        value_source = f"{component.authority_name}.{self.instance_view_method_name}()"
-        if isinstance(statement, ast.AnnAssign):
-            assignment_source = (
-                f"{component.assignment_name}: {ast.unparse(statement.annotation)} = "
-                f"{value_source}"
-            )
-        else:
-            assignment_source = f"{component.assignment_name} = {value_source}"
-        return SourceSpanReplacement(
-            file_path=source_path,
-            span=SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno),
-            replacement_lines=SourceTargetEditor.source_lines(assignment_source),
-            rationale=self.rationale_text(
-                f"Derive {component.assignment_name!r} from "
-                f"{component.authority_name!r}."
-            ),
-        )
+        value_source = f'{component.authority_name}.{self.instance_view_method_name}()'
+        assignment_source = f'{component.assignment_name}: {ast.unparse(statement.annotation)} = {value_source}' if isinstance(statement, ast.AnnAssign) else f'{component.assignment_name} = {value_source}'
+        return SourceSpanReplacement(file_path=source_path, span=SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno), replacement_lines=SourceTargetEditor.source_lines(assignment_source), rationale=self.rationale_text(f'Derive {component.assignment_name!r} from {component.authority_name!r}.'))
 
 
 @dataclass(frozen=True)
@@ -325,51 +292,21 @@ class ManualRegistryConversionTargets:
     authority: ResolvedClassTarget | None
 
     @classmethod
-    def required_for_anchor(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        anchor_target: AstTargetDigest,
-        anchor_node: AstTargetNode,
-    ) -> ManualRegistryConversionTargets:
+    def required_for_anchor(cls, snapshot: CodemodSourceSnapshot, anchor_target: AstTargetDigest, anchor_node: AstTargetNode) -> ManualRegistryConversionTargets:
         if not anchor_target.node_kind.is_class or not isinstance(anchor_node, ast.ClassDef):
-            raise ValueError("Manual registry conversion target must be a class")
-        if "." in anchor_target.qualname:
-            raise ValueError("Manual registry conversion requires a top-level class")
+            raise ValueError('Manual registry conversion target must be a class')
+        if '.' in anchor_target.qualname:
+            raise ValueError('Manual registry conversion requires a top-level class')
         source_path = anchor_target.file_path
-        module = snapshot.module_nodes_by_file_path[source_path]
-        component = DirectManualRegistryComponent.from_module_anchor(
-            module,
-            anchor_node.name,
-        )
+        component = DirectManualRegistryComponent.from_module_anchor(snapshot.module_nodes_by_file_path[source_path], anchor_node.name)
         component.require_destination_key_compatibility(component.destination_authority)
-        component.require_original_entry_values(
-            snapshot.module_binding_proof.native_reference_environment(
-                snapshot.parsed_module_for_source_path(source_path)
-            )
-        )
-        registered_classes = ClassMemberPromotionTargets.resolve(
-            snapshot,
-            source_path=source_path,
-            class_names=component.class_names,
-        )
+        component.require_original_entry_values(snapshot.module_binding_proof.native_reference_environment(snapshot.parsed_module_for_source_path(source_path)))
+        registered_classes = ClassMemberPromotionTargets.resolve(snapshot, source_path=source_path, class_names=component.class_names)
         if not registered_classes.supports_base_rewrites():
-            raise ValueError("Registry classes require lossless header rewrites")
+            raise ValueError('Registry classes require lossless header rewrites')
         authority_node = component.existing_authority_node
-        authority = (
-            None
-            if authority_node is None
-            else ClassMemberPromotionTargets.class_target(
-                snapshot.source_index,
-                snapshot.ast_target_nodes_by_id,
-                source_path=source_path,
-                class_name=authority_node.name,
-            )
-        )
-        return cls(
-            component=component,
-            registered_classes=registered_classes,
-            authority=authority,
-        )
+        authority = None if authority_node is None else ClassMemberPromotionTargets.class_target(snapshot.source_index, snapshot.ast_target_nodes_by_id, source_path=source_path, class_name=authority_node.name)
+        return cls(component=component, registered_classes=registered_classes, authority=authority)
 
     @property
     def file_path(self) -> str:
@@ -628,100 +565,35 @@ class AutoRegisterMroOrderingDerivation:
     sorted_call: ast.Call = field(repr=False, compare=False)
 
     @classmethod
-    def discover(
-        cls,
-        context: CodemodSelectorContext,
-        root_reference: SourceRewriteTarget,
-    ) -> AutoRegisterMroOrderingDerivation:
+    def discover(cls, context: CodemodSelectorContext, root_reference: SourceRewriteTarget) -> AutoRegisterMroOrderingDerivation:
         root = ResolvedClassTarget.from_rewrite_target(context, root_reference)
-        if "." in root.qualname:
-            raise NeedsInput(
-                "MRO ordering derivation requires a top-level authority",
-                NeededInput.OPERATION,
-            )
+        if '.' in root.qualname:
+            raise NeedsInput('MRO ordering derivation requires a top-level authority', NeededInput.OPERATION)
         root_registry_authority = AutoRegisterClassAuthority(root.node)
         registry_key_name = root_registry_authority.registry_key_attribute
-        if (
-            registry_key_name is None
-            or not root_registry_authority.skips_missing_keys
-            or root_registry_authority.declares_key_extractor
-            or not cls.has_plain_root_bases(root.node)
-        ):
-            raise NeedsInput(
-                "MRO ordering derivation requires a plain enum-keyed root without "
-                "a custom key extractor",
-                NeededInput.OPERATION,
-            )
+        if registry_key_name is None or not root_registry_authority.skips_missing_keys or root_registry_authority.declares_key_extractor or (not cls.has_plain_root_bases(root.node)):
+            raise NeedsInput('MRO ordering derivation requires a plain enum-keyed root without a custom key extractor', NeededInput.OPERATION)
         ordering_projection = cls.ordering_projection(root.node)
         if ordering_projection is None:
-            raise NeedsInput(
-                "MRO ordering derivation requires one registry ordering projection",
-                NeededInput.OPERATION,
-            )
+            raise NeedsInput('MRO ordering derivation requires one registry ordering projection', NeededInput.OPERATION)
         ordering_node, sorted_call, ordering_field_name = ordering_projection
         if not cls.direct_assignment_declared(root.node, ordering_field_name):
-            raise NeedsInput(
-                "MRO ordering derivation requires the root to declare its ordering axis",
-                NeededInput.OPERATION,
-            )
-        ordering_method = ResolvedFunctionProjectionTarget.from_function_identity(
-            context,
-            source_path=root.file_path,
-            function_qualname=f"{root.qualname}.{ordering_node.name}",
-        )
+            raise NeedsInput('MRO ordering derivation requires the root to declare its ordering axis', NeededInput.OPERATION)
+        ordering_method = ResolvedFunctionProjectionTarget.from_function_identity(context, source_path=root.file_path, function_qualname=f'{root.qualname}.{ordering_node.name}')
         if ordering_method is None:
-            raise NeedsInput(
-                "MRO ordering derivation cannot resolve its consumer",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput('MRO ordering derivation cannot resolve its consumer', NeededInput.PROOF)
         class_targets = cls.top_level_class_targets(context, root.file_path)
         class_nodes_by_name = {target.node.name: target for target in class_targets}
-        descendant_names = cls.descendant_names(
-            class_nodes_by_name,
-            root.node.name,
-        )
-        registered_leaves = cls.registered_leaf_targets(
-            class_nodes_by_name,
-            descendant_names,
-            root.node.name,
-            registry_key_name,
-            ordering_field_name,
-        )
+        descendant_names = cls.descendant_names(class_nodes_by_name, root.node.name)
+        registered_leaves = cls.registered_leaf_targets(class_nodes_by_name, descendant_names, root.node.name, registry_key_name, ordering_field_name)
         if registered_leaves is None or len(registered_leaves) < 2:
-            raise NeedsInput(
-                "MRO ordering derivation requires incomparable single-inheritance "
-                "leaves with unique integer ordering values",
-                NeededInput.OPERATION,
-            )
-        if not cls.registered_leaves_exhaust_enum_key(
-            root.node,
-            class_nodes_by_name,
-            registered_leaves,
-            registry_key_name,
-        ):
-            raise NeedsInput(
-                "MRO ordering derivation requires registered leaves to exhaust one "
-                "local enum key",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput('MRO ordering derivation requires incomparable single-inheritance leaves with unique integer ordering values', NeededInput.OPERATION)
+        if not cls.registered_leaves_exhaust_enum_key(root.node, class_nodes_by_name, registered_leaves, registry_key_name):
+            raise NeedsInput('MRO ordering derivation requires registered leaves to exhaust one local enum key', NeededInput.PROOF)
         resolution_class_name = cls.resolution_class_name_for(root.node.name)
-        module = context.module_nodes_by_file_path[root.file_path]
-        if resolution_class_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            module.body
-        ):
-            raise NeedsInput(
-                "MRO ordering derivation will not overwrite its resolution authority",
-                NeededInput.OWNER_PICK,
-            )
-        return cls(
-            context=context,
-            root=root,
-            registered_leaves=registered_leaves,
-            registry_key_name=registry_key_name,
-            ordering_field_name=ordering_field_name,
-            ordering_method=ordering_method,
-            sorted_call=sorted_call,
-        )
+        if resolution_class_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(context.module_nodes_by_file_path[root.file_path].body):
+            raise NeedsInput('MRO ordering derivation will not overwrite its resolution authority', NeededInput.OWNER_PICK)
+        return cls(context=context, root=root, registered_leaves=registered_leaves, registry_key_name=registry_key_name, ordering_field_name=ordering_field_name, ordering_method=ordering_method, sorted_call=sorted_call)
 
     @property
     def ordering_axis_targets(self) -> tuple[ResolvedClassTarget, ...]:
@@ -766,42 +638,12 @@ class AutoRegisterMroOrderingDerivation:
         )
 
     def source_edits(self) -> tuple[PhysicalSourceEdit, ...]:
-        source_by_path = self.context.sources_by_file_path
-        sorted_call_source = SourceTextGeometry(
-            source_by_path[self.root.file_path]
-        ).segment_for_node(self.sorted_call)
+        sorted_call_source = SourceTextGeometry(self.context.sources_by_file_path[self.root.file_path]).segment_for_node(self.sorted_call)
         if sorted_call_source is None:
-            raise ValueError(
-                "MRO ordering derivation cannot recover its current ordering source"
-            )
-        deletion_edits = tuple(
-            edit
-            for target in self.ordering_axis_targets
-            for edit in DeleteClassAssignmentsOperation(
-                target=SourceRewriteTarget(target_id=target.target_id),
-                assignment_names=(self.ordering_field_name,),
-                rationale=(
-                    "Delete the explicit ordering axis superseded by the family MRO."
-                ),
-            ).source_edits(self.context)
-        )
-        ordering_edits = PatchTargetOperation(
-            target=SourceRewriteTarget(target_id=self.ordering_method.target.target_id),
-            replacements=(
-                SourceTextReplacement(
-                    old_source=sorted_call_source,
-                    new_source=self.registered_types_call_source,
-                ),
-            ),
-            rationale="Read family precedence from the declared MRO projection.",
-        ).source_edits(self.context)
-        insertion_edits = InsertAfterTargetOperation(
-            target=SourceRewriteTarget(
-                target_id=self.insertion_target.target_id
-            ),
-            source=self.resolution_class_source,
-            rationale="Declare the family MRO projection beside its leaves.",
-        ).source_edits(self.context)
+            raise ValueError('MRO ordering derivation cannot recover its current ordering source')
+        deletion_edits = tuple((edit for target in self.ordering_axis_targets for edit in DeleteClassAssignmentsOperation(target=SourceRewriteTarget(target_id=target.target_id), assignment_names=(self.ordering_field_name,), rationale='Delete the explicit ordering axis superseded by the family MRO.').source_edits(self.context)))
+        ordering_edits = PatchTargetOperation(target=SourceRewriteTarget(target_id=self.ordering_method.target.target_id), replacements=(SourceTextReplacement(old_source=sorted_call_source, new_source=self.registered_types_call_source),), rationale='Read family precedence from the declared MRO projection.').source_edits(self.context)
+        insertion_edits = InsertAfterTargetOperation(target=SourceRewriteTarget(target_id=self.insertion_target.target_id), source=self.resolution_class_source, rationale='Declare the family MRO projection beside its leaves.').source_edits(self.context)
         return (*deletion_edits, *ordering_edits, *insertion_edits)
 
     @staticmethod
@@ -1156,10 +998,7 @@ class ManualClassRegistrationFindingRecipeSynthesizer(
 
     def action_keys_for_finding(self, finding: RefactorFinding) -> tuple[FindingRecipeActionKey, ...]:
         evidence = finding.primary_evidence
-        if evidence is None:
-            return ()
-        registry_name = finding.metrics.plan_registry_name
-        return () if registry_name is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, class_name) for class_name in finding.metrics.plan_class_names))
+        return () if evidence is None else () if finding.metrics.plan_registry_name is None else FindingRecipeActionKey.from_finding_file_subjects(finding, ((evidence.file_path, class_name) for class_name in finding.metrics.plan_class_names))
 
 
 class RegistrationSemanticMirrorRecipeStrategy(

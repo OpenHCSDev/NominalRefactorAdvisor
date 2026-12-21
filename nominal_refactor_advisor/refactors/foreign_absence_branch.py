@@ -1149,26 +1149,16 @@ def _extract_prefix_guarded_absence_ternary_site(
     return None
 
 
-def _extract_composite_ternary_site(
-    function: FunctionNode,
-    body: list[ast.stmt],
-    target_lines: frozenset[int],
-    *,
-    subject_source: str | None = None,
-) -> CompositeTernaryAbsenceBranchSite | None:
+def _extract_composite_ternary_site(function: FunctionNode, body: list[ast.stmt], target_lines: frozenset[int], *, subject_source: str | None=None) -> CompositeTernaryAbsenceBranchSite | None:
     """Locate the smallest enclosing composite expression (`Tuple`/`List`/`Dict`/`Call`)
     containing >=2 non-boolean `IfExp`s probing the same subject when one sits on `target_lines`."""
-
     whole_return_expr: ast.expr | None = None
     if len(body) == 1 and isinstance(body[0], ast.Return):
         whole_return_expr = body[0].value
-
     if not target_lines:
         return None
     min_target = min(target_lines)
     max_target = max(target_lines)
-
-    # Linear pre-pass: skip functions that lack >=2 `IfExp`s or any `IfExp` overlapping `target_lines`.
     ifexp_count = 0
     has_target_ifexp = False
     for sub in ast.walk(function):
@@ -1179,30 +1169,13 @@ def _extract_composite_ternary_site(
                 has_target_ifexp = True
     if ifexp_count < 2 or not has_target_ifexp:
         return None
-
     best: tuple[int, CompositeTernaryAbsenceBranchSite] | None = None
     for node in ast.walk(function):
         if not isinstance(node, (ast.Tuple, ast.List, ast.Dict, ast.Call)):
             continue
-        node_end = node.end_lineno or node.lineno
-        if node_end < min_target or node.lineno > max_target:
+        if (node.end_lineno or node.lineno) < min_target or node.lineno > max_target:
             continue
-        if any(
-            isinstance(
-                sub,
-                (
-                    ast.NamedExpr,
-                    ast.Yield,
-                    ast.YieldFrom,
-                    ast.Lambda,
-                    ast.ListComp,
-                    ast.SetComp,
-                    ast.DictComp,
-                    ast.GeneratorExp,
-                ),
-            )
-            for sub in ast.walk(node)
-        ):
+        if any((isinstance(sub, (ast.NamedExpr, ast.Yield, ast.YieldFrom, ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for sub in ast.walk(node))):
             continue
         ifexps = [sub for sub in ast.walk(node) if isinstance(sub, ast.IfExp)]
         if len(ifexps) < 2:
@@ -1214,10 +1187,7 @@ def _extract_composite_ternary_site(
         hits_target = False
         valid = True
         for ifexp in ifexps:
-            if (
-                (_is_bool_constant(ifexp.body) and _is_bool_constant(ifexp.orelse))
-                or _is_zero_one_tuple_pair(ifexp.body, ifexp.orelse)
-            ):
+            if _is_bool_constant(ifexp.body) and _is_bool_constant(ifexp.orelse) or _is_zero_one_tuple_pair(ifexp.body, ifexp.orelse):
                 continue
             leading = _leading_unconditional_probe(ifexp.test)
             if leading is None:
@@ -1230,12 +1200,7 @@ def _extract_composite_ternary_site(
                 matched_dump = cand_dump
             elif cand_dump != matched_dump:
                 continue
-            ifexp_probes = tuple(
-                probe
-                for sub in ast.walk(ifexp.test)
-                if (probe := _parse_absence_probe(sub)) is not None
-                and ast.dump(probe.subject) == matched_dump
-            )
+            ifexp_probes = tuple((probe for sub in ast.walk(ifexp.test) if (probe := _parse_absence_probe(sub)) is not None and ast.dump(probe.subject) == matched_dump))
             if not ifexp_probes:
                 continue
             valid_ifexp_count += 1
@@ -1243,25 +1208,18 @@ def _extract_composite_ternary_site(
                 probe_nodes.append(probe.node)
                 if probe.node.lineno in target_lines:
                     hits_target = True
-        if not hits_target or valid_ifexp_count < 2 or matched_subject is None or matched_dump is None:
+        if not hits_target or valid_ifexp_count < 2 or matched_subject is None or (matched_dump is None):
             continue
-        # Ensure every absence probe on this subject inside `node` lives in the collected `IfExp`s.
         collected_ids = {id(p) for p in probe_nodes}
         for sub in ast.walk(node):
             probe = _parse_absence_probe(sub)
-            if probe is not None and ast.dump(probe.subject) == matched_dump and id(probe.node) not in collected_ids:
+            if probe is not None and ast.dump(probe.subject) == matched_dump and (id(probe.node) not in collected_ids):
                 valid = False
                 break
         if not valid:
             continue
         span = (node.end_lineno or node.lineno) - node.lineno
-        candidate = CompositeTernaryAbsenceBranchSite(
-            subject=matched_subject,
-            probe_nodes=tuple(probe_nodes),
-            method_body=(ast.Return(value=node),),
-            is_whole_function=node is whole_return_expr,
-            node=node,
-        )
+        candidate = CompositeTernaryAbsenceBranchSite(subject=matched_subject, probe_nodes=tuple(probe_nodes), method_body=(ast.Return(value=node),), is_whole_function=node is whole_return_expr, node=node)
         if best is None or span < best[0]:
             best = (span, candidate)
     return None if best is None else best[1]
@@ -2390,8 +2348,7 @@ class ForeignAbsenceProbeFindingRecipeSynthesizer(
                     if candidate.covers_lines((p_line,)):
                         covered_lines.add(p_line)
         pick = finding.metrics.picked_base
-        owner_decl = classes[owner_symbol]
-        owner_target = source_rewrite_target(owner_decl)
+        owner_target = source_rewrite_target(classes[owner_symbol])
         is_dunder = function.name.startswith('__') and function.name.endswith('__')
         planned_sites: list[tuple[int, str, str | None, ForeignAbsenceBranchProof]] = []
         new_method_count = 0
@@ -2423,8 +2380,7 @@ class ForeignAbsenceProbeFindingRecipeSynthesizer(
             except ValueError as error:
                 return self.stopped_evaluation(error)
             planned_sites.append((site_line, chosen_name, chosen_doc, proved_site))
-        first_proof = planned_sites[0][3]
-        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{PushForeignAbsenceBranchOperation.operation_key_value}', reason=first_proof.rationale())
+        recipe = RefactorRecipe(recipe_id=f'{finding.stable_id}-{PushForeignAbsenceBranchOperation.operation_key_value}', reason=planned_sites[0][3].rationale())
         try:
             for site_line, chosen_name, chosen_doc, proved_site in planned_sites:
                 operation = PushForeignAbsenceBranchOperation(target=target, test_line=site_line, owner=SourceRewriteTarget(file_path=proved_site.owner.file_path, qualname=proved_site.owner.qualname), method_name=chosen_name, docstring=chosen_doc, subject_source=subject_source)

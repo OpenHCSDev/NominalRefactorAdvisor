@@ -414,10 +414,7 @@ def _statement_blocks(body: Sequence[ast.stmt]) -> Iterator[Sequence[ast.stmt]]:
 
 def _passes_literal(call: ast.Call) -> bool:
     """Whether any argument the call passes is a literal constant (`step=0`, `None`, `True`)."""
-    for arg in (*call.args, *(keyword.value for keyword in call.keywords)):
-        if is_ast(arg, ast.Constant):
-            return True
-    return False
+    return any((is_ast(arg, ast.Constant) for arg in (*call.args, *(keyword.value for keyword in call.keywords))))
 
 
 def _method_call(node: ast.expr) -> tuple[ast.Call, ast.expr, str] | None:
@@ -536,21 +533,12 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
             self._syntax_weight(target), set()
         ).add(self.label(target))
 
-    def _note(
-        self, node: ast.expr, rank: int, member: str = "", call: ast.Call | None = None
-    ) -> None:
-        # Equal unparsed expressions from parsed source have the same shape.
-        # Weight each original subtree once: formatting every growing attribute
-        # prefix would otherwise make an unrelated long chain quadratic again.
+    def _note(self, node: ast.expr, rank: int, member: str='', call: ast.Call | None=None) -> None:
         wanted = self._wanted.get(type(node))
         if wanted is None:
             return
         labels: set[str] | None
-        if _bare_name_id(node):
-            # Parsed names differ in spelling/context, never in subtree size.
-            labels = next(iter(wanted.values()))
-        else:
-            labels = wanted.get(self._syntax_weight(node))
+        labels = next(iter(wanted.values())) if _bare_name_id(node) else wanted.get(self._syntax_weight(node))
         if labels is None:
             return
         bound = self.label(node)
@@ -558,14 +546,8 @@ class _FirstUseIndex(_ModuleSyntaxProbe):
             return
         uses = self._uses.setdefault(bound, {})
         position = (node.lineno, node.col_offset)
-        if rank > uses.get(position, (-1, "", False, 0, 0))[0]:
-            uses[position] = (
-                rank,
-                member,
-                call is not None and _passes_literal(call),
-                self._fn_depth,
-                self._loop_depth,
-            )
+        if rank > uses.get(position, (-1, '', False, 0, 0))[0]:
+            uses[position] = (rank, member, call is not None and _passes_literal(call), self._fn_depth, self._loop_depth)
 
     def _visit_fn_scope(self, node: ast.AST) -> None:
         self._fn_depth += 1

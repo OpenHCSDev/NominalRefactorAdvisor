@@ -1126,42 +1126,16 @@ def source_is_generated_boundary(module_name: str, path: Path, source: str) -> b
     path_tokens = frozenset((token for part in (*module_name.split('.'), path.stem) for token in semantic_identifier_token_projection_project(part)))
     return True if path_tokens & _GENERATED_BOUNDARY_TOKENS else any((line.lstrip().startswith('#') and bool(frozenset(semantic_identifier_token_projection_project(line)) & _GENERATED_BOUNDARY_TOKENS) for line in source.splitlines()[:8]))
 
-def finding_for_key(
-    detector: IssueDetector,
-    key: tuple[str, str],
-    sites: Sequence[GeneratedBoundarySemanticConstantSite],
-) -> RefactorFinding | None:
-    matching_sites = tuple(site for site in sites if site.key == key)
-    generated_sites = tuple(
-        site for site in matching_sites if site.generated_boundary
-    )
-    runtime_sites = tuple(
-        site for site in matching_sites if not site.generated_boundary
-    )
+def finding_for_key(detector: IssueDetector, key: tuple[str, str], sites: Sequence[GeneratedBoundarySemanticConstantSite]) -> RefactorFinding | None:
+    matching_sites = tuple((site for site in sites if site.key == key))
+    generated_sites = tuple((site for site in matching_sites if site.generated_boundary))
+    runtime_sites = tuple((site for site in matching_sites if not site.generated_boundary))
     if not generated_sites or not runtime_sites:
         return None
     target_name, value = key
     authority_evidence = generated_sites[0].source_location()
     projection_evidence = runtime_sites[0].source_location()
-    evidence = (
-        authority_evidence,
-        projection_evidence,
-    )
-    return detector.build_finding(
-        (
-            f"`{target_name}` mirrors generated semantic constant value "
-            f"{value!r} across generated and non-generated Python modules."
-        ),
-        evidence,
-        projection_evidence=projection_evidence,
-        authority_evidence=authority_evidence,
-        metrics=MappingMetrics.from_field_names(
-            mapping_site_count=len(matching_sites),
-            field_names=(target_name, value),
-            mapping_name="generated_boundary_semantic_constant",
-            source_name=target_name,
-        ),
-    )
+    return detector.build_finding(f'`{target_name}` mirrors generated semantic constant value {value!r} across generated and non-generated Python modules.', (authority_evidence, projection_evidence), projection_evidence=projection_evidence, authority_evidence=authority_evidence, metrics=MappingMetrics.from_field_names(mapping_site_count=len(matching_sites), field_names=(target_name, value), mapping_name='generated_boundary_semantic_constant', source_name=target_name))
 
 
 GeneratedBoundarySemanticConstantSiteFamily = declare_member('GeneratedBoundarySemanticConstantSiteFamily', (CollectedFamily[GeneratedBoundarySemanticConstantSite],), item_type=GeneratedBoundarySemanticConstantSite, report_presence_predicate=staticmethod(lambda items, config: bool(items)), source_collector=staticmethod(source_sites), collect=classmethod(lambda cls, parsed_module: list(module_sites(parsed_module))))
@@ -2253,28 +2227,10 @@ class LatentImplementationRosterDetector(
         )
         return self._findings_for_candidates(focused, config)
 
-    def _finding_for_candidate(
-        self, roster_candidate: LatentImplementationRosterCandidate
-    ) -> RefactorFinding:
+    def _finding_for_candidate(self, roster_candidate: LatentImplementationRosterCandidate) -> RefactorFinding:
         roster = roster_candidate.roster
         match = roster_candidate.match
-        key_attr = roster_candidate.key_attr_name or "derived_registry_key"
-        projection_suffix = match.projection_policy_suffix
-        return self.build_finding(
-            (
-                f"`{roster.roster_name}` is a `{roster.roster_kind}` roster "
-                f"{roster.member_names} via `{roster.projection_role}` "
-                f"covering {match.coverage_ratio:.2f} of concrete `{roster_candidate.class_name}` "
-                f"implementations {roster_candidate.concrete_class_names}; derive it from registry key `{key_attr}`"
-                f"{projection_suffix}."
-            ),
-            roster_candidate.evidence_locations,
-            metrics=RegistrationMetrics.from_class_names(
-                registration_site_count=len(roster_candidate.concrete_class_names),
-                registry_name=roster.roster_name,
-                class_names=roster_candidate.concrete_class_names,
-            ),
-        )
+        return self.build_finding(f"`{roster.roster_name}` is a `{roster.roster_kind}` roster {roster.member_names} via `{roster.projection_role}` covering {match.coverage_ratio:.2f} of concrete `{roster_candidate.class_name}` implementations {roster_candidate.concrete_class_names}; derive it from registry key `{roster_candidate.key_attr_name or 'derived_registry_key'}`{match.projection_policy_suffix}.", roster_candidate.evidence_locations, metrics=RegistrationMetrics.from_class_names(registration_site_count=len(roster_candidate.concrete_class_names), registry_name=roster.roster_name, class_names=roster_candidate.concrete_class_names))
 
     def evaluate_recipe_for_finding(
         self,
@@ -2541,24 +2497,16 @@ def _latent_roster_candidates_for_root(
     return tuple(emitted), authority_names
 
 
-def _most_specific_latent_roster_candidates(
-    candidates: Sequence[LatentImplementationRosterCandidate],
-) -> tuple[LatentImplementationRosterCandidate, ...]:
+def _most_specific_latent_roster_candidates(candidates: Sequence[LatentImplementationRosterCandidate]) -> tuple[LatentImplementationRosterCandidate, ...]:
     """Keep only the most specific matched base class(es) for each source roster."""
-
-    by_roster: dict[
-        tuple[str, int, str, str], list[LatentImplementationRosterCandidate]
-    ] = defaultdict(list)
+    by_roster: dict[tuple[str, int, str, str], list[LatentImplementationRosterCandidate]] = defaultdict(list)
     for candidate in candidates:
         roster = candidate.roster
-        key = (roster.file_path, roster.line, roster.roster_name, roster.projection_role)
-        by_roster[key].append(candidate)
+        by_roster[roster.file_path, roster.line, roster.roster_name, roster.projection_role].append(candidate)
     kept: list[LatentImplementationRosterCandidate] = []
     for group in by_roster.values():
-        min_size = min(len(item.concrete_class_names) for item in group)
-        kept.extend(
-            item for item in group if len(item.concrete_class_names) == min_size
-        )
+        min_size = min((len(item.concrete_class_names) for item in group))
+        kept.extend((item for item in group if len(item.concrete_class_names) == min_size))
     return tuple(kept)
 
 

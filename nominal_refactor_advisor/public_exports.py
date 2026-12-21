@@ -487,24 +487,9 @@ class ModulePublicExportSourceAuthority:
     _call_exported_names: tuple[str, ...] | None = None
     _call_literal_references: tuple[PublicExportNameReference, ...] | None = None
 
-    def pruned_assignment_source(
-        self,
-        module: ast.Module,
-        removed_names: frozenset[str],
-    ) -> tuple[str, frozenset[str]] | None:
+    def pruned_assignment_source(self, module: ast.Module, removed_names: frozenset[str]) -> tuple[str, frozenset[str]] | None:
         """Render this static `__all__` declaration with `removed_names` pruned out."""
-
-        if self.exported_names is None:
-            return None
-        multiline = (
-            self.statement.end_lineno is not None
-            and self.statement.end_lineno > self.statement.lineno
-        )
-        return _PrunedExportValueRenderer(
-            module,
-            removed_names,
-            multiline=multiline,
-        ).render_statement(self.statement, self.value)
+        return None if self.exported_names is None else _PrunedExportValueRenderer(module, removed_names, multiline=self.statement.end_lineno is not None and self.statement.end_lineno > self.statement.lineno).render_statement(self.statement, self.value)
 
     @cached_property
     def literal_references(self) -> tuple[PublicExportNameReference, ...] | None:

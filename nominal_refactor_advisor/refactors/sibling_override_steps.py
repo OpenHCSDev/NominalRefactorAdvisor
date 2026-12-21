@@ -473,21 +473,14 @@ def _decorator_terminal_name(decorator: ast.expr) -> str | None:
     return decorator.id if isinstance(decorator, ast.Name) else decorator.attr if isinstance(decorator, ast.Attribute) else None
 
 
-def _statement_source_block(
-    source_lines: Sequence[str], statement: ast.stmt, indent: str
-) -> str:
+def _statement_source_block(source_lines: Sequence[str], statement: ast.stmt, indent: str) -> str:
     """Extract `statement`'s exact source lines, dedented and re-indented to `indent`."""
-
     start_line = statement_start_line(statement)
-    end_line = statement.end_lineno or statement.lineno
-    raw = "".join(source_lines[start_line - 1 : end_line])
+    raw = ''.join(source_lines[start_line - 1:statement.end_lineno or statement.lineno])
     dedented = textwrap.dedent(raw)
-    rendered_lines = [
-        f"{indent}{line}" if line.strip() else line
-        for line in dedented.splitlines(keepends=True)
-    ]
-    text = "".join(rendered_lines)
-    return text if text.endswith("\n") else f"{text}\n"
+    rendered_lines = [f'{indent}{line}' if line.strip() else line for line in dedented.splitlines(keepends=True)]
+    text = ''.join(rendered_lines)
+    return text if text.endswith('\n') else f'{text}\n'
 
 
 def _leading_docstring_stmt(method: FunctionNode) -> ast.Expr | None:
@@ -544,40 +537,22 @@ class ExtraHookParams:
         return tuple((f'{name}={name}' for name in self.names)) if self.keyword_only else self.names
 
 
-def _method_header_signature(
-    method: FunctionNode,
-    name: str,
-    source_lines: Sequence[str] | None = None,
-    *,
-    extra_params: ExtraHookParams = ExtraHookParams(),
-    preserve_return_annotation: bool = True,
-) -> str:
+def _method_header_signature(method: FunctionNode, name: str, source_lines: Sequence[str] | None=None, *, extra_params: ExtraHookParams=ExtraHookParams(), preserve_return_annotation: bool=True) -> str:
     """Render `def <name>(...) -> Ret:`, preserving original source spacing when available."""
-
-    if (
-        not extra_params.names
-        and preserve_return_annotation
-        and source_lines is not None
-        and method.body
-    ):
-        first_body = method.body[0]
-        body_start_line = statement_start_line(first_body)
+    if not extra_params.names and preserve_return_annotation and (source_lines is not None) and method.body:
+        body_start_line = statement_start_line(method.body[0])
         if body_start_line > method.lineno:
-            header_raw = "".join(source_lines[method.lineno - 1 : body_start_line - 1])
+            header_raw = ''.join(source_lines[method.lineno - 1:body_start_line - 1])
             header_stripped = textwrap.dedent(header_raw).rstrip()
-            if header_stripped.endswith(":"):
-                marker = f"def {method.name}"
+            if header_stripped.endswith(':'):
+                marker = f'def {method.name}'
                 if marker in header_stripped:
-                    return header_stripped.replace(marker, f"def {name}", 1)
-    prefix = "async def" if isinstance(method, ast.AsyncFunctionDef) else "def"
+                    return header_stripped.replace(marker, f'def {name}', 1)
+    prefix = 'async def' if isinstance(method, ast.AsyncFunctionDef) else 'def'
     args_src = ast.unparse(extra_params.with_arguments(method.args))
-    returns_annotations = (
-        tuple(declared_annotations(method)) if preserve_return_annotation else ()
-    )
-    returns_src = (
-        f" -> {ast.unparse(returns_annotations[0])}" if returns_annotations else ""
-    )
-    return f"{prefix} {name}({args_src}){returns_src}:"
+    returns_annotations = tuple(declared_annotations(method)) if preserve_return_annotation else ()
+    returns_src = f' -> {ast.unparse(returns_annotations[0])}' if returns_annotations else ''
+    return f'{prefix} {name}({args_src}){returns_src}:'
 
 
 class MethodKind(ABC):
@@ -1928,107 +1903,38 @@ class SiblingOverrideStepHoist:
     hoisted_step_expr: HoistedStepExpression | None = None
 
     @classmethod
-    def proved(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        declaring_target,
-        member_name: str,
-        hook_name: str,
-    ) -> SiblingOverrideStepHoist:
+    def proved(cls, snapshot: CodemodSourceSnapshot, declaring_target, member_name: str, hook_name: str) -> SiblingOverrideStepHoist:
         declaring = OverlapClass.require(snapshot, declaring_target)
-        if member_name.startswith("__") and member_name.endswith("__"):
-            raise NeedsInput(
-                f"`{declaring.qualname}.{member_name}` is a dunder method; NRA needs "
-                "a proof that splitting it into a template method leaves class creation "
-                "and callers unchanged",
-                NeededInput.PROOF,
-            )
+        if member_name.startswith('__') and member_name.endswith('__'):
+            raise NeedsInput(f'`{declaring.qualname}.{member_name}` is a dunder method; NRA needs a proof that splitting it into a template method leaves class creation and callers unchanged', NeededInput.PROOF)
         verdicts = snapshot.class_overlap_verdicts
-        matches = [
-            candidate
-            for candidate in _snapshot_sibling_override_step_candidates(snapshot)
-            if candidate.declaring.symbol == declaring.symbol
-            and candidate.name == member_name
-        ]
+        matches = [candidate for candidate in _snapshot_sibling_override_step_candidates(snapshot) if candidate.declaring.symbol == declaring.symbol and candidate.name == member_name]
         if len(matches) != 1:
-            raise NeedsInput(
-                f"expected one sibling-override-step group for `{declaring.qualname}.{member_name}`, "
-                f"found {len(matches)}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        (candidate,) = matches
+            raise NeedsInput(f'expected one sibling-override-step group for `{declaring.qualname}.{member_name}`, found {len(matches)}', NeededInput.SOURCE_CHANGE)
+        candidate, = matches
         if not candidate.restated:
-            raise NeedsInput(
-                f"`{declaring.qualname}.{member_name}` has only omitted steps and no shared "
-                "step across every override",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{declaring.qualname}.{member_name}` has only omitted steps and no shared step across every override', NeededInput.SOURCE_CHANGE)
         declaring_ancestry = require_static_c3(snapshot, declaring.facts)
-        declaring_method, declaring_kind = cls._require_single_method(
-            declaring, member_name, allow_abstract=True
-        )
+        declaring_method, declaring_kind = cls._require_single_method(declaring, member_name, allow_abstract=True)
         declaring_sig = _parameter_signature_key(declaring_method)
-        positional = (
-            *declaring_method.args.posonlyargs,
-            *declaring_method.args.args,
-        )
+        positional = (*declaring_method.args.posonlyargs, *declaring_method.args.args)
         if not positional:
-            raise NeedsInput(
-                f"`{declaring.qualname}.{member_name}` takes no receiver parameter",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{declaring.qualname}.{member_name}` takes no receiver parameter', NeededInput.PROOF)
         receiver_name = positional[0].arg
         param_names = _all_parameter_names(declaring_method)
-
-        siblings, method_kind = cls._load_siblings(
-            snapshot, candidate, member_name, declaring_sig, declaring_kind
-        )
+        siblings, method_kind = cls._load_siblings(snapshot, candidate, member_name, declaring_sig, declaring_kind)
         for sibling in siblings:
-            if PythonSourcePathPolicy.crosses_test_to_production_boundary(
-                sibling.owner.file_path, declaring.file_path
-            ):
-                raise NeedsInput(
-                    f"test-module subclass `{sibling.owner.qualname}` in {sibling.owner.file_path} "
-                    f"cannot hoist `{member_name}` into production class `{declaring.qualname}` "
-                    f"in {declaring.file_path}",
-                    NeededInput.SOURCE_CHANGE,
-                )
-        is_generator = any(
-            _contains_node_type(sibling.statements, YIELD_EXPRESSION_NODES)
-            for sibling in siblings
-        )
+            if PythonSourcePathPolicy.crosses_test_to_production_boundary(sibling.owner.file_path, declaring.file_path):
+                raise NeedsInput(f'test-module subclass `{sibling.owner.qualname}` in {sibling.owner.file_path} cannot hoist `{member_name}` into production class `{declaring.qualname}` in {declaring.file_path}', NeededInput.SOURCE_CHANGE)
+        is_generator = any((_contains_node_type(sibling.statements, YIELD_EXPRESSION_NODES) for sibling in siblings))
         if is_generator and isinstance(declaring_method, ast.AsyncFunctionDef):
-            raise NeedsInput(
-                f"`{declaring.qualname}.{member_name}` is an async generator method; NRA needs "
-                "an async-generator delegation proof before splitting it",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f'`{declaring.qualname}.{member_name}` is an async generator method; NRA needs an async-generator delegation proof before splitting it', NeededInput.PROOF)
         restated_calls = frozenset(candidate.restated)
-        needs_concrete_default = (
-            not candidate.unanswered
-            and not _calls_super_member(declaring_method, member_name)
-            and cls._has_live_base_method_callers(
-                snapshot,
-                verdicts,
-                declaring,
-                tuple(sibling.owner for sibling in siblings),
-                member_name,
-            )
-        )
-        declaring_sibling: _SiblingMethod | None = (
-            cls._load_declaring_as_sibling(snapshot, declaring, declaring_method)
-            if needs_concrete_default
-            else None
-        )
-        declaring_is_generator = (
-            declaring_sibling is not None
-            and _contains_node_type(
-                declaring_sibling.statements, YIELD_EXPRESSION_NODES
-            )
-        )
+        needs_concrete_default = not candidate.unanswered and (not _calls_super_member(declaring_method, member_name)) and cls._has_live_base_method_callers(snapshot, verdicts, declaring, tuple((sibling.owner for sibling in siblings)), member_name)
+        declaring_sibling: _SiblingMethod | None = cls._load_declaring_as_sibling(snapshot, declaring, declaring_method) if needs_concrete_default else None
+        declaring_is_generator = declaring_sibling is not None and _contains_node_type(declaring_sibling.statements, YIELD_EXPRESSION_NODES)
         if declaring_is_generator and isinstance(declaring_method, ast.AsyncFunctionDef):
             declaring_sibling = None
-
         hoist_source_owner = siblings[0].owner
         concrete_default_hook: HookDeclaration | None = None
         declaring_middle: tuple[ast.stmt, ...] = ()
@@ -2039,50 +1945,15 @@ class SiblingOverrideStepHoist:
         matched_hook_bodies: tuple[SiblingHookBody, ...] = ()
         extra_names: list[str] = []
         extra_annotations: dict[str, ast.expr] = {}
-
-        # When concrete callers can hit `declaring.<member>` directly, first try factoring
-        # `declaring` alongside `siblings` so `declaring`'s own middle stays its default hook.
         if declaring_sibling is not None:
             combined_siblings = (declaring_sibling, *siblings)
-            (
-                c_prefix_len,
-                c_suffix_len,
-                c_extra_names,
-                c_extra_annotations,
-            ) = cls._shared_prefix_and_suffix(
-                declaring_method, combined_siblings, param_names
-            )
+            c_prefix_len, c_suffix_len, c_extra_names, c_extra_annotations = cls._shared_prefix_and_suffix(declaring_method, combined_siblings, param_names)
             c_prefix = declaring_sibling.statements[:c_prefix_len]
-            c_suffix = (
-                declaring_sibling.statements[
-                    len(declaring_sibling.statements) - c_suffix_len :
-                ]
-                if c_suffix_len
-                else ()
-            )
-            c_raw_middles = tuple(
-                sibling.statements[
-                    c_prefix_len : len(sibling.statements) - c_suffix_len
-                ]
-                for sibling in combined_siblings
-            )
-            c_has_edge = bool((*c_prefix, *c_suffix)) and _statement_calls_any_step(
-                (*c_prefix, *c_suffix), receiver_name, restated_calls
-            )
-            c_prefix_locals = frozenset(
-                (*param_names, *LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(c_prefix))
-            )
-            c_step_match = (
-                None
-                if c_has_edge
-                else cls._detect_hoisted_step_expr(
-                    combined_siblings,
-                    c_raw_middles,
-                    c_prefix_locals,
-                    receiver_name,
-                    restated_calls,
-                )
-            )
+            c_suffix = declaring_sibling.statements[len(declaring_sibling.statements) - c_suffix_len:] if c_suffix_len else ()
+            c_raw_middles = tuple((sibling.statements[c_prefix_len:len(sibling.statements) - c_suffix_len] for sibling in combined_siblings))
+            c_has_edge = bool((*c_prefix, *c_suffix)) and _statement_calls_any_step((*c_prefix, *c_suffix), receiver_name, restated_calls)
+            c_prefix_locals = frozenset((*param_names, *LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(c_prefix)))
+            c_step_match = None if c_has_edge else cls._detect_hoisted_step_expr(combined_siblings, c_raw_middles, c_prefix_locals, receiver_name, restated_calls)
             if (c_has_edge or c_step_match is not None) and any(c_raw_middles[1:]):
                 prefix_len = c_prefix_len
                 suffix_len = c_suffix_len
@@ -2108,9 +1979,7 @@ class SiblingOverrideStepHoist:
                     d_stmt = declaring_raw_middle[d_idx]
                     step_var = hoisted_step_expr.var_name
                     match d_stmt:
-                        case ast.Assign(targets=[ast.Name(id=bound)], value=val) if (
-                            d_idx == 0 and bound == step_var and val is d_expr
-                        ):
+                        case ast.Assign(targets=[ast.Name(id=bound)], value=val) if d_idx == 0 and bound == step_var and (val is d_expr):
                             declaring_middle = declaring_raw_middle[1:]
                             decl_expr_repl = None
                         case ast.Expr(value=val) if d_idx == 0 and val is d_expr:
@@ -2120,131 +1989,45 @@ class SiblingOverrideStepHoist:
                             decl_expr_repl = (d_idx, d_expr, step_var)
                 else:
                     decl_expr_repl = None
-                if not declaring_middle:
-                    concrete_default_hook = (
-                        EmptyGeneratorHookDeclaration()
-                        if is_generator
-                        else NoOpHookDeclaration()
-                    )
-                else:
-                    concrete_default_hook = ConcreteMiddleHookDeclaration(
-                        middle=declaring_middle,
-                        source=snapshot.sources_by_file_path[declaring.file_path],
-                        expr_replacement=decl_expr_repl,
-                    )
-
+                concrete_default_hook = (EmptyGeneratorHookDeclaration() if is_generator else NoOpHookDeclaration()) if not declaring_middle else ConcreteMiddleHookDeclaration(middle=declaring_middle, source=snapshot.sources_by_file_path[declaring.file_path], expr_replacement=decl_expr_repl)
         if concrete_default_hook is None:
-            (
-                prefix_len,
-                suffix_len,
-                prefix_extra_names,
-                prefix_extra_annotations,
-            ) = cls._shared_prefix_and_suffix(
-                declaring_method, siblings, param_names
-            )
+            prefix_len, suffix_len, prefix_extra_names, prefix_extra_annotations = cls._shared_prefix_and_suffix(declaring_method, siblings, param_names)
             prefix = siblings[0].statements[:prefix_len]
-            suffix = (
-                siblings[0].statements[len(siblings[0].statements) - suffix_len :]
-                if suffix_len
-                else ()
-            )
-            raw_middles = tuple(
-                sibling.statements[
-                    prefix_len : len(sibling.statements) - suffix_len
-                ]
-                for sibling in siblings
-            )
+            suffix = siblings[0].statements[len(siblings[0].statements) - suffix_len:] if suffix_len else ()
+            raw_middles = tuple((sibling.statements[prefix_len:len(sibling.statements) - suffix_len] for sibling in siblings))
             if not any(raw_middles):
-                raise NeedsInput(
-                    f"every override of `{declaring.qualname}.{member_name}` is identical; "
-                    "lift the whole method instead",
-                    NeededInput.SOURCE_CHANGE,
-                )
-
+                raise NeedsInput(f'every override of `{declaring.qualname}.{member_name}` is identical; lift the whole method instead', NeededInput.SOURCE_CHANGE)
             hoisted_edges = (*prefix, *suffix)
-            has_edge_step = bool(hoisted_edges) and _statement_calls_any_step(
-                hoisted_edges, receiver_name, restated_calls
-            )
+            has_edge_step = bool(hoisted_edges) and _statement_calls_any_step(hoisted_edges, receiver_name, restated_calls)
             extra_names = list(prefix_extra_names)
             extra_annotations = dict(prefix_extra_annotations)
-
             if not has_edge_step:
-                prefix_locals = frozenset(
-                    (*param_names, *LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(prefix))
-                )
-                step_match = cls._detect_hoisted_step_expr(
-                    siblings,
-                    raw_middles,
-                    prefix_locals,
-                    receiver_name,
-                    restated_calls,
-                )
+                prefix_locals = frozenset((*param_names, *LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(prefix)))
+                step_match = cls._detect_hoisted_step_expr(siblings, raw_middles, prefix_locals, receiver_name, restated_calls)
                 if step_match is not None:
                     hoisted_step_expr, sibling_step_matches = step_match
                     extra_names.append(hoisted_step_expr.var_name)
-                elif not suffix and not is_generator:
-                    template_match = cls._detect_body_template(
-                        siblings,
-                        raw_middles,
-                        prefix_locals,
-                        receiver_name,
-                        restated_calls,
-                    )
+                elif not suffix and (not is_generator):
+                    template_match = cls._detect_body_template(siblings, raw_middles, prefix_locals, receiver_name, restated_calls)
                     if template_match is not None:
-                        (
-                            matched_body_template,
-                            matched_hook_bodies,
-                            template_extra_names,
-                        ) = template_match
+                        matched_body_template, matched_hook_bodies, template_extra_names = template_match
                         extra_names.extend(template_extra_names)
-                        if (
-                            declaring_sibling is not None
-                            and not prefix
-                            and not suffix
-                            and not template_extra_names
-                        ):
-                            concrete_default_hook = (
-                                matched_body_template.concrete_default_hook_for(
-                                    declaring_sibling,
-                                    siblings[0],
-                                    prefix_locals,
-                                )
-                            )
-
-        if (
-            not has_edge_step
-            and hoisted_step_expr is None
-            and matched_body_template is None
-        ):
-            raise NeedsInput(
-                f"shared step(s) in `{siblings[0].owner.qualname}` and its siblings are not "
-                "independent leading or trailing statements safe to hoist into a template method",
-                NeededInput.SOURCE_CHANGE,
-            )
-
-        extra_params = ExtraHookParams.for_method(
-            declaring_method, extra_names, extra_annotations
-        )
+                        if declaring_sibling is not None and (not prefix) and (not suffix) and (not template_extra_names):
+                            concrete_default_hook = matched_body_template.concrete_default_hook_for(declaring_sibling, siblings[0], prefix_locals)
+        if not has_edge_step and hoisted_step_expr is None and (matched_body_template is None):
+            raise NeedsInput(f'shared step(s) in `{siblings[0].owner.qualname}` and its siblings are not independent leading or trailing statements safe to hoist into a template method', NeededInput.SOURCE_CHANGE)
+        extra_params = ExtraHookParams.for_method(declaring_method, extra_names, extra_annotations)
         if extra_params is None:
-            raise NeedsInput(
-                f"shared step(s) in `{siblings[0].owner.qualname}` and its siblings bind "
-                "locals that cannot be forwarded safely into the hook signature",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'shared step(s) in `{siblings[0].owner.qualname}` and its siblings bind locals that cannot be forwarded safely into the hook signature', NeededInput.SOURCE_CHANGE)
         effective_middles: list[tuple[ast.stmt, ...]] = []
         leading_replacements: list[tuple[int, ast.expr, str] | None] = []
         extra_dropped: list[tuple[ast.stmt, ...]] = []
         if hoisted_step_expr is not None:
             step_var = hoisted_step_expr.var_name
-            for middle, (stmt_idx, step_expr) in zip(
-                raw_middles, sibling_step_matches, strict=True
-            ):
+            for middle, (stmt_idx, step_expr) in zip(raw_middles, sibling_step_matches, strict=True):
                 target_stmt = middle[stmt_idx]
                 match target_stmt:
-                    case ast.Assign(targets=[ast.Name(id=bound)], value=val) if (
-                        stmt_idx == 0 and bound == step_var and val is step_expr
-                    ):
+                    case ast.Assign(targets=[ast.Name(id=bound)], value=val) if stmt_idx == 0 and bound == step_var and (val is step_expr):
                         effective_middles.append(middle[1:])
                         leading_replacements.append(None)
                         extra_dropped.append((target_stmt,))
@@ -2261,145 +2044,47 @@ class SiblingOverrideStepHoist:
                 effective_middles.append(middle)
                 leading_replacements.append(None)
                 extra_dropped.append(())
-
         middles = tuple(effective_middles)
         if not any(middles):
-            raise NeedsInput(
-                f"every override of `{declaring.qualname}.{member_name}` is identical; "
-                "lift the whole method instead",
-                NeededInput.SOURCE_CHANGE,
-            )
-
+            raise NeedsInput(f'every override of `{declaring.qualname}.{member_name}` is identical; lift the whole method instead', NeededInput.SOURCE_CHANGE)
         checked_middles = (declaring_middle, *middles) if declaring_middle else middles
-        cls._require_dataflow_safe(
-            declaring, member_name, prefix, checked_middles, suffix
-        )
-        hook_declaration = (
-            concrete_default_hook
-            if concrete_default_hook is not None
-            else cls._select_hook_declaration(
-                declaring_method,
-                has_empty_middle=any(not middle for middle in middles),
-                is_generator=is_generator,
-            )
-        )
-        cls._require_mro_descendants_and_hook_safe(
-            snapshot,
-            verdicts,
-            candidate,
-            declaring,
-            declaring_ancestry,
-            tuple(sibling.owner for sibling in siblings),
-            member_name,
-            hook_name,
-            preserves_base_behavior=concrete_default_hook is not None,
-            hook_is_abstract=hook_declaration.is_abstract,
-        )
+        cls._require_dataflow_safe(declaring, member_name, prefix, checked_middles, suffix)
+        hook_declaration = concrete_default_hook if concrete_default_hook is not None else cls._select_hook_declaration(declaring_method, has_empty_middle=any((not middle for middle in middles)), is_generator=is_generator)
+        cls._require_mro_descendants_and_hook_safe(snapshot, verdicts, candidate, declaring, declaring_ancestry, tuple((sibling.owner for sibling in siblings)), member_name, hook_name, preserves_base_behavior=concrete_default_hook is not None, hook_is_abstract=hook_declaration.is_abstract)
         for sibling in siblings:
             child = sibling.owner
             ancestry = require_static_c3(snapshot, child.facts)
             order = verdicts.linearized(child.symbol)
             names = frozenset((member_name, hook_name))
-            proof = MemberDeletionCreationProof(
-                snapshot,
-                child.facts,
-                ancestry,
-                f"`{child.qualname}.{member_name}`",
-                names,
-                frozenset(),
-                MroWalk(order, order, child.symbol, names),
-            )
-            RestatedOverrideDeletion.require_once_per_class(
-                proof, child, sibling.method
-            )
+            proof = MemberDeletionCreationProof(snapshot, child.facts, ancestry, f'`{child.qualname}.{member_name}`', names, frozenset(), MroWalk(order, order, child.symbol, names))
+            RestatedOverrideDeletion.require_once_per_class(proof, child, sibling.method)
             RestatedOverrideDeletion.require_plain_decorators(proof, child)
             proof.require_unchanged()
             NamespaceReaders(snapshot).require_unread(child.facts, names)
-
         declaring_order = verdicts.linearized(declaring.symbol)
         declaring_names = frozenset((member_name, hook_name))
-        declaring_proof = MemberDeletionCreationProof(
-            snapshot,
-            declaring.facts,
-            declaring_ancestry,
-            f"`{declaring.qualname}.{member_name}`",
-            declaring_names,
-            frozenset(),
-            MroWalk(declaring_order, declaring_order, declaring.symbol, declaring_names),
-        )
+        declaring_proof = MemberDeletionCreationProof(snapshot, declaring.facts, declaring_ancestry, f'`{declaring.qualname}.{member_name}`', declaring_names, frozenset(), MroWalk(declaring_order, declaring_order, declaring.symbol, declaring_names))
         RestatedOverrideDeletion.require_plain_decorators(declaring_proof, declaring)
         declaring_proof.require_unchanged()
         NamespaceReaders(snapshot).require_unread(declaring.facts, declaring_names)
-
         if matched_body_template is not None:
             body_template: SiblingBodyTemplate = matched_body_template
         else:
             if is_generator:
-                forward_return = (not suffix) and any(
-                    _has_non_none_return(middle) for middle in checked_middles
-                )
+                forward_return = not suffix and any((_has_non_none_return(middle) for middle in checked_middles))
             else:
-                any_middle_returns = any(
-                    _has_return_statement(middle) for middle in checked_middles
-                )
-                forward_return = (not suffix) and (
-                    any_middle_returns or not _returns_none_annotation(declaring_method)
-                )
-            body_template = DirectHookTemplate(
-                forward_return=forward_return,
-                is_generator=is_generator,
-            )
-
+                any_middle_returns = any((_has_return_statement(middle) for middle in checked_middles))
+                forward_return = not suffix and (any_middle_returns or not _returns_none_annotation(declaring_method))
+            body_template = DirectHookTemplate(forward_return=forward_return, is_generator=is_generator)
         rewrites_list: list[SiblingRewrite] = []
         for idx, (sibling, middle) in enumerate(zip(siblings, middles, strict=True)):
             if not middle:
-                rewrites_list.append(
-                    DeleteEmptySiblingOverride(sibling.owner, sibling.method)
-                )
+                rewrites_list.append(DeleteEmptySiblingOverride(sibling.owner, sibling.method))
             else:
-                dropped_stmts = (
-                    *sibling.statements[:prefix_len],
-                    *(
-                        sibling.statements[len(sibling.statements) - suffix_len :]
-                        if suffix_len
-                        else ()
-                    ),
-                    *extra_dropped[idx],
-                )
-                hook_body: SiblingHookBody = (
-                    matched_hook_bodies[idx]
-                    if matched_body_template is not None
-                    else DirectMiddleHookBody(
-                        middle=middle,
-                        leading_expr_replacement=leading_replacements[idx],
-                    )
-                )
-                rewrites_list.append(
-                    RewriteSiblingToHook(
-                        sibling.owner,
-                        sibling.method,
-                        hook_body,
-                        dropped_stmts,
-                        hook_name,
-                        method_kind,
-                        extra_params=extra_params,
-                    )
-                )
-        return cls(
-            candidate=candidate,
-            declaring=declaring,
-            declaring_method=declaring_method,
-            method_kind=method_kind,
-            hook_name=hook_name,
-            hook_declaration=hook_declaration,
-            prefix=prefix,
-            suffix=suffix,
-            hoist_source_owner=hoist_source_owner,
-            rewrites=tuple(rewrites_list),
-            body_template=body_template,
-            extra_params=extra_params,
-            hoisted_step_expr=hoisted_step_expr,
-        )
+                dropped_stmts = (*sibling.statements[:prefix_len], *(sibling.statements[len(sibling.statements) - suffix_len:] if suffix_len else ()), *extra_dropped[idx])
+                hook_body: SiblingHookBody = matched_hook_bodies[idx] if matched_body_template is not None else DirectMiddleHookBody(middle=middle, leading_expr_replacement=leading_replacements[idx])
+                rewrites_list.append(RewriteSiblingToHook(sibling.owner, sibling.method, hook_body, dropped_stmts, hook_name, method_kind, extra_params=extra_params))
+        return cls(candidate=candidate, declaring=declaring, declaring_method=declaring_method, method_kind=method_kind, hook_name=hook_name, hook_declaration=hook_declaration, prefix=prefix, suffix=suffix, hoist_source_owner=hoist_source_owner, rewrites=tuple(rewrites_list), body_template=body_template, extra_params=extra_params, hoisted_step_expr=hoisted_step_expr)
 
     @staticmethod
     def _require_single_method(
@@ -2838,14 +2523,8 @@ class SiblingOverrideStepHoist:
         for sibling, call in zip(siblings[1:], calls[1:], strict=True):
             if len(call.args) != len(first_call.args) or tuple((kw.arg for kw in call.keywords)) != kw_names or any((isinstance(arg, ast.Starred) for arg in call.args)) or (not cls._statements_semantically_equal(first, sibling, ast.Expr(value=first_call.func), ast.Expr(value=call.func), prefix_locals)):
                 return None
-        diff_pos: list[int] = []
-        for i in range(len(first_call.args)):
-            if not all((cls._statements_semantically_equal(first, sibling, ast.Expr(value=first_call.args[i]), ast.Expr(value=call.args[i]), prefix_locals) for sibling, call in zip(siblings[1:], calls[1:], strict=True))):
-                diff_pos.append(i)
-        diff_kw: list[int] = []
-        for j in range(len(first_call.keywords)):
-            if not all((cls._statements_semantically_equal(first, sibling, ast.Expr(value=first_call.keywords[j].value), ast.Expr(value=call.keywords[j].value), prefix_locals) for sibling, call in zip(siblings[1:], calls[1:], strict=True))):
-                diff_kw.append(j)
+        diff_pos: list[int] = [i for i in range(len(first_call.args)) if not all((cls._statements_semantically_equal(first, sibling, ast.Expr(value=first_call.args[i]), ast.Expr(value=call.args[i]), prefix_locals) for sibling, call in zip(siblings[1:], calls[1:], strict=True)))]
+        diff_kw: list[int] = [j for j in range(len(first_call.keywords)) if not all((cls._statements_semantically_equal(first, sibling, ast.Expr(value=first_call.keywords[j].value), ast.Expr(value=call.keywords[j].value), prefix_locals) for sibling, call in zip(siblings[1:], calls[1:], strict=True)))]
         if len(diff_pos) + len(diff_kw) != 1:
             return None
         prep_bound = frozenset().union(*(LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(prep) for prep in preps))

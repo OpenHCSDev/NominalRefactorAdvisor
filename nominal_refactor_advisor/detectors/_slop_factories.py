@@ -159,13 +159,7 @@ def _method_has_substantive_body(method: ast.FunctionDef | ast.AsyncFunctionDef)
     body = list(method.body)
     if body and _is_docstring_stmt(body[0]):
         body = body[1:]
-    if not body:
-        return False
-    if len(body) > _HOLLOW_MAX_BODY_STMTS:
-        return True
-    start_line = body[0].lineno
-    end_line = body[-1].end_lineno or body[-1].lineno
-    return True if end_line - start_line >= _HOLLOW_MAX_BODY_SPAN_LINES else any((_node_is_control_or_comprehension(node) for stmt in body for node in ast.walk(stmt)))
+    return False if not body else True if len(body) > _HOLLOW_MAX_BODY_STMTS else True if (body[-1].end_lineno or body[-1].lineno) - body[0].lineno >= _HOLLOW_MAX_BODY_SPAN_LINES else any((_node_is_control_or_comprehension(node) for stmt in body for node in ast.walk(stmt)))
 
 
 def _stmt_is_substantive_method(stmt: ast.stmt) -> bool:
@@ -215,12 +209,7 @@ def _delegated_fields_in_methods(
     return tuple(sorted(delegated)) if len(delegated) == 1 else ()
 
 
-def _wrapper_candidate_from_class(
-    stmt: ast.ClassDef,
-    *,
-    class_symbol: str,
-    file_path: str,
-) -> DelegatingWrapperCandidateRecord | None:
+def _wrapper_candidate_from_class(stmt: ast.ClassDef, *, class_symbol: str, file_path: str) -> DelegatingWrapperCandidateRecord | None:
     if not _decorator_is_frozen_slotted_dataclass(stmt.decorator_list):
         return None
     field_names: list[str] = []
@@ -229,12 +218,12 @@ def _wrapper_candidate_from_class(
     for item in stmt.body:
         if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
             ann_name = _annotation_simple_name(item.annotation)
-            if ann_name == "ClassVar":
+            if ann_name == 'ClassVar':
                 continue
             field_names.append(item.target.id)
             field_type_names.append(ann_name)
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not (item.name.startswith("__") and item.name.endswith("__")):
+            if not (item.name.startswith('__') and item.name.endswith('__')):
                 methods.append(item)
     if len(field_names) != 2 or not methods:
         return None
@@ -242,20 +231,8 @@ def _wrapper_candidate_from_class(
     if not delegated_owner_fields:
         return None
     base_names = {_base_simple_name(base) for base in stmt.bases}
-    is_family_member = bool(base_names & _EXCLUDED_BASE_MARKERS) or any(
-        kw.arg == "declared_name" for kw in stmt.keywords
-    )
-    end_lineno = stmt.end_lineno or stmt.lineno
-    return DelegatingWrapperCandidateRecord(
-        class_symbol=class_symbol,
-        location=SourceLocation(file_path, stmt.lineno, stmt.name),
-        field_names=tuple(field_names),
-        field_type_names=tuple(field_type_names),
-        delegated_owner_fields=delegated_owner_fields,
-        non_dunder_method_count=len(methods),
-        is_family_member=is_family_member,
-        class_line_span=max(1, end_lineno - stmt.lineno + 1),
-    )
+    is_family_member = bool(base_names & _EXCLUDED_BASE_MARKERS) or any((kw.arg == 'declared_name' for kw in stmt.keywords))
+    return DelegatingWrapperCandidateRecord(class_symbol=class_symbol, location=SourceLocation(file_path, stmt.lineno, stmt.name), field_names=tuple(field_names), field_type_names=tuple(field_type_names), delegated_owner_fields=delegated_owner_fields, non_dunder_method_count=len(methods), is_family_member=is_family_member, class_line_span=max(1, (stmt.end_lineno or stmt.lineno) - stmt.lineno + 1))
 
 
 _TYPE_REF_NAME_RE = re.compile(r"\b_?[A-Z][A-Za-z0-9_]*\b")

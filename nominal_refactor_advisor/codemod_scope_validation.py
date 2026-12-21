@@ -507,57 +507,24 @@ class _ModuleScopeContext:
 
     def issues_in(self, parsed: ParsedModule) -> tuple[LexicalScopeIssue, ...]:
         """Undefined-name, unbound-local and read-after-del issues in `parsed`'s
-        statements, judged against this module context."""
-
+            statements, judged against this module context."""
         tree = parsed.module
         node_index = parsed.fact(ModuleNodeIndex)
         tc_guards = _type_checking_guards(parsed, self.type_checking_references)
-        skipped_node_ids = frozenset(
-            id(descendant)
-            for guard in tc_guards
-            for stmt in guard.body
-            for descendant in ast.walk(stmt)
-        )
+        skipped_node_ids = frozenset((id(descendant) for guard in tc_guards for stmt in guard.body for descendant in ast.walk(stmt)))
         issues: list[LexicalScopeIssue] = []
-
         if self.names_checked:
             projection = ModuleLexicalDependencyProjection.from_module(tree)
             for surface in projection.direct_external_bindings:
                 if id(surface.reference) in skipped_node_ids:
                     continue
-                if _is_deferred_annotation_surface(
-                    surface, node_index.parents, future_annotations=self.future_annotations
-                ):
-                    allowed = self.annotation_globals | frozenset(
-                        owner.name for owner in surface.owner_classes
-                    )
-                else:
-                    allowed = self.runtime_globals
+                allowed = self.annotation_globals | frozenset((owner.name for owner in surface.owner_classes)) if _is_deferred_annotation_surface(surface, node_index.parents, future_annotations=self.future_annotations) else self.runtime_globals
                 if surface.reference.id not in allowed:
-                    issues.append(
-                        LexicalScopeIssue(
-                            scope=_scope_qualname(node_index.parents, surface.reference),
-                            kind="undefined_name",
-                            name=surface.reference.id,
-                            line=surface.reference.lineno,
-                        )
-                    )
-
-        for _, fn in (
-            *parsed.syntax_index.indexed_nodes_of_type(ast.FunctionDef),
-            *parsed.syntax_index.indexed_nodes_of_type(ast.AsyncFunctionDef),
-        ):
+                    issues.append(LexicalScopeIssue(scope=_scope_qualname(node_index.parents, surface.reference), kind='undefined_name', name=surface.reference.id, line=surface.reference.lineno))
+        for _, fn in (*parsed.syntax_index.indexed_nodes_of_type(ast.FunctionDef), *parsed.syntax_index.indexed_nodes_of_type(ast.AsyncFunctionDef)):
             if id(fn) in skipped_node_ids:
                 continue
-            _FunctionLocalFlowChecker(
-                fn,
-                scope_name=_scope_qualname(node_index.parents, fn),
-                node_index=node_index,
-                type_checking_guards=tc_guards,
-                future_annotations=self.future_annotations,
-                issues=issues,
-            ).check()
-
+            _FunctionLocalFlowChecker(fn, scope_name=_scope_qualname(node_index.parents, fn), node_index=node_index, type_checking_guards=tc_guards, future_annotations=self.future_annotations, issues=issues).check()
         return tuple(issues)
 
 

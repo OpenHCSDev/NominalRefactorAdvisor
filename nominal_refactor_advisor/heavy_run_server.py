@@ -275,20 +275,9 @@ def _spawn_zygote_process() -> tuple[subprocess.Popen[bytes], Connection, _Zygot
     server_fd = server_sock.detach()
     worker_fd = worker_sock.detach()
     spawn_child_fd = spawn_child_sock.detach()
-    worker_signals = {signal.SIGUSR1, signal.SIGUSR2}
-    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, worker_signals)
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1, signal.SIGUSR2})
     try:
-        proc = subprocess.Popen(
-            ChildSearchPath.this_package().isolated_argv(
-                f"from nominal_refactor_advisor.heavy_run_server import _serve_zygote_fd; "
-                f"_serve_zygote_fd({worker_fd}, {spawn_child_fd})",
-            ),
-            stdin=subprocess.DEVNULL,
-            pass_fds=(worker_fd, spawn_child_fd),
-            close_fds=True,
-            env=ChildSearchPath.this_package().environment(),
-            start_new_session=True,
-        )
+        proc = subprocess.Popen(ChildSearchPath.this_package().isolated_argv(f'from nominal_refactor_advisor.heavy_run_server import _serve_zygote_fd; _serve_zygote_fd({worker_fd}, {spawn_child_fd})'), stdin=subprocess.DEVNULL, pass_fds=(worker_fd, spawn_child_fd), close_fds=True, env=ChildSearchPath.this_package().environment(), start_new_session=True)
     except BaseException:
         os.close(server_fd)
         spawn_parent_sock.close()
@@ -297,36 +286,24 @@ def _spawn_zygote_process() -> tuple[subprocess.Popen[bytes], Connection, _Zygot
         signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         os.close(worker_fd)
         os.close(spawn_child_fd)
-    return proc, Connection(server_fd), _ZygoteForkChannel(spawn_parent_sock)
+    return (proc, Connection(server_fd), _ZygoteForkChannel(spawn_parent_sock))
 
 
-def _spawn_worker_process(
-    entrypoint: str,
-) -> tuple[subprocess.Popen[bytes], Connection]:
+def _spawn_worker_process(entrypoint: str) -> tuple[subprocess.Popen[bytes], Connection]:
     """Spawn a clean single-threaded worker over a socketpair without forking live threads."""
     server_sock, worker_sock = socket.socketpair()
     server_fd = server_sock.detach()
     worker_fd = worker_sock.detach()
-    worker_signals = {signal.SIGUSR1, signal.SIGUSR2}
-    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, worker_signals)
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1, signal.SIGUSR2})
     try:
-        proc = subprocess.Popen(
-            ChildSearchPath.this_package().isolated_argv(
-                f"from nominal_refactor_advisor.heavy_run_server import {entrypoint}; {entrypoint}({worker_fd})",
-            ),
-            stdin=subprocess.DEVNULL,
-            pass_fds=(worker_fd,),
-            close_fds=True,
-            env=ChildSearchPath.this_package().environment(),
-            start_new_session=True,
-        )
+        proc = subprocess.Popen(ChildSearchPath.this_package().isolated_argv(f'from nominal_refactor_advisor.heavy_run_server import {entrypoint}; {entrypoint}({worker_fd})'), stdin=subprocess.DEVNULL, pass_fds=(worker_fd,), close_fds=True, env=ChildSearchPath.this_package().environment(), start_new_session=True)
     except BaseException:
         os.close(server_fd)
         raise
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         os.close(worker_fd)
-    return proc, Connection(server_fd)
+    return (proc, Connection(server_fd))
 
 
 @dataclass
@@ -474,8 +451,7 @@ class _ZygoteTarget(_WorkerTarget):
         self._server._send_job_to_backend(self.backend, self, job)
 
     def interrupt(self, execution_id: str) -> None:
-        pid = self.backend.pid
-        if not self._server._is_backend_in_flight(pid, execution_id):
+        if not self._server._is_backend_in_flight(self.backend.pid, execution_id):
             self._server._resolve_cancelled(execution_id)
             return
         if self.backend.dead or not self.backend.send(InterruptJob(execution_id)):
@@ -896,51 +872,21 @@ class _ResidentPool(_WorkerTarget):
                     pass
 
     def cancel_newest_for_emergency(self, memory: HostMemory) -> bool:
-        if any(
-            slot.is_busy and not slot.backend.dead and slot.interrupted_at > 0.0
-            for slot in self._slots
-        ):
-            # One victim is already unwinding an interrupt (or about to be terminated at
-            # `wedged_interrupt_grace_seconds`); wait for it to release memory instead of
-            # cascading emergency kills across every remaining slot on the next 1s tick.
+        if any((slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at > 0.0) for slot in self._slots)):
             return False
-        busy = [
-            slot
-            for slot in self._slots
-            if slot.is_busy and not slot.backend.dead and slot.interrupted_at == 0.0
-        ]
+        busy = [slot for slot in self._slots if slot.is_busy and (not slot.backend.dead) and (slot.interrupted_at == 0.0)]
         if not busy:
             return False
-        pss_by_pid = {
-            slot.backend.pid: ProcessTreeMemory.read(slot.backend.pid).proportional_kib
-            for slot in busy
-        }
-        victim = max(
-            busy,
-            key=lambda slot: (pss_by_pid.get(slot.backend.pid, 0), slot.started_at),
-        )
+        pss_by_pid = {slot.backend.pid: ProcessTreeMemory.read(slot.backend.pid).proportional_kib for slot in busy}
+        victim = max(busy, key=lambda slot: (pss_by_pid.get(slot.backend.pid, 0), slot.started_at))
         victim.mark_interrupted()
         victim_job_id = victim.active_job_id()
         victim_pss_kib = pss_by_pid.get(victim.backend.pid, 0)
         victim.record_emergency_lower_bound(victim_pss_kib)
-        avail_gib = memory.available_kib / 1_048_576
-        floor_gib = memory.emergency_floor_kib() / 1_048_576
-        pss_gib = victim_pss_kib / 1_048_576
-        reason = (
-            f"terminated by host memory watchdog: host MemAvailable {avail_gib:.2f} GiB "
-            f"dropped below emergency floor {floor_gib:.2f} GiB "
-            f"(resident worker {victim.backend.name} PID {victim.backend.pid}, PSS {pss_gib:.2f} GiB)"
-        )
-        self._server.record_cancel_reason(victim_job_id, reason)
-        logging.getLogger(__name__).warning(
-            "Emergency memory cancel on %s PID %d job %s: available=%d MiB < floor=%d MiB (PSS=%d MiB)",
-            victim.backend.name,
-            victim.backend.pid,
-            victim_job_id,
-            memory.available_kib // 1024,
-            memory.emergency_floor_kib() // 1024,
-            victim_pss_kib // 1024,
-        )
+        avail_gib = memory.available_kib / 1048576
+        floor_gib = memory.emergency_floor_kib() / 1048576
+        self._server.record_cancel_reason(victim_job_id, f'terminated by host memory watchdog: host MemAvailable {avail_gib:.2f} GiB dropped below emergency floor {floor_gib:.2f} GiB (resident worker {victim.backend.name} PID {victim.backend.pid}, PSS {victim_pss_kib / 1048576:.2f} GiB)')
+        logging.getLogger(__name__).warning('Emergency memory cancel on %s PID %d job %s: available=%d MiB < floor=%d MiB (PSS=%d MiB)', victim.backend.name, victim.backend.pid, victim_job_id, memory.available_kib // 1024, memory.emergency_floor_kib() // 1024, victim_pss_kib // 1024)
         try:
             os.kill(victim.backend.pid, signal.SIGUSR1)
         except ProcessLookupError:

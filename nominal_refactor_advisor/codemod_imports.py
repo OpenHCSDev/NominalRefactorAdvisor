@@ -1010,177 +1010,63 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
                     )
         return edits
 
-    def resolved_windows(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[PhysicalSourceEdit, ...]:
+    def resolved_windows(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
         source = context.sources_by_file_path[self.file_path]
         module = context.module_nodes_by_file_path.get(self.file_path)
         if module is None:
             module = ast.parse(source, filename=self.file_path)
         additions = list(self._coalesced_additions(self.additions, self.file_path))
         guard_projection = TypeCheckingGuardProjection.from_module(module)
-        if (
-            any(addition.scope.is_guarded for addition in additions)
-            and guard_projection.preferred_reference_source is None
-        ):
-            additions = list(
-                self._coalesced_additions(
-                    (
-                        *additions,
-                        *RequestedImportStatement.from_source(
-                            "from typing import TYPE_CHECKING\n"
-                        ),
-                    ),
-                    self.file_path,
-                )
-            )
-        removals_by_module = {
-            (removal.scope, removal.module_name): frozenset(removal.names)
-            for removal in self._coalesced_removals(self.removals)
-        }
+        if any((addition.scope.is_guarded for addition in additions)) and guard_projection.preferred_reference_source is None:
+            additions = list(self._coalesced_additions((*additions, *RequestedImportStatement.from_source('from typing import TYPE_CHECKING\n')), self.file_path))
+        removals_by_module = {(removal.scope, removal.module_name): frozenset(removal.names) for removal in self._coalesced_removals(self.removals)}
         local_prune_edits: list[PhysicalSourceEdit] = []
         deferred_bound_removals: set[ImportBoundNameRemoval] = set()
         if self.deferred_expression_prunes:
-            all_replaced_spans = tuple(
-                span
-                for prune in self.deferred_expression_prunes
-                for span in prune.replaced_spans
-            )
-            all_kept_spans = tuple(
-                span
-                for prune in self.deferred_expression_prunes
-                for span in prune.kept_capture_spans
-            )
-            all_introduced = frozenset().union(
-                *(prune.introduced_names for prune in self.deferred_expression_prunes),
-                *(addition.bound_names for addition in additions),
-            )
-            obsolete_module = _obsolete_names_in_tree(
-                module, all_replaced_spans, all_kept_spans, all_introduced
-            )
+            all_replaced_spans = tuple((span for prune in self.deferred_expression_prunes for span in prune.replaced_spans))
+            all_kept_spans = tuple((span for prune in self.deferred_expression_prunes for span in prune.kept_capture_spans))
+            all_introduced = frozenset().union(*(prune.introduced_names for prune in self.deferred_expression_prunes), *(addition.bound_names for addition in additions))
+            obsolete_module = _obsolete_names_in_tree(module, all_replaced_spans, all_kept_spans, all_introduced)
             if obsolete_module:
                 for scope, names in ModuleImportScope.bound_in(module, obsolete_module):
-                    added_in_scope = frozenset().union(
-                        *(
-                            addition.bound_names
-                            for addition in additions
-                            if addition.scope is scope
-                        )
-                    )
+                    added_in_scope = frozenset().union(*(addition.bound_names for addition in additions if addition.scope is scope))
                     for name in names:
                         if name not in added_in_scope:
-                            deferred_bound_removals.add(
-                                ImportBoundNameRemoval(name=name, scope=scope)
-                            )
-            local_prune_edits = self._prune_function_local_imports(
-                source=source,
-                module=module,
-                replaced_spans=all_replaced_spans,
-                kept_capture_spans=all_kept_spans,
-                introduced_names=all_introduced,
-            )
-        requested_bound_name_removals = frozenset(
-            (*self.bound_name_removals, *deferred_bound_removals)
-        )
-        import_statements = tuple(
-            statement
-            for scope in ModuleImportScope
-            for statement in scope.import_statements(module)
-        )
-        scope_by_statement_id = {
-            id(statement): scope
-            for scope in ModuleImportScope
-            for statement in scope.import_statements(module)
-        }
-        import_from_statements = tuple(
-            statement
-            for statement in import_statements
-            if isinstance(statement, ast.ImportFrom)
-        )
-        aliases_by_statement = {
-            id(statement): [
-                ImportAlias.from_alias(alias) for alias in statement.names
-            ]
-            for statement in import_statements
-        }
-
+                            deferred_bound_removals.add(ImportBoundNameRemoval(name=name, scope=scope))
+            local_prune_edits = self._prune_function_local_imports(source=source, module=module, replaced_spans=all_replaced_spans, kept_capture_spans=all_kept_spans, introduced_names=all_introduced)
+        requested_bound_name_removals = frozenset((*self.bound_name_removals, *deferred_bound_removals))
+        import_statements = tuple((statement for scope in ModuleImportScope for statement in scope.import_statements(module)))
+        scope_by_statement_id = {id(statement): scope for scope in ModuleImportScope for statement in scope.import_statements(module)}
+        import_from_statements = tuple((statement for statement in import_statements if isinstance(statement, ast.ImportFrom)))
+        aliases_by_statement = {id(statement): [ImportAlias.from_alias(alias) for alias in statement.names] for statement in import_statements}
         for statement in import_from_statements:
             scope = scope_by_statement_id[id(statement)]
             module_name = ImportFromModuleName.from_node(statement)
-            removed_names = removals_by_module.get(
-                (scope, module_name),
-                frozenset(),
-            )
-            if (
-                removed_names
-                and "*" not in removed_names
-                and any(alias.name == "*" for alias in statement.names)
-            ):
-                raise ValueError(
-                    f"Cannot remove named imports from star import {module_name.source!r}"
-                )
-            aliases_by_statement[id(statement)] = [
-                alias
-                for alias in aliases_by_statement[id(statement)]
-                if alias.name not in removed_names
-            ]
-
-        unmatched_removals = {
-            (scope_key, module_key): names
-            for (scope_key, module_key), names in removals_by_module.items()
-            if names
-            and not any(
-                scope_by_statement_id[id(statement)] is scope_key
-                and ImportFromModuleName.from_node(statement) == module_key
-                for statement in import_from_statements
-            )
-        }
+            removed_names = removals_by_module.get((scope, module_name), frozenset())
+            if removed_names and '*' not in removed_names and any((alias.name == '*' for alias in statement.names)):
+                raise ValueError(f'Cannot remove named imports from star import {module_name.source!r}')
+            aliases_by_statement[id(statement)] = [alias for alias in aliases_by_statement[id(statement)] if alias.name not in removed_names]
+        unmatched_removals = {(scope_key, module_key): names for (scope_key, module_key), names in removals_by_module.items() if names and (not any((scope_by_statement_id[id(statement)] is scope_key and ImportFromModuleName.from_node(statement) == module_key for statement in import_from_statements)))}
         if unmatched_removals:
-            detail = "; ".join(
-                f"{sorted(names)!r} from {module_key.source!r} ({scope_key.value})"
-                for (scope_key, module_key), names in sorted(
-                    unmatched_removals.items(),
-                    key=lambda item: (item[0][0].canonical_rank, item[0][1].source),
-                )
-            )
-            raise ValueError(
-                f"No matching import statement for name removal: {detail}. "
-                "A binding under `if TYPE_CHECKING:` needs scope=TYPE_CHECKING "
-                "or use remove_import_bindings, which searches every scope."
-            )
-
+            detail = '; '.join((f'{sorted(names)!r} from {module_key.source!r} ({scope_key.value})' for (scope_key, module_key), names in sorted(unmatched_removals.items(), key=lambda item: (item[0][0].canonical_rank, item[0][1].source))))
+            raise ValueError(f'No matching import statement for name removal: {detail}. A binding under `if TYPE_CHECKING:` needs scope=TYPE_CHECKING or use remove_import_bindings, which searches every scope.')
         matched_bound_name_removals: set[ImportBoundNameRemoval] = set()
         for statement in import_statements:
             scope = scope_by_statement_id[id(statement)]
             requested_statement = RequestedImportStatement(statement, scope=scope)
             retained_aliases: list[ImportAlias] = []
             for alias in aliases_by_statement[id(statement)]:
-                removals = requested_bound_name_removals.intersection(
-                    ImportBoundNameRemoval(name=bound_name, scope=scope)
-                    for bound_name in alias.bound_names_in(
-                        requested_statement.declaration
-                    )
-                )
+                removals = requested_bound_name_removals.intersection((ImportBoundNameRemoval(name=bound_name, scope=scope) for bound_name in alias.bound_names_in(requested_statement.declaration)))
                 if removals:
                     matched_bound_name_removals |= removals
                 else:
                     retained_aliases.append(alias)
             aliases_by_statement[id(statement)] = retained_aliases
-        unmatched_bound_name_removals = tuple(
-            sorted(requested_bound_name_removals - matched_bound_name_removals)
-        )
+        unmatched_bound_name_removals = tuple(sorted(requested_bound_name_removals - matched_bound_name_removals))
         if unmatched_bound_name_removals:
-            raise ValueError(
-                "Import bindings no longer resolve for removal: "
-                f"{tuple((item.scope.value, item.name) for item in unmatched_bound_name_removals)!r}"
-            )
-
+            raise ValueError(f'Import bindings no longer resolve for removal: {tuple(((item.scope.value, item.name) for item in unmatched_bound_name_removals))!r}')
         importing_file = context.module_import_graph.source_file_for_path(self.file_path)
-        package = (  # a module this stage creates has no digest yet: spellings must agree
-            "" if importing_file is None
-            else ".".join(importing_file.module_path_identity.package_parts)
-        )
+        package = '' if importing_file is None else '.'.join(importing_file.module_path_identity.package_parts)
 
         def imported_module(name: ImportFromModuleName) -> str:
             """The module a from-import names, whether spelled absolute or relative."""
@@ -1188,182 +1074,63 @@ class ModuleImportMutation(KeyedSourceEditCoalescence, SingleFileNominalSourceEd
                 return name.resolve_from_package(lambda: package)
             except ValueError:
                 return name.source
-
         pending_additions: list[RequestedImportStatement] = []
         for addition in additions:
-            matching_from_statements = tuple(
-                statement
-                for statement in import_from_statements
-                if scope_by_statement_id[id(statement)] is addition.scope
-                if addition.module_name is not None
-                and imported_module(addition.module_name)
-                == imported_module(ImportFromModuleName.from_node(statement))
-            )
+            matching_from_statements = tuple((statement for statement in import_from_statements if scope_by_statement_id[id(statement)] is addition.scope if addition.module_name is not None and imported_module(addition.module_name) == imported_module(ImportFromModuleName.from_node(statement))))
             if addition.module_name is None:
-                existing_aliases = tuple(
-                    alias
-                    for statement in import_statements
-                    if isinstance(statement, ast.Import)
-                    and scope_by_statement_id[id(statement)] is addition.scope
-                    for alias in aliases_by_statement[id(statement)]
-                )
-                missing_aliases = tuple(
-                    alias for alias in addition.aliases if alias not in existing_aliases
-                )
+                existing_aliases = tuple((alias for statement in import_statements if isinstance(statement, ast.Import) and scope_by_statement_id[id(statement)] is addition.scope for alias in aliases_by_statement[id(statement)]))
+                missing_aliases = tuple((alias for alias in addition.aliases if alias not in existing_aliases))
                 if not missing_aliases:
                     continue
                 pending_additions.append(addition.with_aliases(missing_aliases))
                 continue
-            if any(
-                alias.name == "*"
-                for statement in matching_from_statements
-                for alias in aliases_by_statement[id(statement)]
-            ):
+            if any((alias.name == '*' for statement in matching_from_statements for alias in aliases_by_statement[id(statement)])):
                 continue
             if not matching_from_statements:
                 pending_additions.append(addition)
                 continue
             target_statement = matching_from_statements[0]
             aliases = aliases_by_statement[id(target_statement)]
-            existing_aliases = tuple(
-                alias
-                for statement in matching_from_statements
-                for alias in aliases_by_statement[id(statement)]
-            )
+            existing_aliases = tuple((alias for statement in matching_from_statements for alias in aliases_by_statement[id(statement)]))
             for alias in addition.aliases:
                 if alias in existing_aliases:
                     continue
                 if alias not in aliases:
                     aliases.append(alias)
-            aliases_by_statement[id(target_statement)] = list(
-                sorted_tuple(aliases, key=lambda alias: alias.canonical_key)
-            )
-
+            aliases_by_statement[id(target_statement)] = list(sorted_tuple(aliases, key=lambda alias: alias.canonical_key))
         replacements: list[PhysicalSourceEdit] = []
-        guard_by_statement_id = {
-            id(statement): guard
-            for guard in guard_projection.guards
-            for statement in guard.body
-            if isinstance(statement, (ast.Import, ast.ImportFrom))
-        }
-        has_guarded_pending_additions = any(
-            addition.scope.is_guarded for addition in pending_additions
-        )
-        guarded_addition_target = (
-            guard_projection.guards[0]
-            if has_guarded_pending_additions and guard_projection.guards
-            else None
-        )
-        deletable_guards = frozenset(
-            id(guard)
-            for guard in guard_projection.guards
-            if guard is not guarded_addition_target
-            and not guard.orelse
-            and guard.body
-            and all(
-                isinstance(statement, (ast.Import, ast.ImportFrom))
-                and not aliases_by_statement[id(statement)]
-                for statement in guard.body
-            )
-            and not node_contains_comment(source, guard)
-        )
-        self._drop_unread_guard_flag(
-            module, guard_projection, deletable_guards, import_from_statements,
-            scope_by_statement_id, aliases_by_statement,
-        )
-        preserved_empty_guard_statement_ids = frozenset(
-            id(guard.body[-1])
-            for guard in guard_projection.guards
-            if guard is not guarded_addition_target
-            and guard.body
-            and id(guard) not in deletable_guards
-            and all(
-                isinstance(statement, (ast.Import, ast.ImportFrom))
-                and not aliases_by_statement[id(statement)]
-                for statement in guard.body
-            )
-        )
-        replacements.extend(
-            SourceSpanDeletion.for_statement_span(
-                file_path=self.file_path,
-                source=source,
-                statement_span=SourceLineSpan(
-                    guard.lineno, guard.end_lineno or guard.lineno
-                ),
-                rationale=self.rationale
-                or f"Remove empty type-checking import guard in {self.file_path!r}.",
-            )
-            for guard in guard_projection.guards
-            if id(guard) in deletable_guards
-        )
+        guard_by_statement_id = {id(statement): guard for guard in guard_projection.guards for statement in guard.body if isinstance(statement, (ast.Import, ast.ImportFrom))}
+        has_guarded_pending_additions = any((addition.scope.is_guarded for addition in pending_additions))
+        guarded_addition_target = guard_projection.guards[0] if has_guarded_pending_additions and guard_projection.guards else None
+        deletable_guards = frozenset((id(guard) for guard in guard_projection.guards if guard is not guarded_addition_target and (not guard.orelse) and guard.body and all((isinstance(statement, (ast.Import, ast.ImportFrom)) and (not aliases_by_statement[id(statement)]) for statement in guard.body)) and (not node_contains_comment(source, guard))))
+        self._drop_unread_guard_flag(module, guard_projection, deletable_guards, import_from_statements, scope_by_statement_id, aliases_by_statement)
+        preserved_empty_guard_statement_ids = frozenset((id(guard.body[-1]) for guard in guard_projection.guards if guard is not guarded_addition_target and guard.body and (id(guard) not in deletable_guards) and all((isinstance(statement, (ast.Import, ast.ImportFrom)) and (not aliases_by_statement[id(statement)]) for statement in guard.body))))
+        replacements.extend((SourceSpanDeletion.for_statement_span(file_path=self.file_path, source=source, statement_span=SourceLineSpan(guard.lineno, guard.end_lineno or guard.lineno), rationale=self.rationale or f'Remove empty type-checking import guard in {self.file_path!r}.') for guard in guard_projection.guards if id(guard) in deletable_guards))
         for statement in import_statements:
             guard = guard_by_statement_id.get(id(statement))
             if guard is not None and id(guard) in deletable_guards:
                 continue
-            original_aliases = tuple(
-                ImportAlias.from_alias(alias) for alias in statement.names
-            )
+            original_aliases = tuple((ImportAlias.from_alias(alias) for alias in statement.names))
             aliases = tuple(aliases_by_statement[id(statement)])
             if aliases == original_aliases:
                 continue
             scope = scope_by_statement_id[id(statement)]
             if not aliases and id(statement) not in preserved_empty_guard_statement_ids:
-                replacements.append(
-                    self._span_deletion(
-                        SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno),
-                        self.rationale
-                        or f"Remove import bindings in {self.file_path!r}.",
-                    )
-                )
+                replacements.append(self._span_deletion(SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno), self.rationale or f'Remove import bindings in {self.file_path!r}.'))
                 continue
             statement_comment = _statement_comment(source, statement)
             if statement_comment is None and node_contains_comment(source, statement):
-                raise ValueError(
-                    f"Cannot rewrite commented import at {self.file_path!r}:"
-                    f"{statement.lineno}"
-                )
-            replacement_source = (
-                "pass\n"
-                if id(statement) in preserved_empty_guard_statement_ids
-                else RequestedImportStatement(statement, scope=scope)
-                .with_aliases(aliases)
-                .source_in(self.file_path)
-            )
+                raise ValueError(f'Cannot rewrite commented import at {self.file_path!r}:{statement.lineno}')
+            replacement_source = 'pass\n' if id(statement) in preserved_empty_guard_statement_ids else RequestedImportStatement(statement, scope=scope).with_aliases(aliases).source_in(self.file_path)
             if statement_comment is not None and id(statement) not in preserved_empty_guard_statement_ids:
                 comment_text, on_opening_line = statement_comment
                 rewritten = replacement_source.splitlines()
-                if len(rewritten) == 1:
-                    replacement_source = f"{rewritten[0]}  {comment_text}\n"
-                elif on_opening_line:
-                    replacement_source = "\n".join(
-                        (f"{rewritten[0]}  {comment_text}", *rewritten[1:])
-                    ) + "\n"
-                else:
-                    replacement_source = "\n".join(
-                        (*rewritten[:-1], f"{rewritten[-1]}  {comment_text}")
-                    ) + "\n"
+                replacement_source = f'{rewritten[0]}  {comment_text}\n' if len(rewritten) == 1 else '\n'.join((f'{rewritten[0]}  {comment_text}', *rewritten[1:])) + '\n' if on_opening_line else '\n'.join((*rewritten[:-1], f'{rewritten[-1]}  {comment_text}')) + '\n'
             if scope.is_guarded and replacement_source:
-                replacement_source = _indented_source_for_statement(
-                    source,
-                    statement,
-                    replacement_source,
-                )
-            replacements.append(
-                self._span_replacement(
-                    SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno),
-                    SourceTextGeometry(source).generated_lines(replacement_source),
-                    self.rationale or f"Update import bindings in {self.file_path!r}.",
-                )
-            )
+                replacement_source = _indented_source_for_statement(source, statement, replacement_source)
+            replacements.append(self._span_replacement(SourceLineSpan(statement.lineno, statement.end_lineno or statement.lineno), SourceTextGeometry(source).generated_lines(replacement_source), self.rationale or f'Update import bindings in {self.file_path!r}.'))
         if pending_additions:
-            replacements.extend(
-                self._pending_addition_edits(
-                    source=source,
-                    module=module,
-                    pending_additions=tuple(pending_additions),
-                    guard_projection=guard_projection,
-                )
-            )
+            replacements.extend(self._pending_addition_edits(source=source, module=module, pending_additions=tuple(pending_additions), guard_projection=guard_projection))
         replacements.extend(local_prune_edits)
         return tuple(replacements)
 

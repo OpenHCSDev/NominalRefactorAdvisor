@@ -672,10 +672,7 @@ class _ModuleTopLevelSetupChanges(ParsedModuleFact):
         return cls(tuple(found))
 
     def first_before(self, line: int) -> tuple[int, str] | None:
-        for changed_line, kind in self.changes:
-            if changed_line < line:
-                return (changed_line, kind)
-        return None
+        return next(((changed_line, kind) for changed_line, kind in self.changes if changed_line < line), None)
 
 
 def _forbidden_edges_for_paths(
@@ -1201,10 +1198,7 @@ class CompactHiddenImportPlan:
             if importing_module == imported_module:
                 return None
             triggered = known_import_targets((imported_module,), known) - {importing_module}
-            for target in sorted(triggered):
-                if reachable_mask(mod_to_idx[target]) & importing_bit:
-                    return target
-            return None
+            return next((target for target in sorted(triggered) if reachable_mask(mod_to_idx[target]) & importing_bit), None)
 
         def exports_has(module_name: str, member: str) -> bool:
             scope = exports_by_module.get(module_name)

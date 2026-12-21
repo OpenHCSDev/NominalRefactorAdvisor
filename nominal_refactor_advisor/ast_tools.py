@@ -567,21 +567,13 @@ def _collected_family_implementation_module_names(
 
 def semantic_python_source_hash(source: str) -> str:
     """Hash significant lexical structure and source positions, not comments."""
-
     digest = hashlib.blake2s(digest_size=16)
     ignored_types = {tokenize.COMMENT, tokenize.NL, tokenize.ENDMARKER}
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
         if token.type in ignored_types:
             continue
-        if token.type == tokenize.DEDENT:
-            payload = f"{token.type}:".encode("utf-8")
-        else:
-            payload = (
-                f"{token.type}:{token.start[0]}:{token.start[1]}:"
-                f"{token.end[0]}:{token.end[1]}:{len(token.string)}:"
-                f"{token.string}"
-            ).encode("utf-8")
-        digest.update(len(payload).to_bytes(8, byteorder="big"))
+        payload = f'{token.type}:'.encode('utf-8') if token.type == tokenize.DEDENT else f'{token.type}:{token.start[0]}:{token.start[1]}:{token.end[0]}:{token.end[1]}:{len(token.string)}:{token.string}'.encode('utf-8')
+        digest.update(len(payload).to_bytes(8, byteorder='big'))
         digest.update(payload)
     return digest.hexdigest()
 
@@ -5285,20 +5277,13 @@ class ModuleSyntaxIndex:
         }
 
     @cached_property
-    def named_scope_children(
-        self,
-    ) -> dict[ast.AST, tuple[ast.ClassDef | FunctionDefinitionNode, ...]]:
+    def named_scope_children(self) -> dict[ast.AST, tuple[ast.ClassDef | FunctionDefinitionNode, ...]]:
         """Immediate named declarations in original order, including declarations in blocks."""
         nodes = self.depth_first_nodes
-        children: dict[ast.AST, list[ast.ClassDef | FunctionDefinitionNode]] = {
-            nodes[scope.owner_node_index]: [] for scope in self.scopes
-        }
+        children: dict[ast.AST, list[ast.ClassDef | FunctionDefinitionNode]] = {nodes[scope.owner_node_index]: [] for scope in self.scopes}
         for scope in self.scopes[1:]:
             node_index = scope.owner_node_index
-            parent = self.scopes[self.scope_ids[node_index]]
-            children[nodes[parent.owner_node_index]].append(
-                cast(ast.ClassDef | FunctionDefinitionNode, nodes[node_index])
-            )
+            children[nodes[self.scopes[self.scope_ids[node_index]].owner_node_index]].append(cast(ast.ClassDef | FunctionDefinitionNode, nodes[node_index]))
         return {owner: tuple(declarations) for owner, declarations in children.items()}
 
     def instances_of(self, node_type: type[SyntaxNodeT]) -> tuple[SyntaxNodeT, ...]:

@@ -1014,8 +1014,8 @@ class NamespaceReaders(ClassAttributeReaders):
 
     def _feeds_metadata_keyed_classmethod(self, caller_mod: ParsedModule, ns_expr: ast.expr, call_node: ast.AST | None, deleted: frozenset[str]) -> bool:
         """Whether passing `ns_expr` into `TargetCls.from_namespace(ns_expr, ...)` only
-            reads constant metadata keys declared on `TargetCls`'s dataclass fields, none of
-            which are in `deleted`."""
+                reads constant metadata keys declared on `TargetCls`'s dataclass fields, none of
+                which are in `deleted`."""
         if not isinstance(call_node, ast.Call) or not isinstance(call_node.func, ast.Attribute):
             return False
         cls_expr = call_node.func.value
@@ -1041,8 +1041,7 @@ class NamespaceReaders(ClassAttributeReaders):
             target_symbol = f'{caller_mod.module_name}.{cls_expr.id}'
         else:
             return False
-        verdicts = self.snapshot.class_overlap_verdicts
-        target_indexed = verdicts.class_index.class_for(target_symbol)
+        target_indexed = self.snapshot.class_overlap_verdicts.class_index.class_for(target_symbol)
         if target_indexed is None:
             return False
         target_cls = self._class_node(target_indexed)
@@ -1517,12 +1516,9 @@ class NamespaceReaders(ClassAttributeReaders):
 
     def own_annotations(self, indexed: CompactIndexedClass) -> frozenset[str] | None:
         """The names `indexed`'s own body annotates, or None when the body also
-            spells `__annotations__` or `__annotate__` and so may set others."""
+                spells `__annotations__` or `__annotate__` and so may set others."""
         module = self.snapshot.parsed_module_for_source_path(indexed.file_path)
-        for node in ast.walk(module.module):
-            if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (indexed.line in (node.lineno, *(decorator.lineno for decorator in node.decorator_list))):
-                return None if any((isinstance(inner, ast.Name) and inner.id in ANNOTATION_SLOTS or (isinstance(inner, ast.Attribute) and inner.attr in ANNOTATION_SLOTS) or (isinstance(inner, ast.Constant) and inner.value in ANNOTATION_SLOTS) for inner in ast.walk(node))) else frozenset((statement.target.id for statement in node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)))
-        return None
+        return next((None if any((isinstance(inner, ast.Name) and inner.id in ANNOTATION_SLOTS or (isinstance(inner, ast.Attribute) and inner.attr in ANNOTATION_SLOTS) or (isinstance(inner, ast.Constant) and inner.value in ANNOTATION_SLOTS) for inner in ast.walk(node))) else frozenset((statement.target.id for statement in node.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name))) for node in ast.walk(module.module) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (indexed.line in (node.lineno, *(decorator.lineno for decorator in node.decorator_list)))), None)
 
     def resolves_annotations_only(self, module: ParsedModule, read: ast.expr, deleted: frozenset[str]) -> bool:
         """The namespace only becomes `localns` of `get_type_hints`, directly or
@@ -1543,26 +1539,11 @@ class NamespaceReaders(ClassAttributeReaders):
 
     def _class_symbol(self, module: ParsedModule, node: ast.ClassDef) -> str | None:
         lines = (node.lineno, *(decorator.lineno for decorator in node.decorator_list))
-        for indexed in self.snapshot.class_overlap_verdicts.class_index.classes_by_symbol.values():
-            if (
-                indexed.file_path == module.file_path
-                and indexed.simple_name == node.name
-                and indexed.line in lines
-            ):
-                return indexed.symbol
-        return None
+        return next((indexed.symbol for indexed in self.snapshot.class_overlap_verdicts.class_index.classes_by_symbol.values() if indexed.file_path == module.file_path and indexed.simple_name == node.name and (indexed.line in lines)), None)
 
     def _class_node(self, indexed: CompactIndexedClass) -> ast.ClassDef | None:
         module = self.snapshot.parsed_module_for_source_path(indexed.file_path)
-        for node in ast.walk(module.module):
-            if (
-                isinstance(node, ast.ClassDef)
-                and node.name == indexed.simple_name
-                and indexed.line
-                in (node.lineno, *(decorator.lineno for decorator in node.decorator_list))
-            ):
-                return node
-        return None
+        return next((node for node in ast.walk(module.module) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (indexed.line in (node.lineno, *(decorator.lineno for decorator in node.decorator_list)))), None)
 
     @classmethod
     def _is_non_string_annotation(cls, annotation: ast.expr | None) -> bool:
@@ -1649,32 +1630,20 @@ class NamespaceReaders(ClassAttributeReaders):
 
     def keys_avoid(self, module: ParsedModule, read: ast.expr, attribute: str, deleted: frozenset[str]) -> bool:
         """Every write of `attribute` that can reach the reading class's `self` writes a key
-        provably disjoint from `deleted` (either a formatted text whose prefix/suffix avoids
-        `deleted`, or a non-`str` value), and writes on unrelated classes' `self` or
-        `self`-aliases cannot affect it."""
-
+            provably disjoint from `deleted` (either a formatted text whose prefix/suffix avoids
+            `deleted`, or a non-`str` value), and writes on unrelated classes' `self` or
+            `self`-aliases cannot affect it."""
         owner = AttributeWriteIndex.enclosing_class(module, read)
         if owner is None:
             return False
-        entries = self.snapshot.module_set.fact(AttributeWriteIndex).writes_by_attribute.get(
-            attribute, ()
-        )
+        entries = self.snapshot.module_set.fact(AttributeWriteIndex).writes_by_attribute.get(attribute, ())
         if not entries:
             return False
         owner_symbol = self._class_symbol(module, owner)
-        owner_mro_universe = (
-            None
-            if owner_symbol is None
-            else self.snapshot.class_overlap_verdicts.mro_universe_for_family(owner_symbol)
-        )
+        owner_mro_universe = None if owner_symbol is None else self.snapshot.class_overlap_verdicts.mro_universe_for_family(owner_symbol)
         saw_owner_write = False
         for entry in entries:
-            is_same_owner = (
-                entry.module.file_path == module.file_path
-                and entry.enclosing_class is owner
-                and entry.is_self_write
-            )
-            if is_same_owner:
+            if entry.module.file_path == module.file_path and entry.enclosing_class is owner and entry.is_self_write:
                 saw_owner_write = True
                 if not self._write_value_avoids(entry, deleted):
                     return False
@@ -1714,8 +1683,7 @@ class NamespaceReaders(ClassAttributeReaders):
     def _is_enum_class(self, indexed_cls: CompactIndexedClass) -> bool:
         if indexed_cls.enum_declaration.identity_reasons:
             return True
-        class_index = self.snapshot.class_overlap_verdicts.class_index
-        classes = class_index.classes_by_symbol
+        classes = self.snapshot.class_overlap_verdicts.class_index.classes_by_symbol
         seen: set[str] = set()
         stack: list[CompactIndexedClass] = [indexed_cls]
         while stack:
@@ -1730,7 +1698,7 @@ class NamespaceReaders(ClassAttributeReaders):
                 if parent_cls is not None:
                     stack.append(parent_cls)
             for base_name in current.declared_base_names:
-                if base_name.rsplit(".", 1)[-1] in self._ENUM_BASE_NAMES:
+                if base_name.rsplit('.', 1)[-1] in self._ENUM_BASE_NAMES:
                     return True
         return False
 
@@ -1767,22 +1735,13 @@ class NamespaceReaders(ClassAttributeReaders):
                 return self._is_enum_member_expr(module, value)
         return False
 
-    def _concrete_non_enum_dataclass(
-        self, module: ParsedModule, target_expr: ast.expr
-    ) -> CompactIndexedClass | None:
-        witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(
-            module, target_expr, line=target_expr.lineno
-        )
+    def _concrete_non_enum_dataclass(self, module: ParsedModule, target_expr: ast.expr) -> CompactIndexedClass | None:
+        witness = self.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, target_expr, line=target_expr.lineno)
         if witness is None:
             return None
-        class_index = self.snapshot.class_overlap_verdicts.class_index
-        classes = class_index.classes_by_symbol
+        classes = self.snapshot.class_overlap_verdicts.class_index.classes_by_symbol
         target_cls = classes.get(witness.qualified_name)
-        if (
-            target_cls is None
-            or not target_cls.dataclass_declaration.generates_construction
-            or self._is_enum_class(target_cls)
-        ):
+        if target_cls is None or not target_cls.dataclass_declaration.generates_construction or self._is_enum_class(target_cls):
             return None
         seen: set[str] = set()
         stack: list[CompactIndexedClass] = [target_cls]
@@ -1791,13 +1750,10 @@ class NamespaceReaders(ClassAttributeReaders):
             if current.symbol in seen:
                 continue
             seen.add(current.symbol)
-            if current.metaclass_names or "__subclasshook__" in current.member_binding_names:
+            if current.metaclass_names or '__subclasshook__' in current.member_binding_names:
                 return None
             for base_symbol in current.resolved_base_symbols:
-                if (
-                    base_symbol in self._ENUM_BASE_SYMBOLS
-                    or base_symbol in self._BUILTIN_VALUE_BASE_SYMBOLS
-                ):
+                if base_symbol in self._ENUM_BASE_SYMBOLS or base_symbol in self._BUILTIN_VALUE_BASE_SYMBOLS:
                     return None
                 parent_cls = classes.get(base_symbol)
                 if parent_cls is not None:
@@ -2343,10 +2299,7 @@ class MemberDeletionReads(OrderPreservingReads):
 
     def _replaced_base_declares_key(self, key: str) -> bool:
         verdicts = self.proof.snapshot.class_overlap_verdicts
-        for symbol in self.proof.changed_direct_bases:
-            if symbol not in verdicts.bodies.declarations_by_symbol or key in verdicts.bodies.declarations_of(symbol):
-                return True
-        return False
+        return any((symbol not in verdicts.bodies.declarations_by_symbol or key in verdicts.bodies.declarations_of(symbol) for symbol in self.proof.changed_direct_bases))
 
     def require_base(self, node: ast.Name, parent: ast.AST | None) -> None:
         if self.proof.bases_unchanged() or self.proof.bases_only_replaced_in_place:

@@ -329,50 +329,27 @@ class HeavyRunClient(ExecutionClient[HeavyRequest, None]):
         return CancelResponse.from_dict(raw)
 
     @classmethod
-    def _cancel_on_interrupt(
-        cls,
-        client: HeavyRunClient,
-        execution_id: str,
-        request: HeavyRequest,
-        journal: OperationJournal,
-    ) -> HeavyOutcome:
+    def _cancel_on_interrupt(cls, client: HeavyRunClient, execution_id: str, request: HeavyRequest, journal: OperationJournal) -> HeavyOutcome:
         """Cancel the admitted execution on the server so worker + slot + memory are reaped."""
         on_main = threading.current_thread() is threading.main_thread()
         prev_int = signal.getsignal(signal.SIGINT) if on_main else None
-        prev_term = (
-            signal.getsignal(signal.SIGTERM)
-            if on_main and hasattr(signal, "SIGTERM")
-            else None
-        )
+        prev_term = signal.getsignal(signal.SIGTERM) if on_main and hasattr(signal, 'SIGTERM') else None
         if on_main:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
-            if hasattr(signal, "SIGTERM"):
+            if hasattr(signal, 'SIGTERM'):
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
             try:
-                response = client.cancel_execution_reply(
-                    execution_id,
-                    timeout_ms=cls.cancel_timeout_ms,
-                )
+                response = client.cancel_execution_reply(execution_id, timeout_ms=cls.cancel_timeout_ms)
                 if response.status is not ResponseType.OK:
-                    detail = response.error or response.message or response.status.value
-                    print(
-                        f"nra: cancel request for execution {execution_id} returned "
-                        f"{response.status.value}: {detail}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+                    print(f'nra: cancel request for execution {execution_id} returned {response.status.value}: {response.error or response.message or response.status.value}', file=sys.stderr, flush=True)
             except Exception as error:
-                print(
-                    f"nra: cancel request for execution {execution_id} failed: {error}",
-                    file=sys.stderr,
-                    flush=True,
-                )
+                print(f'nra: cancel request for execution {execution_id} failed: {error}', file=sys.stderr, flush=True)
             return journal.read(request.operation).interrupted_wait(execution_id)
         finally:
             if on_main and prev_int is not None:
                 signal.signal(signal.SIGINT, prev_int)
-            if on_main and prev_term is not None and hasattr(signal, "SIGTERM"):
+            if on_main and prev_term is not None and hasattr(signal, 'SIGTERM'):
                 signal.signal(signal.SIGTERM, prev_term)
 
 

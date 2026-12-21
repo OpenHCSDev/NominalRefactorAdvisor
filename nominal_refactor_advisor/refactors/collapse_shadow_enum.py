@@ -585,12 +585,7 @@ def _detect_lookup_method(fn: ast.FunctionDef | ast.AsyncFunctionDef, *, base_na
     real_body = _statements_without_docstring(fn.body)
     if len(real_body) == 1:
         ret_node = as_ast(real_body[0], ast.Return)
-        if ret_node is None:
-            return None
-        for ret_expr in optional_values(ret_node):
-            if _is_registry_lookup_expr(ret_expr, param_name=param.arg, base_name=base_name, aux_map_names=aux_map_names, aux_class_map_names=aux_class_map_names):
-                return (fn.name, _LookupMethodSpec(param_name=param.arg))
-        return None
+        return None if ret_node is None else next(((fn.name, _LookupMethodSpec(param_name=param.arg)) for ret_expr in optional_values(ret_node) if _is_registry_lookup_expr(ret_expr, param_name=param.arg, base_name=base_name, aux_map_names=aux_map_names, aux_class_map_names=aux_class_map_names)), None)
     return (fn.name, _LookupMethodSpec(param_name=param.arg)) if _matches_three_stmt_registry_get(real_body, param_name=param.arg, base_name=base_name) else None
 
 
@@ -802,8 +797,7 @@ def _rewrite_self_key_attr_in_text(method_source: str, *, fn_node: ast.FunctionD
     end_lines = end_line_numbers(fn_node)
     if not end_lines:
         return method_source
-    end_l = end_lines[0]
-    raw_block = ''.join(full_source.splitlines(keepends=True)[start_l - 1:end_l])
+    raw_block = ''.join(full_source.splitlines(keepends=True)[start_l - 1:end_lines[0]])
     block_start = line_offsets[start_l - 1]
     probe = _MethodSafetyProbe(self_name=self_name, key_attr=key_attr, forbidden_names=frozenset())
     for stmt in fn_node.body:
@@ -1205,9 +1199,8 @@ class _CallerReferenceChecker(FunctionDefVisitorMixin, ast.NodeVisitor):
             self._visit_annotation(ret_ann)
 
     def visit_Name(self, node: ast.Name) -> None:
-        all_deleted = self.deleted_local_names | self.aux_map_names | self.aux_class_map_names
-        if node.id in all_deleted:
-            self._fail(node, f"unsupported reference to deleted strategy symbol `{node.id}`")
+        if node.id in self.deleted_local_names | self.aux_map_names | self.aux_class_map_names:
+            self._fail(node, f'unsupported reference to deleted strategy symbol `{node.id}`')
             return
 
 
@@ -2014,26 +2007,17 @@ def _trim_following_blank_lines(
     return idx
 
 
-def _render_updated_source_file(
-    source: str,
-    plan: _FoldedShadowEnumPlan,
-) -> str:
+def _render_updated_source_file(source: str, plan: _FoldedShadowEnumPlan) -> str:
     """Apply all char-span caller edits, Enum method insertion, and class deletions atomically."""
     offsets = _line_offsets(source)
     raw_lines = source.splitlines(keepends=True)
     char_edits: list[_CharSpanEdit] = list(plan.source_char_edits)
-
-    enum_end_line = plan.enum_record.last_line
-    insert_offset = offsets[enum_end_line]
-    inserted_block = f"\n{plan.folded_methods_source}\n"
-    char_edits.append(_CharSpanEdit(insert_offset, insert_offset, inserted_block))
-
+    insert_offset = offsets[plan.enum_record.last_line]
+    char_edits.append(_CharSpanEdit(insert_offset, insert_offset, f'\n{plan.folded_methods_source}\n'))
     for start_line, end_line in plan.deleted_line_spans:
         del_start = offsets[start_line - 1]
         trim_end = _trim_following_blank_lines(raw_lines, end_line)
-        del_end = offsets[trim_end]
-        char_edits.append(_CharSpanEdit(del_start, del_end, ""))
-
+        char_edits.append(_CharSpanEdit(del_start, offsets[trim_end], ''))
     return _apply_char_edits(source, char_edits)
 
 

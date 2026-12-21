@@ -63,21 +63,9 @@ _NONE_WORD_RE = re.compile(r"\bNone\b")
 _SUMMARY_GROUP_RE = re.compile(r"^`([^`]+)` is reached by attribute name")
 
 
-def _class_def_for_symbol(
-    snapshot: CodemodSourceSnapshot,
-    indexed: CompactIndexedClass,
-) -> ast.ClassDef | None:
+def _class_def_for_symbol(snapshot: CodemodSourceSnapshot, indexed: CompactIndexedClass) -> ast.ClassDef | None:
     module_node = snapshot.module_nodes_by_file_path.get(indexed.file_path)
-    if module_node is None:
-        return None
-    for node in ast.walk(module_node):
-        if (
-            isinstance(node, ast.ClassDef)
-            and node.name == indexed.simple_name
-            and abs(node.lineno - indexed.line) <= 5
-        ):
-            return node
-    return None
+    return None if module_node is None else next((node for node in ast.walk(module_node) if isinstance(node, ast.ClassDef) and node.name == indexed.simple_name and (abs(node.lineno - indexed.line) <= 5)), None)
 
 
 def _class_body_guarantees_attribute(class_node: ast.ClassDef, attr_name: str) -> bool:

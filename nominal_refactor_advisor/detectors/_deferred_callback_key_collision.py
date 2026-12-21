@@ -248,12 +248,7 @@ def _iter_class_defs_in_stmts(stmts: list[ast.stmt]) -> list[ast.ClassDef]:
 
 
 def _arg_for_param(call: ast.Call, arg_idx: int, param_name: str) -> ast.expr | None:
-    if arg_idx < len(call.args):
-        return call.args[arg_idx]
-    for kw in call.keywords:
-        if kw.arg == param_name:
-            return kw.value
-    return None
+    return call.args[arg_idx] if arg_idx < len(call.args) else next((kw.value for kw in call.keywords if kw.arg == param_name), None)
 
 
 def _collect_producer_calls(node: ast.AST, enclosing: str, file_path: str, stores_by_method: dict[str, tuple[_StoreSpec, ...]], out: list[_ProducerSite]) -> None:

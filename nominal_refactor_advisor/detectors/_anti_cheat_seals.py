@@ -413,10 +413,7 @@ def _is_noop_method_body(body: Sequence[ast.stmt]) -> bool:
 
 
 def _has_abstract_decorator(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    for dec in fn.decorator_list:
-        if _annotation_simple_name(dec) in {"abstractmethod", "overload"}:
-            return True
-    return False
+    return any((_annotation_simple_name(dec) in {'abstractmethod', 'overload'} for dec in fn.decorator_list))
 
 
 def _body_has_cleanup_call(body: Sequence[ast.stmt]) -> bool:
@@ -951,21 +948,12 @@ class SingleOwnerPassthroughFacadeDetector(
         (ObservationTag.CLASS_FAMILY, ObservationTag.INTERFACE_IDENTITY),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        seal_mods: Sequence[AntiCheatSealsModuleProjection],
-        slop_mods: Sequence[SlopFactoryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+    def _match_specs(self, class_index: CompactClassFamilyIndex, seal_mods: Sequence[AntiCheatSealsModuleProjection], slop_mods: Sequence[SlopFactoryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         inst_by_name: dict[str, list[SourceLocation]] = defaultdict(list)
         for sm in slop_mods:
             for inst in sm.instantiations:
                 inst_by_name[inst.called_name].append(inst.location)
-
-        eligible: list[
-            tuple[FacadeCandidateRecord, CompactIndexedClass, float, tuple[str, ...]]
-        ] = []
+        eligible: list[tuple[FacadeCandidateRecord, CompactIndexedClass, float, tuple[str, ...]]] = []
         facade_owner_by_symbol: dict[str, tuple[str, str]] = {}
         for mod in seal_mods:
             for cand in mod.facade_candidates:
@@ -996,7 +984,6 @@ class SingleOwnerPassthroughFacadeDetector(
                     continue
                 facade_owner_by_symbol[cand.class_symbol] = (cand.simple_name, owner_cls.symbol)
                 eligible.append((cand, owner_cls, ratio, tuple(extra_fields)))
-
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for cand, owner_cls, ratio, extra_state_fields in eligible:
             hop_chain: list[str] = [cand.simple_name, owner_cls.simple_name]
@@ -1012,51 +999,24 @@ class SingleOwnerPassthroughFacadeDetector(
                     break
                 hop_chain.append(next_cls.simple_name)
                 cur_sym = next_sym
-
             is_multi_hop = len(hop_chain) >= 3
-            is_high_forwarder_host = (
-                cand.delegating_method_count >= _HIGH_FORWARDER_HOST_MIN_METHODS
-                and ratio >= _HIGH_FORWARDER_HOST_MIN_RATIO
-            )
+            is_high_forwarder_host = cand.delegating_method_count >= _HIGH_FORWARDER_HOST_MIN_METHODS and ratio >= _HIGH_FORWARDER_HOST_MIN_RATIO
             call_sites = inst_by_name.get(cand.simple_name, [])
-            exempt_from_call_limit = is_multi_hop or is_high_forwarder_host
-            if not exempt_from_call_limit and len(call_sites) > _MAX_FACADE_CALL_SITES:
+            if not (is_multi_hop or is_high_forwarder_host) and len(call_sites) > _MAX_FACADE_CALL_SITES:
                 continue
-            involved = (
-                cand.location.file_path,
-                *(loc.file_path for loc in call_sites),
-            )
+            involved = (cand.location.file_path, *(loc.file_path for loc in call_sites))
             if _path_outside_scope(involved, in_scope_paths):
                 continue
             if extra_state_fields:
-                extra_list = ", ".join(f"`{name}`" for name in extra_state_fields)
-                state_clause = f"alongside independent state field(s) ({extra_list})"
+                extra_list = ', '.join((f'`{name}`' for name in extra_state_fields))
+                state_clause = f'alongside independent state field(s) ({extra_list})'
             else:
-                state_clause = "with no independent state"
+                state_clause = 'with no independent state'
             if is_multi_hop:
-                chain_str = " -> ".join(hop_chain)
-                summary = (
-                    f"Multi-hop pass-through chain `{chain_str}`: `{cand.simple_name}` holds "
-                    f"`{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} "
-                    f"({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, "
-                    f"{len(call_sites)} call site(s)): collapse intermediate pass-through hop(s) "
-                    "directly onto the underlying authority."
-                )
-            elif is_high_forwarder_host and len(call_sites) > _MAX_FACADE_CALL_SITES:
-                summary = (
-                    f"High-forwarder-ratio pass-through host `{cand.simple_name}` holds "
-                    f"`{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} "
-                    f"({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, "
-                    f"{len(call_sites)} call site(s)): fold forwarding methods onto the owner or "
-                    "expose the owner directly."
-                )
+                chain_str = ' -> '.join(hop_chain)
+                summary = f'Multi-hop pass-through chain `{chain_str}`: `{cand.simple_name}` holds `{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} ({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): collapse intermediate pass-through hop(s) directly onto the underlying authority.'
             else:
-                summary = (
-                    f"Pass-through facade `{cand.simple_name}` holds `{cand.owner_field_name}: "
-                    f"{cand.owner_type_name}` {state_clause} ({cand.delegating_method_count}/"
-                    f"{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): "
-                    "fold these methods onto the owner or extract a real stateful collaborator."
-                )
+                summary = f'High-forwarder-ratio pass-through host `{cand.simple_name}` holds `{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} ({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): fold forwarding methods onto the owner or expose the owner directly.' if is_high_forwarder_host and len(call_sites) > _MAX_FACADE_CALL_SITES else f'Pass-through facade `{cand.simple_name}` holds `{cand.owner_field_name}: {cand.owner_type_name}` {state_clause} ({cand.delegating_method_count}/{cand.non_dunder_method_count} methods delegate, {len(call_sites)} call site(s)): fold these methods onto the owner or extract a real stateful collaborator.'
             evidence = (cand.location, *call_sites[:2])
             matches.append((summary, evidence))
         return matches
@@ -1129,8 +1089,7 @@ class NominalReflectionEscapeDetector(_AntiCheatSealDetector):
                 owner_cls = _is_repo_nominal_class(site.target_type_name, class_index)
                 if owner_cls is None:
                     continue
-                summary = f'`{site.builtin_name}(..., {site.attr_literal!r})` on repo nominal type `{site.target_type_name}` bypasses static typing: replace with direct typed attribute access, a `Protocol`, or explicit subtype dispatch.'
-                matches.append((summary, (site.location,)))
+                matches.append((f'`{site.builtin_name}(..., {site.attr_literal!r})` on repo nominal type `{site.target_type_name}` bypasses static typing: replace with direct typed attribute access, a `Protocol`, or explicit subtype dispatch.', (site.location,)))
         return matches
 
 
@@ -1159,8 +1118,7 @@ class SilentExceptFallbackSwallowDetector(_AntiCheatSealDetector):
             for site in mod.silent_except_sites:
                 caught_str = ', '.join(site.caught_names)
                 decoder_note = ' around a nominal lookup/decoder' if site.wraps_nominal_decoder else ''
-                summary = f'Silent `except ({caught_str})`{decoder_note} swallows failure via `{site.fallback_kind}` without logging or re-raising: propagate the error or return an explicit typed error/result.'
-                matches.append((summary, (site.location,)))
+                matches.append((f'Silent `except ({caught_str})`{decoder_note} swallows failure via `{site.fallback_kind}` without logging or re-raising: propagate the error or return an explicit typed error/result.', (site.location,)))
         return matches
 
 
@@ -1241,8 +1199,7 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
             noop_descendants = sorted((desc_sym for desc_sym in descendants if desc_sym in leaf_noop_classes))
             if not noop_descendants:
                 continue
-            base_in_scope = not in_scope_paths or base_cls.file_path in in_scope_paths
-            if not base_in_scope:
+            if not (not in_scope_paths or base_cls.file_path in in_scope_paths):
                 noop_descendants = [desc_sym for desc_sym in noop_descendants if class_index.classes_by_symbol[desc_sym].file_path in in_scope_paths]
                 if not noop_descendants:
                     continue
@@ -1260,8 +1217,7 @@ class BaseClassVarDiscriminantOrNoopOptOutDetector(_AntiCheatSealDetector):
                     involved = (base_m.location.file_path, desc_m.location.file_path)
                     if _path_outside_scope(involved, in_scope_paths):
                         continue
-                    desc_cls = class_index.classes_by_symbol[desc_sym]
-                    summary = f'Concrete subclass `{desc_cls.simple_name}.{mname}` overrides non-empty base method `{base_cls.simple_name}.{mname}` with a silent no-op: remove the unused hook from the base or collapse the family — do NOT add a new intermediate base/mixin class solely to delete a 1-2 line no-op (negative MDL).'
+                    summary = f'Concrete subclass `{class_index.classes_by_symbol[desc_sym].simple_name}.{mname}` overrides non-empty base method `{base_cls.simple_name}.{mname}` with a silent no-op: remove the unused hook from the base or collapse the family — do NOT add a new intermediate base/mixin class solely to delete a 1-2 line no-op (negative MDL).'
                     matches.append((summary, (desc_m.location, base_m.location)))
         return matches
 

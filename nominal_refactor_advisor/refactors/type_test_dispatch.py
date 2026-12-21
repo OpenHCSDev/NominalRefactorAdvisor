@@ -1166,18 +1166,13 @@ def _reads_before_assign_in_block(stmts: Sequence[ast.stmt], name: str) -> bool:
     return False
 
 
-def _is_definitely_bound_before(
-    function: FunctionNode, target_stmt: ast.AST, name: str
-) -> bool:
+def _is_definitely_bound_before(function: FunctionNode, target_stmt: ast.AST, name: str) -> bool:
     args = function.args
-    param_names = {
-        arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)
-    }
+    param_names = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
     for variadic in variadic_parameters(args):
         param_names.add(variadic.arg)
     if name in param_names:
         return True
-
     target_id = id(target_stmt)
 
     def search(stmts: Sequence[ast.stmt], bound: bool) -> bool | None:
@@ -1191,10 +1186,7 @@ def _is_definitely_bound_before(
                         found = search(branch, current)
                         if found is not None:
                             return found
-                case (
-                    ast.For(target=loop_target, body=body, orelse=orelse)
-                    | ast.AsyncFor(target=loop_target, body=body, orelse=orelse)
-                ):
+                case ast.For(target=loop_target, body=body, orelse=orelse) | ast.AsyncFor(target=loop_target, body=body, orelse=orelse):
                     loop_bound = current or _assign_targets_name((loop_target,), name)
                     found = search(body, loop_bound)
                     if found is not None:
@@ -1207,27 +1199,17 @@ def _is_definitely_bound_before(
                         found = search(branch, current)
                         if found is not None:
                             return found
-                case (
-                    ast.With(items=items, body=body)
-                    | ast.AsyncWith(items=items, body=body)
-                ):
-                    with_bound = current or any(
-                        _assign_targets_name((opt,), name)
-                        for item in items
-                        if isinstance((opt := item.optional_vars), ast.expr)
-                    )
+                case ast.With(items=items, body=body) | ast.AsyncWith(items=items, body=body):
+                    with_bound = current or any((_assign_targets_name((opt,), name) for item in items if isinstance((opt := item.optional_vars), ast.expr)))
                     found = search(body, with_bound)
                     if found is not None:
                         return found
-                case ast.Try(
-                    body=body, handlers=handlers, orelse=orelse, finalbody=finalbody
-                ):
+                case ast.Try(body=body, handlers=handlers, orelse=orelse, finalbody=finalbody):
                     found = search(body, current)
                     if found is not None:
                         return found
                     for handler in handlers:
-                        h_bound = current or handler.name == name
-                        found = search(handler.body, h_bound)
+                        found = search(handler.body, current or handler.name == name)
                         if found is not None:
                             return found
                     for branch in (orelse, finalbody):
@@ -1242,7 +1224,6 @@ def _is_definitely_bound_before(
             if not current and _definitely_assigns_in_block((stmt,), name):
                 current = True
         return None
-
     return bool(search(function.body, False))
 
 
@@ -2537,10 +2518,7 @@ def _is_pass_only(statements: Sequence[ast.stmt]) -> bool:
 
 
 def _is_dispatchable_match_subject(expr: ast.expr) -> bool:
-    for node in ast.walk(expr):
-        if isinstance(node, (ast.Yield, ast.YieldFrom, ast.NamedExpr, ast.Lambda)):
-            return False
-    return True
+    return all((not isinstance(node, (ast.Yield, ast.YieldFrom, ast.NamedExpr, ast.Lambda)) for node in ast.walk(expr)))
 
 
 def _expr_occurs_in_nodes(expr_dump: str, nodes: Sequence[ast.AST]) -> bool:
@@ -4615,8 +4593,7 @@ class ResolvedMethodAnnotations:
     @classmethod
     def for_push(cls, snapshot: CodemodSourceSnapshot, source_module: ParsedModule, source_line: int, enclosure: FunctionEnclosure, function: FunctionNode, outer_receiver_aliases: tuple[OuterReceiverAlias, ...], captured_args: tuple[CapturedArgument, ...], destinations: Sequence[ResolvedClassTarget], *, propagates_function_return_type: bool, is_void_method: bool, constant_bool_return: bool=False, insertion_line: int | None=None, rationale: str) -> ResolvedMethodAnnotations:
         bindings = snapshot.module_binding_proof
-        import_graph = snapshot.module_import_graph
-        scanned_module_names = frozenset(import_graph.source_files_by_module_name)
+        scanned_module_names = frozenset(snapshot.module_import_graph.source_files_by_module_name)
         enclosing_chain = enclosure.enclosing_function_chain()
         forbidden_names = frozenset(TYPE_PARAMETERS.names(function)) | enclosure.enclosing_type_param_names() | _module_typevar_names(source_module.module)
 
@@ -5272,85 +5249,52 @@ def _class_method_def(snapshot: CodemodSourceSnapshot, decl: CompactIndexedClass
     return None if len(matches) != 1 else (snapshot.parsed_module_for_source_path(decl.file_path), matches[0])
 
 
-def _matching_existing_dispatch_methods(
-    snapshot: CodemodSourceSnapshot,
-    source_module: ParsedModule,
-    test_line: int,
-    subject_family: frozenset[str],
-    base: ResolvedClassTarget,
-    base_symbol: str,
-    checked_arms: tuple[TypeTestArm, ...],
-    checked_arm_symbols: list[tuple[str, ...]],
-    kind: DispatchKind,
-    rewritten_default: tuple[ast.stmt, ...],
-    rewritten_arm_bodies: Sequence[tuple[ast.stmt, ...]],
-    captured_args: tuple[CapturedArgument, ...],
-    is_async: bool,
-    site_is_yielding: bool = False,
-) -> tuple[str, ...]:
+def _matching_existing_dispatch_methods(snapshot: CodemodSourceSnapshot, source_module: ParsedModule, test_line: int, subject_family: frozenset[str], base: ResolvedClassTarget, base_symbol: str, checked_arms: tuple[TypeTestArm, ...], checked_arm_symbols: list[tuple[str, ...]], kind: DispatchKind, rewritten_default: tuple[ast.stmt, ...], rewritten_arm_bodies: Sequence[tuple[ast.stmt, ...]], captured_args: tuple[CapturedArgument, ...], is_async: bool, site_is_yielding: bool=False) -> tuple[str, ...]:
     """Find non-dunder methods already declared on `base` whose family-wide C3 dispatch
     matches the exact generated bodies for every member of `subject_family`."""
-
     receiver = kind.receiver
-    param_names = tuple(arg.param_name for arg in captured_args)
+    param_names = tuple((arg.param_name for arg in captured_args))
     generated_params = (receiver, *param_names)
     local_exclusions = frozenset(generated_params)
     default_dumps = _normalized_body_dumps(rewritten_default, generated_params)
     if default_dumps is None:
         return ()
-
     arm_full_bodies: list[tuple[ast.stmt, ...]] = []
     arm_full_dumps: list[tuple[str, ...] | None] = []
     for arm, body in zip(checked_arms, rewritten_arm_bodies, strict=True):
         full_body = (*body, *rewritten_default) if arm.falls_through_to_default else body
         arm_full_bodies.append(full_body)
         arm_full_dumps.append(_normalized_body_dumps(full_body, generated_params))
-    if any(dumps is None for dumps in arm_full_dumps):
+    if any((dumps is None for dumps in arm_full_dumps)):
         return ()
-
     candidate_names: list[str] = []
     for stmt in FunctionDefinition.within(base.node.body):
-        if stmt.name.startswith("__") and stmt.name.endswith("__"):
+        if stmt.name.startswith('__') and stmt.name.endswith('__'):
             continue
         if isinstance(stmt, ast.AsyncFunctionDef) != is_async:
             continue
         if not kind.matches_method_decorators(stmt.decorator_list):
             continue
         args = stmt.args
-        if (
-            args.posonlyargs
-            or args.kwonlyargs
-            or variadic_parameters(args)
-            or args.defaults
-            or len(args.args) != len(generated_params)
-        ):
+        if args.posonlyargs or args.kwonlyargs or variadic_parameters(args) or args.defaults or (len(args.args) != len(generated_params)):
             continue
         candidate_names.append(stmt.name)
     if not candidate_names:
         return ()
-
-    compact_index = snapshot.compact_class_index
-    authority = compact_index.declared_mro_authority
+    authority = snapshot.compact_class_index.declared_mro_authority
     family_mros: list[tuple[str, tuple[CompactIndexedClass, ...], int | None]] = []
     for symbol in sorted(subject_family):
         mro = authority.resolve(symbol).mro_type
         if mro is None:
             return ()
-        order = tuple(decl.symbol for decl in mro.declarations)
+        order = tuple((decl.symbol for decl in mro.declarations))
         expected_arm: int | None = None
-        for arm_idx, (arm, arm_syms) in enumerate(
-            zip(checked_arms, checked_arm_symbols, strict=True)
-        ):
-            matched = (
-                symbol in arm_syms
-                if arm.exact
-                else any(tested in order for tested in arm_syms)
-            )
+        for arm_idx, (arm, arm_syms) in enumerate(zip(checked_arms, checked_arm_symbols, strict=True)):
+            matched = symbol in arm_syms if arm.exact else any((tested in order for tested in arm_syms))
             if matched:
                 expected_arm = arm_idx
                 break
         family_mros.append((symbol, mro.declarations, expected_arm))
-
     method_cache: dict[tuple[str, str], tuple[ParsedModule, FunctionNode] | None] = {}
     matched_names: list[str] = []
     for cand in candidate_names:
@@ -5380,18 +5324,10 @@ def _matching_existing_dispatch_methods(
                 ok = False
                 break
             args = existing_fn.args
-            if (
-                args.posonlyargs
-                or args.kwonlyargs
-                or variadic_parameters(args)
-                or args.defaults
-                or len(args.args) != len(generated_params)
-            ):
+            if args.posonlyargs or args.kwonlyargs or variadic_parameters(args) or args.defaults or (len(args.args) != len(generated_params)):
                 ok = False
                 break
-            existing_dumps = _normalized_body_dumps(
-                existing_fn.body, tuple(arg.arg for arg in args.args)
-            )
+            existing_dumps = _normalized_body_dumps(existing_fn.body, tuple((arg.arg for arg in args.args)))
             if existing_dumps is None:
                 ok = False
                 break
@@ -5404,26 +5340,14 @@ def _matching_existing_dispatch_methods(
                 assert arm_dump is not None
                 if checked_arms[expected_arm].falls_through_to_default:
                     next_decl_sym: str | None = None
-                    for later in declarations[winner_idx + 1 :]:
+                    for later in declarations[winner_idx + 1:]:
                         if cand in later.member_binding_names:
                             next_decl_sym = later.symbol
                             break
                     if next_decl_sym == base_symbol:
-                        super_body = (
-                            *rewritten_arm_bodies[expected_arm],
-                            _super_fallback_return(
-                                cand,
-                                param_names,
-                                is_async=is_async,
-                                is_yielding=site_is_yielding,
-                            ),
-                        )
+                        super_body = (*rewritten_arm_bodies[expected_arm], _super_fallback_return(cand, param_names, is_async=is_async, is_yielding=site_is_yielding))
                         super_dump = _normalized_body_dumps(super_body, generated_params)
-                        expected_options = (
-                            (arm_dump, super_dump)
-                            if super_dump is not None
-                            else (arm_dump,)
-                        )
+                        expected_options = (arm_dump, super_dump) if super_dump is not None else (arm_dump,)
                     else:
                         expected_options = (arm_dump,)
                 else:
@@ -5431,15 +5355,7 @@ def _matching_existing_dispatch_methods(
             if existing_dumps not in expected_options:
                 ok = False
                 break
-            if not _free_module_bindings_match(
-                snapshot,
-                source_module,
-                test_line,
-                dest_module,
-                existing_fn.lineno,
-                expected_body,
-                local_exclusions,
-            ):
+            if not _free_module_bindings_match(snapshot, source_module, test_line, dest_module, existing_fn.lineno, expected_body, local_exclusions):
                 ok = False
                 break
         if ok:
@@ -6215,42 +6131,26 @@ class TypeTestDispatchProof(MethodTargetProofABC):
     mro_plan: _MroDispatchPlan = field(default_factory=_MroDispatchPlan)
 
     @classmethod
-    def locate_function(
-        cls,
-        snapshot: CodemodSourceSnapshot,
-        target: SourceRewriteTarget,
-        *,
-        test_line: int | None = None,
-    ) -> tuple[str, FunctionEnclosure, FunctionNode]:
+    def locate_function(cls, snapshot: CodemodSourceSnapshot, target: SourceRewriteTarget, *, test_line: int | None=None) -> tuple[str, FunctionEnclosure, FunctionNode]:
         source_path = target.file_path
         if not source_path or source_path not in snapshot.module_nodes_by_file_path:
-            raise NeedsInput("target module is not in the source snapshot", NeededInput.SOURCE_CHANGE)
-        qualname = target.qualname or ""
-        parts = [part for part in qualname.split(".") if part and part != "<locals>"]
+            raise NeedsInput('target module is not in the source snapshot', NeededInput.SOURCE_CHANGE)
+        qualname = target.qualname or ''
+        parts = [part for part in qualname.split('.') if part and part != '<locals>']
         if not parts:
-            raise NeedsInput(
-                f"`{qualname}` is not a top-level function or method in `{source_path}`",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{qualname}` is not a top-level function or method in `{source_path}`', NeededInput.SOURCE_CHANGE)
         function_name = parts[-1]
         owner_parts = parts[:-1]
         module = snapshot.module_nodes_by_file_path[source_path]
-
         enclosing_class: ClassEnclosure | None = None
         enclosing_functions: list[FunctionNode] = []
         current_body: list[ast.stmt] = module.body
         class_prefix: list[str] = []
-
         for part in owner_parts:
             if not enclosing_functions:
-                candidate_class_name = ".".join((*class_prefix, part))
+                candidate_class_name = '.'.join((*class_prefix, part))
                 try:
-                    owner = ResolvedClassTarget.from_rewrite_target(
-                        snapshot,
-                        SourceRewriteTarget.for_symbol(
-                            source_path, candidate_class_name
-                        ),
-                    )
+                    owner = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, candidate_class_name))
                 except ValueError:
                     owner = None
                 if owner is not None:
@@ -6258,50 +6158,20 @@ class TypeTestDispatchProof(MethodTargetProofABC):
                     enclosing_class = ClassEnclosure(owner)
                     current_body = owner.node.body
                     continue
-            outer_fn = _find_child_function(
-                current_body,
-                part,
-                test_line=test_line,
-                search_nested_blocks=bool(enclosing_functions),
-            )
+            outer_fn = _find_child_function(current_body, part, test_line=test_line, search_nested_blocks=bool(enclosing_functions))
             if outer_fn is None:
-                raise NeedsInput(
-                    f"`{qualname}` is nested inside non-class `{'.'.join(owner_parts)}`",
-                    NeededInput.SOURCE_CHANGE,
-                )
+                raise NeedsInput(f"`{qualname}` is nested inside non-class `{'.'.join(owner_parts)}`", NeededInput.SOURCE_CHANGE)
             enclosing_functions.append(outer_fn)
             current_body = outer_fn.body
-
-        function = _find_child_function(
-            current_body,
-            function_name,
-            test_line=test_line,
-            search_nested_blocks=bool(enclosing_functions),
-        )
+        function = _find_child_function(current_body, function_name, test_line=test_line, search_nested_blocks=bool(enclosing_functions))
         if function is None:
-            raise NeedsInput(
-                f"`{qualname}` is not a top-level function or method in `{source_path}`",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'`{qualname}` is not a top-level function or method in `{source_path}`', NeededInput.SOURCE_CHANGE)
         if enclosing_functions:
-            nested_class: StaticMethodEnclosure | None = (
-                StaticMethodEnclosure(enclosing_class.owner)
-                if enclosing_class is not None and _is_staticmethod(enclosing_functions[0])
-                else enclosing_class
-            )
-            enclosure: FunctionEnclosure = NestedFunctionEnclosure(
-                enclosing_functions=tuple(enclosing_functions),
-                enclosing_class=nested_class,
-            )
-        elif enclosing_class is not None:
-            enclosure = (
-                StaticMethodEnclosure(enclosing_class.owner)
-                if _is_staticmethod(function)
-                else enclosing_class
-            )
+            nested_class: StaticMethodEnclosure | None = StaticMethodEnclosure(enclosing_class.owner) if enclosing_class is not None and _is_staticmethod(enclosing_functions[0]) else enclosing_class
+            enclosure: FunctionEnclosure = NestedFunctionEnclosure(enclosing_functions=tuple(enclosing_functions), enclosing_class=nested_class)
         else:
-            enclosure = ModuleEnclosure()
-        return source_path, enclosure, function
+            enclosure = (StaticMethodEnclosure(enclosing_class.owner) if _is_staticmethod(function) else enclosing_class) if enclosing_class is not None else ModuleEnclosure()
+        return (source_path, enclosure, function)
 
     @classmethod
     def proved(
@@ -7800,79 +7670,37 @@ class OwnTypeTestFindingRecipeSynthesizer(
 ):
     """Push an `OWN_TYPE_TEST` site onto its tested class family when proved safe."""
 
-    def evaluate_recipe_for_finding(
-        self,
-        finding: RefactorFinding,
-        context: CodemodSelectorContext | None = None,
-    ) -> FindingRecipeEvaluation:
+    def evaluate_recipe_for_finding(self, finding: RefactorFinding, context: CodemodSelectorContext | None=None) -> FindingRecipeEvaluation:
         if context is None or not finding.evidence:
-            return self.rejected_evaluation(
-                "pushing a type test onto its class family needs source context and evidence",
-                (NeededInput.PROOF,),
-            )
+            return self.rejected_evaluation('pushing a type test onto its class family needs source context and evidence', (NeededInput.PROOF,))
         snapshot = context.execution_snapshot()
         primary = finding.evidence[0]
-        target = SourceRewriteTarget(
-            file_path=primary.file_path, qualname=primary.symbol
-        )
+        target = SourceRewriteTarget(file_path=primary.file_path, qualname=primary.symbol)
         try:
-            _path, _owner, function = TypeTestDispatchProof.locate_function(
-                snapshot, target, test_line=primary.line
-            )
+            _path, _owner, function = TypeTestDispatchProof.locate_function(snapshot, target, test_line=primary.line)
         except ValueError as error:
             return self.stopped_evaluation(error)
-        required_tested_symbols = (
-            finding.metrics.tested_symbols
-            if isinstance(finding.metrics, OwnTypeTestMetrics)
-            else ()
-        )
-        preferred_tested_names = frozenset(
-            symbol.rsplit(".", 1)[-1] for symbol in required_tested_symbols
-        )
-        candidate_lines = tuple(dict.fromkeys(ev.line for ev in finding.evidence))
-        line_required_symbols = (
-            required_tested_symbols if len(candidate_lines) == 1 else ()
-        )
+        required_tested_symbols = finding.metrics.tested_symbols if isinstance(finding.metrics, OwnTypeTestMetrics) else ()
+        preferred_tested_names = frozenset((symbol.rsplit('.', 1)[-1] for symbol in required_tested_symbols))
+        candidate_lines = tuple(dict.fromkeys((ev.line for ev in finding.evidence)))
+        line_required_symbols = required_tested_symbols if len(candidate_lines) == 1 else ()
         stopped_evaluations: list[FindingRecipeEvaluation] = []
         covered_lines: set[int] = set()
         for test_line in candidate_lines:
             if test_line in covered_lines:
                 continue
-            site = find_dispatch_site(
-                function, test_line, preferred_tested_names=preferred_tested_names
-            )
+            site = find_dispatch_site(function, test_line, preferred_tested_names=preferred_tested_names)
             if site is None:
-                stopped_evaluations.append(
-                    self.stopped_evaluation(
-                        NeedsInput(
-                            f"type test at {primary.file_path}:{test_line} is not a pushable dispatch shape",
-                            NeededInput.SOURCE_CHANGE,
-                        )
-                    )
-                )
+                stopped_evaluations.append(self.stopped_evaluation(NeedsInput(f'type test at {primary.file_path}:{test_line} is not a pushable dispatch shape', NeededInput.SOURCE_CHANGE)))
                 continue
             for test_node in site.test_nodes:
                 start_line = test_node.lineno
-                end_line = test_node.end_lineno or start_line
-                covered_lines.update(range(start_line, end_line + 1))
-            evaluation = self._evaluate_line(
-                finding=finding,
-                context=context,
-                snapshot=snapshot,
-                primary_symbol=primary.symbol,
-                target=target,
-                function=function,
-                test_line=test_line,
-                site=site,
-                required_tested_symbols=line_required_symbols,
-            )
+                covered_lines.update(range(start_line, (test_node.end_lineno or start_line) + 1))
+            evaluation = self._evaluate_line(finding=finding, context=context, snapshot=snapshot, primary_symbol=primary.symbol, target=target, function=function, test_line=test_line, site=site, required_tested_symbols=line_required_symbols)
             if evaluation.candidate_recipes:
                 return evaluation
             stopped_evaluations.append(evaluation)
-        return min(
-            stopped_evaluations,
-            key=lambda evaluation: NeededInput.priority_rank(evaluation.needs),
-        )
+        return min(stopped_evaluations, key=lambda evaluation: NeededInput.priority_rank(evaluation.needs))
 
     def _evaluate_line(
         self,

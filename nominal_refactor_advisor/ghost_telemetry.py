@@ -87,37 +87,18 @@ class GhostTelemetryStore:
         finally:
             conn.close()
 
-    def records(self, *, repo: str = "") -> tuple[GhostHitRecord, ...]:
+    def records(self, *, repo: str='') -> tuple[GhostHitRecord, ...]:
         """Return all persisted hit records, optionally filtered by `repo`."""
         conn = self._connect(create=False)
         if conn is None:
             return ()
         try:
-            if repo:
-                rows = conn.execute(
-                    "SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count "
-                    "FROM ghost_hits WHERE repo = ? ORDER BY last_hit_ts ASC, path_id ASC",
-                    (repo,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count "
-                    "FROM ghost_hits ORDER BY last_hit_ts ASC, path_id ASC",
-                ).fetchall()
+            rows = conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits WHERE repo = ? ORDER BY last_hit_ts ASC, path_id ASC', (repo,)).fetchall() if repo else conn.execute('SELECT path_id, repo, first_hit_ts, last_hit_ts, hit_count FROM ghost_hits ORDER BY last_hit_ts ASC, path_id ASC').fetchall()
         except sqlite3.OperationalError:
             return ()
         finally:
             conn.close()
-        return tuple(
-            GhostHitRecord(
-                path_id=str(row[0]),
-                repo=str(row[1]),
-                first_hit_ts=float(row[2]),
-                last_hit_ts=float(row[3]),
-                hit_count=int(row[4]),
-            )
-            for row in rows
-        )
+        return tuple((GhostHitRecord(path_id=str(row[0]), repo=str(row[1]), first_hit_ts=float(row[2]), last_hit_ts=float(row[3]), hit_count=int(row[4])) for row in rows))
 
 
 def record_ghost_hit(

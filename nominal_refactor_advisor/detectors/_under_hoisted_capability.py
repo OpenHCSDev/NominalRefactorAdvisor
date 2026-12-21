@@ -58,15 +58,9 @@ class UnderHoistedCapabilityCandidate:
     hand_wired_leaves: tuple[tuple[str, str, int], ...]
 
     def summary(self) -> str:
-        hand_names = ", ".join(name for name, _, _ in self.hand_wired_leaves[:5])
-        inh_names = ", ".join(self.inheriting_names[:5])
-        first_peer = self.hand_wired_leaves[0][0]
-        return (
-            f"Under `{self.base_name}`, sibling(s) `{inh_names}` inherit `{self.capability_name}` "
-            f"while peer(s) `{hand_names}` wire/reference `{self.capability_name}` by hand instead of inheriting it. "
-            f"Template: `class {first_peer}({self.capability_name}, {self.base_name}): ...` "
-            f"(or hoist `{self.capability_name}` onto `{self.base_name}`) and delete the manual wiring."
-        )
+        hand_names = ', '.join((name for name, _, _ in self.hand_wired_leaves[:5]))
+        inh_names = ', '.join(self.inheriting_names[:5])
+        return f'Under `{self.base_name}`, sibling(s) `{inh_names}` inherit `{self.capability_name}` while peer(s) `{hand_names}` wire/reference `{self.capability_name}` by hand instead of inheriting it. Template: `class {self.hand_wired_leaves[0][0]}({self.capability_name}, {self.base_name}): ...` (or hoist `{self.capability_name}` onto `{self.base_name}`) and delete the manual wiring.'
 
     @property
     def evidence(self) -> tuple[SourceLocation, ...]:

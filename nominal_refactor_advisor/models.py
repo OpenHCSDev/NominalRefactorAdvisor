@@ -392,9 +392,7 @@ class FindingMetrics(SemanticRecord):
 
     def diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...]:
         """Stable `--diff-base` matching key for this finding across edits."""
-
-        primary = finding.primary_evidence
-        return finding.pattern_id.diff_delta_key(finding, primary)
+        return finding.pattern_id.diff_delta_key(finding, finding.primary_evidence)
 
     def relocated_diff_delta_key(self, finding: RefactorFinding) -> tuple[str, ...] | None:
         """File-independent `--diff-base` key for matching a symbol carved/moved to another file."""
@@ -595,25 +593,11 @@ class AggregateSiteCountMetrics(AggregateDiffDeltaMixin, FindingMetrics):
     def aggregate_site_count(self) -> int | None:
         return self.site_count
 
-    def focus_diff_regression(
-        self,
-        head_finding: RefactorFinding,
-        base_finding: RefactorFinding,
-        changed_files: frozenset[str],
-    ) -> RefactorFinding:
+    def focus_diff_regression(self, head_finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> RefactorFinding:
         focused = _focused_regression_evidence(head_finding, base_finding, changed_files)
         base_count = base_finding.metrics.aggregate_site_count()
-        summary_prefix = ""
-        if base_count is not None and self.site_count > base_count:
-            delta = self.site_count - base_count
-            summary_prefix = (
-                f"[+{delta} site(s) in diff: {base_count} -> {self.site_count}] "
-            )
-        return _with_focused_diff_evidence(
-            head_finding,
-            focused,
-            summary_prefix=summary_prefix,
-        )
+        summary_prefix = f'[+{self.site_count - base_count} site(s) in diff: {base_count} -> {self.site_count}] ' if base_count is not None and self.site_count > base_count else ''
+        return _with_focused_diff_evidence(head_finding, focused, summary_prefix=summary_prefix)
 
     def focus_diff_addition(
         self,
@@ -756,10 +740,7 @@ class RepeatedMethodMetrics(BehaviorFindingMetrics):
 
     @property
     def plan_class_names(self) -> tuple[str, ...]:
-        names = []
-        for symbol in self.method_symbols:
-            if "." in symbol:
-                names.append(symbol.split(".", 1)[0])
+        names = [symbol.split('.', 1)[0] for symbol in self.method_symbols if '.' in symbol]
         return tuple(names)
 
     def semantic_fact_names(self) -> tuple[str, ...]:
@@ -1011,8 +992,7 @@ class SiblingOverrideMetrics(DeclaredBasePickMetrics):
         return self.declaring_qualname
 
     def default_base_pick_spec(self, authority_evidence: SourceLocation | None, used_names: set[str]) -> DefaultBasePickSpec | None:
-        parent_qual = self.parent_qualname or self.declaring_qualname
-        base_short = parent_qual.rpartition('.')[2]
+        base_short = (self.parent_qualname or self.declaring_qualname).rpartition('.')[2]
         member_pascal = _default_pascal_name(self.member_name, 'Shared')
         base_pascal = _default_pascal_name(base_short, 'Base')
         stem = f'Shared{base_pascal}' if member_pascal.lower() in base_pascal.lower() else f'{member_pascal}{base_pascal}'

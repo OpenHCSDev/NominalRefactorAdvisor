@@ -227,20 +227,16 @@ class StratumGraph:
 
     def violation_reason(self, source_module: str, target_module: str) -> str | None:
         """Return a human-readable violation reason if ``source_module -> target_module``
-        breaks either the stratum DAG or ``forbidden-imports``, else ``None``."""
-
+            breaks either the stratum DAG or ``forbidden-imports``, else ``None``."""
         source_stratum = self.stratum_for_module(source_module)
         if source_stratum is not None:
             target_stratum = self.stratum_for_module(target_module)
-            if target_stratum is not None and not self.allows(source_stratum, target_stratum):
-                return f"{source_stratum} -> {target_stratum}"
-            target_root = target_module.split(".", 1)[0]
+            if target_stratum is not None and (not self.allows(source_stratum, target_stratum)):
+                return f'{source_stratum} -> {target_stratum}'
+            target_root = target_module.split('.', 1)[0]
             if target_root in self.by_name[source_stratum].forbid_external:
-                return f"{source_stratum} forbids external `{target_root}`"
-        for edge in self.forbidden_imports:
-            if edge.applies_to(source_module) and edge.forbids(target_module):
-                return f"forbidden-imports `{edge.source_prefix}` -> `{edge.target_prefix}`"
-        return None
+                return f'{source_stratum} forbids external `{target_root}`'
+        return next((f'forbidden-imports `{edge.source_prefix}` -> `{edge.target_prefix}`' for edge in self.forbidden_imports if edge.applies_to(source_module) and edge.forbids(target_module)), None)
 
     def legal_strata_for_deps(
         self,

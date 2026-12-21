@@ -127,10 +127,7 @@ def _class_has_abc_contract(cls_node: ast.ClassDef) -> bool:
     for base in cls_node.bases:
         if _leaf_name(base) in _ABC_BASE_NAMES:
             return True
-    for kw in cls_node.keywords:
-        if kw.arg == "metaclass" and _leaf_name(kw.value) == "ABCMeta":
-            return True
-    return False
+    return any((kw.arg == 'metaclass' and _leaf_name(kw.value) == 'ABCMeta' for kw in cls_node.keywords))
 
 
 def _class_has_only_known_concrete_or_empty_bases(cls_node: ast.ClassDef) -> bool:
@@ -239,12 +236,7 @@ class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
 def _is_init_false_call(expr: ast.expr) -> bool:
     match expr:
         case ast.Call():
-            if not _is_dc_field_call(expr):
-                return False
-            for kw in expr.keywords:
-                if kw.arg == 'init' and _is_false_constant(kw.value):
-                    return True
-            return False
+            return False if not _is_dc_field_call(expr) else any((kw.arg == 'init' and _is_false_constant(kw.value) for kw in expr.keywords))
     return False
 
 
@@ -462,8 +454,7 @@ def _method_statement_count(method: _FunctionNode) -> int:
 
 
 def _method_span_lines(method: _FunctionNode) -> int:
-    end = method.end_lineno or method.lineno
-    return end - method.lineno + 1
+    return (method.end_lineno or method.lineno) - method.lineno + 1
 
 
 class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
@@ -480,7 +471,7 @@ class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
         for qual, cls_node in classes:
             candidates: list[tuple[_FunctionNode, set[tuple[str, str, str]]]] = []
             for method in _class_methods(cls_node):
-                if method.name.startswith("__") and method.name.endswith("__"):
+                if method.name.startswith('__') and method.name.endswith('__'):
                     continue
                 if _method_span_lines(method) < _MIN_SIBLING_LINES:
                     continue
@@ -491,7 +482,7 @@ class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
                     continue
                 candidates.append((method, shingles))
             for idx, (m_a, sh_a) in enumerate(candidates):
-                for m_b, sh_b in candidates[idx + 1 :]:
+                for m_b, sh_b in candidates[idx + 1:]:
                     union_len = len(sh_a | sh_b)
                     if union_len == 0:
                         continue
@@ -499,18 +490,9 @@ class IntraClassNearDuplicateSiblingSiteFamily(RestatingSiteFamily):
                     jaccard = shared / union_len
                     min_len = min(len(sh_a), len(sh_b))
                     overlap_min = shared / min_len if min_len else 0.0
-                    is_match = (
-                        shared >= _MIN_SIBLING_SHARED_SHINGLES and jaccard >= _MIN_SIBLING_JACCARD
-                    ) or (shared >= 12 and jaccard >= 0.48 and overlap_min >= 0.65)
-                    if is_match:
+                    if shared >= _MIN_SIBLING_SHARED_SHINGLES and jaccard >= _MIN_SIBLING_JACCARD or (shared >= 12 and jaccard >= 0.48 and (overlap_min >= 0.65)):
                         pct = round(jaccard * 100)
-                        yield _make_site(
-                            parsed_module.file_path,
-                            m_a.lineno,
-                            f"{qual}.{m_a.name}",
-                            f"{m_b.name} ({pct}% structural overlap)",
-                            (f"matches {m_b.name} ({pct}%)",),
-                        )
+                        yield _make_site(parsed_module.file_path, m_a.lineno, f'{qual}.{m_a.name}', f'{m_b.name} ({pct}% structural overlap)', (f'matches {m_b.name} ({pct}%)',))
 
 
 class IntraClassNearDuplicateSiblingDetector(SingleFamilyRestatedFactDetector):

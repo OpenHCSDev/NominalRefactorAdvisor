@@ -527,44 +527,30 @@ class ModuleNameRedirect:
             )
         return tuple(replacements)
 
-    def _import_string_replacements(
-        self,
-        import_graph: SourceModuleImportGraph,
-        parsed: ParsedModule,
-        source_module_name: str,
-    ) -> tuple[SourceTextSpanReplacement, ...]:
+    def _import_string_replacements(self, import_graph: SourceModuleImportGraph, parsed: ParsedModule, source_module_name: str) -> tuple[SourceTextSpanReplacement, ...]:
         """An import of moved names written as text is a reader: a string that
-        is exactly one `from <source> import ...` statement (a plan's
-        `import_source`, say) names each owner instead, and so does such a
-        statement inside a longer string (a program a test hands a subprocess),
-        one `from` per owner joined by `; ` so the text keeps its lines. Names
-        that did not move stay on the source. A string that only mentions the
-        module is prose, and a dissolve's mention rule owns it."""
-
+            is exactly one `from <source> import ...` statement (a plan's
+            `import_source`, say) names each owner instead, and so does such a
+            statement inside a longer string (a program a test hands a subprocess),
+            one `from` per owner joined by `; ` so the text keeps its lines. Names
+            that did not move stay on the source. A string that only mentions the
+            module is prose, and a dissolve's mention rule owns it."""
         source = parsed.source
         if source_module_name not in source:
             return ()
-        import_pattern = re.compile(rf"\bfrom\s+{re.escape(source_module_name)}\s+import\b")
+        import_pattern = re.compile(f'\\bfrom\\s+{re.escape(source_module_name)}\\s+import\\b')
         matches = tuple(import_pattern.finditer(source))
         if not matches:
             return ()
-        real_import_starts: set[tuple[int, int]] = {
-            (statement.lineno, statement.col_offset)
-            for statement in parsed.fact(ModuleImportStatements).import_froms
-            if statement.level == 0 and statement.module == source_module_name
-        }
+        real_import_starts: set[tuple[int, int]] = {(statement.lineno, statement.col_offset) for statement in parsed.fact(ModuleImportStatements).import_froms if statement.level == 0 and statement.module == source_module_name}
         if real_import_starts:
             line_offsets = [0]
             offset = 0
             for line in source.splitlines(keepends=True):
                 offset += len(line)
                 line_offsets.append(offset)
-            real_byte_starts = {
-                line_offsets[lineno - 1] + col_offset
-                for lineno, col_offset in real_import_starts
-                if 1 <= lineno <= len(line_offsets) - 1
-            }
-            if all(match.start() in real_byte_starts for match in matches):
+            real_byte_starts = {line_offsets[lineno - 1] + col_offset for lineno, col_offset in real_import_starts if 1 <= lineno <= len(line_offsets) - 1}
+            if all((match.start() in real_byte_starts for match in matches)):
                 return ()
         geometry = SourceTextGeometry(source)
         embedded = _EmbeddedImportFrom(source_module_name)
@@ -572,46 +558,20 @@ class ModuleNameRedirect:
         for node in parsed.fact(ModuleNodeIndex).string_constants:
             statement = single_import_from_text_of(str(node.value))
             if statement is None or statement.level or statement.module != source_module_name:
-                replacements.extend(
-                    self._embedded_import_replacements(import_graph, geometry, node, embedded)
-                )
+                replacements.extend(self._embedded_import_replacements(import_graph, geometry, node, embedded))
                 continue
-            moved = tuple(alias for alias in statement.names if alias.name in self.destinations)
+            moved = tuple((alias for alias in statement.names if alias.name in self.destinations))
             if not moved:
                 continue
-            kept = tuple(alias for alias in statement.names if alias.name not in self.destinations)
-            lines = [
-                ImportFromSource(
-                    module_name=import_graph.required_module_name_for_file_path(destination_path),
-                    aliases=tuple(
-                        alias for alias in moved if self.destinations[alias.name] == destination_path
-                    ),
-                    layout=ImportLayout.in_string(),
-                ).source.strip()
-                for destination_path in sorted({self.destinations[alias.name] for alias in moved})
-            ]
+            kept = tuple((alias for alias in statement.names if alias.name not in self.destinations))
+            lines = [ImportFromSource(module_name=import_graph.required_module_name_for_file_path(destination_path), aliases=tuple((alias for alias in moved if self.destinations[alias.name] == destination_path)), layout=ImportLayout.in_string()).source.strip() for destination_path in sorted({self.destinations[alias.name] for alias in moved})]
             if kept:
-                lines.append(
-                    ImportFromSource(
-                        module_name=source_module_name,
-                        aliases=kept,
-                        layout=ImportLayout.in_string(),
-                    ).source.strip()
-                )
+                lines.append(ImportFromSource(module_name=source_module_name, aliases=kept, layout=ImportLayout.in_string()).source.strip())
             start, end = geometry.required_node_offsets(node)
             quote = source[start]
-            text = "\n".join(lines)
-            if quote not in "\"'" or quote in text or "\n" in text:
-                text_literal = repr(text)
-            else:
-                text_literal = f"{quote}{text}{quote}"
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start,
-                    end_offset=end,
-                    replacement_source=text_literal,
-                )
-            )
+            text = '\n'.join(lines)
+            text_literal = repr(text) if quote not in '"\'' or quote in text or '\n' in text else f'{quote}{text}{quote}'
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text_literal))
         return tuple(replacements)
 
     def source_module_name(self, import_graph: SourceModuleImportGraph) -> str:
@@ -1084,25 +1044,12 @@ class _NamedModuleMemberAccess:
     ACCESSORS: ClassVar[frozenset[str]] = frozenset()
 
     @classmethod
-    def of(
-        cls,
-        module_object: ast.expr,
-        parents: Mapping[ast.AST, ast.AST],
-    ) -> _NamedModuleMemberAccess | None:
+    def of(cls, module_object: ast.expr, parents: Mapping[ast.AST, ast.AST]) -> _NamedModuleMemberAccess | None:
         call = parents.get(module_object)
-        if not (
-            isinstance(call, ast.Call)
-            and len(call.args) >= 2
-            and call.args[0] is module_object
-            and isinstance(member := call.args[1], ast.Constant)
-            and isinstance(member.value, str)
-        ):
+        if not (isinstance(call, ast.Call) and len(call.args) >= 2 and (call.args[0] is module_object) and isinstance((member := call.args[1]), ast.Constant) and isinstance(member.value, str)):
             return None
         accessor = ast.unparse(call.func)
-        for member_type in cls.__subclasses__():
-            if accessor in member_type.ACCESSORS:
-                return member_type(accessor=accessor, member_name=member.value)
-        return None
+        return next((member_type(accessor=accessor, member_name=member.value) for member_type in cls.__subclasses__() if accessor in member_type.ACCESSORS), None)
 
     def target_path(self, redirect: ModuleNameRedirect, file_path: str) -> str:
         raise NotImplementedError

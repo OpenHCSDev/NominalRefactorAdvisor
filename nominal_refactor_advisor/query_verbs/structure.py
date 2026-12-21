@@ -482,23 +482,13 @@ class SymbolQueryVerb(_BatchTargetQueryVerb):
         return QueryResult.from_lines(lines, payload)
 
     @staticmethod
-    def _format_member_source(
-        index: RepositoryQueryIndex,
-        source: QuerySourceSnapshot,
-        cls_file: str,
-        m_line: int,
-        include_source: bool,
-    ) -> tuple[str, int, int, str]:
+    def _format_member_source(index: RepositoryQueryIndex, source: QuerySourceSnapshot, cls_file: str, m_line: int, include_source: bool) -> tuple[str, int, int, str]:
         if include_source:
             start_line, end_line = index.member_source_span(source, m_line)
             numbered = source.source_text.numbered_lines(start_line, end_line)
-            source_snippet = "\n".join(numbered)
-            loc_str = (
-                f"{cls_file}:{start_line}-{end_line} "
-                f"({end_line - start_line + 1} lines)"
-            )
-            return loc_str, start_line, end_line, source_snippet
-        return f"{cls_file}:{m_line}", m_line, m_line, ""
+            source_snippet = '\n'.join(numbered)
+            return (f'{cls_file}:{start_line}-{end_line} ({end_line - start_line + 1} lines)', start_line, end_line, source_snippet)
+        return (f'{cls_file}:{m_line}', m_line, m_line, '')
 
     @staticmethod
     def _member_signature_lines(owner: QueryClassRecord, name: str) -> list[str]:

@@ -192,52 +192,18 @@ class RebaseClassOperation(RepositorySourceReprovedOperation):
         )
         return (*import_edits, *header_edits, *cleanup)
 
-    def _retarget_shared_name_import(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        target_class: ResolvedClassTarget,
-        old_node: ast.expr,
-        name: str,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def _retarget_shared_name_import(self, snapshot: CodemodSourceSnapshot, target_class: ResolvedClassTarget, old_node: ast.expr, name: str) -> tuple[NominalSourceEdit, ...]:
         """Both bases bind the same name: keep the header and point the one
-        `from old import Name` at the new module, when the base is its only reader."""
-
-        module = snapshot.module_nodes_by_file_path[target_class.file_path]
-        imports = _SingleNameImportProbe.of(module, name)
+            `from old import Name` at the new module, when the base is its only reader."""
+        imports = _SingleNameImportProbe.of(snapshot.module_nodes_by_file_path[target_class.file_path], name)
         if len(imports) != 1:
-            raise NeedsInput(
-                f"Rebasing {target_class.qualname!r} needs {name!r} bound by exactly one "
-                f"single-name `from ... import {name}` in {target_class.file_path!r}",
-                NeededInput.SOURCE_CHANGE,
-            )
-        readers = tuple(
-            node
-            for node in snapshot.parsed_module_for_source_path(target_class.file_path).fact(ModuleNodeIndex).names(name)
-            if node is not old_node and LoadContextProbe.is_load_context(node.ctx)
-        )
+            raise NeedsInput(f'Rebasing {target_class.qualname!r} needs {name!r} bound by exactly one single-name `from ... import {name}` in {target_class.file_path!r}', NeededInput.SOURCE_CHANGE)
+        readers = tuple((node for node in snapshot.parsed_module_for_source_path(target_class.file_path).fact(ModuleNodeIndex).names(name) if node is not old_node and LoadContextProbe.is_load_context(node.ctx)))
         if readers:
-            raise NeedsInput(
-                f"Rebasing {target_class.qualname!r} would retarget every read of {name!r} "
-                f"in {target_class.file_path!r}; line {readers[0].lineno} reads it too",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'Rebasing {target_class.qualname!r} would retarget every read of {name!r} in {target_class.file_path!r}; line {readers[0].lineno} reads it too', NeededInput.SOURCE_CHANGE)
         statement = imports[0]
-        source = snapshot.sources_by_file_path[target_class.file_path]
-        span = SourceTextGeometry(source).node_line_span(SourceNodeSpan(statement, Include))
-        return (
-            SourceSpanEdit.from_replacement_lines(
-                file_path=target_class.file_path,
-                start_line=span.start_line,
-                end_line=span.end_line,
-                replacement_lines=(
-                    f"{' ' * statement.col_offset}from {self.new_base.rpartition('.')[0]} import {name}\n",
-                ),
-                rationale=self.rationale_text(
-                    f"Rebase {target_class.qualname!r} onto {self.new_base!r}: its base name "
-                    f"{name!r} now comes from the new module."
-                ),
-            ),
-        )
+        span = SourceTextGeometry(snapshot.sources_by_file_path[target_class.file_path]).node_line_span(SourceNodeSpan(statement, Include))
+        return (SourceSpanEdit.from_replacement_lines(file_path=target_class.file_path, start_line=span.start_line, end_line=span.end_line, replacement_lines=(f"{' ' * statement.col_offset}from {self.new_base.rpartition('.')[0]} import {name}\n",), rationale=self.rationale_text(f'Rebase {target_class.qualname!r} onto {self.new_base!r}: its base name {name!r} now comes from the new module.')),)
 
     def _prove_rebase(
         self,

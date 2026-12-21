@@ -208,22 +208,9 @@ _LAST_DIFF_BASE_FULL_GC_RSS_KIB = 0
 
 def _reclaim_diff_base_memory() -> None:
     """Reclaim transient diff-base objects without redundant back-to-back gen-2 GC sweeps."""
-
     global _LAST_DIFF_BASE_FULL_GC_RSS_KIB
     rss_kib = NraHostProcesses.current_rss_kib()
-    should_full_gc = (
-        rss_kib == 0
-        or rss_kib >= _DIFF_BASE_FULL_GC_EMERGENCY_RSS_KIB
-        or (
-            rss_kib >= _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB
-            and (
-                _LAST_DIFF_BASE_FULL_GC_RSS_KIB == 0
-                or rss_kib - _LAST_DIFF_BASE_FULL_GC_RSS_KIB
-                >= _DIFF_BASE_FULL_GC_GROWTH_KIB
-            )
-        )
-    )
-    if should_full_gc:
+    if rss_kib == 0 or rss_kib >= _DIFF_BASE_FULL_GC_EMERGENCY_RSS_KIB or (rss_kib >= _DIFF_BASE_FULL_GC_RSS_FLOOR_KIB and (_LAST_DIFF_BASE_FULL_GC_RSS_KIB == 0 or rss_kib - _LAST_DIFF_BASE_FULL_GC_RSS_KIB >= _DIFF_BASE_FULL_GC_GROWTH_KIB)):
         gc.collect()
         post_rss_kib = NraHostProcesses.current_rss_kib()
         _LAST_DIFF_BASE_FULL_GC_RSS_KIB = post_rss_kib or rss_kib
@@ -249,30 +236,15 @@ def _finding_delta_key(finding: RefactorFinding) -> tuple[str, ...]:
     return finding.metrics.diff_delta_key(finding)
 
 
-def _classify_matched_finding(
-    finding: RefactorFinding,
-    base_finding: RefactorFinding,
-    changed_files: frozenset[str],
-) -> tuple[bool, RefactorFinding]:
+def _classify_matched_finding(finding: RefactorFinding, base_finding: RefactorFinding, changed_files: frozenset[str]) -> tuple[bool, RefactorFinding]:
     """Promote a matched finding to NEW if its metrics OR its site/file blast radius grew."""
-
     if finding.metrics.regressed_against(base_finding.metrics):
-        return True, finding.metrics.focus_diff_regression(
-            finding,
-            base_finding,
-            changed_files,
-        )
+        return (True, finding.metrics.focus_diff_regression(finding, base_finding, changed_files))
     head_sites = len(finding.evidence)
     base_sites = len(base_finding.evidence)
     head_files = len({loc.file_path for loc in finding.evidence})
     base_files = len({loc.file_path for loc in base_finding.evidence})
-    if head_sites > base_sites or head_files > base_files:
-        delta_tag = (
-            f"[blast radius grew in diff: {base_sites}->{head_sites} site(s), "
-            f"{base_files}->{head_files} file(s)]"
-        )
-        return True, replace(finding, summary=f"{delta_tag} {finding.summary}")
-    return False, finding
+    return (True, replace(finding, summary=f"{f'[blast radius grew in diff: {base_sites}->{head_sites} site(s), {base_files}->{head_files} file(s)]'} {finding.summary}")) if head_sites > base_sites or head_files > base_files else (False, finding)
 
 
 
@@ -1505,26 +1477,18 @@ class _HeadClassFamilyIndexHolder:
         self._built = ()
 
 
-def _has_touched_non_test_class(
-    head_modules: ParsedModuleSet,
-    *,
-    repo_root: Path,
-    changed_lines_by_file: dict[str, frozenset[int]],
-    whole_files: frozenset[str],
-) -> bool:
+def _has_touched_non_test_class(head_modules: ParsedModuleSet, *, repo_root: Path, changed_lines_by_file: dict[str, frozenset[int]], whole_files: frozenset[str]) -> bool:
     """Quickly check whether any changed non-test file defines a touched class."""
-
     for parsed in head_modules:
         rel_path = _relative_posix(parsed.file_path, repo_root)
         is_whole = rel_path in whole_files
         changed_lines = changed_lines_by_file.get(rel_path, frozenset())
-        if not is_whole and not changed_lines:
+        if not is_whole and (not changed_lines):
             continue
         if PythonSourcePathPolicy.is_test_path(Path(parsed.file_path)):
             continue
         for _idx, node in parsed.syntax_index.indexed_nodes_of_type(ast.ClassDef):
-            stop = node.end_lineno or node.lineno
-            if _line_overlaps_changed(node.lineno, stop, changed_lines, is_whole):
+            if _line_overlaps_changed(node.lineno, node.end_lineno or node.lineno, changed_lines, is_whole):
                 return True
     return False
 
@@ -1624,22 +1588,19 @@ def _build_touched_family_contexts(
     return tuple(contexts)
 
 
-def _class_method_line_spans(
-    module: ParsedModule,
-) -> dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]]:
+def _class_method_line_spans(module: ParsedModule) -> dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]]:
     """Exact `(start_line, end_line)` spans (including decorators) for methods in `module`."""
     spans_by_class: dict[tuple[int, str], dict[tuple[str, int], tuple[int, int]]] = {}
     for node in ClassDefinition.within(ast.walk(module.module)):
         method_spans: dict[tuple[str, int], tuple[int, int]] = {}
         for stmt in FunctionDefinition.within(node.body):
             start = min((stmt.lineno, *(dec.lineno for dec in stmt.decorator_list)))
-            stop = stmt.end_lineno or stmt.lineno
-            span = (start, stop)
-            method_spans[(stmt.name, stmt.lineno)] = span
-            method_spans[(stmt.name, start)] = span
+            span = (start, stmt.end_lineno or stmt.lineno)
+            method_spans[stmt.name, stmt.lineno] = span
+            method_spans[stmt.name, start] = span
         cls_start = min((node.lineno, *(dec.lineno for dec in node.decorator_list)))
-        spans_by_class[(node.lineno, node.name)] = method_spans
-        spans_by_class[(cls_start, node.name)] = method_spans
+        spans_by_class[node.lineno, node.name] = method_spans
+        spans_by_class[cls_start, node.name] = method_spans
     return spans_by_class
 
 
@@ -2629,38 +2590,16 @@ def _resolve_batch_caller_files(
     return tuple(sorted(caller_files))
 
 
-def _build_next_related_unedited_batch(
-    *,
-    unchanged_findings: Sequence[RefactorFinding],
-    gone_findings: Sequence[RefactorFinding],
-    changed_files: Sequence[str],
-    touched_family_contexts: Sequence[TouchedClassFamilyContext],
-    head_import_graph: SourceModuleImportGraph,
-    repo_root: Path,
-) -> RelatedUneditedBatchCallout | None:
+def _build_next_related_unedited_batch(*, unchanged_findings: Sequence[RefactorFinding], gone_findings: Sequence[RefactorFinding], changed_files: Sequence[str], touched_family_contexts: Sequence[TouchedClassFamilyContext], head_import_graph: SourceModuleImportGraph, repo_root: Path) -> RelatedUneditedBatchCallout | None:
     """Find the largest remaining related batch of findings outside `changed_files`."""
     changed_set = {_rel_posix(fp, repo_root) for fp in changed_files}
     if not changed_set or not unchanged_findings:
         return None
-
     resolved_detectors = {finding.detector_id for finding in gone_findings}
     changed_dirs = {Path(fp).parent.as_posix() for fp in changed_set}
-    touched_family_symbols = {
-        sym
-        for ctx in touched_family_contexts
-        for sym in (
-            *((ctx.primary_base,) if ctx.primary_base else ()),
-            *ctx.unrooted_peers,
-        )
-    }
-
-    relation_rank = {
-        "same detector as resolved finding": 3,
-        "same class family": 2,
-        "same package": 1,
-    }
+    touched_family_symbols = {sym for ctx in touched_family_contexts for sym in (*((ctx.primary_base,) if ctx.primary_base else ()), *ctx.unrooted_peers)}
+    relation_rank = {'same detector as resolved finding': 3, 'same class family': 2, 'same package': 1}
     grouped: dict[tuple[str, str], list[tuple[RefactorFinding, str, str, str]]] = {}
-
     for finding in unchanged_findings:
         primary = finding.primary_evidence
         if primary is None:
@@ -2669,68 +2608,37 @@ def _build_next_related_unedited_batch(
         if rel_path in changed_set:
             continue
         pkg_dir = Path(rel_path).parent.as_posix()
-        symbol = primary.symbol or ""
+        symbol = primary.symbol or ''
         if finding.detector_id in resolved_detectors:
-            relation = "same detector as resolved finding"
-        elif symbol and any(
-            sym == symbol or symbol.startswith(f"{sym}.")
-            for sym in touched_family_symbols
-        ):
-            relation = "same class family"
+            relation = 'same detector as resolved finding'
+        elif symbol and any((sym == symbol or symbol.startswith(f'{sym}.') for sym in touched_family_symbols)):
+            relation = 'same class family'
         elif pkg_dir in changed_dirs:
-            relation = "same package"
+            relation = 'same package'
         else:
             continue
-        grouped.setdefault((finding.detector_id, pkg_dir), []).append(
-            (finding, rel_path, symbol, relation)
-        )
-
+        grouped.setdefault((finding.detector_id, pkg_dir), []).append((finding, rel_path, symbol, relation))
     if not grouped:
         return None
-
     best_key: tuple[int, int, int, int, str, str] | None = None
     best_group: tuple[str, str, list[tuple[RefactorFinding, str, str, str]]] | None = None
     for (detector_id, pkg_dir), items in grouped.items():
-        est_loc = sum(_estimated_removable_loc(f) for f, _, _, _ in items)
+        est_loc = sum((_estimated_removable_loc(f) for f, _, _, _ in items))
         file_count = len({fp for _, fp, _, _ in items})
-        top_rel_rank = max(relation_rank[rel] for _, _, _, rel in items)
+        top_rel_rank = max((relation_rank[rel] for _, _, _, rel in items))
         score = (est_loc, len(items), file_count, top_rel_rank, detector_id, pkg_dir)
         if best_key is None or score > best_key:
             best_key = score
             best_group = (detector_id, pkg_dir, items)
-
     assert best_group is not None
     detector_id, pkg_dir, items = best_group
     batch_files = tuple(sorted({fp for _, fp, _, _ in items}))
-    symbols = tuple(dict.fromkeys(sym for _, _, sym, _ in items if sym))[:6]
-    top_relation = max(
-        (rel for _, _, _, rel in items),
-        key=lambda rel: relation_rank[rel],
-    )
-    est_loc = sum(_estimated_removable_loc(f) for f, _, _, _ in items)
-    caller_files = _resolve_batch_caller_files(
-        batch_files,
-        repo_root=repo_root,
-        head_import_graph=head_import_graph,
-    )
-    if len(batch_files) <= 4:
-        preview_command = f"nra fix {' '.join(batch_files)} --detector {detector_id}"
-    elif pkg_dir and pkg_dir != ".":
-        preview_command = f"nra fix --frontier --detector {detector_id} {pkg_dir}"
-    else:
-        preview_command = f"nra fix --frontier --detector {detector_id} ."
-
-    return RelatedUneditedBatchCallout(
-        relation=top_relation,
-        detector_id=detector_id,
-        scope_label=pkg_dir or ".",
-        finding_count=len(items),
-        estimated_loc=est_loc,
-        file_paths=batch_files,
-        symbols=symbols,
-        caller_files=caller_files,
-        preview_command=preview_command,
-    )
+    symbols = tuple(dict.fromkeys((sym for _, _, sym, _ in items if sym)))[:6]
+    top_relation = max((rel for _, _, _, rel in items), key=lambda rel: relation_rank[rel])
+    est_loc = sum((_estimated_removable_loc(f) for f, _, _, _ in items))
+    caller_files = _resolve_batch_caller_files(batch_files, repo_root=repo_root, head_import_graph=head_import_graph)
+    preview_command = f"nra fix {' '.join(batch_files)} --detector {detector_id}" if len(batch_files) <= 4 else f'nra fix --frontier --detector {detector_id} {pkg_dir}' if pkg_dir and pkg_dir != '.' else f'nra fix --frontier --detector {detector_id} .'
+    return RelatedUneditedBatchCallout(relation=top_relation, detector_id=detector_id, scope_label=pkg_dir or '.', finding_count=len(items), estimated_loc=est_loc, file_paths=batch_files, symbols=symbols, caller_files=caller_files, preview_command=preview_command)
 
 
 @dataclass(frozen=True)
@@ -3864,16 +3772,13 @@ def _return_type_short_names(returns: ast.expr | None) -> frozenset[str]:
 
 def _is_dataclass_or_family_class(node: ast.ClassDef) -> bool:
     for dec in node.decorator_list:
-        if ExpressionReference.decoded(dec).called_name == "dataclass":
+        if ExpressionReference.decoded(dec).called_name == 'dataclass':
             return True
     for base in node.bases:
-        tail = ast.unparse(base).rsplit(".", 1)[-1]
-        if tail == DeclaredFamily.__name__ or tail.endswith("Family"):
+        tail = ast.unparse(base).rsplit('.', 1)[-1]
+        if tail == DeclaredFamily.__name__ or tail.endswith('Family'):
             return True
-    for kw in node.keywords:
-        if kw.arg in {"affix", "declared_name"}:
-            return True
-    return False
+    return any((kw.arg in {'affix', 'declared_name'} for kw in node.keywords))
 
 
 def _is_public_concrete_method(
@@ -3911,44 +3816,20 @@ class _ModuleDiffGateFacts(_StatementBlockWalker):
     def _enter_function(self, node: _MethodAst) -> None:
         if self._class_stack and len(self._scope_stack) == len(self._class_stack) + 1:
             owner = self._class_stack[-1]
-            is_cap = (
-                owner.name.endswith(_CAPABILITY_CLASS_SUFFIXES)
-                and not owner.name.startswith("_")
-            )
-            if is_cap and not node.name.startswith("_"):
-                dec_names = frozenset(
-                    ExpressionReference.decoded(dec).called_name for dec in node.decorator_list
-                )
+            is_cap = owner.name.endswith(_CAPABILITY_CLASS_SUFFIXES) and (not owner.name.startswith('_'))
+            if is_cap and (not node.name.startswith('_')):
+                dec_names = frozenset((ExpressionReference.decoded(dec).called_name for dec in node.decorator_list))
                 if _is_public_concrete_method(node, dec_names):
-                    is_prop = bool(
-                        dec_names & {"property", "cached_property", "setter", "deleter"}
-                    )
+                    is_prop = bool(dec_names & {'property', 'cached_property', 'setter', 'deleter'})
                     if not is_prop:
-                        qualname = ".".join(cls_node.name for cls_node in self._class_stack)
-                        cls_symbol = f"{self._module.module_name}.{qualname}"
-                        self.capability_methods[(cls_symbol, node.name)] = (
-                            self._module.file_path,
-                            node.lineno,
-                            qualname,
-                            node,
-                        )
-        if not node.name.startswith("_"):
+                        qualname = '.'.join((cls_node.name for cls_node in self._class_stack))
+                        self.capability_methods[f'{self._module.module_name}.{qualname}', node.name] = (self._module.file_path, node.lineno, qualname, node)
+        if not node.name.startswith('_'):
             ret_names = _return_type_short_names(node.returns)
             if ret_names:
-                enclosing_cls = (
-                    f"{self._module.module_name}.{'.'.join(cls_node.name for cls_node in self._class_stack)}"
-                    if self._class_stack
-                    else ""
-                )
-                fn_qual = ".".join(self._scope_stack)
-                self.producers[(self._module.module_name, fn_qual)] = (
-                    self._module.file_path,
-                    node.lineno,
-                    enclosing_cls,
-                    fn_qual,
-                    ret_names,
-                    node,
-                )
+                enclosing_cls = f"{self._module.module_name}.{'.'.join((cls_node.name for cls_node in self._class_stack))}" if self._class_stack else ''
+                fn_qual = '.'.join(self._scope_stack)
+                self.producers[self._module.module_name, fn_qual] = (self._module.file_path, node.lineno, enclosing_cls, fn_qual, ret_names, node)
 
 
 def _call_target_collector(_roots: Iterable[ast.AST]):
@@ -4041,39 +3922,17 @@ class _ModuleDiffGateContextFacts(FunctionDefVisitorMixin, ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _newly_introduced_adoption_and_factory_findings(
-    head_modules: ParsedModuleSet,
-    base_modules: ParsedModuleSet,
-    *,
-    repo_root: Path,
-    changed_files: Sequence[str],
-    class_index_holder: _HeadClassFamilyIndexHolder,
-    base_relocation_files: Sequence[str] = (),
-    uncovered_context_roots: tuple[Path, ...] = (),
-) -> tuple[tuple[RefactorFinding, ...], tuple[UnverifiedZeroCallerCandidate, ...]]:
+def _newly_introduced_adoption_and_factory_findings(head_modules: ParsedModuleSet, base_modules: ParsedModuleSet, *, repo_root: Path, changed_files: Sequence[str], class_index_holder: _HeadClassFamilyIndexHolder, base_relocation_files: Sequence[str]=(), uncovered_context_roots: tuple[Path, ...]=()) -> tuple[tuple[RefactorFinding, ...], tuple[UnverifiedZeroCallerCandidate, ...]]:
     """Gate new 0-caller capability methods and duplicate domain-type factories in `--diff-base`."""
-
     if not head_modules or not changed_files:
-        return (), ()
+        return ((), ())
     resolved_root = repo_root.resolve()
-    changed_paths = frozenset(
-        str((resolved_root / rel_path).resolve())
-        for rel_path in changed_files
-        if not PythonSourcePathPolicy.is_test_path(resolved_root / rel_path)
-    )
+    changed_paths = frozenset((str((resolved_root / rel_path).resolve()) for rel_path in changed_files if not PythonSourcePathPolicy.is_test_path(resolved_root / rel_path)))
     if not changed_paths:
-        return (), ()
-    base_scan_paths = changed_paths | frozenset(
-        str((resolved_root / rel_path).resolve())
-        for rel_path in base_relocation_files
-        if not PythonSourcePathPolicy.is_test_path(resolved_root / rel_path)
-    )
-
+        return ((), ())
+    base_scan_paths = changed_paths | frozenset((str((resolved_root / rel_path).resolve()) for rel_path in base_relocation_files if not PythonSourcePathPolicy.is_test_path(resolved_root / rel_path)))
     head_cap_methods: dict[tuple[str, str], tuple[str, int, str, _MethodAst]] = {}
-    head_producers: dict[
-        tuple[str, str],
-        tuple[str, int, str, str, frozenset[str], _MethodAst],
-    ] = {}
+    head_producers: dict[tuple[str, str], tuple[str, int, str, str, frozenset[str], _MethodAst]] = {}
     for parsed in head_modules:
         if parsed.resolved_file_path not in changed_paths:
             continue
@@ -4081,10 +3940,8 @@ def _newly_introduced_adoption_and_factory_findings(
         collector.visit(parsed.module)
         head_cap_methods.update(collector.capability_methods)
         head_producers.update(collector.producers)
-
-    if not head_cap_methods and not head_producers:
-        return (), ()
-
+    if not head_cap_methods and (not head_producers):
+        return ((), ())
     base_cap_methods: set[tuple[str, str]] = set()
     base_cap_nodes_by_name: dict[tuple[str, str], list[_MethodAst]] = defaultdict(list)
     base_producers: set[tuple[str, str]] = set()
@@ -4096,11 +3953,10 @@ def _newly_introduced_adoption_and_factory_findings(
         collector.visit(parsed.module)
         base_cap_methods.update(collector.capability_methods)
         for (_cls_sym, method_name), (_fp, _ln, qualname, fn_node) in collector.capability_methods.items():
-            base_cap_nodes_by_name[(qualname, method_name)].append(fn_node)
+            base_cap_nodes_by_name[qualname, method_name].append(fn_node)
         base_producers.update(collector.producers)
         for (_mod, fn_qual), (_fp, _ln, _enc, _q, _ret, fn_node) in collector.producers.items():
             base_producer_nodes_by_qual[fn_qual].append(fn_node)
-
     base_cap_relocated_cache: dict[tuple[str, str], set[str]] = {}
     new_cap_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
     for key, (file_path, lineno, qualname, fn_node) in head_cap_methods.items():
@@ -4116,12 +3972,8 @@ def _newly_introduced_adoption_and_factory_findings(
             if ast.dump(fn_node, include_attributes=False) in base_dumps:
                 continue
         new_cap_methods[key] = (file_path, lineno, qualname)
-
     base_producer_relocated_cache: dict[str, set[str]] = {}
-    new_producers: dict[
-        tuple[str, str],
-        tuple[str, int, str, str, frozenset[str], _MethodAst],
-    ] = {}
+    new_producers: dict[tuple[str, str], tuple[str, int, str, str, frozenset[str], _MethodAst]] = {}
     for key, (file_path, lineno, enclosing_cls, fn_qual, ret_names, fn_node) in head_producers.items():
         if key in base_producers:
             continue
@@ -4134,169 +3986,85 @@ def _newly_introduced_adoption_and_factory_findings(
             if ast.dump(fn_node, include_attributes=False) in base_dumps:
                 continue
         new_producers[key] = (file_path, lineno, enclosing_cls, fn_qual, ret_names, fn_node)
-    if not new_cap_methods and not new_producers:
-        return (), ()
-
+    if not new_cap_methods and (not new_producers):
+        return ((), ())
     class_index = class_index_holder.index()
-    # Filter out capability methods that override an ancestor (direct, cooperative MI
-    # sibling ancestor on a descendant, or installed/unscanned external base) or are
-    # overridden by a descendant before scanning the repository for external callers.
     filtered_cap_methods: dict[tuple[str, str], tuple[str, int, str]] = {}
     for (cls_symbol, method_name), value in new_cap_methods.items():
         if class_index.declaring_ancestors(cls_symbol, method_name):
             continue
         if class_index.unscanned_bases_that_may_declare(cls_symbol, method_name):
             continue
-        if any(
-            method_name in class_index.classes_by_symbol[desc].method_names
-            for desc in class_index.descendant_symbols(cls_symbol)
-            if desc in class_index.classes_by_symbol
-        ):
+        if any((method_name in class_index.classes_by_symbol[desc].method_names for desc in class_index.descendant_symbols(cls_symbol) if desc in class_index.classes_by_symbol)):
             continue
-        filtered_cap_methods[(cls_symbol, method_name)] = value
+        filtered_cap_methods[cls_symbol, method_name] = value
     new_cap_methods = filtered_cap_methods
-    if not new_cap_methods and not new_producers:
-        return (), ()
-
-    needed_method_names = frozenset(method_name for _cls, method_name in new_cap_methods)
-    needed_return_names = frozenset(
-        ret_name
-        for value in new_producers.values()
-        for ret_name in value[4]
-    )
+    if not new_cap_methods and (not new_producers):
+        return ((), ())
+    needed_method_names = frozenset((method_name for _cls, method_name in new_cap_methods))
+    needed_return_names = frozenset((ret_name for value in new_producers.values() for ret_name in value[4]))
     domain_candidate_paths: set[str] = set()
     if needed_return_names:
         for cls_record in class_index.classes_by_symbol.values():
-            if cls_record.symbol.rsplit(".", 1)[-1] in needed_return_names:
+            if cls_record.symbol.rsplit('.', 1)[-1] in needed_return_names:
                 domain_candidate_paths.add(str(Path(cls_record.file_path).resolve()))
     head_domain_factories: dict[str, tuple[str, str, int, tuple[str, ...]]] = {}
     refs_by_name: dict[str, set[str]] = defaultdict(set)
     for parsed in head_modules:
         source = parsed.source
-        scan_refs = bool(needed_method_names) and any(
-            name in source for name in needed_method_names
-        )
+        scan_refs = bool(needed_method_names) and any((name in source for name in needed_method_names))
         scan_domains = parsed.resolved_file_path in domain_candidate_paths
-        if not scan_refs and not scan_domains:
+        if not scan_refs and (not scan_domains):
             continue
-        ctx_collector = _ModuleDiffGateContextFacts(
-            parsed,
-            needed_refs=needed_method_names if scan_refs else frozenset(),
-            needed_domain_names=needed_return_names if scan_domains else frozenset(),
-        )
+        ctx_collector = _ModuleDiffGateContextFacts(parsed, needed_refs=needed_method_names if scan_refs else frozenset(), needed_domain_names=needed_return_names if scan_domains else frozenset())
         ctx_collector.visit(parsed.module)
         if scan_refs:
             for ref_name, scopes in ctx_collector.refs_by_name.items():
                 refs_by_name[ref_name].update(scopes)
         if scan_domains:
             head_domain_factories.update(ctx_collector.domain_factories)
-
     findings: list[RefactorFinding] = []
     unverified_zero_callers: list[UnverifiedZeroCallerCandidate] = []
-
-    # 1. Newly introduced 0-caller capability methods (suitcases).
-    for (cls_symbol, method_name), (file_path, lineno, qualname) in sorted(
-        new_cap_methods.items()
-    ):
-        own_prefix = f"{cls_symbol}."
-        own_method_scope = f"{cls_symbol}.{method_name}"
+    for (cls_symbol, method_name), (file_path, lineno, qualname) in sorted(new_cap_methods.items()):
+        own_prefix = f'{cls_symbol}.'
+        own_method_scope = f'{cls_symbol}.{method_name}'
         all_refs = refs_by_name.get(method_name, ())
-        ext_refs = [
-            scope
-            for scope in all_refs
-            if scope != cls_symbol and not scope.startswith(own_prefix)
-        ]
+        ext_refs = [scope for scope in all_refs if scope != cls_symbol and (not scope.startswith(own_prefix))]
         if ext_refs:
             continue
-        internal_refs = sorted(
-            scope
-            for scope in all_refs
-            if scope != own_method_scope
-            and (scope == cls_symbol or scope.startswith(own_prefix))
-        )
+        internal_refs = sorted((scope for scope in all_refs if scope != own_method_scope and (scope == cls_symbol or scope.startswith(own_prefix))))
         rel_path = _relative_posix(file_path, repo_root)
         if uncovered_context_roots:
-            unverified_zero_callers.append(
-                UnverifiedZeroCallerCandidate(
-                    location=f"{rel_path}:{lineno}",
-                    symbol=f"{qualname}.{method_name}",
-                    scanned_module_count=len(head_modules),
-                )
-            )
+            unverified_zero_callers.append(UnverifiedZeroCallerCandidate(location=f'{rel_path}:{lineno}', symbol=f'{qualname}.{method_name}', scanned_module_count=len(head_modules)))
             continue
-        if internal_refs:
-            summary = (
-                f"`{qualname}.{method_name}` (`{cls_symbol}`) is newly introduced as a "
-                f"public capability method with 0 external callers (called only internally from "
-                f"`{internal_refs[0]}`); make it private (`_{method_name}`) if it is an internal "
-                f"helper, or wire external consumers to call it."
-            )
-        else:
-            summary = (
-                f"`{qualname}.{method_name}` (`{cls_symbol}`) is newly introduced on a "
-                f"capability class with 0 callers across the repository "
-                "(IMPL-12 / TIME-6); wire consumers to call it or delete the unused suitcase."
-            )
-        findings.append(
-            ZeroCallerCapabilityMethod(
-                location=SourceLocation(rel_path, lineno, f"{qualname}.{method_name}"),
-                text=summary,
-            ).finding()
-        )
-
-    # 2. Newly introduced duplicate domain-type factories.
-    domain_by_short: dict[str, list[tuple[str, str, int, tuple[str, ...]]]] = defaultdict(
-        list
-    )
+        summary = f'`{qualname}.{method_name}` (`{cls_symbol}`) is newly introduced as a public capability method with 0 external callers (called only internally from `{internal_refs[0]}`); make it private (`_{method_name}`) if it is an internal helper, or wire external consumers to call it.' if internal_refs else f'`{qualname}.{method_name}` (`{cls_symbol}`) is newly introduced on a capability class with 0 callers across the repository (IMPL-12 / TIME-6); wire consumers to call it or delete the unused suitcase.'
+        findings.append(ZeroCallerCapabilityMethod(location=SourceLocation(rel_path, lineno, f'{qualname}.{method_name}'), text=summary).finding())
+    domain_by_short: dict[str, list[tuple[str, str, int, tuple[str, ...]]]] = defaultdict(list)
     for dom_sym, (short_name, dom_file, dom_line, factories) in head_domain_factories.items():
         domain_by_short[short_name].append((dom_sym, dom_file, dom_line, factories))
-
-    for (_mod_name, _fn_qual), (
-        file_path,
-        lineno,
-        enclosing_cls,
-        fn_qual,
-        ret_names,
-        fn_node,
-    ) in sorted(new_producers.items()):
+    for (_mod_name, _fn_qual), (file_path, lineno, enclosing_cls, fn_qual, ret_names, fn_node) in sorted(new_producers.items()):
         called_targets: set[str] | None = None
         for ret_name in sorted(ret_names):
             entries = domain_by_short.get(ret_name)
             if not entries or len(entries) != 1:
                 continue
             dom_sym, dom_file, dom_line, factories = entries[0]
-            if enclosing_cls and (
-                enclosing_cls == dom_sym
-                or dom_sym in class_index.ancestor_symbols(enclosing_cls)
-            ):
+            if enclosing_cls and (enclosing_cls == dom_sym or dom_sym in class_index.ancestor_symbols(enclosing_cls)):
                 continue
             if called_targets is None:
                 body_calls = _call_target_collector(fn_node.body)
                 called_targets = body_calls
-            direct_ctor_or_parse = ret_name in called_targets or any(
-                f"{ret_name}.{pm}" in called_targets for pm in _RAW_PARSE_METHOD_NAMES
-            )
+            direct_ctor_or_parse = ret_name in called_targets or any((f'{ret_name}.{pm}' in called_targets for pm in _RAW_PARSE_METHOD_NAMES))
             if not direct_ctor_or_parse:
                 continue
-            non_parse_factories = [
-                f for f in factories if f not in _RAW_PARSE_METHOD_NAMES
-            ]
+            non_parse_factories = [f for f in factories if f not in _RAW_PARSE_METHOD_NAMES]
             if not non_parse_factories:
                 continue
             rel_path = _relative_posix(file_path, repo_root)
             dom_rel = _relative_posix(dom_file, repo_root)
-            factory_list = ", ".join(f"`{name}`" for name in non_parse_factories[:5])
-            findings.append(
-                DuplicateDomainTypeFactory(
-                    location=SourceLocation(rel_path, lineno, fn_qual),
-                    domain_location=SourceLocation(dom_rel, dom_line, ret_name),
-                    producer=fn_qual,
-                    return_name=ret_name,
-                    domain_symbol=dom_sym,
-                    factory_list=factory_list,
-                ).finding()
-            )
-    return tuple(findings), tuple(unverified_zero_callers)
+            factory_list = ', '.join((f'`{name}`' for name in non_parse_factories[:5]))
+            findings.append(DuplicateDomainTypeFactory(location=SourceLocation(rel_path, lineno, fn_qual), domain_location=SourceLocation(dom_rel, dom_line, ret_name), producer=fn_qual, return_name=ret_name, domain_symbol=dom_sym, factory_list=factory_list).finding())
+    return (tuple(findings), tuple(unverified_zero_callers))
 
 
 class _KeywordParameters(_StatementBlockWalker):

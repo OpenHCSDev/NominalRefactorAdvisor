@@ -317,34 +317,26 @@ class CapabilityGuardToOverrideOperation(RepositorySourceReprovedOperation):
                 annotation = inner
         return None if annotation is None else answered.class_symbol(source_path, annotation, parents)
 
-    def require_dispatch(
-        self, snapshot: CodemodSourceSnapshot, subject: frozenset[str], base: str, capability: str
-    ) -> None:
-        compact = snapshot.compact_class_index
-        authority = compact.declared_mro_authority
+    def require_dispatch(self, snapshot: CodemodSourceSnapshot, subject: frozenset[str], base: str, capability: str) -> None:
+        authority = snapshot.compact_class_index.declared_mro_authority
         for symbol in sorted(subject):
             mro = authority.resolve(symbol).mro_type
             if mro is None:
-                raise ValueError(f"`{symbol}` has an open MRO")
+                raise ValueError(f'`{symbol}` has an open MRO')
             order = [declaration.symbol for declaration in mro.declarations]
             if base not in order and capability not in order:
-                raise ValueError(f"`{symbol}` reaches neither `{base}` nor `{capability}`")
+                raise ValueError(f'`{symbol}` reaches neither `{base}` nor `{capability}`')
             for declaration in mro.declarations:
                 if declaration.symbol in (base, capability):
                     winner = declaration.symbol
                     break
                 if self.method_name in declaration.member_binding_names:
-                    raise ValueError(
-                        f"`{declaration.symbol}` declares {self.method_name!r} ahead of the answer for `{symbol}`"
-                    )
+                    raise ValueError(f'`{declaration.symbol}` declares {self.method_name!r} ahead of the answer for `{symbol}`')
             else:
-                raise ValueError(f"`{symbol}` reaches no answer")
+                raise ValueError(f'`{symbol}` reaches no answer')
             expected = capability if capability in order else base
             if winner != expected:
-                raise ValueError(
-                    f"`{symbol}` would dispatch {self.method_name!r} to `{winner}`, not `{expected}`: "
-                    "put the capability ahead of the base in its bases, or name a base below it"
-                )
+                raise ValueError(f'`{symbol}` would dispatch {self.method_name!r} to `{winner}`, not `{expected}`: put the capability ahead of the base in its bases, or name a base below it')
 
     @staticmethod
     def class_target(snapshot: CodemodSourceSnapshot, symbol: str) -> SourceRewriteTarget:

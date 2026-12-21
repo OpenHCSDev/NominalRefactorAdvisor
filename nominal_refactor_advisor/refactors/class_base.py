@@ -586,58 +586,21 @@ def _same_winner_entry(
     return before[0] == after[0] or before[1].same_declaration_as(after[1])
 
 
-def _compare_winner_maps(
-    subject: str,
-    before_winners: Mapping[str, tuple[str, ClassBodyDeclaration]],
-    after_winners: Mapping[str, tuple[str, ClassBodyDeclaration]],
-    *,
-    require_no_new_members: bool,
-    names: tuple[str, ...] = (),
-    via_super_of: str = "",
-) -> tuple[_MroWinnerShift, ...]:
-    if names:
-        candidate_names = names
-    elif require_no_new_members:
-        candidate_names = tuple(sorted(before_winners.keys() | after_winners.keys()))
-    else:
-        candidate_names = tuple(sorted(before_winners.keys()))
+def _compare_winner_maps(subject: str, before_winners: Mapping[str, tuple[str, ClassBodyDeclaration]], after_winners: Mapping[str, tuple[str, ClassBodyDeclaration]], *, require_no_new_members: bool, names: tuple[str, ...]=(), via_super_of: str='') -> tuple[_MroWinnerShift, ...]:
+    candidate_names = names if names else tuple(sorted(before_winners.keys() | after_winners.keys())) if require_no_new_members else tuple(sorted(before_winners.keys()))
     shifts: list[_MroWinnerShift] = []
     for name in candidate_names:
         was = before_winners.get(name)
         becomes = after_winners.get(name)
         if was is None:
             if require_no_new_members and becomes is not None:
-                shifts.append(
-                    _MroWinnerShift(
-                        subject=subject,
-                        member=name,
-                        before_owner="<none>",
-                        after_owner=becomes[0],
-                        via_super_of=via_super_of,
-                    )
-                )
+                shifts.append(_MroWinnerShift(subject=subject, member=name, before_owner='<none>', after_owner=becomes[0], via_super_of=via_super_of))
             continue
         if becomes is None:
-            shifts.append(
-                _MroWinnerShift(
-                    subject=subject,
-                    member=name,
-                    before_owner=was[0],
-                    after_owner="<none>",
-                    via_super_of=via_super_of,
-                )
-            )
+            shifts.append(_MroWinnerShift(subject=subject, member=name, before_owner=was[0], after_owner='<none>', via_super_of=via_super_of))
             continue
         if not _same_winner_entry(was, becomes):
-            shifts.append(
-                _MroWinnerShift(
-                    subject=subject,
-                    member=name,
-                    before_owner=was[0],
-                    after_owner=becomes[0],
-                    via_super_of=via_super_of,
-                )
-            )
+            shifts.append(_MroWinnerShift(subject=subject, member=name, before_owner=was[0], after_owner=becomes[0], via_super_of=via_super_of))
     return tuple(shifts)
 
 
@@ -776,20 +739,15 @@ def _metaclass_ancestors(
     return result
 
 
-def _metaclass_conflict_for_mro(
-    verdicts: ClassOverlapVerdicts,
-    after_mro: tuple[str, ...],
-    meta_ancestor_cache: dict[str, frozenset[str]],
-) -> tuple[str, str] | None:
+def _metaclass_conflict_for_mro(verdicts: ClassOverlapVerdicts, after_mro: tuple[str, ...], meta_ancestor_cache: dict[str, frozenset[str]]) -> tuple[str, str] | None:
     """Return an incompatible `(meta_a, meta_b)` pair if `after_mro` has no single most-derived metaclass."""
-
     metas: list[str] = []
     seen_metas: set[str] = set()
     for sym in after_mro:
         if (native := native_root_type(sym)) is not None:
             native_meta = type(native)
             if native_meta is not type:
-                meta_sym = f"{native_meta.__module__}.{native_meta.__qualname__}"
+                meta_sym = f'{native_meta.__module__}.{native_meta.__qualname__}'
                 if meta_sym not in seen_metas:
                     seen_metas.add(meta_sym)
                     metas.append(meta_sym)
@@ -798,23 +756,17 @@ def _metaclass_conflict_for_mro(
         if indexed is None:
             continue
         for ref in indexed.registry_facts.metaclass_references:
-            meta_sym = ".".join(ref.resolved_parts)
-            if meta_sym == "builtins.type" or meta_sym in seen_metas:
+            meta_sym = '.'.join(ref.resolved_parts)
+            if meta_sym == 'builtins.type' or meta_sym in seen_metas:
                 continue
             seen_metas.add(meta_sym)
             metas.append(meta_sym)
     if len(metas) <= 1:
         return None
-    ancestor_sets = {
-        meta: _metaclass_ancestors(verdicts, meta, meta_ancestor_cache)
-        for meta in metas
-    }
+    ancestor_sets = {meta: _metaclass_ancestors(verdicts, meta, meta_ancestor_cache) for meta in metas}
     most_derived = max(metas, key=lambda meta: len(ancestor_sets[meta]))
     most_derived_ancestors = ancestor_sets[most_derived]
-    for meta in metas:
-        if meta not in most_derived_ancestors:
-            return (most_derived, meta)
-    return None
+    return next(((most_derived, meta) for meta in metas if meta not in most_derived_ancestors), None)
 
 
 @dataclass(frozen=True)
@@ -949,18 +901,9 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             ),
         )
 
-    def _prove_and_plan_descendants(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        *,
-        target_symbol: str,
-        hoisted_symbol: str,
-        pruned_targets: tuple[_PrunedDescendantTarget, ...],
-        all_descendant_symbols: tuple[str, ...],
-    ) -> frozenset[str]:
+    def _prove_and_plan_descendants(self, snapshot: CodemodSourceSnapshot, *, target_symbol: str, hoisted_symbol: str, pruned_targets: tuple[_PrunedDescendantTarget, ...], all_descendant_symbols: tuple[str, ...]) -> frozenset[str]:
         """Prove C3 linearization and Paper 1 Theorem 4.17 MRO lookup-winner preservation,
-        returning pruned descendant symbols that need `target` relocated into `hoisted`'s slot."""
-
+            returning pruned descendant symbols that need `target` relocated into `hoisted`'s slot."""
         verdicts = snapshot.class_overlap_verdicts
         try:
             current_target_bases = verdicts.bases(target_symbol)
@@ -968,35 +911,17 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             _ = verdicts.linearized(hoisted_symbol)
         except NeedsInput:
             return frozenset()
-        kept_target_bases = tuple(
-            base
-            for base in current_target_bases
-            if base != NativeMroBase.OBJECT.value
-        )
-        new_target_bases = (
-            (hoisted_symbol, *kept_target_bases)
-            if self.prepend
-            else (*kept_target_bases, hoisted_symbol)
-        )
+        kept_target_bases = tuple((base for base in current_target_bases if base != NativeMroBase.OBJECT.value))
+        new_target_bases = (hoisted_symbol, *kept_target_bases) if self.prepend else (*kept_target_bases, hoisted_symbol)
         family_index = snapshot.required_class_family_index
         carrying_symbols = frozenset((target_symbol, *all_descendant_symbols))
-        hoisted_lineage = frozenset(
-            sym
-            for sym in (hoisted_symbol, *family_index.ancestor_symbols(hoisted_symbol))
-            if sym in verdicts.bodies.classes_by_symbol
-        )
-
+        hoisted_lineage = frozenset((sym for sym in (hoisted_symbol, *family_index.ancestor_symbols(hoisted_symbol)) if sym in verdicts.bodies.classes_by_symbol))
         overrides: dict[str, tuple[str, ...]] = {target_symbol: new_target_bases}
         before_mros: dict[str, tuple[str, ...]] = {target_symbol: before_target_mro}
         verifiable_descendants: list[str] = []
         pruned_by_symbol = {item.symbol: item for item in pruned_targets}
         desc_bases_by_symbol: dict[str, tuple[str, ...]] = {}
-        ordered_descendants = tuple(
-            sorted(
-                all_descendant_symbols,
-                key=lambda sym: (len(family_index.ancestor_symbols(sym)), sym),
-            )
-        )
+        ordered_descendants = tuple(sorted(all_descendant_symbols, key=lambda sym: (len(family_index.ancestor_symbols(sym)), sym)))
         for desc_symbol in ordered_descendants:
             try:
                 before_mros[desc_symbol] = verdicts.linearized(desc_symbol)
@@ -1006,10 +931,7 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             verifiable_descendants.append(desc_symbol)
             desc_bases_by_symbol[desc_symbol] = desc_bases
             if desc_symbol in pruned_by_symbol:
-                overrides[desc_symbol] = tuple(
-                    base for base in desc_bases if base != hoisted_symbol
-                ) or (NativeMroBase.OBJECT.value,)
-
+                overrides[desc_symbol] = tuple((base for base in desc_bases if base != hoisted_symbol)) or (NativeMroBase.OBJECT.value,)
         super_cache: dict[str, tuple[frozenset[str], bool]] = {}
         relocated_symbols: set[str] = set()
         for desc_symbol in verifiable_descendants:
@@ -1022,23 +944,10 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             except (NeedsInput, ValueError):
                 after_drop_mro = ()
             else:
-                drop_ok = not _hoist_mro_shifts_for_class(
-                    snapshot,
-                    verdicts,
-                    subject=desc_symbol,
-                    before_mro=before_mros[desc_symbol],
-                    after_mro=after_drop_mro,
-                    hoisted_symbol=hoisted_symbol,
-                    hoisted_lineage=hoisted_lineage,
-                    super_cache=super_cache,
-                )
+                drop_ok = not _hoist_mro_shifts_for_class(snapshot, verdicts, subject=desc_symbol, before_mro=before_mros[desc_symbol], after_mro=after_drop_mro, hoisted_symbol=hoisted_symbol, hoisted_lineage=hoisted_lineage, super_cache=super_cache)
             if drop_ok:
                 continue
-            relocated_bases = _relocate_carrying_bases(
-                desc_bases,
-                hoisted_flags=tuple(base == hoisted_symbol for base in desc_bases),
-                carrying_flags=tuple(base in carrying_symbols for base in desc_bases),
-            ) or (NativeMroBase.OBJECT.value,)
+            relocated_bases = _relocate_carrying_bases(desc_bases, hoisted_flags=tuple((base == hoisted_symbol for base in desc_bases)), carrying_flags=tuple((base in carrying_symbols for base in desc_bases))) or (NativeMroBase.OBJECT.value,)
             if relocated_bases == overrides[desc_symbol]:
                 continue
             candidate_overrides = {**overrides, desc_symbol: relocated_bases}
@@ -1046,74 +955,30 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
                 after_reloc_mro = verdicts.linearized_with(desc_symbol, candidate_overrides)
             except (NeedsInput, ValueError):
                 continue
-            if not _hoist_mro_shifts_for_class(
-                snapshot,
-                verdicts,
-                subject=desc_symbol,
-                before_mro=before_mros[desc_symbol],
-                after_mro=after_reloc_mro,
-                hoisted_symbol=hoisted_symbol,
-                hoisted_lineage=hoisted_lineage,
-                super_cache=super_cache,
-            ):
+            if not _hoist_mro_shifts_for_class(snapshot, verdicts, subject=desc_symbol, before_mro=before_mros[desc_symbol], after_mro=after_reloc_mro, hoisted_symbol=hoisted_symbol, hoisted_lineage=hoisted_lineage, super_cache=super_cache):
                 overrides[desc_symbol] = relocated_bases
                 relocated_symbols.add(desc_symbol)
-
         all_shifts: list[_MroWinnerShift] = []
         meta_ancestor_cache: dict[str, frozenset[str]] = {}
         for check_symbol in (target_symbol, *verifiable_descendants):
             try:
                 after_mro = verdicts.linearized_with(check_symbol, overrides)
             except (NeedsInput, ValueError) as exc:
-                hint = (
-                    " (try prepend=True if the hoisted base shares an ancestor with the target)"
-                    if not self.prepend
-                    else ""
-                )
-                raise NeedsInput(
-                    f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} breaks C3/class "
-                    f"creation for {check_symbol!r}: {exc}{hint}",
-                    NeededInput.PROOF,
-                ) from exc
+                hint = ' (try prepend=True if the hoisted base shares an ancestor with the target)' if not self.prepend else ''
+                raise NeedsInput(f'Hoisting {hoisted_symbol!r} onto {target_symbol!r} breaks C3/class creation for {check_symbol!r}: {exc}{hint}', NeededInput.PROOF) from exc
             conflict = _metaclass_conflict_for_mro(verdicts, after_mro, meta_ancestor_cache)
             if conflict is not None:
                 meta_a, meta_b = conflict
-                raise NeedsInput(
-                    f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} causes a metaclass "
-                    f"conflict for {check_symbol!r}: incompatible metaclasses "
-                    f"{meta_a!r} and {meta_b!r}.",
-                    NeededInput.PROOF,
-                )
-            all_shifts.extend(
-                _hoist_mro_shifts_for_class(
-                    snapshot,
-                    verdicts,
-                    subject=check_symbol,
-                    before_mro=before_mros[check_symbol],
-                    after_mro=after_mro,
-                    hoisted_symbol=hoisted_symbol,
-                    hoisted_lineage=hoisted_lineage,
-                    super_cache=super_cache,
-                )
-            )
+                raise NeedsInput(f'Hoisting {hoisted_symbol!r} onto {target_symbol!r} causes a metaclass conflict for {check_symbol!r}: incompatible metaclasses {meta_a!r} and {meta_b!r}.', NeededInput.PROOF)
+            all_shifts.extend(_hoist_mro_shifts_for_class(snapshot, verdicts, subject=check_symbol, before_mro=before_mros[check_symbol], after_mro=after_mro, hoisted_symbol=hoisted_symbol, hoisted_lineage=hoisted_lineage, super_cache=super_cache))
         if all_shifts:
             first = all_shifts[0]
             if first.after_owner == target_symbol and first.before_owner == hoisted_symbol:
-                target_short = target_symbol.rpartition(".")[2]
-                action_hint = (
-                    f" Hoist in the opposite direction or remove the shadowed default on "
-                    f"{target_short!r} first."
-                )
-            elif not self.prepend:
-                action_hint = " Try prepend=True or resolve the conflicting override explicitly."
+                target_short = target_symbol.rpartition('.')[2]
+                action_hint = f' Hoist in the opposite direction or remove the shadowed default on {target_short!r} first.'
             else:
-                action_hint = " Resolve the conflicting override explicitly first."
-            raise NeedsInput(
-                f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} changes "
-                f"{len(all_shifts)} MRO lookup(s) (first: {first.describe()}; "
-                f"Paper 1 Theorem 4.17).{action_hint}",
-                NeededInput.PROOF,
-            )
+                action_hint = ' Try prepend=True or resolve the conflicting override explicitly.' if not self.prepend else ' Resolve the conflicting override explicitly first.'
+            raise NeedsInput(f'Hoisting {hoisted_symbol!r} onto {target_symbol!r} changes {len(all_shifts)} MRO lookup(s) (first: {first.describe()}; Paper 1 Theorem 4.17).{action_hint}', NeededInput.PROOF)
         return frozenset(relocated_symbols)
 
     def _relocate_hoisted_above_target_edits(
@@ -1362,199 +1227,78 @@ class HoistSharedBaseOperation(RepositorySourceReprovedOperation):
             ),
         )
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         target_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
-        hoisted_class = ResolvedClassTarget.from_rewrite_target(
-            snapshot,
-            self.hoisted_base,
-        )
+        hoisted_class = ResolvedClassTarget.from_rewrite_target(snapshot, self.hoisted_base)
         target_symbol = target_class.required_symbol(snapshot)
         hoisted_symbol = hoisted_class.required_symbol(snapshot)
         if target_symbol == hoisted_symbol:
-            raise ValueError("Hoisting a base onto itself is invalid")
-        if "." in hoisted_class.qualname:
-            raise ValueError("Hoisted base class must be a top-level declaration")
+            raise ValueError('Hoisting a base onto itself is invalid')
+        if '.' in hoisted_class.qualname:
+            raise ValueError('Hoisted base class must be a top-level declaration')
         if hoisted_symbol in BASES_READ_AT_CREATION:
-            raise ValueError(
-                f"Cannot hoist creation-time direct base {hoisted_symbol!r} onto {target_symbol!r}"
-            )
+            raise ValueError(f'Cannot hoist creation-time direct base {hoisted_symbol!r} onto {target_symbol!r}')
         family_index = snapshot.required_class_family_index
         descendants = _HoistDescendants(snapshot, target_class, hoisted_class, self)
         if hoisted_symbol in family_index.ancestor_symbols(target_symbol):
             return descendants.prune_inherited()
         if hoisted_symbol in family_index.descendant_symbols(target_symbol):
-            raise ValueError(
-                f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} would create an inheritance cycle"
-            )
-        needs_same_file_reorder = (
-            target_class.file_path == hoisted_class.file_path
-            and hoisted_class.node.lineno > target_class.node.lineno
-        )
-        target_header = ClassHeaderSpanSourceAuthority(
-            target_class.node,
-            snapshot.sources_by_file_path[target_class.file_path],
-        )
+            raise ValueError(f'Hoisting {hoisted_symbol!r} onto {target_symbol!r} would create an inheritance cycle')
+        needs_same_file_reorder = target_class.file_path == hoisted_class.file_path and hoisted_class.node.lineno > target_class.node.lineno
+        target_header = ClassHeaderSpanSourceAuthority(target_class.node, snapshot.sources_by_file_path[target_class.file_path])
         if not target_header.can_rewrite:
-            raise ValueError(
-                f"Class header for {target_class.qualname!r} is not reconstructible"
-            )
-        import_source = ClassAuthorityReferenceProof.from_context(
-            snapshot,
-            hoisted_class,
-            target_class.file_path,
-        ).required_import_source(snapshot)
-        if import_source is not None and snapshot.module_import_graph.import_would_create_cycle(
-            importing_file_path=target_class.file_path,
-            imported_file_path=hoisted_class.file_path,
-        ):
-            raise ValueError(
-                f"Hoisting {hoisted_symbol!r} onto {target_symbol!r} would create a runtime "
-                f"import cycle between {target_class.file_path!r} and {hoisted_class.file_path!r}; "
-                f"move {hoisted_class.name!r} below {target_class.name!r} first"
-            )
-
+            raise ValueError(f'Class header for {target_class.qualname!r} is not reconstructible')
+        import_source = ClassAuthorityReferenceProof.from_context(snapshot, hoisted_class, target_class.file_path).required_import_source(snapshot)
+        if import_source is not None and snapshot.module_import_graph.import_would_create_cycle(importing_file_path=target_class.file_path, imported_file_path=hoisted_class.file_path):
+            raise ValueError(f'Hoisting {hoisted_symbol!r} onto {target_symbol!r} would create a runtime import cycle between {target_class.file_path!r} and {hoisted_class.file_path!r}; move {hoisted_class.name!r} below {target_class.name!r} first')
         all_descendants = descendants.symbols
         pruned_targets = descendants.pruned_targets
-
-        relocated_symbols = self._prove_and_plan_descendants(
-            snapshot,
-            target_symbol=target_symbol,
-            hoisted_symbol=hoisted_symbol,
-            pruned_targets=tuple(pruned_targets),
-            all_descendant_symbols=all_descendants,
-        )
-
+        relocated_symbols = self._prove_and_plan_descendants(snapshot, target_symbol=target_symbol, hoisted_symbol=hoisted_symbol, pruned_targets=tuple(pruned_targets), all_descendant_symbols=all_descendants)
         descendant_edits = descendants.source_edits(relocated_symbols)
-
-        target_import_edits = (
-            ()
-            if import_source is None
-            else self.required_import_mutations(
-                target_class.file_path,
-                import_source=import_source,
-                default_rationale=f"Import hoisted base {hoisted_class.name!r}.",
-            )
-        )
-        specialized_items = tuple(
-            dict.fromkeys(
-                item
-                for pruned in pruned_targets
-                for item in pruned.specialized_hoisted_base_items(hoisted_symbol)
-            )
-        )
+        target_import_edits = () if import_source is None else self.required_import_mutations(target_class.file_path, import_source=import_source, default_rationale=f'Import hoisted base {hoisted_class.name!r}.')
+        specialized_items = tuple(dict.fromkeys((item for pruned in pruned_targets for item in pruned.specialized_hoisted_base_items(hoisted_symbol))))
         if len(specialized_items) > 1:
-            raise NeedsInput(
-                f"Hoisting {hoisted_class.name!r} onto {target_class.qualname!r} found conflicting "
-                f"generic specializations across descendants: {', '.join(specialized_items)}",
-                NeededInput.PROOF,
-            )
+            raise NeedsInput(f"Hoisting {hoisted_class.name!r} onto {target_class.qualname!r} found conflicting generic specializations across descendants: {', '.join(specialized_items)}", NeededInput.PROOF)
         hoisted_base_item = specialized_items[0] if specialized_items else hoisted_class.name
-        new_target_base_items = (
-            (hoisted_base_item, *target_header.base_items)
-            if self.prepend
-            else (*target_header.base_items, hoisted_base_item)
-        )
-        verdicts = snapshot.class_overlap_verdicts
-        class_index = verdicts.class_index
-        hoisted_lineage_symbols = (
-            hoisted_symbol,
-            *family_index.ancestor_symbols(hoisted_symbol),
-        )
-        target_lineage_symbols = (
-            target_symbol,
-            *family_index.ancestor_symbols(target_symbol),
-        )
-
+        new_target_base_items = (hoisted_base_item, *target_header.base_items) if self.prepend else (*target_header.base_items, hoisted_base_item)
+        class_index = snapshot.class_overlap_verdicts.class_index
+        hoisted_lineage_symbols = (hoisted_symbol, *family_index.ancestor_symbols(hoisted_symbol))
+        target_lineage_symbols = (target_symbol, *family_index.ancestor_symbols(target_symbol))
         declared_family_name = DeclaredFamily.__name__
 
         def _lineage_uses_declared_family(symbols: tuple[str, ...]) -> bool:
             for sym in symbols:
-                if sym.rpartition(".")[2] == declared_family_name:
+                if sym.rpartition('.')[2] == declared_family_name:
                     return True
                 cls_info = class_index.class_for(sym)
-                if cls_info is not None and any(
-                    base.rpartition(".")[2] == declared_family_name
-                    for base in cls_info.declared_base_names
-                ):
+                if cls_info is not None and any((base.rpartition('.')[2] == declared_family_name for base in cls_info.declared_base_names)):
                     return True
             return False
 
         def _lineage_auto_registers(symbols: tuple[str, ...]) -> bool:
             for sym in symbols:
                 cls_info = class_index.class_for(sym)
-                if cls_info is not None and (
-                    cls_info.declares_autoregister_meta
-                    or cls_info.is_registration_authority
-                ):
+                if cls_info is not None and (cls_info.declares_autoregister_meta or cls_info.is_registration_authority):
                     return True
             return False
-
         target_keyword_items = target_header.keyword_items
-        hoisted_is_declared_family = _lineage_uses_declared_family(
-            hoisted_lineage_symbols
-        )
-        target_is_declared_family = _lineage_uses_declared_family(
-            target_lineage_symbols
-        )
+        hoisted_is_declared_family = _lineage_uses_declared_family(hoisted_lineage_symbols)
+        target_is_declared_family = _lineage_uses_declared_family(target_lineage_symbols)
         target_indexed = class_index.class_for(target_symbol)
-        target_is_intermediate = bool(all_descendants) or (
-            target_indexed is not None and target_indexed.is_abstract
-        )
+        target_is_intermediate = bool(all_descendants) or (target_indexed is not None and target_indexed.is_abstract)
         if target_is_intermediate:
-            if hoisted_is_declared_family and not target_is_declared_family:
-                has_declared_name_kw = any(
-                    kw.arg == "declared_name" for kw in target_class.node.keywords
-                )
+            if hoisted_is_declared_family and (not target_is_declared_family):
+                has_declared_name_kw = any((kw.arg == 'declared_name' for kw in target_class.node.keywords))
                 if not has_declared_name_kw:
-                    target_keyword_items = (*target_keyword_items, "declared_name=None")
+                    target_keyword_items = (*target_keyword_items, 'declared_name=None')
             elif not hoisted_is_declared_family:
                 hoisted_registers = _lineage_auto_registers(hoisted_lineage_symbols)
                 target_registers = _lineage_auto_registers(target_lineage_symbols)
-                if hoisted_registers and not target_registers:
-                    raise NeedsInput(
-                        f"Hoisting registering base {hoisted_symbol!r} onto intermediate "
-                        f"{target_symbol!r} would register {target_class.name!r} as a concrete "
-                        "registry member at import time",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-
-        if target_keyword_items != target_header.keyword_items:
-            new_target_header = target_header.with_items(
-                new_target_base_items,
-                target_keyword_items,
-            )
-        else:
-            new_target_header = (
-                target_header.with_prepended_base(hoisted_base_item)
-                if self.prepend
-                else target_header.with_added_base(hoisted_base_item)
-            )
-        target_header_edits = (
-            self._same_file_relocation_edits(
-                snapshot,
-                target_class=target_class,
-                hoisted_class=hoisted_class,
-                target_header=target_header,
-                new_target_header=new_target_header,
-            )
-            if needs_same_file_reorder
-            else target_header.source_edits(
-                new_target_header,
-                file_path=target_class.file_path,
-                rationale=self.rationale_text(
-                    f"Hoist shared base {hoisted_class.name!r} onto {target_class.name!r}."
-                ),
-            )
-        )
-
-        return (
-            *target_import_edits,
-            *target_header_edits,
-            *descendant_edits,
-        )
+                if hoisted_registers and (not target_registers):
+                    raise NeedsInput(f'Hoisting registering base {hoisted_symbol!r} onto intermediate {target_symbol!r} would register {target_class.name!r} as a concrete registry member at import time', NeededInput.SOURCE_CHANGE)
+        new_target_header = target_header.with_items(new_target_base_items, target_keyword_items) if target_keyword_items != target_header.keyword_items else target_header.with_prepended_base(hoisted_base_item) if self.prepend else target_header.with_added_base(hoisted_base_item)
+        target_header_edits = self._same_file_relocation_edits(snapshot, target_class=target_class, hoisted_class=hoisted_class, target_header=target_header, new_target_header=new_target_header) if needs_same_file_reorder else target_header.source_edits(new_target_header, file_path=target_class.file_path, rationale=self.rationale_text(f'Hoist shared base {hoisted_class.name!r} onto {target_class.name!r}.'))
+        return (*target_import_edits, *target_header_edits, *descendant_edits)
 
 
 class PartialSiblingCapabilityFindingRecipeSynthesizer(
@@ -1657,21 +1401,11 @@ def _memberless_statement_probe(node: ast.AST) -> bool:
 
 def _is_memberless_class_node(class_node: ast.ClassDef) -> bool:
     start_idx = 1 if ast.get_docstring(class_node) is not None else 0
-    for stmt in class_node.body[start_idx:]:
-        if not _memberless_statement_probe(stmt):
-            return False
-    return True
+    return all((not not _memberless_statement_probe(stmt) for stmt in class_node.body[start_idx:]))
 
 
-def _matched_base_expr_for_symbol(
-    class_node: ast.ClassDef,
-    resolver: ModuleClassReferenceResolver,
-    target_symbol: str,
-) -> ast.expr | None:
-    for base_expr in class_node.bases:
-        if resolver.symbol_for_reference(base_expr) == target_symbol:
-            return base_expr
-    return None
+def _matched_base_expr_for_symbol(class_node: ast.ClassDef, resolver: ModuleClassReferenceResolver, target_symbol: str) -> ast.expr | None:
+    return next((base_expr for base_expr in class_node.bases if resolver.symbol_for_reference(base_expr) == target_symbol), None)
 
 
 @dataclass(frozen=True, kw_only=True)

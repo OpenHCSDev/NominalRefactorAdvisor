@@ -306,68 +306,15 @@ def finding_recipe_plan_summary_capped(lines: Iterable[str], count: int, limit: 
 def finding_recipe_plan_summary_lines(plan: FindingRecipePlan, apply_command: str, applying: bool, record_limit: int) -> tuple[str, ...]:
     report = plan.report
     recipes = plan.document.recipes
-    prompts = tuple(
-        prompt for record in report.records if (prompt := record.need_prompt)
-    )
-    header = (
-        f"Plan: {report.candidate_count} ready, {report.rejected_count} need "
-        f"input, {report.unsupported_count} need NRA, of {len(report.records)} "
-        "finding(s)."
-    )
-    changes = (
-        (
-            "Would change:" if not applying else "Changing:",
-            *finding_recipe_plan_summary_capped(
-                (finding_recipe_plan_summary_recipe_line(recipe) for recipe in recipes[: record_limit]),
-                len(recipes),
-                record_limit,
-                "recipe(s)",
-            ),
-        )
-        if recipes
-        else ("Would change: nothing yet; every finding below still needs input.",)
-    )
-    needs = (
-        (
-            "Needs from you:",
-            *finding_recipe_plan_summary_capped(
-                (
-                    line
-                    for prompt in prompts[: record_limit]
-                    for line in prompt.lines()
-                ),
-                len(prompts),
-                record_limit,
-                "finding(s)",
-            ),
-        )
-        if prompts
-        else ("Needs from you: nothing.",)
-    )
-    if applying:
-        apply_line = "Applying now."
-    elif plan.application_blocked:
-        apply_line = f"Cannot apply yet: {plan.application_block_reason}."
-    elif recipes:
-        apply_line = f"Apply: {apply_command}"
-    else:
-        apply_line = "Apply: nothing to apply until the needs above are met."
+    prompts = tuple((prompt for record in report.records if (prompt := record.need_prompt)))
+    header = f'Plan: {report.candidate_count} ready, {report.rejected_count} need input, {report.unsupported_count} need NRA, of {len(report.records)} finding(s).'
+    changes = ('Would change:' if not applying else 'Changing:', *finding_recipe_plan_summary_capped((finding_recipe_plan_summary_recipe_line(recipe) for recipe in recipes[:record_limit]), len(recipes), record_limit, 'recipe(s)')) if recipes else ('Would change: nothing yet; every finding below still needs input.',)
+    needs = ('Needs from you:', *finding_recipe_plan_summary_capped((line for prompt in prompts[:record_limit] for line in prompt.lines()), len(prompts), record_limit, 'finding(s)')) if prompts else ('Needs from you: nothing.',)
+    apply_line = 'Applying now.' if applying else f'Cannot apply yet: {plan.application_block_reason}.' if plan.application_blocked else f'Apply: {apply_command}' if recipes else 'Apply: nothing to apply until the needs above are met.'
     histogram = plan.report.refusal_histogram
     refusals: tuple[str, ...] = ()
     if histogram:
-        refusals = (
-            "Top refusal buckets (by lost LOC):",
-            *finding_recipe_plan_summary_capped(
-                (
-                    f"  - [~{bucket.lost_loc} LOC | {bucket.count} finding(s) | "
-                    f"{', '.join(bucket.detectors)}] {bucket.reason_pattern}"
-                    for bucket in histogram[:8]
-                ),
-                len(histogram),
-                8,
-                "refusal bucket(s)",
-            ),
-        )
+        refusals = ('Top refusal buckets (by lost LOC):', *finding_recipe_plan_summary_capped((f"  - [~{bucket.lost_loc} LOC | {bucket.count} finding(s) | {', '.join(bucket.detectors)}] {bucket.reason_pattern}" for bucket in histogram[:8]), len(histogram), 8, 'refusal bucket(s)'))
     return (header, *changes, *needs, *refusals, apply_line)
 
 
@@ -412,64 +359,17 @@ class CodemodSourceContext(IndexedSourceAuthority):
             imported_modules_by_module=self.imported_modules_by_module,
         )
 
-    def snapshot_for_findings(
-        self,
-        findings: Iterable[RefactorFinding],
-        *,
-        preloaded_modules: Sequence[ParsedModule] = (),
-        collected_family_cache_dir: Path | None = None,
-    ) -> CodemodSourceSnapshot:
-        preloaded_by_path = {
-            module.file_path: module
-            for module in preloaded_modules
-            if module.file_path in self.sources_by_file_path
-        }
+    def snapshot_for_findings(self, findings: Iterable[RefactorFinding], *, preloaded_modules: Sequence[ParsedModule]=(), collected_family_cache_dir: Path | None=None) -> CodemodSourceSnapshot:
+        preloaded_by_path = {module.file_path: module for module in preloaded_modules if module.file_path in self.sources_by_file_path}
         effective_cache_dir = collected_family_cache_dir
         finding_paths = self.source_paths_for_findings(findings)
-        missing_paths = tuple(
-            file_path
-            for file_path in finding_paths
-            if file_path not in preloaded_by_path
-        )
-        if missing_paths:
-            parsed_missing = {
-                module.file_path: module
-                for module in self._parsed_modules_for_paths(
-                    missing_paths,
-                    collected_family_cache_dir=effective_cache_dir,
-                )
-            }
-        else:
-            parsed_missing = {}
-        module_tuple = tuple(
-            preloaded_by_path[file_path]
-            if file_path in preloaded_by_path
-            else parsed_missing[file_path]
-            for file_path in finding_paths
-        )
-        node_cache = {
-            file_path: module.module
-            for file_path, module in preloaded_by_path.items()
-        }
+        missing_paths = tuple((file_path for file_path in finding_paths if file_path not in preloaded_by_path))
+        parsed_missing = {module.file_path: module for module in self._parsed_modules_for_paths(missing_paths, collected_family_cache_dir=effective_cache_dir)} if missing_paths else {}
+        module_tuple = tuple((preloaded_by_path[file_path] if file_path in preloaded_by_path else parsed_missing[file_path] for file_path in finding_paths))
+        node_cache = {file_path: module.module for file_path, module in preloaded_by_path.items()}
         for module in module_tuple:
             node_cache.setdefault(module.file_path, module.module)
-        snapshot = CodemodSourceSnapshot(
-            source_index=self.source_index,
-            sources_by_file_path=dict(self.sources_by_file_path),
-            class_family_index=self.class_family_index,
-            module_node_cache=node_cache,
-            ast_target_node_cache=(
-                AstTargetNodeIndex.from_modules(
-                    self.source_index,
-                    module_tuple,
-                ).nodes_by_target_id
-            ),
-            module_import_graph_cache=self.module_import_graph,
-            collected_family_cache_dir=effective_cache_dir,
-            ast_target_node_cache_is_partial=(
-                len(module_tuple) < len(self.sources_by_file_path)
-            ),
-        )
+        snapshot = CodemodSourceSnapshot(source_index=self.source_index, sources_by_file_path=dict(self.sources_by_file_path), class_family_index=self.class_family_index, module_node_cache=node_cache, ast_target_node_cache=AstTargetNodeIndex.from_modules(self.source_index, module_tuple).nodes_by_target_id, module_import_graph_cache=self.module_import_graph, collected_family_cache_dir=effective_cache_dir, ast_target_node_cache_is_partial=len(module_tuple) < len(self.sources_by_file_path))
         if preloaded_by_path:
             snapshot._parsed_modules_by_file_path.update(preloaded_by_path)
         for module in module_tuple:
@@ -1233,8 +1133,7 @@ class JsonPreparseCachePayloadMode(Enum):
         return self._requires_semantic_descent_cache
 
     def reuse_policy(self, *, focused_report_filter: bool) -> FastCacheReusePolicy:
-        evidence_local_partial = self._evidence_local_partial or (focused_report_filter and self._focused_evidence_local_partial)
-        return FastCacheReusePolicy.EVIDENCE_LOCAL_PARTIAL if evidence_local_partial else FastCacheReusePolicy.EXACT_ONLY
+        return FastCacheReusePolicy.EVIDENCE_LOCAL_PARTIAL if self._evidence_local_partial or (focused_report_filter and self._focused_evidence_local_partial) else FastCacheReusePolicy.EXACT_ONLY
 
 
 @dataclass(frozen=True)
@@ -2614,8 +2513,7 @@ class CliArguments(ParsedAnalysisInvocation):
 
     @property
     def scan_deadline_request(self) -> CliScanDeadlineRequest | None:
-        owner = self.selected_command_type or self.execution_mode.strategy
-        return owner.scan_deadline_request(self)
+        return (self.selected_command_type or self.execution_mode.strategy).scan_deadline_request(self)
 
 
 @dataclass(frozen=True)
@@ -4835,43 +4733,22 @@ def _main_without_deadline(invocation: CliArguments) -> int:
         return _scan_main(invocation, selected_command_type, codemod_execution_mode)
 
 
-def _scan_main(
-    invocation: CliArguments,
-    selected_command_type: type[CliCommand] | None,
-    codemod_execution_mode: CodemodExecutionMode,
-) -> int:
+def _scan_main(invocation: CliArguments, selected_command_type: type[CliCommand] | None, codemod_execution_mode: CodemodExecutionMode) -> int:
     """The scan and every command it serves, with installed modules' families
     cached beside the scan's own for the whole run."""
-
-    parser, args = invocation.parser, invocation.args
+    parser, args = (invocation.parser, invocation.args)
     config = invocation.detector_config
     json_payload_profile = invocation.execution_options.json_payload_profile
-    codemod_requested = (
-        args.codemod_plan is not None
-        or codemod_execution_mode.requested
-        or selected_command_type is not None
-    )
-    if (
-        args.codemod_continuation_plan_out is not None
-        and not args.codemod_project_findings
-    ):
-        parser.error(
-            "--codemod-continuation-plan-out requires --codemod-project-findings"
-        )
-    if args.codemod_project_source_index and not args.codemod_project_findings:
-        parser.error(
-            "--codemod-project-source-index requires --codemod-project-findings"
-        )
+    codemod_requested = args.codemod_plan is not None or codemod_execution_mode.requested or selected_command_type is not None
+    if args.codemod_continuation_plan_out is not None and (not args.codemod_project_findings):
+        parser.error('--codemod-continuation-plan-out requires --codemod-project-findings')
+    if args.codemod_project_source_index and (not args.codemod_project_findings):
+        parser.error('--codemod-project-source-index requires --codemod-project-findings')
     codemod_plan_sequence = invocation.codemod_plan_sequence
-    if (
-        codemod_execution_mode.requested
-        and selected_command_type is None
-        and not codemod_plan_sequence.requires_source_snapshot
-    ):
-        parser.error("codemod execution requires --codemod-plan")
+    if codemod_execution_mode.requested and selected_command_type is None and (not codemod_plan_sequence.requires_source_snapshot):
+        parser.error('codemod execution requires --codemod-plan')
     if codemod_requested and args.import_lean_export is not None:
-        parser.error("--codemod-* options require parsed Python source paths")
-
+        parser.error('--codemod-* options require parsed Python source paths')
     path_scope = invocation.path_scope
     roots = path_scope.analysis_roots
     root = path_scope.primary_analysis_root
@@ -4881,159 +4758,43 @@ def _scan_main(
     parse_cache = invocation.execution_options.parse_cache
     analysis_cache_dir = parse_cache.analysis_cache_dir
     source_policy = invocation.source_policy
-    semantic_descent_cache_context = SemanticDescentGraphCacheContext.from_parse_cache(
-        roots,
-        parse_cache,
-        source_policy,
-    )
-    semantic_descent_analysis_source = SemanticDescentGraphAnalysisSource(
-        cache_context=semantic_descent_cache_context,
-    )
-    finding_projection = (
-        CodemodFindingProjectionAuthority(
-            config=config,
-            scope=path_scope,
-            analysis_workers=args.analysis_workers,
-            semantic_descent_source=semantic_descent_analysis_source,
-            include_source_index=args.codemod_project_source_index,
-            continuation_artifact=CodemodContinuationPlanArtifact(
-                args.codemod_continuation_plan_out
-            ),
-        )
-        if args.codemod_project_findings
-        else None
-    )
-    codemod_execution_request = CodemodPlanExecutionRequest(
-        sequence=codemod_plan_sequence,
-        mode=codemod_execution_mode,
-        finding_projection=finding_projection,
-        drop_failing=args.drop_failing,
-    )
+    semantic_descent_cache_context = SemanticDescentGraphCacheContext.from_parse_cache(roots, parse_cache, source_policy)
+    semantic_descent_analysis_source = SemanticDescentGraphAnalysisSource(cache_context=semantic_descent_cache_context)
+    finding_projection = CodemodFindingProjectionAuthority(config=config, scope=path_scope, analysis_workers=args.analysis_workers, semantic_descent_source=semantic_descent_analysis_source, include_source_index=args.codemod_project_source_index, continuation_artifact=CodemodContinuationPlanArtifact(args.codemod_continuation_plan_out)) if args.codemod_project_findings else None
+    codemod_execution_request = CodemodPlanExecutionRequest(sequence=codemod_plan_sequence, mode=codemod_execution_mode, finding_projection=finding_projection, drop_failing=args.drop_failing)
     if selected_command_type is not None:
         scan_analysis_required = selected_command_type.requires_analysis()
         resolve_command_scan = selected_command_type.resolve_scan_outcome
     else:
         scan_analysis_required = codemod_execution_request.requires_finding_analysis
         resolve_command_scan = CliCommand.resolve_scan_outcome
-    cold_outcome_method: Callable[[ColdScanAnalysis], ScanAnalysisOutcome] = (
-        ColdScanAnalysis.compact_or_full
-    )
+    cold_outcome_method: Callable[[ColdScanAnalysis], ScanAnalysisOutcome] = ColdScanAnalysis.compact_or_full
     if not scan_analysis_required:
         cold_outcome_method = ColdScanAnalysis.parsed
     elif codemod_requested:
         cold_outcome_method = ColdScanAnalysis.full
-
-    writable_roots = AnalysisPathScope.writable_roots_for(
-        invocation.requested_paths,
-        tuple(ExecutionWorkingDirectory.resolve(path) for path in args.context_roots),
-        auto_context=True,
-        mutate_siblings=bool(args.mutate_siblings),
-    )
+    writable_roots = AnalysisPathScope.writable_roots_for(invocation.requested_paths, tuple((ExecutionWorkingDirectory.resolve(path) for path in args.context_roots)), auto_context=True, mutate_siblings=bool(args.mutate_siblings))
     fast_codemod_source_snapshot = None
-    if (
-        codemod_execution_request.exact_recipe_execution
-        and not args.include_structural_overlap
-        and args.import_lean_export is None
-        and selected_command_type is None
-    ):
+    if codemod_execution_request.exact_recipe_execution and (not args.include_structural_overlap) and (args.import_lean_export is None) and (selected_command_type is None):
         fast_codemod_source_snapshot = codemod_recipe_plan_fast_source_snapshot_optional_snapshot(codemod_execution_request.sequence, roots, ExecutionWorkingDirectory.current())
         if fast_codemod_source_snapshot is not None and writable_roots:
-            fast_codemod_source_snapshot = fast_codemod_source_snapshot.with_writable_roots(
-                writable_roots
-            )
+            fast_codemod_source_snapshot = fast_codemod_source_snapshot.with_writable_roots(writable_roots)
     if fast_codemod_source_snapshot is not None:
-        fast_codemod_execution_result = CodemodCliExecution(
-            parser=parser,
-            args=args,
-            source_snapshot=fast_codemod_source_snapshot,
-            execution_request=codemod_execution_request,
-        ).run()
+        fast_codemod_execution_result = CodemodCliExecution(parser=parser, args=args, source_snapshot=fast_codemod_source_snapshot, execution_request=codemod_execution_request).run()
         if fast_codemod_execution_result is not None:
             return fast_codemod_execution_result
-
-    source_snapshot_cache_eligibility = SourceSnapshotCacheEligibility(
-        include_structural_overlap=args.include_structural_overlap,
-        codemod_plan_sequence=codemod_plan_sequence,
-        codemod_command_type=selected_command_type,
-    )
+    source_snapshot_cache_eligibility = SourceSnapshotCacheEligibility(include_structural_overlap=args.include_structural_overlap, codemod_plan_sequence=codemod_plan_sequence, codemod_command_type=selected_command_type)
     if args.import_lean_export is None:
-        preparse_cache_policy = JsonSummaryPreparseCachePolicy(
-            json_enabled=args.json,
-            payload_profile=json_payload_profile,
-            structural_overlap_enabled=args.include_structural_overlap,
-            parsed_modules_required=(
-                source_snapshot_cache_eligibility.requires_parsed_modules
-            ),
-            analysis_cache_dir=analysis_cache_dir,
-            focused_report_filter=path_scope.has_report_filter,
-        )
+        preparse_cache_policy = JsonSummaryPreparseCachePolicy(json_enabled=args.json, payload_profile=json_payload_profile, structural_overlap_enabled=args.include_structural_overlap, parsed_modules_required=source_snapshot_cache_eligibility.requires_parsed_modules, analysis_cache_dir=analysis_cache_dir, focused_report_filter=path_scope.has_report_filter)
         preparse_cache_mode = preparse_cache_policy.mode
-        focused_loop_cold_policy = FocusedLoopColdAnalysisPolicy(
-            json_enabled=args.json,
-            payload_profile=json_payload_profile,
-            has_report_filter=path_scope.has_report_filter,
-            auto_context_enabled=True,
-            explicit_context_roots=bool(args.context_roots),
-            requires_full_analysis=(
-                args.include_structural_overlap
-                or preparse_cache_policy.parsed_modules_required
-                or args.include_execution_plan
-                or args.include_plans
-                or args.plans_only
-                or codemod_requested
-            ),
-        )
-        source_context_cache_lookup_enabled = (
-            source_snapshot_cache_eligibility.can_use_cached_source_context
-            and analysis_cache_dir is not None
-            and args.use_parse_cache
-            and not args.include_structural_overlap
-        )
-        cold_scan_analysis = ColdScanAnalysis(
-            args=args,
-            roots=roots,
-            config=config,
-            path_scope=path_scope,
-            parse_cache_dir=parse_cache_dir,
-            source_policy=source_policy,
-            analysis_cache_dir=analysis_cache_dir,
-            json_sections=json_payload_profile.sections,
-            preparse_cache_policy=preparse_cache_policy,
-            cold_outcome_method=cold_outcome_method,
-            focused_loop_cold_policy=focused_loop_cold_policy,
-            semantic_descent_cache_context=semantic_descent_cache_context,
-            semantic_descent_analysis_source=semantic_descent_analysis_source,
-        )
-        cache_lookup_enabled = (
-            preparse_cache_mode.enabled or source_context_cache_lookup_enabled
-        )
+        focused_loop_cold_policy = FocusedLoopColdAnalysisPolicy(json_enabled=args.json, payload_profile=json_payload_profile, has_report_filter=path_scope.has_report_filter, auto_context_enabled=True, explicit_context_roots=bool(args.context_roots), requires_full_analysis=args.include_structural_overlap or preparse_cache_policy.parsed_modules_required or args.include_execution_plan or args.include_plans or args.plans_only or codemod_requested)
+        source_context_cache_lookup_enabled = source_snapshot_cache_eligibility.can_use_cached_source_context and analysis_cache_dir is not None and args.use_parse_cache and (not args.include_structural_overlap)
+        cold_scan_analysis = ColdScanAnalysis(args=args, roots=roots, config=config, path_scope=path_scope, parse_cache_dir=parse_cache_dir, source_policy=source_policy, analysis_cache_dir=analysis_cache_dir, json_sections=json_payload_profile.sections, preparse_cache_policy=preparse_cache_policy, cold_outcome_method=cold_outcome_method, focused_loop_cold_policy=focused_loop_cold_policy, semantic_descent_cache_context=semantic_descent_cache_context, semantic_descent_analysis_source=semantic_descent_analysis_source)
+        cache_lookup_enabled = preparse_cache_mode.enabled or source_context_cache_lookup_enabled
 
         def _build_fast_cache_authority() -> FastCachedPathAnalysisAuthority:
             fast_semantic_descent_context = fast_preparse_semantic_descent_source_authority_context(preparse_cache_policy, semantic_descent_analysis_source, semantic_descent_cache_context)
-            latest_semantic_descent_graph = fast_semantic_descent_context.latest_graph
-            fast_semantic_descent_analysis_source = (
-                fast_semantic_descent_context.analysis_source
-            )
-            fast_cache_request = CachedPathAnalysisRequest(
-                roots=roots,
-                config=config,
-                parse_cache_dir=parse_cache_dir,
-                use_parse_cache=args.use_parse_cache,
-                analysis_workers=args.analysis_workers,
-                source_policy=source_policy,
-                report_roots=path_scope.report_roots,
-                reuse_policy=(
-                    preparse_cache_mode.reuse_policy(
-                        focused_report_filter=path_scope.has_report_filter
-                    )
-                    if preparse_cache_mode.enabled
-                    else FastCacheReusePolicy.EXACT_ONLY
-                ),
-                semantic_descent_source=fast_semantic_descent_analysis_source,
-                graph_demand=preparse_cache_policy.graph_demand(
-                    semantic_descent_cache_context, latest_semantic_descent_graph
-                ),
-            )
+            fast_cache_request = CachedPathAnalysisRequest(roots=roots, config=config, parse_cache_dir=parse_cache_dir, use_parse_cache=args.use_parse_cache, analysis_workers=args.analysis_workers, source_policy=source_policy, report_roots=path_scope.report_roots, reuse_policy=preparse_cache_mode.reuse_policy(focused_report_filter=path_scope.has_report_filter) if preparse_cache_mode.enabled else FastCacheReusePolicy.EXACT_ONLY, semantic_descent_source=fast_semantic_descent_context.analysis_source, graph_demand=preparse_cache_policy.graph_demand(semantic_descent_cache_context, fast_semantic_descent_context.latest_graph))
             return FastCachedPathAnalysisAuthority(fast_cache_request)
 
         def _run_default_scan() -> ScanAnalysisOutcome:
@@ -5041,253 +4802,83 @@ def _scan_main(
                 return cold_scan_analysis.outcome()
             started = perf_counter()
             fast_cache_authority = _build_fast_cache_authority()
-            return fast_cache_authority.result().answer(
-                FastCacheScan(
-                    cold=cold_scan_analysis,
-                    started=started,
-                    source_context_cache_lookup_enabled=(
-                        source_context_cache_lookup_enabled
-                    ),
-                )
-            )
-
-        if (
-            scan_analysis_required
-            and preparse_cache_mode.enabled
-            and args.json
-            and json_payload_profile is JsonPayloadProfile.loop
-            and not path_scope.has_report_filter
-            and not args.include_execution_plan
-            and not args.plans_only
-        ):
+            return fast_cache_authority.result().answer(FastCacheScan(cold=cold_scan_analysis, started=started, source_context_cache_lookup_enabled=source_context_cache_lookup_enabled))
+        if scan_analysis_required and preparse_cache_mode.enabled and args.json and (json_payload_profile is JsonPayloadProfile.loop) and (not path_scope.has_report_filter) and (not args.include_execution_plan) and (not args.plans_only):
             started = perf_counter()
             fast_cache_authority = _build_fast_cache_authority()
             summary_cache_result = fast_cache_authority.summary_result()
             if summary_cache_result is not None:
                 analysis_seconds = round(perf_counter() - started, 3)
-                timing = ScanTiming(
-                    parse_seconds=0.0,
-                    analysis_seconds=analysis_seconds,
-                    analysis_cache_status=Hit,
-                )
-                print(
-                    json.dumps(
-                        json_loop_cache_payload_builder_build(summary_cache_result, timing, cold_scan_analysis.target),
-                        indent=2,
-                    )
-                )
+                timing = ScanTiming(parse_seconds=0.0, analysis_seconds=analysis_seconds, analysis_cache_status=Hit)
+                print(json.dumps(json_loop_cache_payload_builder_build(summary_cache_result, timing, cold_scan_analysis.target), indent=2))
                 return 0
-            scan_outcome = fast_cache_authority.result().answer(
-                FastCacheScan(
-                    cold=cold_scan_analysis,
-                    started=started,
-                    source_context_cache_lookup_enabled=(
-                        source_context_cache_lookup_enabled
-                    ),
-                )
-            )
-        elif scan_analysis_required:
-            scan_outcome = resolve_command_scan(
-                args, cold_scan_analysis, _run_default_scan
-            )
+            scan_outcome = fast_cache_authority.result().answer(FastCacheScan(cold=cold_scan_analysis, started=started, source_context_cache_lookup_enabled=source_context_cache_lookup_enabled))
         else:
-            scan_outcome = _run_default_scan()
+            scan_outcome = resolve_command_scan(args, cold_scan_analysis, _run_default_scan) if scan_analysis_required else _run_default_scan()
     else:
         try:
             lean_findings = analyze_lean_export(args.import_lean_export)
         except (OSError, json.JSONDecodeError, LeanExportError) as error:
             parser.error(str(error))
-        scan_outcome = UnanalysedScan(
-            modules=ParsedModuleSet(()),
-            findings=lean_findings,
-            parse_seconds=0.0,
-            analysis_seconds=0.0,
-            semantic_descent_graph=NO_HELD_GRAPH,
-        )
+        scan_outcome = UnanalysedScan(modules=ParsedModuleSet(()), findings=lean_findings, parse_seconds=0.0, analysis_seconds=0.0, semantic_descent_graph=NO_HELD_GRAPH)
     modules = scan_outcome.modules
     findings = scan_outcome.findings
     plans = None
     execution_plan = None
     planning_seconds = 0.0
     source_index_seconds = 0.0
-    collected_family_cache_dir = (
-        invocation.execution_options.parse_cache.collected_family_cache_dir
-    )
+    collected_family_cache_dir = invocation.execution_options.parse_cache.collected_family_cache_dir
     if selected_command_type is not None:
-        command_snapshot_builder = (
-            DeferredSourceSnapshotBuilder(
-                scan_outcome=scan_outcome,
-                eligibility=source_snapshot_cache_eligibility,
-                analysis_cache_dir=analysis_cache_dir,
-                collected_family_cache_dir=collected_family_cache_dir,
-                writable_roots=writable_roots,
-            )
-            if source_snapshot_cache_eligibility.needs_source_snapshot
-            else None
-        )
-        return cast(type[CodemodScanCliCommand], selected_command_type)(
-            parser,
-            None,
-            findings,
-            modules,
-            config,
-            roots,
-            path_scope.report_roots,
-            parse_cache_dir,
-            semantic_descent_analysis_source,
-            codemod_execution_request,
-            args=args,
-            argv=invocation.argv,
-            options=invocation.execution_options,
-            snapshot_builder=command_snapshot_builder,
-        ).run()
-
+        command_snapshot_builder = DeferredSourceSnapshotBuilder(scan_outcome=scan_outcome, eligibility=source_snapshot_cache_eligibility, analysis_cache_dir=analysis_cache_dir, collected_family_cache_dir=collected_family_cache_dir, writable_roots=writable_roots) if source_snapshot_cache_eligibility.needs_source_snapshot else None
+        return cast(type[CodemodScanCliCommand], selected_command_type)(parser, None, findings, modules, config, roots, path_scope.report_roots, parse_cache_dir, semantic_descent_analysis_source, codemod_execution_request, args=args, argv=invocation.argv, options=invocation.execution_options, snapshot_builder=command_snapshot_builder).run()
     if args.include_plans or args.plans_only or args.include_execution_plan:
-        StructuralProgress(
-            f"Building refactor plans ({len(findings)} findings)"
-        ).publish()
+        StructuralProgress(f'Building refactor plans ({len(findings)} findings)').publish()
         started = perf_counter()
         if args.include_plans or args.plans_only:
             plans = build_refactor_plans(findings, root)
         if args.include_execution_plan or args.plans_only:
-            execution_plan = scan_outcome.execution_plan(
-                root, path_scope.report_roots, AnalysisFindingCache(analysis_cache_dir)
-            )
+            execution_plan = scan_outcome.execution_plan(root, path_scope.report_roots, AnalysisFindingCache(analysis_cache_dir))
         planning_seconds = round(perf_counter() - started, 3)
-    include_economics = args.include_economics or args.include_change_budget
-    economics = (
-        RefactorEvidenceEconomics.from_findings_and_plans(findings, plans or [])
-        if include_economics
-        else None
-    )
+    economics = RefactorEvidenceEconomics.from_findings_and_plans(findings, plans or []) if args.include_economics or args.include_change_budget else None
     change_budget = invocation.execution_options.change_budget
     architecture_guard_rules = codemod_plan_sequence.guard_suite.to_tuple()
     structural_overlap = None
     architecture_guard_report = None
     source_snapshot = None
-
     if source_snapshot_cache_eligibility.needs_source_snapshot:
         started = perf_counter()
-        source_snapshot = DeferredSourceSnapshotBuilder(
-            scan_outcome=scan_outcome,
-            eligibility=source_snapshot_cache_eligibility,
-            analysis_cache_dir=analysis_cache_dir,
-            collected_family_cache_dir=collected_family_cache_dir,
-            writable_roots=writable_roots,
-        ).build_for_all()
+        source_snapshot = DeferredSourceSnapshotBuilder(scan_outcome=scan_outcome, eligibility=source_snapshot_cache_eligibility, analysis_cache_dir=analysis_cache_dir, collected_family_cache_dir=collected_family_cache_dir, writable_roots=writable_roots).build_for_all()
         source_index_seconds = round(perf_counter() - started, 3)
-
     if args.include_structural_overlap:
-        source_index = source_snapshot.source_index
-        structural_overlap = build_structural_overlap_report(
-            findings,
-            source_index,
-            limits=StructuralOverlapReportLimits(
-                maximum_group_count=args.structural_overlap_max_groups,
-                minimum_finding_count=2,
-            ),
-        )
+        structural_overlap = build_structural_overlap_report(findings, source_snapshot.source_index, limits=StructuralOverlapReportLimits(maximum_group_count=args.structural_overlap_max_groups, minimum_finding_count=2))
     if architecture_guard_rules:
-        architecture_guard_report = architecture_guard_source_evaluator_report_for_snapshot(architecture_guard_rules, 
-            source_snapshot
-        )
-    if (
-        not args.include_structural_overlap
-        and not codemod_plan_sequence.requires_source_snapshot
-    ):
+        architecture_guard_report = architecture_guard_source_evaluator_report_for_snapshot(architecture_guard_rules, source_snapshot)
+    if not args.include_structural_overlap and (not codemod_plan_sequence.requires_source_snapshot):
         source_snapshot = None
-    timing = scan_outcome.timing(
-        ScanTiming(
-            parse_seconds=scan_outcome.parse_seconds,
-            analysis_seconds=scan_outcome.analysis_seconds,
-            planning_seconds=planning_seconds,
-            source_index_seconds=source_index_seconds,
-            type_checker=TypeCheckerTimingLedger.active().timing,
-        )
-    )
-
-    codemod_execution_result = CodemodCliExecution(
-        parser=parser,
-        args=args,
-        source_snapshot=source_snapshot,
-        execution_request=codemod_execution_request,
-        workflow_scan=CodemodWorkflowScan(modules=modules, findings=findings),
-    ).run()
+    timing = scan_outcome.timing(ScanTiming(parse_seconds=scan_outcome.parse_seconds, analysis_seconds=scan_outcome.analysis_seconds, planning_seconds=planning_seconds, source_index_seconds=source_index_seconds, type_checker=TypeCheckerTimingLedger.active().timing))
+    codemod_execution_result = CodemodCliExecution(parser=parser, args=args, source_snapshot=source_snapshot, execution_request=codemod_execution_request, workflow_scan=CodemodWorkflowScan(modules=modules, findings=findings)).run()
     if codemod_execution_result is not None:
         return codemod_execution_result
-
-    semantic_descent_source = JsonSemanticDescentPayloadSource(
-        modules=modules,
-        graph_source=semantic_descent_analysis_source,
-        held_graph=scan_outcome.semantic_descent_graph,
-    )
+    semantic_descent_source = JsonSemanticDescentPayloadSource(modules=modules, graph_source=semantic_descent_analysis_source, held_graph=scan_outcome.semantic_descent_graph)
     if args.json:
         json_findings = [] if args.plans_only else findings
-        print(
-            json.dumps(
-                scan_outcome.reporting(
-                    JsonPayloadBuilder(
-                        findings=json_findings,
-                        plans=plans or [],
-                        modules=modules,
-                        economics=economics,
-                        change_budget=change_budget,
-                        timing=timing,
-                        structural_overlap=structural_overlap,
-                        execution_plan=execution_plan,
-                        scan_guard_report=architecture_guard_report,
-                        source_snapshot=source_snapshot,
-                        semantic_descent_source=semantic_descent_source,
-                        payload_sections=json_payload_profile.sections,
-                        raw_findings=args.raw_findings,
-                        repo_root=root,
-                    )
-                ).build(),
-                indent=2,
-            )
-        )
+        print(json.dumps(scan_outcome.reporting(JsonPayloadBuilder(findings=json_findings, plans=plans or [], modules=modules, economics=economics, change_budget=change_budget, timing=timing, structural_overlap=structural_overlap, execution_plan=execution_plan, scan_guard_report=architecture_guard_report, source_snapshot=source_snapshot, semantic_descent_source=semantic_descent_source, payload_sections=json_payload_profile.sections, raw_findings=args.raw_findings, repo_root=root)).build(), indent=2))
+    elif args.plans_only:
+        sections = []
+        semantic_gate_report = semantic_descent_source.semantic_refactor_gate(tuple(findings))
+        if semantic_gate_report.active:
+            sections.append(semantic_gate_report.markdown())
+        sections.extend((format_execution_plan_markdown(execution_plan or build_refactor_execution_plan(findings, root)), format_plans_markdown(RefactorPlanFrontier.from_plans(plans or []))))
+        if economics is not None:
+            sections.append(format_economics_markdown(economics, change_budget))
+        if structural_overlap is not None:
+            sections.append(format_structural_overlap_markdown(structural_overlap))
+        if architecture_guard_report is not None:
+            sections.append(format_architecture_guard_markdown(architecture_guard_report))
+        sections.append(format_timing_markdown(timing))
+        print('\n\n'.join(sections))
     else:
-        if args.plans_only:
-            sections = []
-            semantic_gate_report = semantic_descent_source.semantic_refactor_gate(
-                tuple(findings)
-            )
-            if semantic_gate_report.active:
-                sections.append(semantic_gate_report.markdown())
-            sections.extend(
-                (
-                    format_execution_plan_markdown(
-                        execution_plan or build_refactor_execution_plan(findings, root)
-                    ),
-                    format_plans_markdown(RefactorPlanFrontier.from_plans(plans or [])),
-                )
-            )
-            if economics is not None:
-                sections.append(format_economics_markdown(economics, change_budget))
-            if structural_overlap is not None:
-                sections.append(format_structural_overlap_markdown(structural_overlap))
-            if architecture_guard_report is not None:
-                sections.append(
-                    format_architecture_guard_markdown(architecture_guard_report)
-                )
-            sections.append(format_timing_markdown(timing))
-            print("\n\n".join(sections))
-        else:
-            print(
-                SourceBackedMarkdownReportRenderer(
-                    semantic_descent_source=semantic_descent_source,
-                ).report(
-                    findings,
-                    plans,
-                    execution_plan=execution_plan,
-                    economics=economics,
-                    change_budget=change_budget,
-                    timing=timing,
-                    structural_overlap=structural_overlap,
-                    architecture_guard_report=architecture_guard_report,
-                    raw_findings=args.raw_findings,
-                )
-            )
+        print(SourceBackedMarkdownReportRenderer(semantic_descent_source=semantic_descent_source).report(findings, plans, execution_plan=execution_plan, economics=economics, change_budget=change_budget, timing=timing, structural_overlap=structural_overlap, architecture_guard_report=architecture_guard_report, raw_findings=args.raw_findings))
     return 0
 
 

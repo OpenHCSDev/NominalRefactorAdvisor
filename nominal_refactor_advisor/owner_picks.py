@@ -172,44 +172,22 @@ class OwnerPicks:
         )
 
     @classmethod
-    def from_named_values(
-        cls,
-        findings: Iterable[RefactorFinding],
-        named: Mapping[str, str],
-    ) -> OwnerPicks:
+    def from_named_values(cls, findings: Iterable[RefactorFinding], named: Mapping[str, str]) -> OwnerPicks:
         """One pick per finding from `nra fix --pick NAME=VALUE`; `owner` and
-        `because` default to what the finding's own template offers."""
-
+            `because` default to what the finding's own template offers."""
         settable = cls.named_pick_fields()
         unknown = sorted(set(named) - set(settable))
         if unknown:
-            raise ValueError(
-                f"unknown --pick name(s) {', '.join(unknown)}; "
-                f"pick one of: {', '.join(settable)}"
-            )
+            raise ValueError(f"unknown --pick name(s) {', '.join(unknown)}; pick one of: {', '.join(settable)}")
         picks: list[OwnerPick] = []
         for finding in findings:
-            owner, because, _candidates = finding.metrics.owner_pick_template_defaults(
-                finding.authority_evidence
-            )
-            values: dict[str, Any] = {
-                "owner": owner,
-                "because": because or "picked with nra fix --pick",
-                **named,
-            }
-            pick = OwnerPick(finding=finding.stable_id, **values)
+            owner, because, _candidates = finding.metrics.owner_pick_template_defaults(finding.authority_evidence)
+            pick = OwnerPick(finding=finding.stable_id, **{'owner': owner, 'because': because or 'picked with nra fix --pick', **named})
             if not pick.owner:
-                raise ValueError(
-                    f"{finding.detector_id} offers no default owner; "
-                    "pass --pick owner=CANDIDATE"
-                )
+                raise ValueError(f'{finding.detector_id} offers no default owner; pass --pick owner=CANDIDATE')
             picks.append(pick)
         content = json.dumps(dict(named), sort_keys=True).encode()
-        return cls(
-            path="<nra fix --pick>",
-            digest=hashlib.sha256(content).hexdigest(),
-            picks=tuple(picks),
-        )
+        return cls(path='<nra fix --pick>', digest=hashlib.sha256(content).hexdigest(), picks=tuple(picks))
 
     @classmethod
     def read(cls, path: Path) -> OwnerPicks:

@@ -817,8 +817,7 @@ class SubmittedSourceCorpus(PythonModuleInputs, ActivatedCorpus):
     def _parsed_module(self, identity: PythonModulePathIdentity) -> ParsedModule:
         parsed = self._parsed_by_identity
         if identity not in parsed:
-            file = self._files_by_resolved_path[identity.resolved_path]
-            parsed[identity] = file.for_identity(identity).parse()
+            parsed[identity] = self._files_by_resolved_path[identity.resolved_path].for_identity(identity).parse()
         return parsed[identity]
 
     def _source_root(self, root: Path) -> SubmittedSourceRoot:

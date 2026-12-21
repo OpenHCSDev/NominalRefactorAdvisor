@@ -790,11 +790,7 @@ class _ForwarderSuspensionProbe(ast.NodeVisitor):
 
 
 def _forwarder_name_reads(root: ast.AST) -> list[str]:
-    _result: list[str] = []
-    for node in iter_ast_nodes(root, ast.Name):
-        if isinstance(node.ctx, ast.Load):
-            _result.append(node.id)
-    return _result
+    return [node.id for node in iter_ast_nodes(root, ast.Name) if isinstance(node.ctx, ast.Load)]
 
 
 class _ForwarderAstHelper(ast.NodeTransformer):
@@ -1715,18 +1711,9 @@ def _forwarded_names_tables(snapshot: CodemodSourceSnapshot, source_path: str, f
 
 def _forwarded_names_imports_into(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody, file_path: str) -> tuple[ModuleImportMutation, ...]:
     graph = snapshot.module_import_graph
-    source_module = snapshot.module_nodes_by_file_path[source_path]
-    unshadowed = frozenset(dir(builtins)) - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(source_module.body)
+    unshadowed = frozenset(dir(builtins)) - LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(snapshot.module_nodes_by_file_path[source_path].body)
     consumer = ModuleSymbolTable.indexed(snapshot, file_path)
-    return tuple(
-        ModuleImportMutation.from_source(
-            file_path=file_path,
-            import_source=import_source,
-            rationale=f"The inlined call reads {name!r}.",
-        )
-        for name in sorted(forwarder.free_names - unshadowed)
-        for import_source in _forwarded_names_imports_for(snapshot, source_path, forwarder, graph, consumer, name)
-    )
+    return tuple((ModuleImportMutation.from_source(file_path=file_path, import_source=import_source, rationale=f'The inlined call reads {name!r}.') for name in sorted(forwarder.free_names - unshadowed) for import_source in _forwarded_names_imports_for(snapshot, source_path, forwarder, graph, consumer, name)))
 
 
 def _forwarded_names_imports_for(snapshot: CodemodSourceSnapshot, source_path: str, forwarder: _Forwarder | _StandaloneForwarderBody, graph: SourceModuleImportGraph, consumer: ModuleSymbolTable, name: str) -> Iterator[str]:

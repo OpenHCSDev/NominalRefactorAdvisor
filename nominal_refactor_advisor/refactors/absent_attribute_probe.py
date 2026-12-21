@@ -175,39 +175,31 @@ def _enclosing_if_with_sole_test(
     return None
 
 
-def _fold_dead_if_statement(
-    geometry: SourceTextGeometry,
-    if_node: ast.If,
-    parent_stmts: list[ast.stmt],
-) -> tuple[int, int, str] | None:
+def _fold_dead_if_statement(geometry: SourceTextGeometry, if_node: ast.If, parent_stmts: list[ast.stmt]) -> tuple[int, int, str] | None:
     offsets = geometry.node_offsets(if_node)
     if offsets is None:
         return None
     start, end = offsets
-    line_start = geometry.source.rfind("\n", 0, start) + 1
+    line_start = geometry.source.rfind('\n', 0, start) + 1
     indent = geometry.source[line_start:start]
     if not if_node.orelse:
         if len(parent_stmts) == 1:
-            return (start, end, "pass")
-        line_end = geometry.source.find("\n", end)
+            return (start, end, 'pass')
+        line_end = geometry.source.find('\n', end)
         delete_end = line_end + 1 if line_end != -1 else end
-        return (line_start, delete_end, "")
-    # Non-empty else branch (not an elif)
+        return (line_start, delete_end, '')
     if len(if_node.orelse) == 1 and isinstance(if_node.orelse[0], ast.If):
-        first_else = if_node.orelse[0]
-        else_offsets = geometry.node_offsets(first_else)
+        else_offsets = geometry.node_offsets(if_node.orelse[0])
         if else_offsets is not None:
-            else_line = geometry.source[
-                geometry.source.rfind("\n", 0, else_offsets[0]) + 1 : else_offsets[0] + 4
-            ]
-            if else_line.lstrip().startswith("elif"):
+            else_line = geometry.source[geometry.source.rfind('\n', 0, else_offsets[0]) + 1:else_offsets[0] + 4]
+            if else_line.lstrip().startswith('elif'):
                 return None
     first_offsets = geometry.node_offsets(if_node.orelse[0])
     last_offsets = geometry.node_offsets(if_node.orelse[-1])
     if first_offsets is None or last_offsets is None:
         return None
-    else_block_start = geometry.source.rfind("\n", 0, first_offsets[0]) + 1
-    raw_else = geometry.source[else_block_start : last_offsets[1]]
+    else_block_start = geometry.source.rfind('\n', 0, first_offsets[0]) + 1
+    raw_else = geometry.source[else_block_start:last_offsets[1]]
     dedented = textwrap.dedent(raw_else)
     reindented = textwrap.indent(dedented, indent)
     return (line_start, end, reindented)

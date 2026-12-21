@@ -275,26 +275,13 @@ class SkippedCodemodGroup(_SkippedCodemodClassification):
         }
 
     @classmethod
-    def group_steps(
-        cls,
-        steps: Sequence[SkippedCodemodStep],
-    ) -> tuple[SkippedCodemodGroup, ...]:
+    def group_steps(cls, steps: Sequence[SkippedCodemodStep]) -> tuple[SkippedCodemodGroup, ...]:
         grouped: dict[tuple[str, tuple[NeededInput, ...], str], list[SkippedCodemodStep]] = {}
         for step in steps:
             needs = step.needed_inputs or (NeededInput.UNTYPED,)
-            key = (step.bucket, needs, step.verb_name)
-            grouped.setdefault(key, []).append(step)
-        groups = [
-            cls(
-                verb_name=verb_name,
-                needed_inputs=needs,
-                step_indices=tuple(step.step_index for step in members),
-            )
-            for (_bucket, needs, verb_name), members in grouped.items()
-        ]
-        groups.sort(
-            key=lambda g: (-g.step_count, g.bucket, g.verb_name, g.needed_input_values)
-        )
+            grouped.setdefault((step.bucket, needs, step.verb_name), []).append(step)
+        groups = [cls(verb_name=verb_name, needed_inputs=needs, step_indices=tuple((step.step_index for step in members))) for (_bucket, needs, verb_name), members in grouped.items()]
+        groups.sort(key=lambda g: (-g.step_count, g.bucket, g.verb_name, g.needed_input_values))
         return tuple(groups)
 
 
@@ -1947,49 +1934,22 @@ def _module_has_function_local_import(module_node: ast.Module) -> bool:
     return False
 
 
-def promote_guarded_import_operations(
-    source_path: str | Path,
-    snapshot: CodemodSourceSnapshot | Path | str | None = None,
-) -> tuple[PromoteGuardedImportOperation, ...]:
+def promote_guarded_import_operations(source_path: str | Path, snapshot: CodemodSourceSnapshot | Path | str | None=None) -> tuple[PromoteGuardedImportOperation, ...]:
     """One promotion per module the file's `if TYPE_CHECKING:` guards import from."""
-
     resolved = _resolved_posix(source_path)
-    if snapshot is None:
-        resolved_snapshot = snapshot_from_paths(source_path)
-    elif isinstance(snapshot, (str, Path)):
-        resolved_snapshot = snapshot_from_paths(snapshot)
-    else:
-        resolved_snapshot = snapshot
+    resolved_snapshot = snapshot_from_paths(source_path) if snapshot is None else snapshot_from_paths(snapshot) if isinstance(snapshot, (str, Path)) else snapshot
     module_node = resolved_snapshot.module_nodes_by_file_path.get(resolved)
     if module_node is None:
-        raise NeedsInput(
-            f"{resolved} is not in the loaded source snapshot",
-            NeededInput.SOURCE_CHANGE,
-        )
+        raise NeedsInput(f'{resolved} is not in the loaded source snapshot', NeededInput.SOURCE_CHANGE)
     names_by_module: dict[str, list[str]] = {}
-    for statement in ImportFromStatement.within(
-        ModuleImportScope.TYPE_CHECKING.import_statements(module_node)
-    ):
+    for statement in ImportFromStatement.within(ModuleImportScope.TYPE_CHECKING.import_statements(module_node)):
         module = ImportFromModuleName.from_node(cast(ast.ImportFrom, statement)).source
-        names_by_module.setdefault(module, []).extend(alias.name for alias in statement.names)
+        names_by_module.setdefault(module, []).extend((alias.name for alias in statement.names))
     if not names_by_module:
         if _module_has_function_local_import(module_node):
-            raise NeedsInput(
-                f"{resolved} has no `if TYPE_CHECKING:` guarded `from ... import` to promote, "
-                "but has function-local imports; use `promote_local_import_operations(...)` / "
-                "`PromoteLocalImportsOperation` (`nra codemod promote-local-imports`) for "
-                "cycle-checked local-import promotion",
-                NeededInput.SOURCE_CHANGE,
-            )
-        raise NeedsInput(f"{resolved} has no guarded `from ... import` to promote", NeededInput.SOURCE_CHANGE)
-    return tuple(
-        PromoteGuardedImportOperation(
-            target=SourceRewriteTarget(file_path=resolved),
-            module_name=module,
-            import_names=tuple(names),
-        )
-        for module, names in names_by_module.items()
-    )
+            raise NeedsInput(f'{resolved} has no `if TYPE_CHECKING:` guarded `from ... import` to promote, but has function-local imports; use `promote_local_import_operations(...)` / `PromoteLocalImportsOperation` (`nra codemod promote-local-imports`) for cycle-checked local-import promotion', NeededInput.SOURCE_CHANGE)
+        raise NeedsInput(f'{resolved} has no guarded `from ... import` to promote', NeededInput.SOURCE_CHANGE)
+    return tuple((PromoteGuardedImportOperation(target=SourceRewriteTarget(file_path=resolved), module_name=module, import_names=tuple(names)) for module, names in names_by_module.items()))
 
 
 def promote_local_import_operations(source_path: str | Path, snapshot: CodemodSourceSnapshot | Path | str | None=None, *, only: Iterable[str]=()) -> tuple[PromoteLocalImportsOperation, ...]:
@@ -4004,106 +3964,42 @@ def _parse_chain_step_items(
     return items
 
 
-def _run_chain_cleanup_passes(
-    *,
-    base_snapshot: CodemodSourceSnapshot,
-    active_snapshot: CodemodSourceSnapshot,
-    changed_paths: set[str],
-    deleted_paths: set[str],
-    proved_operations: list[RefactorRecipeOperation],
-    stage_reports: list[CodemodPlanSequenceStageReport],
-    round_index: int,
-    budget: _ChainTimeBudget,
-) -> tuple[CodemodSourceSnapshot, int]:
+def _run_chain_cleanup_passes(*, base_snapshot: CodemodSourceSnapshot, active_snapshot: CodemodSourceSnapshot, changed_paths: set[str], deleted_paths: set[str], proved_operations: list[RefactorRecipeOperation], stage_reports: list[CodemodPlanSequenceStageReport], round_index: int, budget: _ChainTimeBudget) -> tuple[CodemodSourceSnapshot, int]:
     """Prune newly-unused F401 imports and remove emptied non-entry modules after a chain."""
-
     cleanup_waves = 0
-    surviving_changed = tuple(
-        path
-        for path in sorted(changed_paths - deleted_paths)
-        if path in active_snapshot.sources_by_file_path
-    )
+    surviving_changed = tuple((path for path in sorted(changed_paths - deleted_paths) if path in active_snapshot.sources_by_file_path))
     if not surviving_changed or budget.is_exhausted():
-        return active_snapshot, cleanup_waves
-
+        return (active_snapshot, cleanup_waves)
     prune_items: list[_WaveStepSpec] = []
     for idx, file_path in enumerate(surviving_changed, start=1):
         if file_path not in base_snapshot.sources_by_file_path:
             continue
-        unused = newly_unused_import_names(
-            before_mod=base_snapshot.parsed_module_for_source_path(file_path),
-            after_mod=active_snapshot.parsed_module_for_source_path(file_path),
-            snapshot=active_snapshot,
-        )
+        unused = newly_unused_import_names(before_mod=base_snapshot.parsed_module_for_source_path(file_path), after_mod=active_snapshot.parsed_module_for_source_path(file_path), snapshot=active_snapshot)
         if not unused:
             continue
-        prune_op = PruneUnusedImportsOperation(
-            target=SourceRewriteTarget(file_path=file_path),
-            candidate_names=unused,
-            rationale="Prune newly-unused F401 imports after codemod chain.",
-        )
-        prune_items.append(
-            (idx, "prune-unused-imports", _static_step_builder(_as_sequence(prune_op).documents[0]))
-        )
-
+        prune_op = PruneUnusedImportsOperation(target=SourceRewriteTarget(file_path=file_path), candidate_names=unused, rationale='Prune newly-unused F401 imports after codemod chain.')
+        prune_items.append((idx, 'prune-unused-imports', _static_step_builder(_as_sequence(prune_op).documents[0])))
     if prune_items:
-        cleanup_skips: list[SkippedCodemodStep] = []
-        prune_outcome = _execute_disjoint_waves(
-            prune_items,
-            active_snapshot,
-            anchor_snapshot=base_snapshot,
-            round_index=round_index,
-            skipped_steps=cleanup_skips,
-            budget=budget,
-        )
+        prune_outcome = _execute_disjoint_waves(prune_items, active_snapshot, anchor_snapshot=base_snapshot, round_index=round_index, skipped_steps=[], budget=budget)
         if prune_outcome.proved_operations:
             proved_operations.extend(prune_outcome.proved_operations)
             stage_reports.extend(prune_outcome.stage_reports)
             cleanup_waves += prune_outcome.waves_executed
             active_snapshot = prune_outcome.active_snapshot
-            CodemodProgress.phase(
-                f"cleanup: pruned newly-unused imports in {len(prune_outcome.proved_operations)} file(s)"
-            )
-
+            CodemodProgress.phase(f'cleanup: pruned newly-unused imports in {len(prune_outcome.proved_operations)} file(s)')
     if budget.is_exhausted():
-        return active_snapshot, cleanup_waves
-
+        return (active_snapshot, cleanup_waves)
     emptied_removed = 0
     for file_path in surviving_changed:
         if file_path not in active_snapshot.sources_by_file_path:
             continue
         if is_package_entry_path(file_path):
             continue
-        if not module_is_declaration_empty(
-            active_snapshot.parsed_module_for_source_path(file_path).module
-        ):
+        if not module_is_declaration_empty(active_snapshot.parsed_module_for_source_path(file_path).module):
             continue
-        candidates: tuple[tuple[str, RefactorRecipeOperation], ...] = (
-            (
-                "dissolve",
-                dissolve_module_operation(
-                    file_path,
-                    rationale="Dissolve module emptied by codemod chain.",
-                ),
-            ),
-            (
-                "delete-dead-module",
-                delete_dead_module_operation(
-                    file_path,
-                    rationale="Delete dead module emptied by codemod chain.",
-                ),
-            ),
-        )
+        candidates: tuple[tuple[str, RefactorRecipeOperation], ...] = (('dissolve', dissolve_module_operation(file_path, rationale='Dissolve module emptied by codemod chain.')), ('delete-dead-module', delete_dead_module_operation(file_path, rationale='Delete dead module emptied by codemod chain.')))
         for verb_name, candidate_op in candidates:
-            empty_skips: list[SkippedCodemodStep] = []
-            empty_outcome = _execute_disjoint_waves(
-                ((1, verb_name, _static_step_builder(_as_sequence(candidate_op).documents[0])),),
-                active_snapshot,
-                anchor_snapshot=base_snapshot,
-                round_index=round_index,
-                skipped_steps=empty_skips,
-                budget=budget,
-            )
+            empty_outcome = _execute_disjoint_waves(((1, verb_name, _static_step_builder(_as_sequence(candidate_op).documents[0])),), active_snapshot, anchor_snapshot=base_snapshot, round_index=round_index, skipped_steps=[], budget=budget)
             if empty_outcome.proved_operations:
                 proved_operations.extend(empty_outcome.proved_operations)
                 stage_reports.extend(empty_outcome.stage_reports)
@@ -4113,8 +4009,8 @@ def _run_chain_cleanup_passes(
                 emptied_removed += len(empty_outcome.deleted_file_paths)
                 break
     if emptied_removed:
-        CodemodProgress.phase(f"cleanup: removed {emptied_removed} emptied module(s)")
-    return active_snapshot, cleanup_waves
+        CodemodProgress.phase(f'cleanup: removed {emptied_removed} emptied module(s)')
+    return (active_snapshot, cleanup_waves)
 
 
 class ChainCodemodVerb(CodemodCliVerb):
@@ -4398,65 +4294,29 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     verb_cls = options.verb
     roots = options.roots
     try:
-        with (
-            CodemodProgress.run(),
-            _codemod_path_roots(_normalize_roots(roots)),
-        ):
+        with CodemodProgress.run(), _codemod_path_roots(_normalize_roots(roots)):
             CodemodProgress.phase(f"parsing {', '.join(map(str, roots))}")
-            snapshot = snapshot_from_paths(
-                roots,
-                include_tests=options.source_policy.include_tests,
-                auto_context=options.auto_context,
-                context_roots=options.context_roots,
-                exclude_paths=options.exclude_paths,
-                mutate_siblings=options.mutate_siblings,
-                read_only_paths=options.read_only_paths,
-            )
-            CodemodProgress.phase(f"parsed {len(snapshot.parsed_modules)} modules; proving `{args.verb}`")
-            execution = verb_cls.execute_on_snapshot(
-                args,
-                snapshot,
-                apply=False,
-            )
+            snapshot = snapshot_from_paths(roots, include_tests=options.source_policy.include_tests, auto_context=options.auto_context, context_roots=options.context_roots, exclude_paths=options.exclude_paths, mutate_siblings=options.mutate_siblings, read_only_paths=options.read_only_paths)
+            CodemodProgress.phase(f'parsed {len(snapshot.parsed_modules)} modules; proving `{args.verb}`')
+            execution = verb_cls.execute_on_snapshot(args, snapshot, apply=False)
             operations = execution.operations
             result = execution.result
             skipped_steps = execution.skipped_steps
             internal_errors = execution.internal_errors
-            string_outcome = verb_cls.post_execution_string_outcome(
-                args=args, snapshot=snapshot, result=result, roots=roots,
-            )
+            string_outcome = verb_cls.post_execution_string_outcome(args=args, snapshot=snapshot, result=result, roots=roots)
             execution = replace(execution, string_outcome=string_outcome)
-            write_report = snapshot.read_only_write_report(
-                execution.write_paths,
-                (verb_cls.verb_name,),
-            )
+            write_report = snapshot.read_only_write_report(execution.write_paths, (verb_cls.verb_name,))
             if write_report is not None:
                 raise CodemodOperationPreflightError(write_report)
             if options.apply:
                 execution = execution.publish()
                 result = execution.result
-    except (
-        CodemodOperationPreflightError,
-        CodemodPlanPreflightError,
-        CodemodLexicalScopeError,
-        FileNotFoundError,
-        ValueError,
-    ) as error:
+    except (CodemodOperationPreflightError, CodemodPlanPreflightError, CodemodLexicalScopeError, FileNotFoundError, ValueError) as error:
         if options.json:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "error_type": type(error).__name__,
-                        "error": str(error),
-                    },
-                    indent=2,
-                )
-            )
+            print(json.dumps({'ok': False, 'error_type': type(error).__name__, 'error': str(error)}, indent=2))
         else:
-            print(f"ERROR ({type(error).__name__}): {error}", file=sys.stderr)
+            print(f'ERROR ({type(error).__name__}): {error}', file=sys.stderr)
         return 1
-
     cwd = Path.cwd().resolve()
     created = result.created_file_paths
     modified = execution.modified_file_paths
@@ -4467,154 +4327,88 @@ def _execute_codemod_argv(invocation: CodemodInvocation) -> int:
     dry_run_clean = not result.applied and result.is_clean
     has_edits = bool(created or modified or deleted)
     if dry_run_clean and has_edits:
-        preview_label = (
-            operations[0].operation_key()
-            if len(operations) == 1
-            else verb_cls.verb_name
-        )
-        preview_patch = RetainedPreviewPatch.from_sources(
-            operation_label=preview_label,
-            unified_diff=execution.unified_diff,
-            before_sources=execution.before_sources,
-            after_sources=execution.after_sources,
-            created_paths=created,
-            modified_paths=modified,
-            deleted_paths=deleted,
-        )
-        if active_operation is not None:
-            target_patch_path = ReceiptJournal.default().preview_patch_path(active_operation)
-        else:
-            target_patch_path = (
-                advisor_cache_layout.persistent_cache_home()
-                / "preview-patches"
-                / f"{preview_patch.content_digest()[:16]}.json"
-            )
+        preview_label = operations[0].operation_key() if len(operations) == 1 else verb_cls.verb_name
+        preview_patch = RetainedPreviewPatch.from_sources(operation_label=preview_label, unified_diff=execution.unified_diff, before_sources=execution.before_sources, after_sources=execution.after_sources, created_paths=created, modified_paths=modified, deleted_paths=deleted)
+        target_patch_path = ReceiptJournal.default().preview_patch_path(active_operation) if active_operation is not None else advisor_cache_layout.persistent_cache_home() / 'preview-patches' / f'{preview_patch.content_digest()[:16]}.json'
         preview_patch_path = preview_patch.save(target_patch_path)
-
     if options.json:
-        payload: dict[str, object] = {
-            "ok": result.is_clean,
-            "applied": result.applied,
-            "operation": (
-                json_report_object(operations[0])
-                if len(operations) == 1
-                else [json_report_object(operation) for operation in operations]
-            ),
-            "proved_step_count": len(operations),
-            "classes_delta": result.classes_delta,
-            "net_loc_delta": execution.net_loc_delta,
-            "created_files": list(created),
-            "modified_files": list(modified),
-            "deleted_files": list(deleted),
-            "written_files": list(execution.written_paths),
-            "write_paths": list(execution.write_paths),
-        }
-        follow_ups = tuple(
-            dict.fromkeys(
-                note
-                for operation in operations
-                for note in operation.factoring_follow_ups(
-                    net_loc_delta=result.net_loc_delta,
-                    classes_delta=result.classes_delta,
-                )
-            )
-        )
+        payload: dict[str, object] = {'ok': result.is_clean, 'applied': result.applied, 'operation': json_report_object(operations[0]) if len(operations) == 1 else [json_report_object(operation) for operation in operations], 'proved_step_count': len(operations), 'classes_delta': result.classes_delta, 'net_loc_delta': execution.net_loc_delta, 'created_files': list(created), 'modified_files': list(modified), 'deleted_files': list(deleted), 'written_files': list(execution.written_paths), 'write_paths': list(execution.write_paths)}
+        follow_ups = tuple(dict.fromkeys((note for operation in operations for note in operation.factoring_follow_ups(net_loc_delta=result.net_loc_delta, classes_delta=result.classes_delta))))
         if follow_ups:
-            payload["factoring_follow_ups"] = list(follow_ups)
+            payload['factoring_follow_ups'] = list(follow_ups)
         if result.waves_executed:
-            payload["waves_executed"] = result.waves_executed
+            payload['waves_executed'] = result.waves_executed
         if result.rounds_executed:
-            payload["rounds_executed"] = result.rounds_executed
+            payload['rounds_executed'] = result.rounds_executed
         if result.budget_exhausted:
-            payload["budget_exhausted"] = True
-            payload["remaining_step_count"] = result.remaining_step_count
+            payload['budget_exhausted'] = True
+            payload['remaining_step_count'] = result.remaining_step_count
         if string_outcome.rewritten_files:
-            payload["rewritten_string_files"] = list(string_outcome.rewritten_files)
-            payload["rewritten_string_count"] = string_outcome.rewritten_count
+            payload['rewritten_string_files'] = list(string_outcome.rewritten_files)
+            payload['rewritten_string_count'] = string_outcome.rewritten_count
         if string_refs:
-            payload["remaining_string_references"] = [ref.to_dict() for ref in string_refs]
+            payload['remaining_string_references'] = [ref.to_dict() for ref in string_refs]
         if skipped_steps:
             skip_groups = SkippedCodemodGroup.group_steps(skipped_steps)
-            payload["skipped_step_count"] = len(skipped_steps)
-            payload["skip_groups"] = [group.to_dict() for group in skip_groups]
-            payload["skipped_steps"] = [step.to_dict() for step in skipped_steps]
+            payload['skipped_step_count'] = len(skipped_steps)
+            payload['skip_groups'] = [group.to_dict() for group in skip_groups]
+            payload['skipped_steps'] = [step.to_dict() for step in skipped_steps]
         if internal_errors:
-            payload["internal_error_count"] = len(internal_errors)
-            payload["internal_errors"] = [step.to_dict() for step in internal_errors]
+            payload['internal_error_count'] = len(internal_errors)
+            payload['internal_errors'] = [step.to_dict() for step in internal_errors]
         if preview_patch_path is not None:
-            payload["preview_patch_path"] = str(preview_patch_path)
+            payload['preview_patch_path'] = str(preview_patch_path)
         if active_operation is not None:
-            payload["operation"] = active_operation.hex
+            payload['operation'] = active_operation.hex
         if options.diff:
-            payload["unified_diff"] = execution.unified_diff
+            payload['unified_diff'] = execution.unified_diff
         print(json.dumps(payload, indent=2))
         return 0 if result.is_clean else 1
-
-    mode_label = "APPLIED" if result.applied else "DRY-RUN"
+    mode_label = 'APPLIED' if result.applied else 'DRY-RUN'
     if len(operations) == 1:
         operation_label = operations[0].operation_key()
     else:
-        wave_parts = [f"{len(operations)} stages"]
+        wave_parts = [f'{len(operations)} stages']
         if result.waves_executed:
-            wave_parts.append(f"{result.waves_executed} waves")
+            wave_parts.append(f'{result.waves_executed} waves')
         if result.rounds_executed:
-            wave_parts.append(f"{result.rounds_executed} rounds")
+            wave_parts.append(f'{result.rounds_executed} rounds')
         operation_label = f"{verb_cls.verb_name} ({', '.join(wave_parts)})"
-    print(
-        f"{mode_label} {operation_label}: "
-        f"{len(created)} created, {len(modified)} modified, {len(deleted)} deleted | "
-        f"classes {result.classes_delta:+d} | net LOC {execution.net_loc_delta:+d}"
-    )
+    print(f'{mode_label} {operation_label}: {len(created)} created, {len(modified)} modified, {len(deleted)} deleted | classes {result.classes_delta:+d} | net LOC {execution.net_loc_delta:+d}')
     for path in created:
-        print(f"  + {_relative_display(path, cwd)}")
+        print(f'  + {_relative_display(path, cwd)}')
     for path in modified:
-        print(f"  ~ {_relative_display(path, cwd)}")
+        print(f'  ~ {_relative_display(path, cwd)}')
     for path in deleted:
-        print(f"  - {_relative_display(path, cwd)}")
-    for rewrite_line in format_string_rewrite_lines(
-        string_outcome, cwd=cwd, applied=result.applied
-    ):
+        print(f'  - {_relative_display(path, cwd)}')
+    for rewrite_line in format_string_rewrite_lines(string_outcome, cwd=cwd, applied=result.applied):
         print(rewrite_line)
     for audit_line in format_string_audit_lines(string_refs, cwd=cwd):
         print(audit_line)
     verb_cls.emit_post_run_hints(args, result, cwd)
     if result.budget_exhausted:
-        print(
-            f"BUDGET REACHED: committed {len(operations)} proved stage(s); "
-            f"{result.remaining_step_count} pending step(s) left unstarted (re-run to continue)."
-        )
+        print(f'BUDGET REACHED: committed {len(operations)} proved stage(s); {result.remaining_step_count} pending step(s) left unstarted (re-run to continue).')
     if skipped_steps:
         skip_groups = SkippedCodemodGroup.group_steps(skipped_steps)
-        print(f"SKIPPED {len(skipped_steps)} unproved step(s) in {len(skip_groups)} group(s):")
+        print(f'SKIPPED {len(skipped_steps)} unproved step(s) in {len(skip_groups)} group(s):')
         for group in skip_groups:
-            needs_label = ",".join(group.needed_input_values)
-            print(
-                f"  * [{group.bucket} | {needs_label}] {group.verb_name}: "
-                f"{group.step_count} step(s) {list(group.step_indices)} — {group.unlock_action}"
-            )
+            needs_label = ','.join(group.needed_input_values)
+            print(f'  * [{group.bucket} | {needs_label}] {group.verb_name}: {group.step_count} step(s) {list(group.step_indices)} — {group.unlock_action}')
         for step in skipped_steps:
-            print(
-                f"  ! step {step.step_index} ({step.verb_name}) [{step.error_type}]: {step.error}"
-            )
+            print(f'  ! step {step.step_index} ({step.verb_name}) [{step.error_type}]: {step.error}')
     if internal_errors:
-        print(f"INTERNAL ERRORS ({len(internal_errors)} step(s)):", file=sys.stderr)
+        print(f'INTERNAL ERRORS ({len(internal_errors)} step(s)):', file=sys.stderr)
         for step in internal_errors:
-            print(
-                f"  ! step {step.step_index} ({step.verb_name}) [{step.error_type}]: {step.error}",
-                file=sys.stderr,
-            )
+            print(f'  ! step {step.step_index} ({step.verb_name}) [{step.error_type}]: {step.error}', file=sys.stderr)
     if not result.applied:
         if preview_patch_path is not None:
-            print(f"Saved validated preview patch: {preview_patch_path}")
+            print(f'Saved validated preview patch: {preview_patch_path}')
         if active_operation is not None and preview_patch_path is not None:
-            print(
-                f"Inspect diff: nra operation {active_operation.hex} --show-diff | "
-                f"Apply without re-proving: nra operation {active_operation.hex} --apply"
-            )
+            print(f'Inspect diff: nra operation {active_operation.hex} --show-diff | Apply without re-proving: nra operation {active_operation.hex} --apply')
         else:
-            print("Re-run with --apply to write these edits.")
+            print('Re-run with --apply to write these edits.')
     if options.diff:
         diff_text = execution.unified_diff
         if diff_text:
-            print(diff_text, end="" if diff_text.endswith("\n") else "\n")
+            print(diff_text, end='' if diff_text.endswith('\n') else '\n')
     return 0 if result.is_clean else 1

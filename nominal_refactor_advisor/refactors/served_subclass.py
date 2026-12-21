@@ -123,27 +123,21 @@ class ResolvedServedClass:
     @classmethod
     def require(cls, snapshot: CodemodSourceSnapshot, request: ServedClass) -> ResolvedServedClass:
         source_class = ResolvedClassTarget.from_rewrite_target(snapshot, request.target)
-        module = snapshot.module_nodes_by_file_path[source_class.file_path]
-        if source_class.node not in module.body:
-            raise ValueError(f"Serving {source_class.qualname!r} requires a module-level class")
+        if source_class.node not in snapshot.module_nodes_by_file_path[source_class.file_path].body:
+            raise ValueError(f'Serving {source_class.qualname!r} requires a module-level class')
         if not request.serves(source_class):
-            raise ValueError(
-                f"Served header {request.served_header!r} does not name "
-                f"{source_class.name!r} as a base"
-            )
-        declared_bases = tuple(ast.unparse(base) for base in source_class.node.bases)
-        served_bases = tuple(ast.unparse(base) for base in request.header.bases)
+            raise ValueError(f'Served header {request.served_header!r} does not name {source_class.name!r} as a base')
+        declared_bases = tuple((ast.unparse(base) for base in source_class.node.bases))
+        served_bases = tuple((ast.unparse(base) for base in request.header.bases))
         for base in request.moved_bases:
             if base not in declared_bases:
-                raise ValueError(f"{source_class.qualname!r} has no base {base!r} to move")
+                raise ValueError(f'{source_class.qualname!r} has no base {base!r} to move')
             if base not in served_bases:
-                raise ValueError(f"Served header {request.served_header!r} does not take base {base!r}")
+                raise ValueError(f'Served header {request.served_header!r} does not take base {base!r}')
         members = ClassMemberPromotionStatement.selected(source_class.node, request.member_names)
         resolved = cls(request, source_class, members)
         context = ClassMemberMoveProofContext.between(snapshot, source_class, source_class)
-        served_member_scope_require_safe(source_class, frozenset(request.member_names), members, 
-            context
-        )
+        served_member_scope_require_safe(source_class, frozenset(request.member_names), members, context)
         return resolved
 
     file_path = AliasProperty[str]('source_class.file_path')

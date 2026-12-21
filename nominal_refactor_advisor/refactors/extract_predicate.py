@@ -568,34 +568,22 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
         args = ", ".join(params)
         return f"{caller_kind.call_prefix(cls_name)}.{self.helper_name}({args})"
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         predicate_ast, target_dump = self._parse_predicate()
         source_path = self.target.file_path
         parsed = snapshot.parsed_module_for_source_path(source_path)
-
         locator = _ClassLocateVisitor(self.class_qualname)
         locator.visit(parsed.module)
         cls_node = locator.matched_class
         if cls_node is None:
-            raise ValueError(
-                f"class {self.class_qualname!r} not found in {source_path!r}"
-            )
-
+            raise ValueError(f'class {self.class_qualname!r} not found in {source_path!r}')
         members = _DirectClassMemberCollector()
         members.collect(cls_node)
         if self.helper_name in members.member_names:
-            raise ValueError(
-                f"class {self.class_qualname!r} already defines member {self.helper_name!r}"
-            )
-
+            raise ValueError(f'class {self.class_qualname!r} already defines member {self.helper_name!r}')
         allowed_methods = frozenset(self.method_names) if self.method_names else None
         matched_methods: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
-        matched_nodes: list[
-            tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]
-        ] = []
+        matched_nodes: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]] = []
         for method in members.methods:
             if allowed_methods is not None and method.name not in allowed_methods:
                 continue
@@ -604,74 +592,36 @@ class ExtractPredicateOperation(RepositorySourceReprovedOperation):
             if matcher.matches:
                 matched_methods.append(method)
                 matched_nodes.append((method, matcher.matches))
-
         if len(matched_methods) < 2:
-            raise ValueError(
-                f"expected at least 2 sibling methods on {self.class_qualname!r} "
-                f"matching {self.predicate_expr!r}, found {len(matched_methods)}"
-            )
-
+            raise ValueError(f'expected at least 2 sibling methods on {self.class_qualname!r} matching {self.predicate_expr!r}, found {len(matched_methods)}')
         narrowing_losses = narrowing_loss_sites(predicate_ast, matched_methods)
         if narrowing_losses:
-            sites = ", ".join(
-                f"{m_name}:{line} dereferences `{expr}`"
-                for m_name, line, expr in narrowing_losses
-            )
-            narrowed_expr = narrowing_losses[0][2]
-            raise ValueError(
-                f"extracting {self.predicate_expr!r} into a `-> bool` helper would lose "
-                f"Optional/type narrowing ({sites}); instead extract a helper that returns the "
-                f"narrowed value `{narrowed_expr}` (or `None`) so callers keep static narrowing"
-            )
-
+            sites = ', '.join((f'{m_name}:{line} dereferences `{expr}`' for m_name, line, expr in narrowing_losses))
+            raise ValueError(f'extracting {self.predicate_expr!r} into a `-> bool` helper would lose Optional/type narrowing ({sites}); instead extract a helper that returns the narrowed value `{narrowing_losses[0][2]}` (or `None`) so callers keep static narrowing')
         free_names = _ordered_free_load_names(predicate_ast)
         kinds = [_MethodKindInfo.from_method(method) for method in matched_methods]
         helper_kind, param_candidates = self._select_helper_kind(free_names, kinds)
-
         locals_by_method: list[_MethodLocalCollector] = []
         for method in matched_methods:
             collector = _MethodLocalCollector(parsed.source)
             collector.collect_method(method)
             locals_by_method.append(collector)
-
-        params = self._resolve_params(
-            param_candidates, matched_methods, locals_by_method
-        )
+        params = self._resolve_params(param_candidates, matched_methods, locals_by_method)
         annotations = _shared_param_annotations(params, locals_by_method)
-
         line_offsets = _line_start_offsets(parsed.source)
         lines = parsed.source.splitlines(keepends=True)
         first_method = matched_methods[0]
         insert_line = _method_start_line(first_method)
-        indent = " " * first_method.col_offset
+        indent = ' ' * first_method.col_offset
         insert_offset = line_offsets[insert_line - 1]
         helper_source = self._render_helper(helper_kind, params, annotations, indent)
-
-        replacements: list[SourceTextSpanReplacement] = [
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=insert_offset,
-                end_offset=insert_offset,
-                replacement_source=helper_source,
-            )
-        ]
+        replacements: list[SourceTextSpanReplacement] = [SourceTextSpanReplacement.from_offsets(start_offset=insert_offset, end_offset=insert_offset, replacement_source=helper_source)]
         for (_method, nodes), kind in zip(matched_nodes, kinds, strict=True):
             call_expr = self._call_expression(kind, cls_node.name, params)
             for expr_node in nodes:
                 start_off, end_off = _expr_char_span(expr_node, line_offsets, lines)
-                replacements.append(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=start_off,
-                        end_offset=end_off,
-                        replacement_source=call_expr,
-                    )
-                )
-
-        return (
-            SourceTextGeometry(parsed.source).nominal_edit(
-                file_path=source_path,
-                replacements=tuple(replacements),
-            ),
-        )
+                replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=start_off, end_offset=end_off, replacement_source=call_expr))
+        return (SourceTextGeometry(parsed.source).nominal_edit(file_path=source_path, replacements=tuple(replacements)),)
 
 
 _BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
@@ -790,8 +740,7 @@ def _record_module_stmt(stmt: ast.stmt, bindings: _ModuleBindings) -> None:
             for alias in stmt.names:
                 if alias.name == '*':
                     continue
-                bound = alias.asname or alias.name
-                bindings.import_bindings[bound] = (resolved_module, alias.name)
+                bindings.import_bindings[alias.asname or alias.name] = (resolved_module, alias.name)
 
 
 class _ModuleTypeResolver:
@@ -1159,10 +1108,7 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
             )
         raise ValueError("; ".join(errors))
 
-    def source_edits_from_snapshot(
-        self,
-        snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         predicate_ast, target_dump = self._parse_predicate()
         owner_search_paths: tuple[str, ...]
         if self.owner_file_path is not None:
@@ -1172,46 +1118,26 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
         else:
             owner_search_paths = tuple(sorted(snapshot.module_nodes_by_file_path))
             single_file_scoped = False
-
-        owner = _resolve_owner_class(
-            snapshot,
-            self.owner_qualname,
-            owner_search_paths,
-            single_file_scoped=single_file_scoped,
-        )
-        if self.helper_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(
-            owner.source_authority.node.body
-        ):
-            raise ValueError(
-                f"owner class {owner.fqn!r} already defines {self.helper_name!r}"
-            )
+        owner = _resolve_owner_class(snapshot, self.owner_qualname, owner_search_paths, single_file_scoped=single_file_scoped)
+        if self.helper_name in LEXICAL_SCOPE_BINDING_AUTHORITY.bound_names(owner.source_authority.node.body):
+            raise ValueError(f'owner class {owner.fqn!r} already defines {self.helper_name!r}')
         if owner.source_authority.node.body and owner.source_authority.node.body[0].lineno == owner.source_authority.node.lineno:
-            raise ValueError(
-                f"owner class {owner.fqn!r} keeps its body on the class header line"
-            )
-
+            raise ValueError(f'owner class {owner.fqn!r} keeps its body on the class header line')
         target_file_path = self.target.file_path
         if target_file_path is None:
-            raise ValueError("extract-predicate-to-owner requires a target file_path")
+            raise ValueError('extract-predicate-to-owner requires a target file_path')
         consumer_parsed = snapshot.parsed_module_for_source_path(target_file_path)
         consumer_path = consumer_parsed.file_path
         consumer_functions: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
         for stmt in consumer_parsed.module.body:
             _collect_consumer_funcs_in_stmt(stmt, (), consumer_functions)
-
         allowed = frozenset(self.consumer_symbols) if self.consumer_symbols else None
         if allowed is not None:
             available = {q for q, _ in consumer_functions}
             missing = sorted(allowed - available)
             if missing:
-                raise ValueError(
-                    f"consumer symbol(s) not found in {consumer_path!r}: "
-                    f"{', '.join(missing)}"
-                )
-
-        matched: list[
-            tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]
-        ] = []
+                raise ValueError(f"consumer symbol(s) not found in {consumer_path!r}: {', '.join(missing)}")
+        matched: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef, list[ast.expr]]] = []
         for qualname, func in consumer_functions:
             if allowed is not None and qualname not in allowed:
                 continue
@@ -1219,41 +1145,22 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
             matcher.visit(func)
             if matcher.matches:
                 matched.append((qualname, func, matcher.matches))
-
         if not matched:
-            raise ValueError(
-                f"no occurrences of {self.predicate_expr!r} found in {consumer_path!r}"
-            )
-
+            raise ValueError(f'no occurrences of {self.predicate_expr!r} found in {consumer_path!r}')
         matched_funcs = [(qualname, func) for qualname, func, _ in matched]
-        narrowing_losses = narrowing_loss_sites(
-            predicate_ast, [func for _, func in matched_funcs]
-        )
+        narrowing_losses = narrowing_loss_sites(predicate_ast, [func for _, func in matched_funcs])
         if narrowing_losses:
-            sites = ", ".join(
-                f"{m_name}:{line} dereferences `{expr}`"
-                for m_name, line, expr in narrowing_losses
-            )
-            narrowed_expr = narrowing_losses[0][2]
-            raise ValueError(
-                f"extracting {self.predicate_expr!r} into a `-> bool` method on "
-                f"{owner.fqn!r} would lose Optional/type narrowing ({sites}); "
-                f"instead extract a helper returning `{narrowed_expr}` (or `None`)"
-            )
-
+            sites = ', '.join((f'{m_name}:{line} dereferences `{expr}`' for m_name, line, expr in narrowing_losses))
+            raise ValueError(f'extracting {self.predicate_expr!r} into a `-> bool` method on {owner.fqn!r} would lose Optional/type narrowing ({sites}); instead extract a helper returning `{narrowing_losses[0][2]}` (or `None`)')
         consumer_resolver = _ModuleTypeResolver(snapshot, consumer_path)
         owner_resolver = _ModuleTypeResolver(snapshot, owner.owner_file_path)
         free_names = _ordered_free_load_names(predicate_ast)
-        receiver = self._select_receiver(
-            predicate_ast, free_names, owner, matched_funcs, consumer_resolver
-        )
-
+        receiver = self._select_receiver(predicate_ast, free_names, owner, matched_funcs, consumer_resolver)
         locals_by_func: list[_MethodLocalCollector] = []
         for _, func in matched_funcs:
             local_collector = _MethodLocalCollector(consumer_parsed.source)
             local_collector.collect_method(func)
             locals_by_func.append(local_collector)
-
         extra_params: list[str] = []
         for name in free_names:
             if name == receiver or name in _BUILTIN_NAMES:
@@ -1263,91 +1170,32 @@ class ExtractPredicateToOwnerOperation(RepositorySourceReprovedOperation):
                 extra_params.append(name)
                 continue
             if any(bound_flags):
-                missing_in = [
-                    q
-                    for (q, _), is_bound in zip(matched_funcs, bound_flags, strict=True)
-                    if not is_bound
-                ]
-                raise ValueError(
-                    f"predicate variable {name!r} is not bound in matched consumer(s): "
-                    f"{', '.join(missing_in)}"
-                )
+                missing_in = [q for (q, _), is_bound in zip(matched_funcs, bound_flags, strict=True) if not is_bound]
+                raise ValueError(f"predicate variable {name!r} is not bound in matched consumer(s): {', '.join(missing_in)}")
             src_decl = consumer_resolver._resolve_parts((name,), hops=0)
             dst_decl = owner_resolver._resolve_parts((name,), hops=0)
             if src_decl is None or src_decl != dst_decl:
-                raise ValueError(
-                    f"predicate references non-local name {name!r} not identically "
-                    f"bound in owner module {owner.owner_file_path!r}"
-                )
-
-        shared_annotations = _shared_param_annotations(
-            tuple(extra_params), locals_by_func
-        )
-        safe_annotations = {
-            param: ann
-            for param, ann in shared_annotations.items()
-            if consumer_resolver.can_keep_annotation(ann, owner_resolver)
-        }
-        formatted_params = [
-            f"{param}: {safe_annotations[param]}" if param in safe_annotations else param
-            for param in extra_params
-        ]
-
-        rewritten_ast = _ReplaceReceiverTransformer(receiver).visit(
-            copy.deepcopy(predicate_ast)
-        )
+                raise ValueError(f'predicate references non-local name {name!r} not identically bound in owner module {owner.owner_file_path!r}')
+        shared_annotations = _shared_param_annotations(tuple(extra_params), locals_by_func)
+        safe_annotations = {param: ann for param, ann in shared_annotations.items() if consumer_resolver.can_keep_annotation(ann, owner_resolver)}
+        formatted_params = [f'{param}: {safe_annotations[param]}' if param in safe_annotations else param for param in extra_params]
+        rewritten_ast = _ReplaceReceiverTransformer(receiver).visit(copy.deepcopy(predicate_ast))
         ast.fix_missing_locations(rewritten_ast)
         rewritten_expr = ast.unparse(rewritten_ast)
-
-        owner_source = owner.source_authority.source
-        owner_lines = owner_source.splitlines(keepends=True)
-        member_indent = (
-            " " * owner.source_authority.node.body[0].col_offset
-            if owner.source_authority.node.body
-            else " " * (owner.source_authority.node.col_offset + 4)
-        )
-        sig_args = ", ".join(["self", *formatted_params])
-        method_source = (
-            f"\n{member_indent}def {self.helper_name}({sig_args}) -> bool:\n"
-            f"{member_indent}    return {rewritten_expr}\n"
-        )
+        owner_lines = owner.source_authority.source.splitlines(keepends=True)
+        member_indent = ' ' * owner.source_authority.node.body[0].col_offset if owner.source_authority.node.body else ' ' * (owner.source_authority.node.col_offset + 4)
+        sig_args = ', '.join(['self', *formatted_params])
+        method_source = f'\n{member_indent}def {self.helper_name}({sig_args}) -> bool:\n{member_indent}    return {rewritten_expr}\n'
         owner_end_line = owner.source_authority.node.end_lineno or owner.source_authority.node.lineno
-        owner_insert_offset = sum(len(line) for line in owner_lines[:owner_end_line])
-
+        owner_insert_offset = sum((len(line) for line in owner_lines[:owner_end_line]))
         replacements_by_file: dict[str, list[SourceTextSpanReplacement]] = {}
-        replacements_by_file.setdefault(owner.owner_file_path, []).append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=owner_insert_offset,
-                end_offset=owner_insert_offset,
-                replacement_source=method_source,
-            )
-        )
-
+        replacements_by_file.setdefault(owner.owner_file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=owner_insert_offset, end_offset=owner_insert_offset, replacement_source=method_source))
         consumer_offsets = _line_start_offsets(consumer_parsed.source)
         consumer_lines = consumer_parsed.source.splitlines(keepends=True)
         call_expr = f"{receiver}.{self.helper_name}({', '.join(extra_params)})"
         for _, _, nodes in matched:
             for expr_node in nodes:
-                start_off, end_off = _expr_char_span(
-                    expr_node, consumer_offsets, consumer_lines
-                )
-                replacements_by_file.setdefault(consumer_path, []).append(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=start_off,
-                        end_offset=end_off,
-                        replacement_source=call_expr,
-                    )
-                )
-
-        edits: list[NominalSourceEdit] = []
-        for file_path, file_replacements in replacements_by_file.items():
-            file_source = snapshot.sources_by_file_path[file_path]
-            edits.append(
-                SourceTextGeometry(file_source).nominal_edit(
-                    file_path=file_path,
-                    replacements=tuple(
-                        sorted(file_replacements, key=lambda item: item.start_offset)
-                    ),
-                )
-            )
+                start_off, end_off = _expr_char_span(expr_node, consumer_offsets, consumer_lines)
+                replacements_by_file.setdefault(consumer_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start_off, end_offset=end_off, replacement_source=call_expr))
+        edits: list[NominalSourceEdit] = [SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple(sorted(file_replacements, key=lambda item: item.start_offset))) for file_path, file_replacements in replacements_by_file.items()]
         return tuple(edits)

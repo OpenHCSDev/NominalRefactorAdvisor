@@ -80,22 +80,14 @@ from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
 class AliasOverlapClassKeySourceResolver:
     """Use fact aliases when no structured projection key owns the key source."""
 
-    def key_source_for(
-        self,
-        fact: SemanticFact,
-        projection: PresentationProjection,
-        matched_token_set: frozenset[str],
-    ) -> str | None:
+    def key_source_for(self, fact: SemanticFact, projection: PresentationProjection, matched_token_set: frozenset[str]) -> str | None:
         if projection.has_structured_key_source:
             return None
-        non_class_aliases = tuple(alias for alias in fact.aliases if alias != fact.name)
+        non_class_aliases = tuple((alias for alias in fact.aliases if alias != fact.name))
         for alias in non_class_aliases:
             if matched_token_set & frozenset(normalized_name_variants(alias)):
                 return repr(alias)
-        for alias in fact.aliases:
-            if matched_token_set & frozenset(normalized_name_variants(alias)):
-                return repr(alias)
-        return None
+        return next((repr(alias) for alias in fact.aliases if matched_token_set & frozenset(normalized_name_variants(alias))), None)
 
     def key_pairs_for(
         self,

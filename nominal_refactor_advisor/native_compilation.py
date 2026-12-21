@@ -1883,16 +1883,10 @@ class NativeCodeObservation:
         if identity in walk_identities:
             return
         if self._boundary is None:
-            positions = instruction.positions
-            p0, p1, p2, p3 = positions
-            if (
-                p0 is not None
-                and p1 is not None
-                and p2 is not None
-                and p3 is not None
-            ):
+            p0, p1, p2, p3 = instruction.positions
+            if p0 is not None and p1 is not None and (p2 is not None) and (p3 is not None):
                 firstlineno = self.code.co_firstlineno
-                if p0 != firstlineno or p1 != firstlineno or p2 != 0 or p3 != 0:
+                if p0 != firstlineno or p1 != firstlineno or p2 != 0 or (p3 != 0):
                     self._boundary = instruction
         walk_identities.add(identity)
         self._walk.append(instruction)
@@ -2830,12 +2824,7 @@ class NativeCreationInventory(NativeScopeInventoryABC):
             for observation in self.observations
         )
 
-    def class_captures(
-        self,
-        compilation: NativeCompilationIdentity,
-        selected: tuple[NativeCodeEmission, ...],
-        backend: NativeCreationBackend,
-    ) -> dict[SourceByteSpan, NativeClassCapture]:
+    def class_captures(self, compilation: NativeCompilationIdentity, selected: tuple[NativeCodeEmission, ...], backend: NativeCreationBackend) -> dict[SourceByteSpan, NativeClassCapture]:
         builders: dict[SourceByteSpan, list[NativeInstructionSite]] = {}
         emissions: dict[tuple[SourceByteSpan, int], list[NativeCodeEmission]] = {}
         for builder in self.builder_loads:
@@ -2845,71 +2834,37 @@ class NativeCreationInventory(NativeScopeInventoryABC):
             if emission.source_span is not None:
                 key = (emission.source_span, id(emission.containing_code))
                 emissions.setdefault(key, []).append(emission)
-        captures: dict[
-            SourceByteSpan,
-            tuple[NativeInstructionSite, NativeCodeEmission, NativeClassPrologue],
-        ] = {}
+        captures: dict[SourceByteSpan, tuple[NativeInstructionSite, NativeCodeEmission, NativeClassPrologue]] = {}
         generated_class_frames: list[NativeGeneratedClassFrame] = []
-        emitted_code = UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle(
-            self.emissions,
-            lambda emission: id(emission.code),
-        )
+        emitted_code = UniqueIdentityIndexAuthority.declaration_multiplicity_by_handle(self.emissions, lambda emission: id(emission.code))
         results: dict[SourceByteSpan, NativeClassCapture] = {}
         for span, sites in builders.items():
             if len(sites) != 1:
-                results[span] = OpenNativeClassCapture(
-                    compilation, span, NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN
-                )
+                results[span] = OpenNativeClassCapture(compilation, span, NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN)
                 continue
             builder = sites[0]
             candidates = emissions.get((span, id(builder.containing_code)), ())
             if len(candidates) != 1:
-                results[span] = OpenNativeClassCapture(
-                    compilation, span, NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN
-                )
+                results[span] = OpenNativeClassCapture(compilation, span, NativeExecutionUnavailable.AMBIGUOUS_SOURCE_SPAN)
                 continue
             body = candidates[0]
             if not backend.proves_class_capture(builder, body):
-                results[span] = OpenNativeClassCapture(
-                    compilation, span, NativeExecutionUnavailable.NO_OBSERVED_CREATION
-                )
+                results[span] = OpenNativeClassCapture(compilation, span, NativeExecutionUnavailable.NO_OBSERVED_CREATION)
                 continue
             prologue = backend.class_prologue(self.prefixes[id(body.code)])
             captures[span] = (builder, body, prologue)
             containing_code_identity = id(body.containing_code)
-            if (
-                containing_code_identity
-                in emitted_code.unambiguous_declarations_by_handle
-            ):
-                owner = emitted_code.unambiguous_declarations_by_handle[
-                    containing_code_identity
-                ]
+            if containing_code_identity in emitted_code.unambiguous_declarations_by_handle:
+                owner = emitted_code.unambiguous_declarations_by_handle[containing_code_identity]
                 try:
-                    frame = backend.generated_class_frame(
-                        owner,
-                        body,
-                        span,
-                        prologue,
-                        self.prefixes[id(owner.containing_code)],
-                    )
+                    frame = backend.generated_class_frame(owner, body, span, prologue, self.prefixes[id(owner.containing_code)])
                 except ValueError:
                     pass
                 else:
                     generated_class_frames.append(frame)
-        self.bind_frame_origins(
-            compilation,
-            (*selected, *(body for _, body, _ in captures.values())),
-            tuple(generated_class_frames),
-        )
+        self.bind_frame_origins(compilation, (*selected, *(body for _, body, _ in captures.values())), tuple(generated_class_frames))
         for span, (builder, body, prologue) in captures.items():
-            origin = body.frame_origin
-            results[span] = ExactNativeClassCapture(
-                compilation,
-                span,
-                cast(ExactNativeFunctionExecution, body.receipt),
-                NativeCaptureSite(origin, builder.instruction.offset),
-                prologue,
-            )
+            results[span] = ExactNativeClassCapture(compilation, span, cast(ExactNativeFunctionExecution, body.receipt), NativeCaptureSite(body.frame_origin, builder.instruction.offset), prologue)
         return results
 
 

@@ -162,10 +162,7 @@ IdenBoundaryModuleProjection = declare_record('IdenBoundaryModuleProjection', [(
 
 
 def _is_dataclass_decorated(decorators: Sequence[ast.expr]) -> bool:
-    for dec in decorators:
-        if isinstance(dec, ast.Name) and dec.id == 'dataclass' or (isinstance(dec, ast.Attribute) and dec.attr == 'dataclass') or (isinstance(dec, ast.Call) and _base_simple_name(dec.func) == 'dataclass'):
-            return True
-    return False
+    return any((isinstance(dec, ast.Name) and dec.id == 'dataclass' or (isinstance(dec, ast.Attribute) and dec.attr == 'dataclass') or (isinstance(dec, ast.Call) and _base_simple_name(dec.func) == 'dataclass') for dec in decorators))
 
 
 def _is_classvar_bool_annotation(annotation: ast.expr) -> bool:
@@ -225,10 +222,7 @@ def _unit_family_for_tokens(tokens: tuple[str, ...]) -> tuple[str, str] | None:
     if len(tokens) < 2:
         return None
     suffix = tokens[-1]
-    for family_name, units in _UNIT_FAMILIES:
-        if suffix in units:
-            return family_name, suffix
-    return None
+    return next(((family_name, suffix) for family_name, units in _UNIT_FAMILIES if suffix in units), None)
 
 
 def _classify_unit_scope_pair(left_name: str, right_name: str) -> tuple[str, str] | None:
@@ -699,36 +693,26 @@ def _scope_boundary_facts_visitor(_root: ast.AST, initial_types: dict[str, str])
     return (branch_tests, calls, local_types)
 
 
-def _record_scope_boundary_facts(
-    root_node: ast.AST,
-    file_path: str,
-    initial_types: dict[str, str],
-    class_attr_types: dict[str, str],
-    replace_kwarg_writes: list[tuple[str, frozenset[str]]],
-    branched_attr_sites: list[tuple[str, str, SourceLocation]],
-) -> None:
+def _record_scope_boundary_facts(root_node: ast.AST, file_path: str, initial_types: dict[str, str], class_attr_types: dict[str, str], replace_kwarg_writes: list[tuple[str, frozenset[str]]], branched_attr_sites: list[tuple[str, str, SourceLocation]]) -> None:
     _visitor_branch_tests, _visitor_calls, _visitor_local_types = _scope_boundary_facts_visitor(root_node, initial_types)
     for call in _visitor_calls:
         kw_names = frozenset(CallKeywords.of(call.keywords).names)
         if not kw_names:
             continue
         func_ref = ExpressionReference.decoded(call.func)
-        callee_name = func_ref.terminal_name or ""
-        expected_arity = _REPLACE_CALL_ARITY.get(callee_name)
+        expected_arity = _REPLACE_CALL_ARITY.get(func_ref.terminal_name or '')
         if expected_arity is None or len(call.args) != expected_arity:
             continue
-        resolved = ""
+        resolved = ''
         if call.args:
             resolved = _resolve_expr_type(call.args[0], _visitor_local_types, class_attr_types)
         else:
             chain = func_ref.attribute_chain or ()
             if len(chain) == 2:
-                resolved = _visitor_local_types.get(chain[0], "")
-        simple = resolved.rpartition(".")[2] if resolved else ""
+                resolved = _visitor_local_types.get(chain[0], '')
+        simple = resolved.rpartition('.')[2] if resolved else ''
         replace_kwarg_writes.append((simple, kw_names))
-    attr_visitor = _BranchedAttrLoadVisitor(
-        file_path, _visitor_local_types, class_attr_types, branched_attr_sites
-    )
+    attr_visitor = _BranchedAttrLoadVisitor(file_path, _visitor_local_types, class_attr_types, branched_attr_sites)
     for test_expr in _visitor_branch_tests:
         attr_visitor.visit(test_expr)
 
@@ -1426,8 +1410,7 @@ class BarePrimitiveUnitScopeConflationDetector(_IdenBoundaryDetector):
             if _path_outside_scope((proj.file_path,), in_scope_paths):
                 continue
             for site in proj.unit_scope_sites:
-                summary = f'Bare-primitive `{site.left_name} {site.operator_label} {site.right_name}` mixes {site.mismatch_detail}: introduce distinct nominal unit/scope types with explicit conversion instead of comparing bare numbers.'
-                matches.append((summary, (site.location,)))
+                matches.append((f'Bare-primitive `{site.left_name} {site.operator_label} {site.right_name}` mixes {site.mismatch_detail}: introduce distinct nominal unit/scope types with explicit conversion instead of comparing bare numbers.', (site.location,)))
         return matches
 
 
@@ -1449,12 +1432,7 @@ class BooleanCapabilityPatchDetector(_IdenBoundaryDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_specs(
-        self,
-        class_index: CompactClassFamilyIndex,
-        projections: Sequence[IdenBoundaryModuleProjection],
-        in_scope_paths: frozenset[str],
-    ) -> list[tuple[str, tuple[SourceLocation, ...]]]:
+    def _match_specs(self, class_index: CompactClassFamilyIndex, projections: Sequence[IdenBoundaryModuleProjection], in_scope_paths: frozenset[str]) -> list[tuple[str, tuple[SourceLocation, ...]]]:
         flags_by_class: dict[str, dict[str, ClassBoolFlagRecord]] = defaultdict(dict)
         branch_sites_by_attr: dict[str, list[tuple[str, SourceLocation]]] = defaultdict(list)
         for proj in projections:
@@ -1465,8 +1443,7 @@ class BooleanCapabilityPatchDetector(_IdenBoundaryDetector):
                     branch_sites_by_attr[attr].append((recv_type, loc))
             else:
                 for attr, loc in proj.branched_attr_names:
-                    branch_sites_by_attr[attr].append(("", loc))
-
+                    branch_sites_by_attr[attr].append(('', loc))
         matches: list[tuple[str, tuple[SourceLocation, ...]]] = []
         for base_sym in sorted(flags_by_class):
             descendants = class_index.descendant_symbols(base_sym)
@@ -1476,43 +1453,19 @@ class BooleanCapabilityPatchDetector(_IdenBoundaryDetector):
             if base_cls is None or is_test_module_path(base_cls.file_path):
                 continue
             family_symbols = {base_sym, *descendants}
-            family_simple_names = {sym.rpartition(".")[2] for sym in family_symbols}
-
+            family_simple_names = {sym.rpartition('.')[2] for sym in family_symbols}
             for flag_name, base_flag in sorted(flags_by_class[base_sym].items()):
-                branch_locs = [
-                    loc
-                    for recv_type, loc in branch_sites_by_attr.get(flag_name, ())
-                    if recv_type in family_symbols or recv_type in family_simple_names
-                ]
+                branch_locs = [loc for recv_type, loc in branch_sites_by_attr.get(flag_name, ()) if recv_type in family_symbols or recv_type in family_simple_names]
                 if not branch_locs:
                     continue
-                flipped_subs = [
-                    flags_by_class[desc_sym][flag_name]
-                    for desc_sym in sorted(descendants)
-                    if flag_name in flags_by_class.get(desc_sym, {})
-                    and flags_by_class[desc_sym][flag_name].bool_value != base_flag.bool_value
-                ]
+                flipped_subs = [flags_by_class[desc_sym][flag_name] for desc_sym in sorted(descendants) if flag_name in flags_by_class.get(desc_sym, {}) and flags_by_class[desc_sym][flag_name].bool_value != base_flag.bool_value]
                 if not flipped_subs:
                     continue
-                involved_paths = (
-                    base_flag.location.file_path,
-                    *(sub.location.file_path for sub in flipped_subs),
-                    *(loc.file_path for loc in branch_locs[:3]),
-                )
+                involved_paths = (base_flag.location.file_path, *(sub.location.file_path for sub in flipped_subs), *(loc.file_path for loc in branch_locs[:3]))
                 if _path_outside_scope(involved_paths, in_scope_paths):
                     continue
-                summary = (
-                    f"Base `{base_cls.simple_name}` declares boolean capability flag `{flag_name}` "
-                    f"(default `{base_flag.bool_value}`, flipped in {len(flipped_subs)} subclass(es) "
-                    f"and branched on at {len(branch_locs)} site(s)): push the divergent behavior "
-                    "onto distinct nominal subtypes or a capability protocol and delete the flag."
-                )
-                evidence = (
-                    base_flag.location,
-                    flipped_subs[0].location,
-                    branch_locs[0],
-                )
-                matches.append((summary, evidence))
+                summary = f'Base `{base_cls.simple_name}` declares boolean capability flag `{flag_name}` (default `{base_flag.bool_value}`, flipped in {len(flipped_subs)} subclass(es) and branched on at {len(branch_locs)} site(s)): push the divergent behavior onto distinct nominal subtypes or a capability protocol and delete the flag.'
+                matches.append((summary, (base_flag.location, flipped_subs[0].location, branch_locs[0])))
         return matches
 
 

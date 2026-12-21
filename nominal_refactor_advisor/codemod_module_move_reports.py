@@ -144,36 +144,7 @@ class ModuleMoveObstacleKind(StrEnum):
         return f"{self._message_label}={details!r}"
 
 
-@dataclass(frozen=True)
-class ModuleMoveObstacle:
-    """One typed reason a module move cannot preserve source semantics."""
-
-    kind: ModuleMoveObstacleKind
-    details: tuple[str, ...]
-
-    @property
-    def is_present(self) -> bool:
-        return bool(self.details)
-
-    @property
-    def message(self) -> str:
-        return self.kind.message(self.details)
-
-    @classmethod
-    def for_annotation_evaluation(
-        cls,
-        *,
-        source_mode: type[ModuleAnnotationEvaluationMode],
-        destination_mode: type[ModuleAnnotationEvaluationMode],
-        annotation_count: int,
-    ) -> ModuleMoveObstacle:
-        is_preserved = annotation_count == 0 or source_mode is destination_mode
-        return cls(
-            kind=ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE,
-            details=(
-                () if is_preserved else (source_mode.value, destination_mode.value)
-            ),
-        )
+ModuleMoveObstacle = declare_record('ModuleMoveObstacle', [('kind', 'ModuleMoveObstacleKind'), ('details', 'tuple[str, ...]')], namespace={'is_present': property(lambda self: bool(self.details)), 'message': property(lambda self: self.kind.message(self.details)), 'for_annotation_evaluation': classmethod(lambda cls, *, source_mode, destination_mode, annotation_count: cls(kind=ModuleMoveObstacleKind.ANNOTATION_EVALUATION_CHANGE, details=() if annotation_count == 0 or source_mode is destination_mode else (source_mode.value, destination_mode.value)))})
 
 
 @dataclass(frozen=True)

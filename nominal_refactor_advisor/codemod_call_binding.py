@@ -73,40 +73,14 @@ class PreservedAnnotationSignatures(CallableSignatureAuthority):
         after_modules = {module.file_path: module for module in self.after_modules}
         for change in self.changes:
             change.require_unique_declarations()
-            (before,) = change.before
-            (after,) = change.after
+            before, = change.before
+            after, = change.after
             pairs = tuple(zip(before.signature.parameters, after.signature.parameters))
-            equivalent = (
-                before.binding_kind is after.binding_kind
-                and len(before.signature.parameters) == len(after.signature.parameters)
-                and (
-                    before.return_annotation_expression
-                    == after.return_annotation_expression
-                )
-                and all(
-                    old.kind is new.kind
-                    and bool(old.undefaulted_names) == bool(new.undefaulted_names)
-                    and tuple(old.annotations_by_name.values())
-                    == tuple(new.annotations_by_name.values())
-                    for old, new in pairs
-                )
-            )
-            for declaration, source_modules in (
-                (before, before_modules), (after, after_modules)
-            ):
-                preserved = frozenset(
-                    parameter.name
-                    for parameter in declaration.call_signature.parameters
-                    if equivalent
-                    and parameter.annotations_by_name
-                    and parameter.undefaulted_names
-                    and parameter.name in declaration.call_signature.fixed_names
-                )
+            equivalent = before.binding_kind is after.binding_kind and len(before.signature.parameters) == len(after.signature.parameters) and (before.return_annotation_expression == after.return_annotation_expression) and all((old.kind is new.kind and bool(old.undefaulted_names) == bool(new.undefaulted_names) and (tuple(old.annotations_by_name.values()) == tuple(new.annotations_by_name.values())) for old, new in pairs))
+            for declaration, source_modules in ((before, before_modules), (after, after_modules)):
+                preserved = frozenset((parameter.name for parameter in declaration.call_signature.parameters if equivalent and parameter.annotations_by_name and parameter.undefaulted_names and (parameter.name in declaration.call_signature.fixed_names)))
                 if preserved:
-                    compilation = source_modules[
-                        declaration.execution.compilation.file_path
-                    ].native_compilation
-                    _ = compilation.deferred_function_annotator(declaration.execution)
+                    _ = source_modules[declaration.execution.compilation.file_path].native_compilation.deferred_function_annotator(declaration.execution)
                 names[declaration.execution] = preserved
         return MappingProxyType(names)
 
@@ -839,53 +813,27 @@ class ChangedCallBindingProof:
             or _module_mentions_any_name(module.module, changed_leaf_names)
         )
 
-    def _nested_escape_summary_by_file(
-        self,
-        modules: Mapping[str, ParsedModule],
-    ) -> dict[str, _NestedEscapeSummary]:
+    def _nested_escape_summary_by_file(self, modules: Mapping[str, ParsedModule]) -> dict[str, _NestedEscapeSummary]:
         """Compute bounded nested-function escape summaries per module.
 
-        For each module, consider only changed declarations that belong to that
-        module or to modules it imports / leaf names it mentions. If every such
-        reachable changed declaration is a nested function, return its escape
-        summary so provably unreachable calls in sibling methods can be skipped.
-        """
+            For each module, consider only changed declarations that belong to that
+            module or to modules it imports / leaf names it mentions. If every such
+            reachable changed declaration is a nested function, return its escape
+            summary so provably unreachable calls in sibling methods can be skipped.
+            """
         nested_by_file: dict[str, dict[str, _NestedFunctionLocation]] = {}
         for file_path, module in modules.items():
             visitor = _NestedFunctionScopeVisitor(module.module_name)
             visitor.visit(module.module)
             nested_by_file[file_path] = visitor.nested
-
-        changed_decls = tuple(
-            declaration
-            for change in self.changes
-            for declaration in change.after
-        )
+        changed_decls = tuple((declaration for change in self.changes for declaration in change.after))
         if not changed_decls:
             return {}
-
-        imports_by_file = {
-            file_path: _imported_module_targets(module.module, module.module_name)
-            for file_path, module in modules.items()
-        }
+        imports_by_file = {file_path: _imported_module_targets(module.module, module.module_name) for file_path, module in modules.items()}
         summaries: dict[str, _NestedEscapeSummary] = {}
         for file_path, module in modules.items():
             imported = imports_by_file[file_path]
-            relevant = [
-                decl
-                for decl in changed_decls
-                if decl.identity.module_name == module.module_name
-                or decl.identity.module_name in imported
-                or any(
-                    target.startswith(f"{decl.identity.module_name}.")
-                    or decl.identity.module_name.startswith(f"{target}.")
-                    for target in imported
-                )
-                or _module_mentions_any_name(
-                    module.module,
-                    frozenset((decl.identity.symbol.rsplit(".", 1)[-1],)),
-                )
-            ]
+            relevant = [decl for decl in changed_decls if decl.identity.module_name == module.module_name or decl.identity.module_name in imported or any((target.startswith(f'{decl.identity.module_name}.') or decl.identity.module_name.startswith(f'{target}.') for target in imported)) or _module_mentions_any_name(module.module, frozenset((decl.identity.symbol.rsplit('.', 1)[-1],)))]
             if not relevant:
                 continue
             enclosing_symbols: set[str] = set()
@@ -895,8 +843,7 @@ class ChangedCallBindingProof:
             all_nested = True
             unbounded = False
             for decl in relevant:
-                decl_file = decl.execution.compilation.file_path
-                loc = nested_by_file.get(decl_file, {}).get(decl.identity.symbol)
+                loc = nested_by_file.get(decl.execution.compilation.file_path, {}).get(decl.identity.symbol)
                 if loc is None:
                     all_nested = False
                     break
@@ -909,13 +856,7 @@ class ChangedCallBindingProof:
                 escaped_attrs.update(esc_visitor.escaped_attrs)
                 escaped_targets.update(esc_visitor.escaped_targets)
             if all_nested:
-                summaries[file_path] = _NestedEscapeSummary(
-                    enclosing_symbols=frozenset(enclosing_symbols),
-                    escaped_attr_names=frozenset(escaped_attrs),
-                    escaped_target_names=frozenset(escaped_targets),
-                    leaf_names=frozenset(leaf_names),
-                    unbounded_escape=unbounded,
-                )
+                summaries[file_path] = _NestedEscapeSummary(enclosing_symbols=frozenset(enclosing_symbols), escaped_attr_names=frozenset(escaped_attrs), escaped_target_names=frozenset(escaped_targets), leaf_names=frozenset(leaf_names), unbounded_escape=unbounded)
         return summaries
 
     @staticmethod
@@ -998,20 +939,13 @@ class ChangedCallBindingProof:
         ) from error
 
     @staticmethod
-    def _call_node_for_resolution(
-        module: ParsedModule,
-        resolution: CompactFunctionCallResolution,
-        call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]],
-    ) -> ast.Call | None:
+    def _call_node_for_resolution(module: ParsedModule, resolution: CompactFunctionCallResolution, call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]]) -> ast.Call | None:
         call_map = call_nodes_cache.get(module.file_path)
         if call_map is None:
             call_map = _module_calls_by_line(module.module)
             call_nodes_cache[module.file_path] = call_map
         target_span = resolution.call.source_span
-        for call_node in call_map.get(resolution.call.line, ()):
-            if SourceByteSpan.require_node(call_node) == target_span:
-                return call_node
-        return None
+        return next((call_node for call_node in call_map.get(resolution.call.line, ()) if SourceByteSpan.require_node(call_node) == target_span), None)
 
     @staticmethod
     def _is_super_call_node(
@@ -1216,109 +1150,39 @@ class ChangedCallBindingProof:
             change.require_unique_declarations()
         modules = {module.file_path: module for module in self.modules}
         reachable_files = self._candidate_consumer_files(modules)
-        changed_leaf_names = frozenset(
-            symbol.rsplit(".", 1)[-1] for symbol in self.changed_symbols
-        )
+        changed_leaf_names = frozenset((symbol.rsplit('.', 1)[-1] for symbol in self.changed_symbols))
         same_module_earliest_line = self._same_module_earliest_changed_line()
         nested_summaries = self._nested_escape_summary_by_file(modules)
-        non_escaping_method_names = self._non_escaping_changed_method_names(
-            modules, changed_leaf_names
-        )
+        non_escaping_method_names = self._non_escaping_changed_method_names(modules, changed_leaf_names)
         bound_names_cache: dict[str, frozenset[str]] = {}
         call_nodes_cache: dict[str, dict[int, tuple[ast.Call, ...]]] = {}
         bound_source_symbols: set[str] = set()
-        # A missing nominal candidate is not an exclusion proof. Every invocation
-        # that can reach a changed symbol must bind or name its unsupported premise.
-        for resolution in self.after.iter_function_call_resolutions(
-            file_paths=reachable_files
-        ):
-            context, call = resolution.context, resolution.call
+        for resolution in self.after.iter_function_call_resolutions(file_paths=reachable_files):
+            context, call = (resolution.context, resolution.call)
             module = modules[context.file_path]
-            if self._is_pre_declaration_module_call(
-                module.module_name,
-                context.owner_symbol,
-                call.line,
-                same_module_earliest_line,
-            ):
+            if self._is_pre_declaration_module_call(module.module_name, context.owner_symbol, call.line, same_module_earliest_line):
                 continue
-            if self._is_provably_unrelated_builtin_call(
-                module,
-                call.line,
-                changed_leaf_names,
-                bound_names_cache,
-                call_nodes_cache,
-            ):
+            if self._is_provably_unrelated_builtin_call(module, call.line, changed_leaf_names, bound_names_cache, call_nodes_cache):
                 continue
-            if self._is_provably_unrelated_non_escaping_method_call(
-                module,
-                resolution,
-                non_escaping_method_names,
-                call_nodes_cache,
-            ):
+            if self._is_provably_unrelated_non_escaping_method_call(module, resolution, non_escaping_method_names, call_nodes_cache):
                 continue
-            if (
-                nested_summary := nested_summaries.get(context.file_path)
-            ) is not None and self._is_unreachable_nested_call(
-                module,
-                context.owner_symbol,
-                call.line,
-                nested_summary,
-                call_nodes_cache,
-            ):
+            if (nested_summary := nested_summaries.get(context.file_path)) is not None and self._is_unreachable_nested_call(module, context.owner_symbol, call.line, nested_summary, call_nodes_cache):
                 continue
             environment = self.after.native_reference_environment(module)
             try:
-                declarations = resolution.target_resolution.require_signature_binding(
-                    environment, context, call
-                )
+                declarations = resolution.target_resolution.require_signature_binding(environment, context, call)
             except (TypeError, ValueError) as error:
-                super_declarations = self._resolve_super_method_declarations(
-                    module,
-                    resolution,
-                    changed_leaf_names,
-                    bound_names_cache,
-                    call_nodes_cache,
-                )
-                if super_declarations:
-                    declarations = super_declarations
-                else:
-                    declarations = self._require_non_escaping_method_fallback(
-                        module,
-                        resolution,
-                        non_escaping_method_names,
-                        call_nodes_cache,
-                        error,
-                    )
-            bound_source_symbols.update(
-                declaration.identity.symbol for declaration in declarations
-            )
-        attribute_escaped_pure_renames = self._attribute_escaped_pure_rename_nested_symbols(
-            nested_summaries
-        )
-        missing = (
-            frozenset(self.changed_symbols)
-            - bound_source_symbols
-            - attribute_escaped_pure_renames
-        )
+                super_declarations = self._resolve_super_method_declarations(module, resolution, changed_leaf_names, bound_names_cache, call_nodes_cache)
+                declarations = super_declarations if super_declarations else self._require_non_escaping_method_fallback(module, resolution, non_escaping_method_names, call_nodes_cache, error)
+            bound_source_symbols.update((declaration.identity.symbol for declaration in declarations))
+        attribute_escaped_pure_renames = self._attribute_escaped_pure_rename_nested_symbols(nested_summaries)
+        missing = frozenset(self.changed_symbols) - bound_source_symbols - attribute_escaped_pure_renames
         if missing:
-            raise ValueError(
-                "Native invocation coverage remains open for " + ", ".join(sorted(missing))
-            )
-        family_changes = tuple(
-            change
-            for change in self.parameter_changes
-            if change.symbol not in attribute_escaped_pure_renames
-            and change.symbol.rsplit(".", 1)[-1] not in non_escaping_method_names
-        )
+            raise ValueError('Native invocation coverage remains open for ' + ', '.join(sorted(missing)))
+        family_changes = tuple((change for change in self.parameter_changes if change.symbol not in attribute_escaped_pure_renames and change.symbol.rsplit('.', 1)[-1] not in non_escaping_method_names))
         if family_changes:
-            self.require_call_family(
-                self.before,
-                {change.symbol: change.before for change in family_changes},
-            )
-            self.require_call_family(
-                self.after,
-                {change.symbol: change.after for change in family_changes},
-            )
+            self.require_call_family(self.before, {change.symbol: change.before for change in family_changes})
+            self.require_call_family(self.after, {change.symbol: change.after for change in family_changes})
 
     def require_call_family(
         self,

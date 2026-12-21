@@ -246,14 +246,8 @@ def _unrooted_peers_index(
     return by_suffix, by_sym
 
 
-def repeated_sibling_methods_for_base(
-    base_symbol: str,
-    class_index: CompactClassFamilyIndex,
-    *,
-    min_siblings: int = 2,
-) -> tuple[tuple[str, int, str], ...]:
+def repeated_sibling_methods_for_base(base_symbol: str, class_index: CompactClassFamilyIndex, *, min_siblings: int=2) -> tuple[tuple[str, int, str], ...]:
     """Return `(method_name, sibling_count, status)` for methods defined across `>= min_siblings` concrete descendants."""
-
     cache = _repeated_sibling_methods_cache()
     cache_key = (id(class_index), base_symbol, min_siblings)
     cached = cache.get(cache_key)
@@ -262,12 +256,7 @@ def repeated_sibling_methods_for_base(
     base_cls = class_index.classes_by_symbol.get(base_symbol)
     if base_cls is None:
         return ()
-    desc_syms = [
-        sym
-        for sym in class_index.descendant_symbols(base_symbol)
-        if sym in class_index.classes_by_symbol
-        and _is_non_test_concrete_class(class_index.classes_by_symbol[sym])
-    ]
+    desc_syms = [sym for sym in class_index.descendant_symbols(base_symbol) if sym in class_index.classes_by_symbol and _is_non_test_concrete_class(class_index.classes_by_symbol[sym])]
     if len(desc_syms) < min_siblings:
         cache[cache_key] = (class_index, ())
         return ()
@@ -291,20 +280,7 @@ def repeated_sibling_methods_for_base(
     for method_name, subs in by_method.items():
         if len(subs) < min_siblings:
             continue
-        if method_name in ancestor_abstract:
-            status = "abstract"
-        elif method_name in ancestor_declared:
-            status = "override"
-        elif _method_owned_by_external_ancestor(
-            subs,
-            method_name,
-            class_index,
-            ext_members_cache=ext_members_cache,
-            unscanned=unscanned,
-        ):
-            status = "external"
-        else:
-            status = "unhooked"
+        status = 'abstract' if method_name in ancestor_abstract else 'override' if method_name in ancestor_declared else 'external' if _method_owned_by_external_ancestor(subs, method_name, class_index, ext_members_cache=ext_members_cache, unscanned=unscanned) else 'unhooked'
         rows.append((method_name, len(subs), status))
     result = tuple(sorted(rows, key=lambda item: (-item[1], item[0])))
     cache[cache_key] = (class_index, result)

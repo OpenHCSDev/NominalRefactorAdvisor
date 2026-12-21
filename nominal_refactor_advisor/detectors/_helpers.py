@@ -674,10 +674,7 @@ def _linear_query_loop(body: list[ast.stmt]) -> ast.For | None:
 
 
 def _loop_if_test_collector(root: ast.AST) -> list[ast.expr]:
-    _result: list[ast.expr] = []
-    for node in iter_ast_nodes(root, ast.If):
-        _result.append(node.test)
-    return _result
+    return [node.test for node in iter_ast_nodes(root, ast.If)]
 
 
 def _loop_if_tests(loop: ast.For) -> tuple[ast.expr, ...]:
@@ -990,11 +987,8 @@ def _guarded_wrapper_node_types(node: ast.If) -> tuple[str, ...] | None:
     if isinstance_arguments is None:
         return None
     _subject, type_node = isinstance_arguments
-    if isinstance(type_node, ast.Tuple):
-        node_types = tuple(ast.unparse(item) for item in type_node.elts)
-    else:
-        node_types = (ast.unparse(type_node),)
-    return tuple(item for item in node_types if item)
+    node_types = tuple((ast.unparse(item) for item in type_node.elts)) if isinstance(type_node, ast.Tuple) else (ast.unparse(type_node),)
+    return tuple((item for item in node_types if item))
 
 
 def _guarded_wrapper_function_candidates(
@@ -1029,15 +1023,8 @@ def _guarded_wrapper_function_candidates(
     return tuple(candidates)
 
 
-def _guarded_wrapper_spec_pairs(
-    module: ParsedModule,
-) -> tuple[GuardedWrapperSpecPair, ...]:
-    wrapper_functions = {
-        function_name: (lineno, node_types)
-        for function_name, lineno, node_types in _guarded_wrapper_function_candidates(
-            module
-        )
-    }
+def _guarded_wrapper_spec_pairs(module: ParsedModule) -> tuple[GuardedWrapperSpecPair, ...]:
+    wrapper_functions = {function_name: (lineno, node_types) for function_name, lineno, node_types in _guarded_wrapper_function_candidates(module)}
     pairs: list[GuardedWrapperSpecPair] = []
     for statement in module.module.body:
         if isinstance(statement, ast.Assign) and len(statement.targets) == 1:
@@ -1055,43 +1042,18 @@ def _guarded_wrapper_spec_pairs(
         constructor_name = ExpressionReference.decoded(value.func).terminal_name
         if constructor_name is None:
             continue
-        referenced_functions = [
-            keyword.value.id
-            for keyword in CallKeywords.of(value.keywords).named
-            if isinstance(keyword.value, ast.Name)
-            and keyword.value.id in wrapper_functions
-        ]
+        referenced_functions = [keyword.value.id for keyword in CallKeywords.of(value.keywords).named if isinstance(keyword.value, ast.Name) and keyword.value.id in wrapper_functions]
         if len(referenced_functions) != 1:
             continue
-        node_types_node = next(
-            (
-                keyword.value
-                for keyword in value.keywords
-                if keyword.arg == "node_types"
-            ),
-            None,
-        )
+        node_types_node = next((keyword.value for keyword in value.keywords if keyword.arg == 'node_types'), None)
         if node_types_node is None:
             continue
-        if isinstance(node_types_node, ast.Tuple):
-            node_types = tuple(ast.unparse(item) for item in node_types_node.elts)
-        else:
-            node_types = (ast.unparse(node_types_node),)
+        node_types = tuple((ast.unparse(item) for item in node_types_node.elts)) if isinstance(node_types_node, ast.Tuple) else (ast.unparse(node_types_node),)
         function_name = referenced_functions[0]
         function_line, function_node_types = wrapper_functions[function_name]
         if tuple(node_types) != function_node_types:
             continue
-        pairs.append(
-            GuardedWrapperSpecPair(
-                file_path=module.file_path,
-                spec_name=target.id,
-                spec_line=lineno,
-                function_name=function_name,
-                function_line=function_line,
-                constructor_name=constructor_name,
-                node_types=function_node_types,
-            )
-        )
+        pairs.append(GuardedWrapperSpecPair(file_path=module.file_path, spec_name=target.id, spec_line=lineno, function_name=function_name, function_line=function_line, constructor_name=constructor_name, node_types=function_node_types))
     return tuple(pairs)
 
 
@@ -1679,15 +1641,8 @@ def _parameter_class_call_attribute_names(
     return sorted_tuple(attribute_names)
 
 
-def _class_def_declared_and_ancestor_names(
-    class_defs_by_name: dict[str, ast.ClassDef],
-    ancestor_names_by_class: dict[str, tuple[str, ...]],
-    class_name: str,
-) -> set[str]:
-    node = class_defs_by_name[class_name]
-    return set(CLASS_NODE_AUTHORITY.declared_base_names(node)) | set(
-        ancestor_names_by_class[class_name]
-    )
+def _class_def_declared_and_ancestor_names(class_defs_by_name: dict[str, ast.ClassDef], ancestor_names_by_class: dict[str, tuple[str, ...]], class_name: str) -> set[str]:
+    return set(CLASS_NODE_AUTHORITY.declared_base_names(class_defs_by_name[class_name])) | set(ancestor_names_by_class[class_name])
 
 
 def _base_defines_contract_attributes(class_defs_by_name: dict[str, ast.ClassDef], base_name: str, observed_attribute_names: tuple[str, ...]) -> bool:
@@ -3722,17 +3677,13 @@ def _result_assembly_pipeline_functions(
     return sorted_tuple(functions, key=lambda item: (item.lineno, item.qualname))
 
 
-def _shared_pipeline_tail(
-    left: ResultAssemblyPipelineFunction,
-    right: ResultAssemblyPipelineFunction,
-) -> tuple[PipelineAssemblyStage, ...]:
+def _shared_pipeline_tail(left: ResultAssemblyPipelineFunction, right: ResultAssemblyPipelineFunction) -> tuple[PipelineAssemblyStage, ...]:
     shared: list[PipelineAssemblyStage] = []
     left_index = len(left.stages) - 1
     right_index = len(right.stages) - 1
     while left_index >= 0 and right_index >= 0:
         left_stage = left.stages[left_index]
-        right_stage = right.stages[right_index]
-        if left_stage.shape_key != right_stage.shape_key:
+        if left_stage.shape_key != right.stages[right_index].shape_key:
             break
         shared.append(left_stage)
         left_index -= 1

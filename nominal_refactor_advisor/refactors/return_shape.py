@@ -108,67 +108,47 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
 
     method_name: str
 
-    def source_edits_from_snapshot(
-        self, snapshot: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         source_path = self.required_source_path(snapshot, self.operation_key())
         qualname = self.target.qualname
         if qualname is None:
-            raise ValueError("flatten_tuple_return requires a class target")
-
+            raise ValueError('flatten_tuple_return requires a class target')
         base = ResolvedClassTarget.from_rewrite_target(snapshot, self.target)
         base_symbol = base.required_symbol(snapshot)
         family_index = snapshot.required_class_family_index
-
         function = self._find_method(base.node, self.method_name)
         if function is None:
-            raise ValueError(
-                f"`{qualname}` does not declare `{self.method_name}`"
-            )
-
+            raise ValueError(f'`{qualname}` does not declare `{self.method_name}`')
         all_symbols = [base_symbol, *family_index.descendant_symbols(base_symbol)]
         overrides: list[tuple[ResolvedClassTarget, ast.FunctionDef | ast.AsyncFunctionDef]] = []
         for symbol in all_symbols:
             cls = snapshot.required_class_family_index.class_for(symbol)
             if cls is None:
                 continue
-            resolved = ResolvedClassTarget.from_rewrite_target(
-                snapshot,
-                SourceRewriteTarget(file_path=cls.file_path, qualname=cls.qualname),
-            )
+            resolved = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget(file_path=cls.file_path, qualname=cls.qualname))
             method = self._find_method(resolved.node, self.method_name)
             if method is not None:
                 overrides.append((resolved, method))
-
         replacements: dict[str, list[SourceTextSpanReplacement]] = {}
         geometries: dict[str, SourceTextGeometry] = {}
 
         def geometry(file_path: str) -> SourceTextGeometry:
-            return geometries.setdefault(
-                file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path])
-            )
+            return geometries.setdefault(file_path, SourceTextGeometry(snapshot.sources_by_file_path[file_path]))
 
         def add(file_path: str, start: int, end: int, text: str) -> None:
-            replacements.setdefault(file_path, []).append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=start, end_offset=end, replacement_source=text,
-                )
-            )
-
+            replacements.setdefault(file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text))
         for resolved_class, method in overrides:
             classified = _classify_returns(method)
             for ret, kind in classified:
                 geo = geometry(resolved_class.file_path)
                 for optional_value in optional_values(ret):
                     start, end = geo.required_node_offsets(optional_value)
-                    if kind == "empty":
-                        add(resolved_class.file_path, start, end, "None")
-                    elif kind == "value":
+                    if kind == 'empty':
+                        add(resolved_class.file_path, start, end, 'None')
+                    elif kind == 'value':
                         assert isinstance(optional_value, ast.Tuple) and len(optional_value.elts) == 1
-                        inner = optional_value.elts[0]
-                        inner_src = ast.unparse(inner)
+                        inner_src = ast.unparse(optional_value.elts[0])
                         add(resolved_class.file_path, start, end, inner_src)
-
             for declared_annotation in declared_annotations(method):
                 geo = geometry(resolved_class.file_path)
                 start, end = geo.required_node_offsets(declared_annotation)
@@ -176,37 +156,16 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
                 new_annotation = self._flatten_annotation(annotation_src)
                 if new_annotation != annotation_src:
                     add(resolved_class.file_path, start, end, new_annotation)
-
         answered = AnsweredMethod(snapshot, base, function)
         calls = answered.answering_calls()
-
         for use in calls:
             geo = geometry(use.file_path)
             self._rewrite_reader(use, snapshot, geo, replacements)
-
-        return tuple(
-            geometry(file_path).nominal_edit(
-                file_path=file_path,
-                replacements=tuple(
-                    sorted(file_replacements, key=lambda r: r.start_offset)
-                ),
-                rationale=self.rationale or (
-                    f"Flatten `{qualname}.{self.method_name}` from zero-or-one tuple to Optional."
-                ),
-            )
-            for file_path, file_replacements in replacements.items()
-            if file_replacements
-        )
+        return tuple((geometry(file_path).nominal_edit(file_path=file_path, replacements=tuple(sorted(file_replacements, key=lambda r: r.start_offset)), rationale=self.rationale or f'Flatten `{qualname}.{self.method_name}` from zero-or-one tuple to Optional.') for file_path, file_replacements in replacements.items() if file_replacements))
 
     @staticmethod
-    def _find_method(
-        class_node: ast.ClassDef,
-        name: str,
-    ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
-        for node in class_node.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
-                return node
-        return None
+    def _find_method(class_node: ast.ClassDef, name: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        return next((node for node in class_node.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name), None)
 
     @staticmethod
     def _flatten_annotation(source: str) -> str:
@@ -335,28 +294,15 @@ class FlattenTupleReturnOperation(RepositorySourceReprovedOperation):
             )
         )
 
-    def _rewrite_return(
-        self,
-        use: AnsweredUse,
-        return_node: ast.Return,
-        geometry: SourceTextGeometry,
-        replacements: dict[str, list[SourceTextSpanReplacement]],
-    ) -> None:
+    def _rewrite_return(self, use: AnsweredUse, return_node: ast.Return, geometry: SourceTextGeometry, replacements: dict[str, list[SourceTextSpanReplacement]]) -> None:
         """``return method()`` → ``return ((_r := method()),) if _r is not None else ()``
 
-        The caller still returns a tuple; the called method now returns
-        ``T | None``.  A walrus wraps the result back into a one-element
-        tuple or an empty tuple so the caller's contract stays unchanged."""
+            The caller still returns a tuple; the called method now returns
+            ``T | None``.  A walrus wraps the result back into a one-element
+            tuple or an empty tuple so the caller's contract stays unchanged."""
         call_src = ast.unparse(use.node)
         assert return_node.value is not None
         start, end = geometry.required_node_offsets(return_node.value)
-        new_src = f"((_r := {call_src}),) if _r is not None else ()"
-        replacements.setdefault(use.file_path, []).append(
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end,
-                replacement_source=new_src,
-            )
-        )
+        replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'((_r := {call_src}),) if _r is not None else ()'))
 
 

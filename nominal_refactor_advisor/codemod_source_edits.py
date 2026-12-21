@@ -325,29 +325,8 @@ class SourceRewriteContributor(SourceEditOrigin, CodemodPayloadRecord):
         )
 
     @classmethod
-    def from_source_span(
-        cls,
-        *,
-        recipe_id: str,
-        plan_item_declaration: str,
-        plan_item_index: int,
-        file_path: str,
-        line: int,
-        end_line: int,
-        sources_by_file_path: Mapping[str, str],
-    ) -> SourceRewriteContributor:
-        source = sources_by_file_path[file_path]
-        return cls(
-            recipe_id=recipe_id,
-            plan_item_declaration=plan_item_declaration,
-            plan_item_index=plan_item_index,
-            file_path=file_path,
-            line=line,
-            end_line=end_line,
-            source_hash=CodemodSourceRevision.hash_source(
-                SourceLineSpan(line, end_line).source_from(source)
-            ),
-        )
+    def from_source_span(cls, *, recipe_id: str, plan_item_declaration: str, plan_item_index: int, file_path: str, line: int, end_line: int, sources_by_file_path: Mapping[str, str]) -> SourceRewriteContributor:
+        return cls(recipe_id=recipe_id, plan_item_declaration=plan_item_declaration, plan_item_index=plan_item_index, file_path=file_path, line=line, end_line=end_line, source_hash=CodemodSourceRevision.hash_source(SourceLineSpan(line, end_line).source_from(sources_by_file_path[file_path])))
 
     def for_target(
         self,
@@ -1145,25 +1124,10 @@ class SourceFileCreation(OperationFileChangeMixin, SingleFileNominalSourceEditAB
             raise ValueError(f'Source files require one creation authority: {duplicate_paths!r}')
         return creations
 
-    def resolved_windows(
-        self,
-        context: CodemodSelectorContext,
-    ) -> tuple[PhysicalSourceEdit, ...]:
-        virtual_source = context.sources_by_file_path[self.file_path]
-        if virtual_source != self.source:
-            raise ValueError(
-                f"Virtual source for {self.file_path!r} disagrees with its creation"
-            )
-        return (
-            SourceInsertion(
-                file_path=self.file_path,
-                insertion_line=1,
-                inserted_lines=(),
-                rationale=self.rationale or f"Create source file {self.file_path!r}.",
-                contributors=self.contributors,
-                origins=self.origins,
-            ),
-        )
+    def resolved_windows(self, context: CodemodSelectorContext) -> tuple[PhysicalSourceEdit, ...]:
+        if context.sources_by_file_path[self.file_path] != self.source:
+            raise ValueError(f'Virtual source for {self.file_path!r} disagrees with its creation')
+        return (SourceInsertion(file_path=self.file_path, insertion_line=1, inserted_lines=(), rationale=self.rationale or f'Create source file {self.file_path!r}.', contributors=self.contributors, origins=self.origins),)
 
 
 SourceFileDeletion = declare_record('SourceFileDeletion', _bases=(OperationFileChangeMixin,), kw_only=True)
@@ -1864,51 +1828,25 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
             token.type == tokenize.COMMENT for token in self.tokens_in_span(span)
         )
 
-    def remove_separated_elements(
-        self,
-        elements: tuple[ast.AST, ...],
-        selected: tuple[ast.AST, ...],
-        body_span: SourceTextSpan,
-    ) -> tuple[SourceTextSpanReplacement, ...]:
+    def remove_separated_elements(self, elements: tuple[ast.AST, ...], selected: tuple[ast.AST, ...], body_span: SourceTextSpan) -> tuple[SourceTextSpanReplacement, ...]:
         """Delete comma-separated elements while retaining every surviving source span."""
         ordered = tuple(sorted(elements, key=self.required_node_offsets))
         chosen = frozenset(selected)
-        if not chosen or len(chosen) != len(selected) or not chosen.issubset(ordered):
-            raise ValueError(
-                "Element deletion requires unique selected original elements"
-            )
-        spans = tuple(
-            SourceTextSpan(*self.required_node_offsets(node)) for node in ordered
-        )
-        if any(not span.is_within(body_span) for span in spans):
-            raise ValueError("Separated element is outside its source body")
+        if not chosen or len(chosen) != len(selected) or (not chosen.issubset(ordered)):
+            raise ValueError('Element deletion requires unique selected original elements')
+        spans = tuple((SourceTextSpan(*self.required_node_offsets(node)) for node in ordered))
+        if any((not span.is_within(body_span) for span in spans)):
+            raise ValueError('Separated element is outside its source body')
         replacements = []
-        for removed, group in groupby(
-            enumerate(ordered), key=lambda item: item[1] in chosen
-        ):
+        for removed, group in groupby(enumerate(ordered), key=lambda item: item[1] in chosen):
             if not removed:
                 continue
             run = tuple(group)
-            first, last = run[0][0], run[-1][0]
-            if len(chosen) == len(ordered):
-                span = body_span
-            elif last + 1 < len(ordered):
-                span = SourceTextSpan(
-                    spans[first].start_offset, spans[last + 1].start_offset
-                )
-            else:
-                span = SourceTextSpan(
-                    spans[first - 1].end_offset, spans[last].end_offset
-                )
+            first, last = (run[0][0], run[-1][0])
+            span = body_span if len(chosen) == len(ordered) else SourceTextSpan(spans[first].start_offset, spans[last + 1].start_offset) if last + 1 < len(ordered) else SourceTextSpan(spans[first - 1].end_offset, spans[last].end_offset)
             if self.span_contains_comment(span):
-                raise ValueError("Element deletion would remove a comment")
-            replacements.append(
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=span.start_offset,
-                    end_offset=span.end_offset,
-                    replacement_source="",
-                )
-            )
+                raise ValueError('Element deletion would remove a comment')
+            replacements.append(SourceTextSpanReplacement.from_offsets(start_offset=span.start_offset, end_offset=span.end_offset, replacement_source=''))
         return tuple(replacements)
 
     def literal_continuation_lines(self, root: ast.AST) -> frozenset[int]:
@@ -2034,8 +1972,7 @@ class SourceTextGeometry(SourceLineSegmentAuthority):
 
     def node_start_line(self, span: SourceNodeSpan) -> int:
         """Project the exact generic marker through this span's decorator policy."""
-        node = span.node
-        return span.decorator_policy.node_start_line(node, self)
+        return span.decorator_policy.node_start_line(span.node, self)
 
     def node_line_span(self, span: SourceNodeSpan) -> SourceLineSpan:
         return SourceLineSpan(self.node_start_line(span), span.end_line)
@@ -2234,52 +2171,25 @@ class SourceTargetEditor:
     def target_lines(self) -> list[str]:
         return self.file_lines[self.start_line - 1 : self.target.end_line]
 
-    def replacement_source(
-        self,
-        replacements: Iterable[SourceEditWindowABC],
-    ) -> str:
+    def replacement_source(self, replacements: Iterable[SourceEditWindowABC]) -> str:
         lines = self.target_lines
         ordered_windows = self.ordered_windows(replacements)
         for window in reversed(ordered_windows):
             replacement = window.physical_edit
-            start_index = replacement.start_line - self.start_line
-            end_index = replacement.end_line - self.start_line + 1
-            lines[start_index:end_index] = list(replacement.replacement_lines)
-        return "".join(lines)
+            lines[replacement.start_line - self.start_line:replacement.end_line - self.start_line + 1] = list(replacement.replacement_lines)
+        return ''.join(lines)
 
-    def exact_text_replacement(
-        self,
-        replacement: SourceTextReplacement,
-        *,
-        rationale: str = "",
-    ) -> SourceSpanEdit:
-        target_source = "".join(self.target_lines)
-        start_offset = replacement.exact_match_offset(
-            target_source, subject=self.target.qualname
-        )
+    def exact_text_replacement(self, replacement: SourceTextReplacement, *, rationale: str='') -> SourceSpanEdit:
+        target_source = ''.join(self.target_lines)
+        start_offset = replacement.exact_match_offset(target_source, subject=self.target.qualname)
         end_offset = start_offset + len(replacement.old_source)
         target_line_offsets = SourceTextGeometry(target_source).line_offsets
         start_index = self._line_index_for_offset(start_offset, target_line_offsets)
-        end_index = self._line_index_for_offset(
-            max(start_offset, end_offset - 1),
-            target_line_offsets,
-        )
-        span_lines = self.target_lines[start_index : end_index + 1]
-        span_source = "".join(span_lines)
-        relative_start = start_offset - target_line_offsets[start_index]
-        relative_end = end_offset - target_line_offsets[start_index]
-        replacement_source = (
-            f"{span_source[:relative_start]}{replacement.new_source}"
-            f"{span_source[relative_end:]}"
-        )
-        return SourceSpanEdit.from_replacement_lines(
-            file_path=self.target.file_path,
-            start_line=self.start_line + start_index,
-            end_line=self.start_line + end_index,
-            replacement_lines=SourceTargetEditor.source_lines(replacement_source),
-            rationale=rationale
-            or f"Replace source text inside {self.target.qualname!r}.",
-        )
+        end_index = self._line_index_for_offset(max(start_offset, end_offset - 1), target_line_offsets)
+        span_lines = self.target_lines[start_index:end_index + 1]
+        span_source = ''.join(span_lines)
+        replacement_source = f'{span_source[:start_offset - target_line_offsets[start_index]]}{replacement.new_source}{span_source[end_offset - target_line_offsets[start_index]:]}'
+        return SourceSpanEdit.from_replacement_lines(file_path=self.target.file_path, start_line=self.start_line + start_index, end_line=self.start_line + end_index, replacement_lines=SourceTargetEditor.source_lines(replacement_source), rationale=rationale or f'Replace source text inside {self.target.qualname!r}.')
 
     def exact_text_patch(
         self,
@@ -2615,24 +2525,13 @@ class CodemodSourceRevision(CodemodPayloadRecord):
         )
 
     @classmethod
-    def from_sources(
-        cls,
-        file_path: str,
-        sources_by_file_path: Mapping[str, str],
-        *,
-        known_hashes: Mapping[str, str] | None = None,
-    ) -> CodemodSourceRevision:
+    def from_sources(cls, file_path: str, sources_by_file_path: Mapping[str, str], *, known_hashes: Mapping[str, str] | None=None) -> CodemodSourceRevision:
         source = sources_by_file_path.get(file_path)
         if source is None:
             source_hash: str | None = None
-        elif known_hashes is not None and (cached := known_hashes.get(file_path)) is not None:
-            source_hash = cached
         else:
-            source_hash = cls.hash_source(source)
-        return cls(
-            file_path=file_path,
-            source_hash=source_hash,
-        )
+            source_hash = cached if known_hashes is not None and (cached := known_hashes.get(file_path)) is not None else cls.hash_source(source)
+        return cls(file_path=file_path, source_hash=source_hash)
 
     hash_source = staticmethod(python_source_cache_signature)
 

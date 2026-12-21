@@ -468,32 +468,24 @@ class MethodOwnerReceiverProof:
         cached = self._nominal_cache.get(qualified_name)
         if cached is not None:
             return cached
-        if qualified_name in {"builtins.object", "typing.Any", "typing_extensions.Any"}:
+        if qualified_name in {'builtins.object', 'typing.Any', 'typing_extensions.Any'}:
             result = False
         elif qualified_name in self.class_index.classes_by_symbol:
             ancestors: set[str] = set()
-            authority = self.class_index.declared_mro_authority
-            mro = authority.resolve(qualified_name).mro_type
+            mro = self.class_index.declared_mro_authority.resolve(qualified_name).mro_type
             if mro is not None:
                 for decl in mro.declarations:
                     ancestors.add(decl.symbol)
-                    ancestors.update(ref.qualified_name for ref in decl.base_references)
+                    ancestors.update((ref.qualified_name for ref in decl.base_references))
             indexed = self.class_index.class_for(qualified_name)
             if indexed is not None:
-                ancestors.update(ref.qualified_name for ref in indexed.base_references)
+                ancestors.update((ref.qualified_name for ref in indexed.base_references))
             self._collect_installed_ancestors(set(ancestors), ancestors)
             result = not bool(ancestors & _PROTOCOL_BASES)
         else:
             if self._scanned_modules is None:
-                self._scanned_modules = frozenset(
-                    decl.module_name for decl in self.class_index.classes_by_symbol.values()
-                )
-            if qualified_name.rpartition(".")[0] in self._scanned_modules:
-                result = False
-            else:
-                result = is_nominal_non_protocol_class(
-                    qualified_name, _EMPTY_EXPOSURE_INDEX
-                )
+                self._scanned_modules = frozenset((decl.module_name for decl in self.class_index.classes_by_symbol.values()))
+            result = False if qualified_name.rpartition('.')[0] in self._scanned_modules else is_nominal_non_protocol_class(qualified_name, _EMPTY_EXPOSURE_INDEX)
         self._nominal_cache[qualified_name] = result
         return result
 
@@ -554,7 +546,7 @@ class MethodOwnerReceiverProof:
 
     def _is_disjoint_super_receiver(self, parsed_module: ParsedModule, receiver_expr: ast.expr) -> bool:
         """True when `receiver_expr` is an unshadowed zero-arg `super()` inside a scanned
-            class whose own and descendant MROs are completely disjoint from `reaching_symbols`."""
+                class whose own and descendant MROs are completely disjoint from `reaching_symbols`."""
         match receiver_expr:
             case ast.Call(func=ast.Name(id='super'), args=[], keywords=[]):
                 pass
@@ -575,12 +567,7 @@ class MethodOwnerReceiverProof:
         if not class_names:
             return False
         enclosing_symbol = f"{parsed_module.module_name}.{'.'.join(reversed(class_names))}"
-        if self.class_index.class_for(enclosing_symbol) is None:
-            return False
-        for symbol in (enclosing_symbol, *self.class_index.descendant_symbols(enclosing_symbol)):
-            if symbol in self.reaching_symbols or self.reaching_symbols.intersection(self.class_index.ancestor_symbols(symbol)):
-                return False
-        return True
+        return False if self.class_index.class_for(enclosing_symbol) is None else all((not (symbol in self.reaching_symbols or self.reaching_symbols.intersection(self.class_index.ancestor_symbols(symbol))) for symbol in (enclosing_symbol, *self.class_index.descendant_symbols(enclosing_symbol))))
 
     def _is_order_compared_non_call(self, parsed_module: ParsedModule, receiver_expr: ast.expr, method_name: str) -> bool:
         """True when `receiver_expr.<method_name>` is directly compared with `<`, `<=`,

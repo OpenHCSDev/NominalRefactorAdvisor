@@ -163,37 +163,23 @@ class ForkPointKey(ForkPointIdentity):
 
     @staticmethod
     @functools.lru_cache(maxsize=8)
-    def _semantic_runtime_environment_digest(
-        environment_path: Path,
-        package_name: str,
-        fallback_sha256: str,
-    ) -> str:
+    def _semantic_runtime_environment_digest(environment_path: Path, package_name: str, fallback_sha256: str) -> str:
         """Hash installed third-party packages and Python ABI without ephemeral runtime paths.
 
-        `environment.json` is `pip inspect` output whose `metadata_location` embeds
-        `runtimes/<hash>/lib/...`, so hashing the raw file (`environment_sha256`)
-        changes on every `nra install` even when every dependency version is identical.
-        """
+            `environment.json` is `pip inspect` output whose `metadata_location` embeds
+            `runtimes/<hash>/lib/...`, so hashing the raw file (`environment_sha256`)
+            changes on every `nra install` even when every dependency version is identical.
+            """
         try:
-            raw = json.loads(environment_path.read_text(encoding="utf-8"))
-            env = raw["environment"]
-            installed = raw["installed"]
-            own_package = re.sub(r"[-_.]+", "-", package_name).lower()
-            packages = sorted(
-                (
-                    re.sub(r"[-_.]+", "-", str(entry["metadata"]["name"])).lower(),
-                    str(entry["metadata"]["version"]),
-                )
-                for entry in installed
-                if re.sub(r"[-_.]+", "-", str(entry["metadata"]["name"])).lower() != own_package
-            )
+            raw = json.loads(environment_path.read_text(encoding='utf-8'))
+            env = raw['environment']
+            installed = raw['installed']
+            own_package = re.sub('[-_.]+', '-', package_name).lower()
+            packages = sorted(((re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower(), str(entry['metadata']['version'])) for entry in installed if re.sub('[-_.]+', '-', str(entry['metadata']['name'])).lower() != own_package))
             env_values = [env.get(key) for key in ForkPointKey._SEMANTIC_ENV_KEYS]
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return fallback_sha256
-        payload = {"environment": env_values, "packages": packages}
-        return hashlib.sha256(
-            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
+        return hashlib.sha256(json.dumps({'environment': env_values, 'packages': packages}, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
 
     @staticmethod
     def _normalized_mypy_options_snapshot() -> dict[str, object]:
@@ -1233,54 +1219,20 @@ class ReadyWarmBuild(ForkPointBuild):
             self._base_errors is not None or self.errors_path.is_file()
         )
 
-    def start_compared(
-        self,
-        key: ForkPointKey,
-        head: SourceState,
-        base: SourceState,
-        *,
-        baseline_inputs: PythonModuleInputs | None = None,
-        on_finish: Callable[[], None] | None = None,
-    ) -> PendingTypeComparison:
+    def start_compared(self, key: ForkPointKey, head: SourceState, base: SourceState, *, baseline_inputs: PythonModuleInputs | None=None, on_finish: Callable[[], None] | None=None) -> PendingTypeComparison:
         if key.cache_digest != self.key.cache_digest:
             if on_finish is not None:
                 on_finish()
-            raise ValueError(f"Baseline key mismatch: requested {key}, held {self.key}")
+            raise ValueError(f'Baseline key mismatch: requested {key}, held {self.key}')
         if not self._has_persisted_baseline():
-            return super().start_compared(
-                key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish,
-            )
-        base_errors = (
-            ForkPointBaselineCache.load_errors_from(key, self.errors_path)
-            if key.repo_root != self.key.repo_root and self.errors_path.is_file()
-            else self.base_errors
-        )
-        if self.anchor_meta is not None and Path(self.anchor_meta.db_path).is_file():
-            started = TypeErrors.start_child_from_anchor(
-                head,
-                base,
-                Path(key.repo_root),
-                self.anchor_meta,
-                base_errors=base_errors,
-            )
-        else:
-            started = TypeErrors.start_child_incremental(
-                head,
-                base,
-                self.baseline_db,
-                namespace_scope=key.lineage_scope,
-                base_errors=base_errors,
-            )
+            return super().start_compared(key, head, base, baseline_inputs=baseline_inputs, on_finish=on_finish)
+        base_errors = ForkPointBaselineCache.load_errors_from(key, self.errors_path) if key.repo_root != self.key.repo_root and self.errors_path.is_file() else self.base_errors
+        started = TypeErrors.start_child_from_anchor(head, base, Path(key.repo_root), self.anchor_meta, base_errors=base_errors) if self.anchor_meta is not None and Path(self.anchor_meta.db_path).is_file() else TypeErrors.start_child_incremental(head, base, self.baseline_db, namespace_scope=key.lineage_scope, base_errors=base_errors)
         if isinstance(started, TypeErrors):
             if on_finish is not None:
                 on_finish()
             return ReadyTypeComparison(started, base_errors)
-        return PendingIncrementalComparison(
-            started,
-            base_errors,
-            on_finish=on_finish,
-            say_label=f"incremental head against cached baseline of fork point {key.fork_point[:8]}",
-        )
+        return PendingIncrementalComparison(started, base_errors, on_finish=on_finish, say_label=f'incremental head against cached baseline of fork point {key.fork_point[:8]}')
 
     def compared(
         self,

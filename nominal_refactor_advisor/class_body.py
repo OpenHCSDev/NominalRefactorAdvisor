@@ -506,25 +506,16 @@ class ClassBodyIndex:
                         holders[identity].append(symbol)
             return {identity: tuple(symbols) for identity, symbols in holders.items()}
 
-    def holders_for_identities(
-        self,
-        wanted_names: frozenset[str],
-        wanted_identities: frozenset[ClassBodyDeclarationIdentity],
-    ) -> Mapping[ClassBodyDeclarationIdentity, tuple[str, ...]]:
+    def holders_for_identities(self, wanted_names: frozenset[str], wanted_identities: frozenset[ClassBodyDeclarationIdentity]) -> Mapping[ClassBodyDeclarationIdentity, tuple[str, ...]]:
         """Exact holder tuples for `wanted_identities` without building full
-        `declarations_by_symbol` across every class when `holders` is uncached."""
-
-        if "holders" in self.__dict__:
+            `declarations_by_symbol` across every class when `holders` is uncached."""
+        if 'holders' in self.__dict__:
             return self.holders
         if not wanted_identities or not wanted_names:
             return {}
         with suspend_cyclic_gc():
-            cache = (
-                _static_class_declarations_cache()
-                if ScanCache.active() is not None
-                else None
-            )
-            lazy = self.__dict__.get("_lazy_declarations_by_symbol")
+            cache = _static_class_declarations_cache() if ScanCache.active() is not None else None
+            lazy = self.__dict__.get('_lazy_declarations_by_symbol')
             found: dict[ClassBodyDeclarationIdentity, list[str]] = defaultdict(list)
             for symbol, indexed_class in self.classes_by_symbol.items():
                 if lazy is not None and symbol in lazy:
@@ -553,10 +544,7 @@ class ClassBodyIndex:
                     continue
                 module_name = indexed_class.module_name
                 for raw_decl in matching.values():
-                    if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository:
-                        decl = self._declaration(module_name, raw_decl)
-                    else:
-                        decl = _static_declaration(raw_decl)
+                    decl = self._declaration(module_name, raw_decl) if raw_decl.deferred or raw_decl.field_declaration.depends_on_repository else _static_declaration(raw_decl)
                     for identity in decl.identities:
                         if identity in wanted_identities:
                             found[identity].append(symbol)

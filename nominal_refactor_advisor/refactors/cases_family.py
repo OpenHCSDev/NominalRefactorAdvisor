@@ -325,23 +325,11 @@ def plain_lambda(node: ast.expr) -> bool:
 
 def applied(function: ast.Lambda, arguments: list[str]) -> str:
     """``function``'s body with each parameter replaced by its argument's source."""
-
-    bound = {
-        parameter.arg: argument
-        for parameter, argument in zip(function.args.args, arguments)
-    }
-    body = rebuilt(
-        function.body,
-        {
-            id(node): bound[node.id]
-            for node in ast.walk(function.body)
-            if isinstance(node, ast.Name) and node.id in bound
-        },
-    )
+    bound = {parameter.arg: argument for parameter, argument in zip(function.args.args, arguments)}
+    body = rebuilt(function.body, {id(node): bound[node.id] for node in ast.walk(function.body) if isinstance(node, ast.Name) and node.id in bound})
     assert isinstance(body, ast.expr)
     source = ast.unparse(body)
-    atomic = ast.Name | ast.Attribute | ast.Call | ast.Constant | ast.Subscript
-    return source if isinstance(body, atomic) else f"({source})"
+    return source if isinstance(body, ast.Name | ast.Attribute | ast.Call | ast.Constant | ast.Subscript) else f'({source})'
 
 
 def is_boolean(node: ast.expr, boolean_names: frozenset[str]) -> bool:
@@ -1493,15 +1481,8 @@ class CasesFamily(Cases):
 
     # -- branches on member data outside the enum ----------------------------------
 
-    def sites(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        model: CaseModel,
-        aliases: dict[ParsedModule, ModuleNames],
-        answer: Answers,
-    ) -> list[Site]:
+    def sites(self, snapshot: CodemodSourceSnapshot, model: CaseModel, aliases: dict[ParsedModule, ModuleNames], answer: Answers) -> list[Site]:
         """Every production block whose tests read member data through a field."""
-
         found: list[Site] = []
         decided = model.decided_reads
         for module in sorted(aliases, key=lambda module: module.file_path):
@@ -1511,56 +1492,19 @@ class CasesFamily(Cases):
             for owner in module.module.body:
                 if not isinstance(owner, ast.ClassDef) or owner.name == model.enum.name:
                     continue
-                fields = {
-                    statement.target.id: statement
-                    for statement in owner.body
-                    if isinstance(statement, ast.AnnAssign)
-                    and isinstance(statement.target, ast.Name)
-                }
-                held = {
-                    name
-                    for name, statement in fields.items()
-                    if is_name(statement.annotation, names.enum)
-                }
+                fields = {statement.target.id: statement for statement in owner.body if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name)}
+                held = {name for name, statement in fields.items() if is_name(statement.annotation, names.enum)}
                 for function in owner.body:
                     if isinstance(function, ast.AsyncFunctionDef):
-                        self.refuse_member_comparisons(
-                            module, function, model, names, frozenset()
-                        )
+                        self.refuse_member_comparisons(module, function, model, names, frozenset())
                         continue
                     if not isinstance(function, ast.FunctionDef):
                         continue
                     method_sites: list[Site] = []
-                    if (
-                        held
-                        and not class_bindings(module, owner).decorated_by(
-                            function, (STATIC_METHOD_DECORATOR,)
-                        )
-                        and function.args.args
-                    ):
-                        receiver = function.args.args[0].arg
-                        method_sites = list(
-                            self.function_sites(
-                                module,
-                                owner,
-                                function,
-                                receiver,
-                                held,
-                                fields,
-                                decided,
-                                model,
-                                names.enum,
-                            )
-                        )
-                    covered = frozenset(
-                        id(node)
-                        for site in method_sites
-                        for statement in site.statements
-                        for node in ast.walk(statement)
-                    )
-                    self.refuse_member_comparisons(
-                        module, function, model, names, covered
-                    )
+                    if held and (not class_bindings(module, owner).decorated_by(function, (STATIC_METHOD_DECORATOR,))) and function.args.args:
+                        method_sites = list(self.function_sites(module, owner, function, function.args.args[0].arg, held, fields, decided, model, names.enum))
+                    covered = frozenset((id(node) for site in method_sites for statement in site.statements for node in ast.walk(statement)))
+                    self.refuse_member_comparisons(module, function, model, names, covered)
                     found.extend(method_sites)
         for site in found:
             site.ask(answer)
@@ -1684,75 +1628,45 @@ class CasesFamily(Cases):
 
     # -- the family source ---------------------------------------------------------
 
-    def family_source(
-        self,
-        model: CaseModel,
-        rewrite: Rewrite,
-        methods: list[MethodBodies | None],
-        base: str,
-    ) -> str:
+    def family_source(self, model: CaseModel, rewrite: Rewrite, methods: list[MethodBodies | None], base: str) -> str:
         enum = model.enum
         module = enum.module
         rewrite_methods = [method for method in methods if method is not None]
         documentation = docstring(enum.node.body)
         declared = model.declared
-        root: list[str] = [f"class {model.enum.name}({base}):"]
-        annotated = [
-            *(
-                (datum.name, datum.annotation)
-                for datum in model.data
-                if datum.name != declared.value
-            ),
-            *model.folded.items(),
-        ]
+        root: list[str] = [f'class {model.enum.name}({base}):']
+        annotated = [*((datum.name, datum.annotation) for datum in model.data if datum.name != declared.value), *model.folded.items()]
         if documentation is not None:
-            root.extend(
-                indented(
-                    rewrite.statements_source(module, [documentation])
-                    .rstrip("\n")
-                    .split("\n")
-                )
-            )
-            # Annotations follow after a blank line; each method brings its own.
+            root.extend(indented(rewrite.statements_source(module, [documentation]).rstrip('\n').split('\n')))
             if annotated:
-                root.append("")
-        root.extend(
-            f"    {name}: {member_type(model.enum.name, annotation or 'object')}"
-            for name, annotation in annotated
-        )
+                root.append('')
+        root.extend((f"    {name}: {member_type(model.enum.name, annotation or 'object')}" for name, annotation in annotated))
         for method in rewrite_methods:
-            root.append("")
+            root.append('')
             root.extend(method.source(method.root_body(model.enum.members), True))
         if len(root) == 1:
-            # The declared root carries the value; a root with nothing else is empty.
-            root.append("    pass")
-        classes = ["\n".join(root)]
+            root.append('    pass')
+        classes = ['\n'.join(root)]
         for member in model.enum.members:
             value = member.arguments[0]
             assert isinstance(value, ast.Constant) and isinstance(value.value, str)
-            keywords, carried = declared.carrier.member(
-                declared.value, member.class_name, value.value, segment(module, value)
-            )
-            lines = [
-                f"class {member.class_name}({', '.join([model.enum.name, *keywords])}):",
-                *indented(carried),
-            ]
+            keywords, carried = declared.carrier.member(declared.value, member.class_name, value.value, segment(module, value))
+            lines = [f"class {member.class_name}({', '.join([model.enum.name, *keywords])}):", *indented(carried)]
             for datum in model.data:
                 if datum.name == declared.value:
                     continue
-                expression = model.expressions[member.name][datum.stored]
-                lines.extend(indented(self.assignment(module, datum.name, expression)))
+                lines.extend(indented(self.assignment(module, datum.name, model.expressions[member.name][datum.stored])))
             for name in model.folded:
-                lines.append(f"    {name} = {model.literals[member.name][name]!r}")
+                lines.append(f'    {name} = {model.literals[member.name][name]!r}')
             for method in rewrite_methods:
                 body = method.override(member, model.enum.members)
                 if body is not None:
-                    lines.append("")
+                    lines.append('')
                     lines.extend(method.source(body, False))
             if len(lines) == 1:
-                lines.append("    pass")
-            classes.append("\n".join(lines))
-        return "\n\n\n".join(classes)
+                lines.append('    pass')
+            classes.append('\n'.join(lines))
+        return '\n\n\n'.join(classes)
 
     @staticmethod
     def assignment(module: ParsedModule, name: str, expression: ast.expr) -> list[str]:
@@ -2816,50 +2730,19 @@ class Site:
             (args.kwonlyargs, args.vararg, args.kwarg)
         )
 
-    def install(
-        self,
-        family: CasesFamily,
-        model: CaseModel,
-        rewrite: Rewrite,
-        answer: Answers,
-        handled: set[int],
-    ) -> MethodBodies:
+    def install(self, family: CasesFamily, model: CaseModel, rewrite: Rewrite, answer: Answers, handled: set[int]) -> MethodBodies:
         collector = _field_attribute_renames_collector(self._field_read_roots(), self, model)
-        field_attr_renames = collector
-        plan = self._plan_install(family, model, rewrite, answer, field_attr_renames)
-        resolve: Callable[[str], str] = lambda annotation: self.resolvable(
-            model, annotation
-        )
+        plan = self._plan_install(family, model, rewrite, answer, collector)
+        resolve: Callable[[str], str] = lambda annotation: self.resolvable(model, annotation)
         returns = resolve(plan.raw_return_type)
-        header = [
-            "@classmethod",
-            *signature(
-                self.method,
-                ["cls", *plan.build_header_params(resolve, returns)],
-                returns,
-                "    ",
-                model.declared.line_length,
-            ),
-        ]
+        header = ['@classmethod', *signature(self.method, ['cls', *plan.build_header_params(resolve, returns)], returns, '    ', model.declared.line_length)]
         bodies: dict[str, list[str]] = {}
         for member in model.enum.members:
-            folding = Folding(
-                self.module,
-                rewrite,
-                self.literal(model, member),
-                plan.fold_renames,
-                plan.fold_booleans,
-            )
+            folding = Folding(self.module, rewrite, self.literal(model, member), plan.fold_renames, plan.fold_booleans)
             bodies[member.name] = plan.fold_member(folding)
-        call = self.family_call(
-            plan.call_returns, plan.call_arguments, plan.call_col_offset
-        )
+        call = self.family_call(plan.call_returns, plan.call_arguments, plan.call_col_offset)
         plan.replace_span(call)
-        handled.update(
-            id(node)
-            for statement in plan.handled_statements
-            for node in ast.walk(statement)
-        )
+        handled.update((id(node) for statement in plan.handled_statements for node in ast.walk(statement)))
         return MethodBodies(self.method, header, bodies, plan.generic)
 
     def resolvable(self, model: CaseModel, annotation: str) -> str:
@@ -2885,23 +2768,12 @@ class Site:
         call = f"{prefix}{', '.join(arguments)})"
         return call + '\n' if col_offset + len(call) <= 88 else '\n'.join([prefix, *(f'    {argument},' for argument in arguments), ')\n'])
 
-    def replace_statements(
-        self,
-        rewrite: Rewrite,
-        statements: list[ast.stmt],
-        source: str,
-        handled: set[int],
-    ) -> None:
+    def replace_statements(self, rewrite: Rewrite, statements: list[ast.stmt], source: str, handled: set[int]) -> None:
         geometry = rewrite.geometry(self.module)
         start = geometry.line_offsets[statements[0].lineno - 1]
         end = geometry.required_node_offsets(statements[-1])[1]
-        indent = " " * statements[0].col_offset
-        rewrite.span(
-            self.module, start, end, textwrap.indent(source, indent).rstrip("\n")
-        )
-        handled.update(
-            id(node) for statement in statements for node in ast.walk(statement)
-        )
+        rewrite.span(self.module, start, end, textwrap.indent(source, ' ' * statements[0].col_offset).rstrip('\n'))
+        handled.update((id(node) for statement in statements for node in ast.walk(statement)))
 
 
 @dataclass
@@ -2969,8 +2841,7 @@ class Block(Site):
             geometry = rewrite.geometry(module)
             start = geometry.line_offsets[statements[0].lineno - 1]
             end = geometry.required_node_offsets(statements[-1])[1]
-            indent = ' ' * statements[0].col_offset
-            rewrite.span(module, start, end, textwrap.indent(call, indent).rstrip('\n'))
+            rewrite.span(module, start, end, textwrap.indent(call, ' ' * statements[0].col_offset).rstrip('\n'))
         return _InstalledSitePlan(raw_return_type=ast.unparse(self.function.returns) if returns and self.function.returns is not None else 'None', build_header_params=lambda resolve, _returns: [f'{name}: {resolve(annotation)}' for name, annotation in parameters.items()], fold_renames=renames, fold_booleans=booleans, fold_member=lambda folding: folding.block(statements)[0], generic=generic, call_returns=returns, call_arguments=list(arguments.values()), call_col_offset=statements[0].col_offset, replace_span=replace_block, handled_statements=statements)
 
 

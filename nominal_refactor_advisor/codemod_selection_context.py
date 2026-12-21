@@ -83,8 +83,7 @@ class _LazyModuleNodeMapping(Mapping[str, ast.Module]):
         module = self._parsed.get(file_path)
         if module is not None:
             return module
-        source = self._sources[file_path]
-        module = ast.parse(source, filename=file_path)
+        module = ast.parse(self._sources[file_path], filename=file_path)
         self._parsed[file_path] = module
         return module
 

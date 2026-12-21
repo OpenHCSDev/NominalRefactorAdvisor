@@ -55,11 +55,7 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
     repository_modules: tuple[ParsedModule, ...] = ()
 
     def proven_components(self) -> tuple[EnumKeyedDerivedMapFacadeComponent, ...]:
-        modules = self.repository_modules or (self.module,)
-        return self._proven_components(
-            build_class_family_index((self.module,)),
-            RepositoryModuleBindingProof(modules),
-        )
+        return self._proven_components(build_class_family_index((self.module,)), RepositoryModuleBindingProof(self.repository_modules or (self.module,)))
 
     def projected_components(self) -> tuple[EnumKeyedDerivedMapFacadeComponent, ...]:
         """Project local shapes while preserving star-import proof obligations."""
@@ -312,8 +308,7 @@ class EnumKeyedDerivedMapFacadeComponentBuilder:
         if not (isinstance(generator.target, ast.Tuple) and len(generator.target.elts) == 2 and all((isinstance(item, ast.Name) for item in generator.target.elts)) and isinstance(generator_expression.elt, ast.Name) and (generator_expression.elt.id == generator.target.elts[0].id) and isinstance(generator.iter, ast.Call) and (not generator.iter.args) and (not generator.iter.keywords) and isinstance(generator.iter.func, ast.Attribute) and (generator.iter.func.attr == 'items') and isinstance(generator.iter.func.value, ast.Call) and (not generator.iter.func.value.args) and (not generator.iter.func.value.keywords) and isinstance(generator.iter.func.value.func, ast.Attribute) and (generator.iter.func.value.func.attr == map_method_name) and isinstance(generator.iter.func.value.func.value, ast.Name) and (generator.iter.func.value.func.value.id == 'cls') and (len(generator.ifs) == 1)):
             return None
         key_target, value_target = generator.target.elts
-        map_receiver = generator.iter.func.value.func.value
-        return None if tuple((node for node in ast.walk(method) if isinstance(node, ast.Name) and node.id == 'cls')) != (map_receiver,) or any((isinstance(node, ast.Name) and node.id == '__class__' or (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'super')) for node in ast.walk(method))) else _EnumKeyedReverseQuery(method=method, key_variable_name=key_target.id, value_variable_name=value_target.id, binding_witnesses=(classmethod_witness,))
+        return None if tuple((node for node in ast.walk(method) if isinstance(node, ast.Name) and node.id == 'cls')) != (generator.iter.func.value.func.value,) or any((isinstance(node, ast.Name) and node.id == '__class__' or (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and (node.func.id == 'super')) for node in ast.walk(method))) else _EnumKeyedReverseQuery(method=method, key_variable_name=key_target.id, value_variable_name=value_target.id, binding_witnesses=(classmethod_witness,))
 
     def _direct_consumers(
         self,

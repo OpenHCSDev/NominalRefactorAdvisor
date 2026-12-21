@@ -322,10 +322,7 @@ class FamilyClass:
         return [] if self.node is None else self.node.body
 
     def method(self, name: str) -> ast.FunctionDef | None:
-        for statement in self.body:
-            if isinstance(statement, ast.FunctionDef) and statement.name == name:
-                return statement
-        return None
+        return next((statement for statement in self.body if isinstance(statement, ast.FunctionDef) and statement.name == name), None)
 
     @property
     def is_abstract(self) -> bool:
@@ -1341,33 +1338,14 @@ class External(Branch):
         call = f"{self.receiver}.{self.tail_method}({', '.join(self.parameters)})"
         return f"{self.signature()}\n    return {call}\n"
 
-    def install(
-        self,
-        rewrite: Rewrite,
-        family: Family,
-        holder: Holder,
-        placed: dict[str, Outcome],
-        indent: str,
-    ) -> dict[str, Outcome]:
+    def install(self, rewrite: Rewrite, family: Family, holder: Holder, placed: dict[str, Outcome], indent: str) -> dict[str, Outcome]:
         geometry = rewrite.geometry(self.module)
         start = geometry.line_offsets[self.prelude.lineno - 1]
         end = geometry.node_span_offsets(SourceNodeSpan(self.function))[1]
         subject = ast.get_source_segment(self.module.source, self.prelude.value)
         call = f"return {subject}.{self.method}(self, {', '.join(self.parameters)})"
-        tail = (
-            _signature(self.tail_method, self.function, [])
-            + "\n"
-            + textwrap.indent(
-                rewrite.statements_source(self.module, self.tail.statements), "    "
-            )
-        )
-        body_indent = " " * self.function.body[0].col_offset
-        rewrite.span(
-            self.module,
-            start,
-            end,
-            f"{body_indent}{call}\n\n" + textwrap.indent(tail, indent).rstrip("\n"),
-        )
+        tail = _signature(self.tail_method, self.function, []) + '\n' + textwrap.indent(rewrite.statements_source(self.module, self.tail.statements), '    ')
+        rewrite.span(self.module, start, end, f"{' ' * self.function.body[0].col_offset}{call}\n\n" + textwrap.indent(tail, indent).rstrip('\n'))
         return placed
 
 
@@ -2375,40 +2353,25 @@ class KeyedMirror(Mirror, Keyed):
             module, end, end, "\n\n" + textwrap.indent(source, indent).rstrip("\n")
         )
 
-    def prepare_enum_rewrite(
-        self,
-        snapshot: CodemodSourceSnapshot,
-        enum: EnumDeclaration,
-    ) -> PreparedEnumRewrite:
+    def prepare_enum_rewrite(self, snapshot: CodemodSourceSnapshot, enum: EnumDeclaration) -> PreparedEnumRewrite:
         keyed = self.keyed(snapshot, enum)
         if set(keyed.values) != set(enum.members_by_name):
-            raise NeedsInput(
-                f"{keyed.site}: map does not key every member of {enum.name}",
-                NeededInput.PROOF,
-            )
-        family = self.mirrored(
-            snapshot, keyed.module, keyed.root, keyed.values.values(), keyed.site
-        )
+            raise NeedsInput(f'{keyed.site}: map does not key every member of {enum.name}', NeededInput.PROOF)
+        family = self.mirrored(snapshot, keyed.module, keyed.root, keyed.values.values(), keyed.site)
 
         def apply(rewrite: Rewrite, aliases: dict[ParsedModule, ModuleNames]) -> None:
             handled = {id(node) for node in ast.walk(enum.node)}
-            handled.update(id(node) for node in ast.walk(keyed.method))
+            handled.update((id(node) for node in ast.walk(keyed.method)))
             rewrite.delete_statement(keyed.module, keyed.method)
             rewrite.delete_statement(enum.module, enum.node)
             for subscript in keyed.consumers():
-                rewrite.replace(
-                    keyed.module,
-                    subscript,
-                    ast.get_source_segment(keyed.module.source, subscript.slice),
-                )
-                handled.update(id(node) for node in ast.walk(subscript.value))
+                rewrite.replace(keyed.module, subscript, ast.get_source_segment(keyed.module.source, subscript.slice))
+                handled.update((id(node) for node in ast.walk(subscript.value)))
             for method, key, value in keyed.reverse_queries():
                 self.iterate_family(rewrite, keyed, method, key, value, handled)
-            root = family.classes[keyed.root].node
-            self.emit_family(rewrite, keyed.module, root)
+            self.emit_family(rewrite, keyed.module, family.classes[keyed.root].node)
             for module, names in aliases.items():
                 self.mirror_reads(rewrite, module, names, enum, keyed, handled)
-
         return PreparedEnumRewrite(keyed.module, keyed.root, apply)
 
     def iterate_family(

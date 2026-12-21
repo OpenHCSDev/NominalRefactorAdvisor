@@ -344,24 +344,15 @@ class StaleReferences:
         static = self._static_family(receiver)
         return False if not static.lacks(name) or not static.scanned.isdisjoint(self._assigned_receivers_for_name(name)) else not self._has_dynamic_assigned_hook(static.scanned)
 
-    def read_coverage(
-        self, member: str, site: ResolvedFieldAccessTuple,
-    ) -> MemberReadCoverage:
+    def read_coverage(self, member: str, site: ResolvedFieldAccessTuple) -> MemberReadCoverage:
         """Classify one resolved read for source-span and field-query views alike."""
         path, line, scope, _mode, hint, _loop, receiver = site
         coverage: ReadCoverage = UnresolvedReceiverReadCoverage()
         mro: tuple[str, ...] = ()
         if receiver in self.index.classes_by_fqn:
-            if self._is_class_descriptor_member_read(hint, member):
-                coverage = DeclaredFamilyReadCoverage()
-            else:
-                coverage = self._family_read_coverage(receiver, member)
+            coverage = DeclaredFamilyReadCoverage() if self._is_class_descriptor_member_read(hint, member) else self._family_read_coverage(receiver, member)
             mro = self.index.c3_mro(receiver)
-        return MemberReadCoverage(
-            location=f"{self.index.relpath(path)}:{line}", scope=scope,
-            expr=f"{hint}.{member}", member=member, receiver=receiver,
-            mro=mro, coverage=coverage,
-        )
+        return MemberReadCoverage(location=f'{self.index.relpath(path)}:{line}', scope=scope, expr=f'{hint}.{member}', member=member, receiver=receiver, mro=mro, coverage=coverage)
 
     def source_coverage(
         self, path: str, first_line: int, last_line: int,

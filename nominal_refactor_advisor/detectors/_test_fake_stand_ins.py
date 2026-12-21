@@ -314,15 +314,7 @@ def _is_field_defaulted(value: ast.expr) -> bool:
 
 
 def _class_is_kw_only_dataclass(node: ast.ClassDef) -> bool:
-    for decorator in node.decorator_list:
-        if isinstance(decorator, ast.Call) and any(
-            kw.arg == "kw_only"
-            and isinstance(kw.value, ast.Constant)
-            and kw.value.value is True
-            for kw in decorator.keywords
-        ):
-            return True
-    return False
+    return any((isinstance(decorator, ast.Call) and any((kw.arg == 'kw_only' and isinstance(kw.value, ast.Constant) and (kw.value.value is True) for kw in decorator.keywords)) for decorator in node.decorator_list))
 
 
 def _class_calls_inherited_init(node: ast.ClassDef) -> bool:

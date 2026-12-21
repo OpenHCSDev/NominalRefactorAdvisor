@@ -522,10 +522,7 @@ class QueryRetentionPolicy:
             return (record, summary)
         write_labels = _admitted_access_labels((WriteAccess,))
         deleted_names = self.deleted_member_names
-        if deleted_names:
-            kept_accesses = tuple((site for site in summary.field_accesses if site[3] in write_labels or site[0] in deleted_names))
-        else:
-            kept_accesses = tuple((site for site in summary.field_accesses if site[3] in write_labels))
+        kept_accesses = tuple((site for site in summary.field_accesses if site[3] in write_labels or site[0] in deleted_names)) if deleted_names else tuple((site for site in summary.field_accesses if site[3] in write_labels))
         trimmed_summary = replace(summary, source_text=QuerySourceText.digest_only(summary.source_text.digest), references=(), field_accesses=kept_accesses, call_sites=())
         keep_shapes = bool(self.removed_keywords and (not record.call_keyword_names.isdisjoint(self.removed_keywords)))
         return (record, trimmed_summary) if keep_shapes or not record.call_shapes else (replace(record, call_shapes=()), trimmed_summary)
@@ -2845,20 +2842,9 @@ class RepositoryQueryIndex(_QueryIndexScope):
                             return ext_anc, member, ext_src
         return None
 
-    def repo_subclasses_of_external_base(
-        self,
-        ext_cls: QueryClassRecord,
-    ) -> tuple[QueryClassRecord, ...]:
+    def repo_subclasses_of_external_base(self, ext_cls: QueryClassRecord) -> tuple[QueryClassRecord, ...]:
         """All repo-local classes inheriting an external base class (directly or transitively)."""
-
-        roots: list[QueryClassRecord] = []
-        for cls_rec in self.classes_by_fqn.values():
-            if any(
-                base_ref == ext_cls.fqn
-                or base_ref.rsplit(".", 1)[-1] == ext_cls.short_name
-                for base_ref in (*cls_rec.resolved_bases, *cls_rec.raw_bases)
-            ):
-                roots.append(cls_rec)
+        roots: list[QueryClassRecord] = [cls_rec for cls_rec in self.classes_by_fqn.values() if any((base_ref == ext_cls.fqn or base_ref.rsplit('.', 1)[-1] == ext_cls.short_name for base_ref in (*cls_rec.resolved_bases, *cls_rec.raw_bases)))]
         all_subs: dict[str, QueryClassRecord] = {}
         for root_cls in roots:
             all_subs[root_cls.fqn] = root_cls

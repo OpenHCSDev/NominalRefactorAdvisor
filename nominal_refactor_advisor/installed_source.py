@@ -539,23 +539,15 @@ class InstalledModule:
     @staticmethod
     def is_stub_c_extension_metaclass_alias(alias_name: str, module_name: str) -> bool:
         """Whether `alias_name` in `module_name` is a module-level alias
-        `Alias = type(ExtClass)` whose target is imported from a stub-only
-        C-extension module (e.g. `_QtMetaclass = type(QObject)` -> `Shiboken.ObjectType`)."""
-
+            `Alias = type(ExtClass)` whose target is imported from a stub-only
+            C-extension module (e.g. `_QtMetaclass = type(QObject)` -> `Shiboken.ObjectType`)."""
         parsed = InstalledModule.parsed(module_name)
         if parsed is None:
             return False
         target_name: str | None = None
         for stmt in parsed.module.body:
             match stmt:
-                case ast.Assign(
-                    targets=[ast.Name(id=lhs)],
-                    value=ast.Call(
-                        func=ast.Name(id="type"),
-                        args=[ast.Name(id=rhs)],
-                        keywords=[],
-                    ),
-                ) if lhs == alias_name:
+                case ast.Assign(targets=[ast.Name(id=lhs)], value=ast.Call(func=ast.Name(id='type'), args=[ast.Name(id=rhs)], keywords=[])) if lhs == alias_name:
                     target_name = rhs
                     break
         if target_name is None:
@@ -564,8 +556,7 @@ class InstalledModule:
         for stmt in parsed.module.body:
             if isinstance(stmt, ast.ImportFrom) and stmt.module:
                 for alias in stmt.names:
-                    bound = alias.asname or alias.name
-                    if bound == target_name:
+                    if (alias.asname or alias.name) == target_name:
                         imported_module = stmt.module
                         break
             if imported_module is not None:

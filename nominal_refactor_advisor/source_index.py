@@ -778,43 +778,15 @@ class _AstTargetDigestVisitor(ClassFunctionStackNodeVisitor):
     def _function_node_kind(self) -> AstTargetNodeKind:
         return AstTargetNodeKind.METHOD if self.class_stack else AstTargetNodeKind.FUNCTION
 
-    def _append_target(
-        self,
-        node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
-        node_kind: AstTargetNodeKind,
-    ) -> None:
-        qualname = ".".join((*self.class_stack, *self.function_stack, node.name))
+    def _append_target(self, node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef, node_kind: AstTargetNodeKind) -> None:
+        qualname = '.'.join((*self.class_stack, *self.function_stack, node.name))
         line = node.lineno
         end_line = node.end_lineno or line
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            parameters = self._parameters(node)
-        else:
-            parameters = ()
+        parameters = self._parameters(node) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else ()
         decorators = _decorator_names(node.decorator_list)
-        if isinstance(node, ast.ClassDef):
-            base_names = _base_names(node.bases)
-        else:
-            base_names = ()
-        target_id = STABLE_ID_AUTHORITY.ast_target_id(
-            file_path=self.file_path,
-            node_kind=node_kind,
-            qualname=qualname,
-            line=line,
-            end_line=end_line,
-        )
-        target = AstTargetDigest(
-            target_id=target_id,
-            file_id=self.file_id,
-            file_path=self.file_path,
-            node_kind=node_kind,
-            name=node.name,
-            qualname=qualname,
-            line=line,
-            end_line=end_line,
-            parameters=parameters,
-            decorators=decorators,
-            base_names=base_names,
-        )
+        base_names = _base_names(node.bases) if isinstance(node, ast.ClassDef) else ()
+        target_id = STABLE_ID_AUTHORITY.ast_target_id(file_path=self.file_path, node_kind=node_kind, qualname=qualname, line=line, end_line=end_line)
+        target = AstTargetDigest(target_id=target_id, file_id=self.file_id, file_path=self.file_path, node_kind=node_kind, name=node.name, qualname=qualname, line=line, end_line=end_line, parameters=parameters, decorators=decorators, base_names=base_names)
         self.targets.append(target)
         self.target_node_index.add(target_id, target, node)
 

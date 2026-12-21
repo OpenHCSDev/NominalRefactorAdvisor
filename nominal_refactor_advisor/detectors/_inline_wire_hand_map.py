@@ -102,10 +102,7 @@ def _fast_expr_source(node: ast.expr) -> str:
 
 
 def _contains_sentinel(expr: ast.AST) -> bool:
-    for child in ast.walk(expr):
-        if isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES:
-            return True
-    return False
+    return any((isinstance(child, ast.Name) and child.id in _SENTINEL_NAMES for child in ast.walk(expr)))
 
 
 def _extract_require_mapping_key(node: ast.Call) -> tuple[str, bool]:
@@ -274,8 +271,7 @@ class InlineWireHandMapDetector(SingleFamilyRestatedFactDetector):
     )
 
     def describe(self, sites: Sequence[RestatingSite], context: None) -> str:
-        site = sites[0]
-        callee_name, var_name, key_count, kind = site.detail
+        callee_name, var_name, key_count, kind = sites[0].detail
         return f'`{var_name} = {callee_name}(...)` inline-maps {key_count} raw key(s) ({kind}) outside a boundary decoder.'
 
 

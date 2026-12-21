@@ -60,8 +60,7 @@ class _LazyTypeCheckModules(dict[str, DeclaredTypeCheckModule]):
         self._modules_by_name = modules_by_name
 
     def __missing__(self, module_name: str) -> DeclaredTypeCheckModule:
-        parsed = self._modules_by_name[module_name]
-        loaded = DeclaredTypeCheckModule.collect(parsed, include_checks=False)
+        loaded = DeclaredTypeCheckModule.collect(self._modules_by_name[module_name], include_checks=False)
         self[module_name] = loaded
         return loaded
 

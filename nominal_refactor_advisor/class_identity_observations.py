@@ -505,72 +505,17 @@ class DeclaredIdentityFamily(ShapeFamily[ModuleDeclarations]):
     @classmethod
     def collect(cls, parsed_module: ParsedModule) -> list[ModuleDeclarations]:
         names = parsed_module.fact(QualifiedNames)
-        has_name_attr = cls.NAME in parsed_module.source
-        if has_name_attr:
-            name_scanner = _ModuleNameWriteScanner(
-                names, check_setattr="setattr" in parsed_module.source
-            )
+        if cls.NAME in parsed_module.source:
+            name_scanner = _ModuleNameWriteScanner(names, check_setattr='setattr' in parsed_module.source)
             name_scanner.visit(parsed_module.module)
             renamed = tuple(sorted(name_scanner.renamed))
-            classes_writing_name: frozenset[int] = frozenset(
-                name_scanner.classes_writing_name
-            )
+            classes_writing_name: frozenset[int] = frozenset(name_scanner.classes_writing_name)
         else:
             renamed = ()
             classes_writing_name = frozenset()
-        top_level = {
-            id(statement)
-            for statement in parsed_module.module.body
-            if isinstance(statement, ast.ClassDef)
-        }
-        class_nodes = (
-            tuple(cls._iter_class_defs(parsed_module.module.body))
-            if "class " in parsed_module.source
-            else ()
-        )
-        return [
-            ModuleDeclarations(
-                module_name=parsed_module.module_name,
-                file_path=parsed_module.file_path,
-                classes=tuple(
-                    cls.declared_class(
-                        node,
-                        names,
-                        id(node) in top_level,
-                        writes_name_override=id(node) in classes_writing_name,
-                    )
-                    for node in class_nodes
-                ),
-                imports=tuple(sorted(names.imports.items())),
-                from_imports=tuple(cls.from_imports(parsed_module)),
-                star_imports=tuple(dict.fromkeys(cls.star_imports(parsed_module))),
-                bound_after=tuple(
-                    sorted(
-                        ModuleReferenceScope(parsed_module.module).bound_after.items()
-                    )
-                ),
-                rebound=tuple(
-                    sorted(
-                        name
-                        for name, count in cls.module_scope_bindings(
-                            parsed_module.module
-                        ).items()
-                        if count > 1
-                    )
-                ),
-                renamed=renamed,
-                imported=tuple(sorted(set(cls.imported(parsed_module)))),
-                last_import=max(
-                    (
-                        index
-                        for index, statement in enumerate(parsed_module.module.body)
-                        if isinstance(statement, (ast.Import, ast.ImportFrom))
-                    ),
-                    default=-1,
-                ),
-                names=parsed_module.fact(NameBindings),
-            )
-        ]
+        top_level = {id(statement) for statement in parsed_module.module.body if isinstance(statement, ast.ClassDef)}
+        class_nodes = tuple(cls._iter_class_defs(parsed_module.module.body)) if 'class ' in parsed_module.source else ()
+        return [ModuleDeclarations(module_name=parsed_module.module_name, file_path=parsed_module.file_path, classes=tuple((cls.declared_class(node, names, id(node) in top_level, writes_name_override=id(node) in classes_writing_name) for node in class_nodes)), imports=tuple(sorted(names.imports.items())), from_imports=tuple(cls.from_imports(parsed_module)), star_imports=tuple(dict.fromkeys(cls.star_imports(parsed_module))), bound_after=tuple(sorted(ModuleReferenceScope(parsed_module.module).bound_after.items())), rebound=tuple(sorted((name for name, count in cls.module_scope_bindings(parsed_module.module).items() if count > 1))), renamed=renamed, imported=tuple(sorted(set(cls.imported(parsed_module)))), last_import=max((index for index, statement in enumerate(parsed_module.module.body) if isinstance(statement, (ast.Import, ast.ImportFrom))), default=-1), names=parsed_module.fact(NameBindings))]
 
     @staticmethod
     def imported(
@@ -2874,13 +2819,7 @@ class DeclaredIdentities:
 
     def member_named(self, literal: str) -> ResolvedIdentity | None:
         """The family member whose explicit spelling the literal is."""
-
-        if self.protocol_name(literal):
-            return None
-        for spellings in self.members.values():
-            if literal in spellings.member_values:
-                return spellings.spelled(literal)
-        return None
+        return None if self.protocol_name(literal) else next((spellings.spelled(literal) for spellings in self.members.values() if literal in spellings.member_values), None)
 
     def class_named(self, name: str) -> ResolvedIdentity | None:
         declared = self.classes.get(name)
@@ -3064,14 +3003,8 @@ class DeclaredIdentities:
                     return True
         return False
 
-    def _resolve_single_class_owner(
-        self,
-        pairs: set[tuple[str, str]],
-        literal: str,
-        subject_attr: str,
-    ) -> tuple[str, str] | None:
+    def _resolve_single_class_owner(self, pairs: set[tuple[str, str]], literal: str, subject_attr: str) -> tuple[str, str] | None:
         """Select a unique `(attribute, qualified)` when every match belongs to one class."""
-
         if not pairs:
             return None
         if len(pairs) == 1:
@@ -3079,23 +3012,16 @@ class DeclaredIdentities:
         classes = {qualified for _attr, qualified in pairs}
         if len(classes) != 1:
             return None
-        (qualified,) = classes
+        qualified, = classes
         if subject_attr and (subject_attr, qualified) in pairs:
             return (subject_attr, qualified)
-        proved = [
-            (attr, qual)
-            for attr, qual in pairs
-            if self.proves_member_attribute(qual, attr, literal)
-        ]
+        proved = [(attr, qual) for attr, qual in pairs if self.proves_member_attribute(qual, attr, literal)]
         if not proved:
             return None
         if len(proved) == 1:
             return proved[0]
-        keyword_proved = [
-            pair for pair in proved if self.members[pair[0]].declared_by_keyword
-        ]
-        pool = keyword_proved or proved
-        return sorted(pool)[0]
+        keyword_proved = [pair for pair in proved if self.members[pair[0]].declared_by_keyword]
+        return sorted(keyword_proved or proved)[0]
 
     def _select_compared_member_owner(
         self, literal: str, subject_attr: str

@@ -762,59 +762,24 @@ class _TypeKeyedBehaviorSourceDerivation:
             )
         return {file_path: tuple(spans) for file_path, spans in spans_by_path.items()}
 
-    def _method_insertions(
-        self,
-        replacements_by_path: dict[str, list[SourceTextSpanReplacement]],
-    ) -> None:
+    def _method_insertions(self, replacements_by_path: dict[str, list[SourceTextSpanReplacement]]) -> None:
         family_index = self.snapshot.required_class_family_index
-        parsed_modules = {
-            module.file_path: module for module in self.snapshot.parsed_modules
-        }
+        parsed_modules = {module.file_path: module for module in self.snapshot.parsed_modules}
         for binding in self.component.bindings:
             projection_class = family_index.class_for(binding.projection_class.symbol)
             target_class = family_index.class_for(binding.target_class.symbol)
             if projection_class is None or target_class is None:
-                raise ValueError("type-keyed behavior binding lost a class declaration")
-            methods_by_name = {
-                statement.name: statement
-                for statement in projection_class.node.body
-                if isinstance(statement, ast.FunctionDef)
-            }
-            target_method_names = frozenset(
-                statement.name
-                for statement in FunctionDefinition.within(target_class.node.body)
-            )
-            collisions = sorted_tuple(
-                target_method_names.intersection(self.component.behavior_method_names)
-            )
+                raise ValueError('type-keyed behavior binding lost a class declaration')
+            methods_by_name = {statement.name: statement for statement in projection_class.node.body if isinstance(statement, ast.FunctionDef)}
+            target_method_names = frozenset((statement.name for statement in FunctionDefinition.within(target_class.node.body)))
+            collisions = sorted_tuple(target_method_names.intersection(self.component.behavior_method_names))
             if collisions:
-                raise ValueError(
-                    f"target {target_class.simple_name!r} already owns methods {collisions!r}"
-                )
-            member_sources = tuple(
-                _TypeKeyedBehaviorMethodDescent(
-                    projection_method=methods_by_name[method_name],
-                    target_class=target_class,
-                    source_module=parsed_modules[projection_class.file_path],
-                    target_module=parsed_modules[target_class.file_path],
-                    class_family_index=family_index,
-                    projection_class=projection_class,
-                ).transformed_source()
-                for method_name in self.component.behavior_method_names
-                if method_name in methods_by_name
-            )
+                raise ValueError(f'target {target_class.simple_name!r} already owns methods {collisions!r}')
+            member_sources = tuple((_TypeKeyedBehaviorMethodDescent(projection_method=methods_by_name[method_name], target_class=target_class, source_module=parsed_modules[projection_class.file_path], target_module=parsed_modules[target_class.file_path], class_family_index=family_index, projection_class=projection_class).transformed_source() for method_name in self.component.behavior_method_names if method_name in methods_by_name))
             if len(member_sources) != len(self.component.behavior_method_names):
-                raise ValueError(
-                    f"projection leaf {projection_class.simple_name!r} lost behavior methods"
-                )
-            target_source = self.snapshot.sources_by_file_path[target_class.file_path]
-            insertion_point = ClassBodySourceAuthority(
-                node=target_class.node,
-                source=target_source,
-            )
-            replacements_by_path[target_class.file_path].append(
-                insertion_point.member_insertion_replacement(member_sources)
-            )
+                raise ValueError(f'projection leaf {projection_class.simple_name!r} lost behavior methods')
+            insertion_point = ClassBodySourceAuthority(node=target_class.node, source=self.snapshot.sources_by_file_path[target_class.file_path])
+            replacements_by_path[target_class.file_path].append(insertion_point.member_insertion_replacement(member_sources))
 
     def _consumer_replacements(
         self,

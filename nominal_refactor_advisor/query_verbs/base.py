@@ -212,15 +212,9 @@ class _BatchTargetQueryVerb(SubtreeScoped):
     def require_implicit_root_targets(cls, targets: tuple[str, ...]) -> None:
         if len(targets) == 1:
             reject_directory_as_target(cls.verb_name, targets[0])
-        file_targets: list[str] = []
-        for target in targets:
-            if ExecutionWorkingDirectory.resolve(target).is_file():
-                file_targets.append(target)
+        file_targets: list[str] = [target for target in targets if ExecutionWorkingDirectory.resolve(target).is_file()]
         if file_targets:
-            raise ValueError(
-                f"Positional file target(s) {tuple(file_targets)!r} do not select a query root; "
-                "pass a file root explicitly with --root FILE (or --root . to retain all targets)"
-            )
+            raise ValueError(f'Positional file target(s) {tuple(file_targets)!r} do not select a query root; pass a file root explicitly with --root FILE (or --root . to retain all targets)')
 
     @classmethod
     def resolve_root(cls, args: argparse.Namespace) -> Path:

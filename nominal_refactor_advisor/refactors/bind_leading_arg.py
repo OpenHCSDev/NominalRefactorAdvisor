@@ -295,25 +295,20 @@ class _BoundMethod:
 
     def edit_body(self, edits: _FileEdits, geometry: SourceTextGeometry) -> None:
         for statement in self.discards:
-            kept = [
-                ast.get_source_segment(edits.source, target) or ast.unparse(target)
-                for target in statement.targets
-                if ExpressionReference.decoded(target).attribute_chain != (self.parameter.arg,)
-            ]
+            kept = [ast.get_source_segment(edits.source, target) or ast.unparse(target) for target in statement.targets if ExpressionReference.decoded(target).attribute_chain != (self.parameter.arg,)]
             statement_start, statement_end = geometry.required_node_offsets(statement)
             if kept:
-                edits.add(statement_start, statement_end, "del " + ", ".join(kept))
+                edits.add(statement_start, statement_end, 'del ' + ', '.join(kept))
             else:
-                line_start = edits.source.rfind("\n", 0, statement_start) + 1
-                line_end = edits.source.find("\n", statement_end)
-                edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, "")
+                line_start = edits.source.rfind('\n', 0, statement_start) + 1
+                line_end = edits.source.find('\n', statement_end)
+                edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, '')
         if self.localized:
             body = [statement for statement in self.method.body if statement not in self.discards]
             first = body[1] if ast.get_docstring(self.method) is not None and len(body) > 1 else body[0]
             first_start, _ = geometry.required_node_offsets(first)
-            line_start = edits.source.rfind("\n", 0, first_start) + 1
-            indent = " " * first.col_offset
-            edits.add(line_start, line_start, f"{indent}{self.parameter.arg} = {self.bound_value}\n")
+            line_start = edits.source.rfind('\n', 0, first_start) + 1
+            edits.add(line_start, line_start, f"{' ' * first.col_offset}{self.parameter.arg} = {self.bound_value}\n")
             return
         reads = ast.walk(self.method) if self.normalized is None else ast.walk(self.normalized)
         for node in _names(reads):
@@ -352,48 +347,29 @@ class _ConstructorBoundMethod(_BoundMethod, metaclass=AutoRegisterMeta):
         return None if parameter.arg != name else variant.from_parameter(file_path, method, parameter)
 
 
-    def edit_constructor(
-        self,
-        edits: _FileEdits,
-        geometry: SourceTextGeometry,
-        class_node: ast.ClassDef,
-    ) -> None:
+    def edit_constructor(self, edits: _FileEdits, geometry: SourceTextGeometry, class_node: ast.ClassDef) -> None:
         """Render the new initializer from this original parameter declaration.
 
-        This source edit does not admit allocation, lifetime, other declarations'
-        annotation contracts, or callers. Those belong to namespace admission.
-        """
+            This source edit does not admit allocation, lifetime, other declarations'
+            annotation contracts, or callers. Those belong to namespace admission.
+            """
         if self.method not in class_node.body:
-            raise NeedsInput("Constructor parameter belongs to another class", NeededInput.SOURCE_CHANGE)
+            raise NeedsInput('Constructor parameter belongs to another class', NeededInput.SOURCE_CHANGE)
         self.require_free_receiver()
         start, end = geometry.required_node_offsets(self.parameter)
         parameter = edits.source[start:end]
         slot = _BinderSlot.of(edits.source, class_node)
-        block = (
-            f"{slot.indent}def __init__({self.receiver_name}, {parameter}):\n"
-            f"{slot.indent}    {self.bound_value} = {self.parameter.arg}\n\n"
-        )
-        edits.add(slot.offset, slot.offset, slot.placed(block))
+        edits.add(slot.offset, slot.offset, slot.placed(f'{slot.indent}def __init__({self.receiver_name}, {parameter}):\n{slot.indent}    {self.bound_value} = {self.parameter.arg}\n\n'))
 
-    def edit_native(
-        self,
-        edits: _FileEdits,
-        geometry: SourceTextGeometry,
-        descriptor: SourceDefinitionResultABC,
-        instance_nodes: frozenset[ast.Name],
-    ) -> None:
+    def edit_native(self, edits: _FileEdits, geometry: SourceTextGeometry, descriptor: SourceDefinitionResultABC, instance_nodes: frozenset[ast.Name]) -> None:
         """Remove the proved wrapper and edit its original function, not a name match."""
         application = descriptor.native_method_descriptor()
-        if (
-            application.creation.node is not self.method
-            or application.native_descriptor_constructor() != self.native_constructor
-        ):
-            raise NeedsInput("Descriptor differs from the selected method binding", NeededInput.SOURCE_CHANGE)
-        decorator = application.creation.decorator_nodes[-1 - application.index]
-        start, end = geometry.required_node_offsets(decorator)
-        line_start = edits.source.rfind("\n", 0, start) + 1
-        line_end = edits.source.find("\n", end)
-        edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, "")
+        if application.creation.node is not self.method or application.native_descriptor_constructor() != self.native_constructor:
+            raise NeedsInput('Descriptor differs from the selected method binding', NeededInput.SOURCE_CHANGE)
+        start, end = geometry.required_node_offsets(application.creation.decorator_nodes[-1 - application.index])
+        line_start = edits.source.rfind('\n', 0, start) + 1
+        line_end = edits.source.find('\n', end)
+        edits.add(line_start, len(edits.source) if line_end == -1 else line_end + 1, '')
         self.edit(edits, geometry)
         self.edit_receiver_uses(edits, geometry, instance_nodes)
 
@@ -501,26 +477,14 @@ class _AboveTheBase:
         return "".join(f"; add `--root {root}` to read it" for root in roots)
 
     def _import_root(self, owner: str, spelled: str) -> tuple[str, ...]:
-        classes = self.snapshot.required_class_family_index.classes_by_symbol
-        parsed = self.snapshot.parsed_module_for_source_path(classes[owner].file_path)
-        head = spelled.split("[", 1)[0].split(".", 1)[0]
-        modules = [
-            statement.module
-            for statement in ImportFromStatement.within(parsed.module.body)
-            if statement.module and statement.level == 0
-            for alias in statement.names
-            if (alias.asname or alias.name) == head
-        ] or [spelled.split("[", 1)[0].rpartition(".")[0]]
-        top = modules[0].split(".", 1)[0]
+        parsed = self.snapshot.parsed_module_for_source_path(self.snapshot.required_class_family_index.classes_by_symbol[owner].file_path)
+        head = spelled.split('[', 1)[0].split('.', 1)[0]
+        modules = [statement.module for statement in ImportFromStatement.within(parsed.module.body) if statement.module and statement.level == 0 for alias in statement.names if (alias.asname or alias.name) == head] or [spelled.split('[', 1)[0].rpartition('.')[0]]
+        top = modules[0].split('.', 1)[0]
         if not top or top in sys.stdlib_module_names:
             return ()
         checkout = Path.cwd()
-        return tuple(
-            str(package.parent.relative_to(checkout))
-            for pattern in self.SOURCE_LAYOUTS
-            for package in sorted(checkout.glob(pattern.format(package=top)))
-            if (package / "__init__.py").is_file()
-        )[:1]
+        return tuple((str(package.parent.relative_to(checkout)) for pattern in self.SOURCE_LAYOUTS for package in sorted(checkout.glob(pattern.format(package=top))) if (package / '__init__.py').is_file()))[:1]
 
 
 @dataclass(frozen=True)

@@ -149,150 +149,72 @@ class ReplaceFieldsWithCarrierOperation(RepositorySourceReprovedOperation):
             )
         }
 
-    def source_edits_from_snapshot(
-        self,
-        context: CodemodSourceSnapshot,
-    ) -> tuple[NominalSourceEdit, ...]:
+    def source_edits_from_snapshot(self, context: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         """Every construction of the class, in any module, passes the projected
-        fields off one carrier value and becomes `carrier=value`; every read of a
-        projected field on a receiver typed to the class becomes a read through
-        the carrier. A construction or a read this proof cannot rewrite refuses."""
-
+            fields off one carrier value and becomes `carrier=value`; every read of a
+            projected field on a receiver typed to the class becomes a read through
+            the carrier. A construction or a read this proof cannot rewrite refuses."""
         _target_identifier, target, class_node = self.target_node_from_context(context)
         if not isinstance(class_node, ast.ClassDef):
-            raise ValueError("Field carrier replacement requires a class target")
+            raise ValueError('Field carrier replacement requires a class target')
         target_class = ResolvedClassTarget.from_digest(target, class_node)
         target_symbol = target_class.required_symbol(context)
         descendants = context.required_class_family_index.descendant_symbols(target_symbol)
         if descendants:
             projected = frozenset(self.field_projection_map)
             compact_index = context.compact_class_index
-            declaring_descendants = tuple(
-                symbol
-                for symbol in descendants
-                if (cls := compact_index.classes_by_symbol.get(symbol)) is not None
-                and projected & cls.direct_declared_member_names
-            )
+            declaring_descendants = tuple((symbol for symbol in descendants if (cls := compact_index.classes_by_symbol.get(symbol)) is not None and projected & cls.direct_declared_member_names))
             if declaring_descendants:
-                raise NeedsInput(
-                    f"`{target.qualname}` has descendants declaring projected fields: "
-                    f"{sorted(declaring_descendants)!r}", NeededInput.SOURCE_CHANGE
-                )
-        declarations = {
-            self.field_name_for_statement(statement): statement
-            for statement in class_node.body
-            if self.field_name_for_statement(statement) in self.field_projection_map
-        }
-        fields = tuple(
-            AnsweredField(context, target_class, declarations[name])
-            for name in self.field_projection_map
-            if name in declarations
-        )
+                raise NeedsInput(f'`{target.qualname}` has descendants declaring projected fields: {sorted(declaring_descendants)!r}', NeededInput.SOURCE_CHANGE)
+        declarations = {self.field_name_for_statement(statement): statement for statement in class_node.body if self.field_name_for_statement(statement) in self.field_projection_map}
+        fields = tuple((AnsweredField(context, target_class, declarations[name]) for name in self.field_projection_map if name in declarations))
         missing = sorted(frozenset(self.field_projection_map) - frozenset(declarations))
         if missing:
-            raise NeedsInput(
-                f"`{target.qualname}` does not directly declare projected field(s) {missing!r} "
-                "(inherited base fields stay required on construction)",
-                NeededInput.SOURCE_CHANGE,
-            )
-        rationale = self.rationale or (
-            f"Replace projected fields on {target.qualname!r} with carrier "
-            f"field {self.carrier_field_name!r}."
-        )
-        carrier_symbol, carrier_import_edit = self.resolve_carrier_and_import(
-            context, fields[0], target.file_path, target_symbol, rationale
-        )
+            raise NeedsInput(f'`{target.qualname}` does not directly declare projected field(s) {missing!r} (inherited base fields stay required on construction)', NeededInput.SOURCE_CHANGE)
+        rationale = self.rationale or f'Replace projected fields on {target.qualname!r} with carrier field {self.carrier_field_name!r}.'
+        carrier_symbol, carrier_import_edit = self.resolve_carrier_and_import(context, fields[0], target.file_path, target_symbol, rationale)
         self.require_not_stored(context, target_class)
         geometries: dict[str, SourceTextGeometry] = {}
 
         def geometry(file_path: str) -> SourceTextGeometry:
-            return geometries.setdefault(
-                file_path, SourceTextGeometry(context.sources_by_file_path[file_path])
-            )
-
+            return geometries.setdefault(file_path, SourceTextGeometry(context.sources_by_file_path[file_path]))
         family_symbols = frozenset((target_symbol, *descendants))
-        family_file_paths = frozenset(
-            cls.file_path
-            for sym in family_symbols
-            if (cls := context.compact_class_index.classes_by_symbol.get(sym)) is not None
-        )
+        family_file_paths = frozenset((cls.file_path for sym in family_symbols if (cls := context.compact_class_index.classes_by_symbol.get(sym)) is not None))
         family_class_nodes: dict[str, frozenset[int]] = {}
         for sym in family_symbols:
             cls = context.compact_class_index.classes_by_symbol.get(sym)
             if cls is None:
                 continue
-            resolved_cls = ResolvedClassTarget.from_rewrite_target(
-                context,
-                SourceRewriteTarget(file_path=cls.file_path, qualname=cls.qualname),
-            )
+            resolved_cls = ResolvedClassTarget.from_rewrite_target(context, SourceRewriteTarget(file_path=cls.file_path, qualname=cls.qualname))
             existing = family_class_nodes.get(cls.file_path, frozenset())
             family_class_nodes[cls.file_path] = existing | frozenset((id(resolved_cls.node),))
-
-        replacements: dict[str, list[SourceTextSpanReplacement]] = {
-            target.file_path: list(self.class_field_replacements(class_node, geometry(target.file_path)))
-        }
+        replacements: dict[str, list[SourceTextSpanReplacement]] = {target.file_path: list(self.class_field_replacements(class_node, geometry(target.file_path)))}
         carrier_receivers: list[TypedReceiver] = []
         for parsed in context.parsed_modules:
-            in_family_file = parsed.file_path in family_file_paths
-            if not in_family_file and class_node.name not in parsed.source:
+            if not parsed.file_path in family_file_paths and class_node.name not in parsed.source:
                 continue
             parents = parsed.fact(ModuleNodeIndex).parents
             own_class_ids = family_class_nodes.get(parsed.file_path, frozenset())
             for call in (node for node in ast.walk(parsed.module) if isinstance(node, ast.Call)):
-                is_target_call = (
-                    fields[0].class_symbol(parsed.file_path, call.func, parents) == target_symbol
-                    or (
-                        bool(own_class_ids)
-                        and self._is_own_class_construction(call, parents, own_class_ids)
-                    )
-                )
+                is_target_call = fields[0].class_symbol(parsed.file_path, call.func, parents) == target_symbol or (bool(own_class_ids) and self._is_own_class_construction(call, parents, own_class_ids))
                 if not is_target_call:
                     continue
-                call_replacements, carrier_attr = self.construction_replacements(
-                    call, geometry(parsed.file_path), parsed.file_path
-                )
+                call_replacements, carrier_attr = self.construction_replacements(call, geometry(parsed.file_path), parsed.file_path)
                 replacements.setdefault(parsed.file_path, []).extend(call_replacements)
-                carrier_receivers.append(
-                    TypedReceiver(
-                        parsed=parsed,
-                        expression=carrier_attr.value,
-                        anchor=carrier_attr,
-                        where=f"{parsed.file_path}:{call.lineno}",
-                        site=None,
-                    )
-                )
+                carrier_receivers.append(TypedReceiver(parsed=parsed, expression=carrier_attr.value, anchor=carrier_attr, where=f'{parsed.file_path}:{call.lineno}', site=None))
         if carrier_symbol is not None and carrier_receivers:
             self.require_carrier_receivers_typed(context, carrier_symbol, carrier_receivers)
         reached = fields[0].reaching([reference for field in fields for reference in field.references()])
         for field in fields:
-            for use in field.answered_uses(
-                [(receiver, binding) for receiver, binding in reached if receiver.site.attribute.attr == field.name]
-            ):
+            for use in field.answered_uses([(receiver, binding) for receiver, binding in reached if receiver.site.attribute.attr == field.name]):
                 if not isinstance(use.attribute.ctx, ast.Load):
-                    raise NeedsInput(f"{use.where} writes the projected field {field.name!r}", NeededInput.SOURCE_CHANGE)
+                    raise NeedsInput(f'{use.where} writes the projected field {field.name!r}', NeededInput.SOURCE_CHANGE)
                 start, end = geometry(use.file_path).required_node_offsets(use.attribute)
-                replacements.setdefault(use.file_path, []).append(
-                    SourceTextSpanReplacement.from_offsets(
-                        start_offset=start,
-                        end_offset=end,
-                        replacement_source=(
-                            f"{ast.unparse(use.attribute.value)}.{self.carrier_field_name}."
-                            f"{self.field_projection_map[field.name]}"
-                        ),
-                    )
-                )
+                replacements.setdefault(use.file_path, []).append(SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'{ast.unparse(use.attribute.value)}.{self.carrier_field_name}.{self.field_projection_map[field.name]}'))
         edits: list[NominalSourceEdit] = []
         if carrier_import_edit is not None:
             edits.append(carrier_import_edit)
-        edits.extend(
-            edit
-            for file_path, file_replacements in replacements.items()
-            for edit in geometry(file_path).physical_edits(
-                file_path=file_path,
-                replacements=tuple(file_replacements),
-                rationale=rationale,
-            )
-        )
+        edits.extend((edit for file_path, file_replacements in replacements.items() for edit in geometry(file_path).physical_edits(file_path=file_path, replacements=tuple(file_replacements), rationale=rationale)))
         return tuple(edits)
 
     @staticmethod

@@ -79,10 +79,7 @@ def _is_string_literal_probe(node: ast.AST):
 def _bin_op_assembly_probe(node: ast.AST, left: ast.expr, right: ast.expr):
     match node:
         case ast.Mod():
-            _result = ''
-            if _is_string_literal_probe(left):
-                _result = '%-format'
-            return _result
+            return '%-format' if _is_string_literal_probe(left) else ''
         case ast.Add():
             _result = ''
             left_lit = _is_string_literal_probe(left)
@@ -103,10 +100,7 @@ def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
         case ast.JoinedStr():
             return 'f-string'
         case ast.Name():
-            _result = ''
-            if node.id in assembled_locals:
-                _result = 'local-formatted-string'
-            return _result
+            return 'local-formatted-string' if node.id in assembled_locals else ''
         case ast.BinOp():
             return _bin_op_assembly_probe(node.op, node.left, node.right)
         case ast.Call():
@@ -199,12 +193,7 @@ class _FunctionBodyScanner(NonNestedScopeVisitor):
 
     @staticmethod
     def _first_parse_argument(node: ast.Call) -> ast.expr | None:
-        if node.args:
-            return node.args[0]
-        for kw in node.keywords:
-            if kw.arg and kw.arg in _PARSE_ARG_KEYWORDS:
-                return kw.value
-        return None
+        return node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg and kw.arg in _PARSE_ARG_KEYWORDS), None)
 
 
 class _FormatThenParseCollector(ShallowMethodVisitor):

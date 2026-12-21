@@ -343,29 +343,19 @@ class CheckoutRelocation:
         return f"checkout:{lexical_absolute_path(path).relative_to(self.root).as_posix()}"
 
     def relocate_text(self, text: str) -> str | None:
-        for root in self.root_texts:
-            if text.startswith(root) and (
-                len(text) == len(root) or text[len(root)] == "/"
-            ):
-                return f"checkout:{text[len(root):]}"
-        return None
+        return next((f'checkout:{text[len(root):]}' for root in self.root_texts if text.startswith(root) and (len(text) == len(root) or text[len(root)] == '/')), None)
 
     def restore_text(self, text: str) -> str:
         return f'{self.root_texts[0]}{text[9:]}' if text.startswith('checkout:') else text
 
     def relative_id(self, value: object) -> tuple[object, ...] | None:
         if type(value) is str:
-            text, kind = value, None
+            text, kind = (value, None)
         elif isinstance(value, PurePath):
-            text, kind = str(value), type(value)
+            text, kind = (str(value), type(value))
         else:
             return None
-        for root in self.root_texts:
-            if text.startswith(root) and (
-                len(text) == len(root) or text[len(root)] == "/"
-            ):
-                return ("checkout", kind, text[len(root) :])
-        return None
+        return next((('checkout', kind, text[len(root):]) for root in self.root_texts if text.startswith(root) and (len(text) == len(root) or text[len(root)] == '/')), None)
 
     def restored(self, relative_id: tuple[object, ...]) -> object:
         marker, kind, suffix = relative_id
@@ -526,17 +516,14 @@ class _RelocatingPickler(pickle.Pickler):
     def persistent_id(self, obj: object) -> tuple[object, ...] | None:
         match obj:
             case str() if type(obj) is str:
-                root0 = self._root0
-                if obj.startswith(root0):
+                if obj.startswith(self._root0):
                     root0_len = self._root0_len
-                    if len(obj) == root0_len or obj[root0_len] == "/":
-                        return ("checkout", None, obj[root0_len:])
+                    if len(obj) == root0_len or obj[root0_len] == '/':
+                        return ('checkout', None, obj[root0_len:])
                 if self._extra_roots:
                     for root in self._extra_roots:
-                        if obj.startswith(root) and (
-                            len(obj) == len(root) or obj[len(root)] == "/"
-                        ):
-                            return ("checkout", None, obj[len(root) :])
+                        if obj.startswith(root) and (len(obj) == len(root) or obj[len(root)] == '/'):
+                            return ('checkout', None, obj[len(root):])
                 return None
             case PurePath():
                 return self._relocation.relative_id(obj)
@@ -572,9 +559,6 @@ def _checkout_containing(directory_text: str) -> CheckoutRelocation | None:
     directory = Path(directory_text)
     ancestors = (directory, *directory.parents)
     for candidate in ancestors:
-        if (candidate / ".git").exists():
+        if (candidate / '.git').exists():
             return CheckoutRelocation(candidate)
-    for candidate in ancestors:
-        if any((candidate / marker).exists() for marker in _PROJECT_ROOT_MARKERS):
-            return CheckoutRelocation(candidate)
-    return None
+    return next((CheckoutRelocation(candidate) for candidate in ancestors if any(((candidate / marker).exists() for marker in _PROJECT_ROOT_MARKERS))), None)

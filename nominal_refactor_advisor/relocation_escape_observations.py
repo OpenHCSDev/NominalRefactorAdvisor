@@ -529,13 +529,7 @@ def _sole_constant_assignment_name(node: ast.ClassDef) -> str:
 
 def _has_method_and_constant_key(node: ast.ClassDef, key_name: str) -> bool:
     """Whether `node` declares at least one method and assigns `key_name = <constant>`."""
-
-    if not any(FunctionDefinition.within(node.body)):
-        return False
-    for stmt in statements_after_docstring(node.body):
-        if _constant_key_assign_probe(stmt) == key_name:
-            return True
-    return False
+    return False if not any(FunctionDefinition.within(node.body)) else any((_constant_key_assign_probe(stmt) == key_name for stmt in statements_after_docstring(node.body)))
 
 
 def _instance_field_count_probe(_roots: Iterable[ast.AST]):

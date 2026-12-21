@@ -118,23 +118,7 @@ class HandRolledRegistrationDetector(
         return tuple(candidates)
 
     def _finding_for_candidate(self, candidate: HandRolledRegistration) -> RefactorFinding:
-        owner = candidate.owners[0]
-        how = candidate.role.finding_text
-        return self.build_finding(
-            (
-                f"`{candidate.indexed_class.qualname}` {how}. Installed owners "
-                "(confidence uncalibrated): "
-                + OwnerCandidate.ranked_text(candidate.owners)
-                + ". Move: make the family inherit or compose "
-                + f"`{owner.installed.symbol}` and "
-                "delete this class's own registration. Considered: "
-                + (", ".join(candidate.scope.distributions) or "no distributions")
-                + f"; {candidate.scope.premise}"
-                + "".join(f"; gap: {gap}" for gap in candidate.scope.gaps)
-                + "."
-            ),
-            (candidate.location,),
-        )
+        return self.build_finding(f'`{candidate.indexed_class.qualname}` {candidate.role.finding_text}. Installed owners (confidence uncalibrated): ' + OwnerCandidate.ranked_text(candidate.owners) + '. Move: make the family inherit or compose ' + f"`{candidate.owners[0].installed.symbol}` and delete this class's own registration. Considered: " + (', '.join(candidate.scope.distributions) or 'no distributions') + f'; {candidate.scope.premise}' + ''.join((f'; gap: {gap}' for gap in candidate.scope.gaps)) + '.', (candidate.location,))
 
 
 __all__ = ("HandRolledRegistration", "HandRolledRegistrationDetector")

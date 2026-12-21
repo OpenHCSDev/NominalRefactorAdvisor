@@ -773,8 +773,7 @@ class _InitializeMethodHandler(_McpMethodHandler):
     @classmethod
     def handle(cls, params: Mapping[str, object], server: NraMcpServer) -> dict[str, object]:
         client_version = _optional_str(params, 'protocolVersion', '')
-        protocol_version = client_version or MCP_PROTOCOL_VERSION
-        return {'protocolVersion': protocol_version, 'capabilities': {'tools': {}}, 'serverInfo': {'name': SERVER_NAME, 'version': SERVER_VERSION}}
+        return {'protocolVersion': client_version or MCP_PROTOCOL_VERSION, 'capabilities': {'tools': {}}, 'serverInfo': {'name': SERVER_NAME, 'version': SERVER_VERSION}}
 
 
 _InitializedNotificationHandler = declare_member('_InitializedNotificationHandler', (_McpMethodHandler,), method_name='notifications/initialized', handle=classmethod(lambda cls, params, server: None))
@@ -919,69 +918,45 @@ class NraMcpServer:
     def execute_nra_codemod(self, raw_args: Mapping[str, object]) -> dict[str, object]:
         t0 = time.perf_counter()
         try:
-            verb = _optional_str(raw_args, "verb").strip()
+            verb = _optional_str(raw_args, 'verb').strip()
             known_verbs = _registered_codemod_verbs()
             if verb not in known_verbs:
-                known = ", ".join(sorted(known_verbs))
-                raise ValueError(
-                    f"Unknown nra_codemod verb {verb!r}; expected one of: {known}"
-                )
-            extra_args = _optional_str_tuple(raw_args, "args")
-            roots = _optional_str_tuple(raw_args, "roots")
-            single_root = _optional_str(raw_args, "root", "").strip()
-            apply = _optional_bool(raw_args, "apply", False)
-            diff = _optional_bool(raw_args, "diff", False)
-            output_format = _McpOutputFormat.decode(_optional_str(raw_args, "format", ""))
+                known = ', '.join(sorted(known_verbs))
+                raise ValueError(f'Unknown nra_codemod verb {verb!r}; expected one of: {known}')
+            extra_args = _optional_str_tuple(raw_args, 'args')
+            roots = _optional_str_tuple(raw_args, 'roots')
+            single_root = _optional_str(raw_args, 'root', '').strip()
+            apply = _optional_bool(raw_args, 'apply', False)
+            diff = _optional_bool(raw_args, 'diff', False)
+            output_format = _McpOutputFormat.decode(_optional_str(raw_args, 'format', ''))
         except ValueError as exc:
-            return {
-                "content": [{"type": "text", "text": f"nra_codemod error: {exc}"}],
-                "isError": True,
-            }
-
+            return {'content': [{'type': 'text', 'text': f'nra_codemod error: {exc}'}], 'isError': True}
         argv: list[str] = [verb, *extra_args]
-        is_help = "--help" in extra_args or "-h" in extra_args
-        if not is_help:
+        if not ('--help' in extra_args or '-h' in extra_args):
             for root_item in roots:
-                argv.extend(("--root", root_item))
+                argv.extend(('--root', root_item))
             if not roots and single_root:
-                argv.extend(("--root", single_root))
+                argv.extend(('--root', single_root))
             if apply:
-                argv.append("--apply")
+                argv.append('--apply')
             if diff:
-                argv.append("--diff")
+                argv.append('--diff')
             argv.extend(output_format.codemod_cli_flags())
-
         stdout_buf = io.StringIO()
         stderr_buf = io.StringIO()
         exit_code = 0
-        with (
-            contextlib.redirect_stdout(stdout_buf),
-            contextlib.redirect_stderr(stderr_buf),
-        ):
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
             try:
                 exit_code = run_codemod_argv(argv)
             except SystemExit as exc:
                 exit_code = ExitStatus.of(exc)
-
         if apply and exit_code == 0:
             self.clear()
-
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         out_text = stdout_buf.getvalue()
         err_text = stderr_buf.getvalue()
-        combined = out_text if not err_text else (
-            f"{out_text}\n{err_text}" if out_text else err_text
-        )
-        return {
-            "content": [{"type": "text", "text": combined.strip() or "(no output)"}],
-            "isError": exit_code != 0,
-            "_meta": {
-                "verb": verb,
-                "applied": apply and exit_code == 0,
-                "elapsed_ms": round(elapsed_ms, 2),
-                "exit_code": exit_code,
-            },
-        }
+        combined = out_text if not err_text else f'{out_text}\n{err_text}' if out_text else err_text
+        return {'content': [{'type': 'text', 'text': combined.strip() or '(no output)'}], 'isError': exit_code != 0, '_meta': {'verb': verb, 'applied': apply and exit_code == 0, 'elapsed_ms': round(elapsed_ms, 2), 'exit_code': exit_code}}
 
     def _run_cli_in_root(
         self,

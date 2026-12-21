@@ -112,21 +112,10 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
         )
 
     @classmethod
-    def execute_one(
-        cls,
-        index: RepositoryQueryIndex,
-        target: str,
-        args: argparse.Namespace,
-    ) -> QueryResult:
+    def execute_one(cls, index: RepositoryQueryIndex, target: str, args: argparse.Namespace) -> QueryResult:
         mod = index.find_module(target)
         if not mod:
-            return QueryResult.not_found(
-                "module",
-                target,
-                index.root,
-                suggestions=index.suggest_modules(target),
-            )
-
+            return QueryResult.not_found('module', target, index.root, suggestions=index.suggest_modules(target))
         graph = ModuleDeclarationGraph.of(mod)
         sym_by_name = graph.symbols
         attached_handlers = graph.handlers
@@ -134,113 +123,49 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
         edges = graph.edges
         sccs = graph.sccs
         scc_index = graph.scc_index
-
         ext_caller_counts: dict[str, int] = defaultdict(int)
-        mod_prefix = f"{mod.import_name}."
+        mod_prefix = f'{mod.import_name}.'
         refs_by_path = index.references_by_path
         for other in index.modules:
             if other.import_name == mod.import_name:
                 continue
-            for target_sym, _line, _scope, _role, _expr in refs_by_path.get(
-                other.source_path, ()
-            ):
+            for target_sym, _line, _scope, _role, _expr in refs_by_path.get(other.source_path, ()):
                 if target_sym.startswith(mod_prefix):
-                    top_sym = target_sym[len(mod_prefix) :].split(".", 1)[0]
+                    top_sym = target_sym[len(mod_prefix):].split('.', 1)[0]
                     if top_sym in local_names:
                         ext_caller_counts[top_sym] += 1
-
         rel_file = index.relpath(mod.source_path)
-        total_lines = sum(
-            s.stop_line - s.start_line + 1
-            for s in mod.symbols
-            if s.registered_owner or "." not in s.local_qualname
-        )
-        lines = [
-            f"SLICE {mod.import_name} ({rel_file})",
-            f"  declarations: {len(sym_by_name)} (+{sum(len(v) for v in attached_handlers.values())} @register handlers), {len(sccs)} SCCs (bottom-up leaf order), ~{total_lines} decl lines",
-        ]
+        total_lines = sum((s.stop_line - s.start_line + 1 for s in mod.symbols if s.registered_owner or '.' not in s.local_qualname))
+        lines = [f'SLICE {mod.import_name} ({rel_file})', f'  declarations: {len(sym_by_name)} (+{sum((len(v) for v in attached_handlers.values()))} @register handlers), {len(sccs)} SCCs (bottom-up leaf order), ~{total_lines} decl lines']
         scc_records: list[_SliceSccRecord] = []
         for idx, scc in enumerate(sccs):
-            scc_lines = sum(
-                sym_by_name[n].stop_line
-                - sym_by_name[n].start_line
-                + 1
-                + sum(
-                    h.stop_line - h.start_line + 1
-                    for h in attached_handlers.get(n, ())
-                )
-                for n in scc
-            )
+            scc_lines = sum((sym_by_name[n].stop_line - sym_by_name[n].start_line + 1 + sum((h.stop_line - h.start_line + 1 for h in attached_handlers.get(n, ()))) for n in scc))
             if scc_lines < args.min_lines:
                 continue
-            dep_sccs = tuple(
-                sorted(
-                    {
-                        scc_index[d]
-                        for n in scc
-                        for d in edges[n]
-                        if scc_index[d] != idx
-                    }
-                )
-            )
-            ext_refs = sum(ext_caller_counts.get(n, 0) for n in scc)
-            if args.full_sccs or len(scc) <= 6:
-                head_names = ", ".join(scc)
-            else:
-                head_names = f"{', '.join(scc[:6])} (+{len(scc) - 6} more)"
-            deps_tag = (
-                f"deps=[{','.join(f'#{d}' for d in dep_sccs)}]"
-                if dep_sccs
-                else "LEAF"
-            )
-            lines.append(
-                f"  #{idx:<2d} ({len(scc):2d} sym, {scc_lines:4d}L, {ext_refs:3d} ext refs, {deps_tag}): {head_names}"
-            )
-            scc_records.append(
-                _SliceSccRecord(
-                    scc_id=idx,
-                    symbols=tuple(scc),
-                    lines=scc_lines,
-                    external_refs=ext_refs,
-                    deps=dep_sccs,
-                    is_leaf=not dep_sccs,
-                )
-            )
-
+            dep_sccs = tuple(sorted({scc_index[d] for n in scc for d in edges[n] if scc_index[d] != idx}))
+            ext_refs = sum((ext_caller_counts.get(n, 0) for n in scc))
+            head_names = ', '.join(scc) if args.full_sccs or len(scc) <= 6 else f"{', '.join(scc[:6])} (+{len(scc) - 6} more)"
+            deps_tag = f"deps=[{','.join((f'#{d}' for d in dep_sccs))}]" if dep_sccs else 'LEAF'
+            lines.append(f'  #{idx:<2d} ({len(scc):2d} sym, {scc_lines:4d}L, {ext_refs:3d} ext refs, {deps_tag}): {head_names}')
+            scc_records.append(_SliceSccRecord(scc_id=idx, symbols=tuple(scc), lines=scc_lines, external_refs=ext_refs, deps=dep_sccs, is_leaf=not dep_sccs))
         scc_payloads = [rec.to_payload() for rec in scc_records]
         extract_example: str | None = None
         if scc_records:
             leaf_sccs = [item for item in scc_records if item.is_leaf]
-            sample_scc = max(
-                leaf_sccs or scc_records,
-                key=lambda item: item.lines,
-            )
+            sample_scc = max(leaf_sccs or scc_records, key=lambda item: item.lines)
             sample_syms = sample_scc.symbols
             if sample_syms:
-                roots_arg = ",".join(sample_syms[:4])
+                roots_arg = ','.join(sample_syms[:4])
                 src_path = Path(index.module_source_path(mod.import_name))
-                dst_hint = src_path.with_name(f"{src_path.stem}_slice.py").as_posix()
-                extract_example = ExtractArguments.example_command(
-                    source=str(src_path),
-                    destination=dst_hint, roots=roots_arg, root=str(index.root),
-                )
-                lines.append("")
-                lines.append(
-                    "Next (dry-run first, add --apply to write; zero TIME-3 re-export shims):"
-                )
-                lines.append(f"  {extract_example}")
-                lines.append(
-                    "Python (multi-stage, zero JSON): from nominal_refactor_advisor.codemod import "
-                    "extract_symbol_closure, relocate_module, run_codemod"
-                )
-
+                dst_hint = src_path.with_name(f'{src_path.stem}_slice.py').as_posix()
+                extract_example = ExtractArguments.example_command(source=str(src_path), destination=dst_hint, roots=roots_arg, root=str(index.root))
+                lines.append('')
+                lines.append('Next (dry-run first, add --apply to write; zero TIME-3 re-export shims):')
+                lines.append(f'  {extract_example}')
+                lines.append('Python (multi-stage, zero JSON): from nominal_refactor_advisor.codemod import extract_symbol_closure, relocate_module, run_codemod')
         if args.emit_plan:
             src_path = Path(index.module_source_path(mod.import_name)).resolve()
-            dest_dir = (
-                Path(args.dest_dir).resolve()
-                if args.dest_dir
-                else src_path.parent
-            )
+            dest_dir = Path(args.dest_dir).resolve() if args.dest_dir else src_path.parent
             in_dep_counts: dict[int, int] = defaultdict(int)
             for idx_other, scc_other in enumerate(sccs):
                 for n in scc_other:
@@ -249,47 +174,10 @@ class SliceQueryVerb(PlanEmittingQueryMixin, _FileTargetQueryVerb):
                         if tgt_idx != idx_other:
                             in_dep_counts[tgt_idx] += 1
             leaf_sccs = [rec for rec in scc_records if rec.is_leaf and rec.symbols]
-            candidates = leaf_sccs or [
-                rec
-                for rec in scc_records
-                if rec.symbols
-                and in_dep_counts.get(rec.scc_id, 0) == 0
-                and len(rec.deps) <= 2
-                and len(rec.symbols) <= 10
-            ]
-            extractable_sccs = sorted(
-                candidates,
-                key=lambda rec: (-rec.lines, rec.scc_id),
-            )
+            candidates = leaf_sccs or [rec for rec in scc_records if rec.symbols and in_dep_counts.get(rec.scc_id, 0) == 0 and (len(rec.deps) <= 2) and (len(rec.symbols) <= 10)]
+            extractable_sccs = sorted(candidates, key=lambda rec: (-rec.lines, rec.scc_id))
             used_names: set[str] = {src_path.name}
-            steps = [
-                [
-                    "extract",
-                    str(src_path),
-                    str(
-                        (
-                            dest_dir
-                            / _semantic_extract_filename(
-                                rec.symbols, src_path.stem, rec.scc_id, used_names
-                            )
-                        ).resolve()
-                    ),
-                    "--roots",
-                    ",".join(rec.symbols),
-                ]
-                for rec in extractable_sccs
-            ]
-            plan_payload: dict[str, object] = {"steps": steps}
+            steps = [['extract', str(src_path), str((dest_dir / _semantic_extract_filename(rec.symbols, src_path.stem, rec.scc_id, used_names)).resolve()), '--roots', ','.join(rec.symbols)] for rec in extractable_sccs]
+            plan_payload: dict[str, object] = {'steps': steps}
             return QueryResult.from_lines([json.dumps(plan_payload, indent=2)], plan_payload)
-
-        return QueryResult.from_lines(
-            lines,
-            {
-                "module": mod.import_name,
-                "file": rel_file,
-                "declaration_count": len(sym_by_name),
-                "scc_count": len(sccs),
-                "sccs": scc_payloads,
-                "extract_example_command": extract_example,
-            },
-        )
+        return QueryResult.from_lines(lines, {'module': mod.import_name, 'file': rel_file, 'declaration_count': len(sym_by_name), 'scc_count': len(sccs), 'sccs': scc_payloads, 'extract_example_command': extract_example})

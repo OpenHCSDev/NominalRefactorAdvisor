@@ -708,25 +708,16 @@ class ConstantAnswerFamily:
         return '' if not rows else '\nExisting family override declarations (source evidence, not equivalence proofs):\n' + '\n'.join(rows)
 
 
-def _method_header_text(
-    function: FunctionNode, source_geometry: SourceTextGeometry
-) -> str:
+def _method_header_text(function: FunctionNode, source_geometry: SourceTextGeometry) -> str:
     """Extract the decorators + `def ...:` header of `function` verbatim from source."""
-
-    first_anchor: ast.AST = (
-        function.decorator_list[0] if function.decorator_list else function
-    )
+    first_anchor: ast.AST = function.decorator_list[0] if function.decorator_list else function
     start, _ = source_geometry.required_node_offsets(first_anchor)
-    line_start = source_geometry.source.rfind("\n", 0, start) + 1
-    first_body = function.body[0]
-    body_start, _ = source_geometry.required_node_offsets(first_body)
-    colon_idx = source_geometry.source.rfind(":", start, body_start)
+    line_start = source_geometry.source.rfind('\n', 0, start) + 1
+    body_start, _ = source_geometry.required_node_offsets(function.body[0])
+    colon_idx = source_geometry.source.rfind(':', start, body_start)
     if colon_idx < 0:
-        raise NeedsInput(
-            f"cannot locate header colon for `{function.name}`",
-            NeededInput.PROOF,
-        )
-    raw = source_geometry.source[line_start : colon_idx + 1]
+        raise NeedsInput(f'cannot locate header colon for `{function.name}`', NeededInput.PROOF)
+    raw = source_geometry.source[line_start:colon_idx + 1]
     base_indent = function.col_offset
     dedented: list[str] = []
     for line in raw.splitlines():
@@ -734,7 +725,7 @@ def _method_header_text(
             dedented.append(line[base_indent:])
         else:
             dedented.append(line.lstrip())
-    return "\n".join(dedented)
+    return '\n'.join(dedented)
 
 
 def _render_in_place_override(
@@ -1008,12 +999,7 @@ def _receiver_attr_access_collector(_roots: Iterable[ast.AST], receiver: str):
     return attrs
 
 
-def _validate_pushed_receiver_attributes(
-    classes: Mapping[str, CompactIndexedClass],
-    target_symbol: str,
-    receiver: str,
-    statements: tuple[ast.stmt, ...],
-) -> None:
+def _validate_pushed_receiver_attributes(classes: Mapping[str, CompactIndexedClass], target_symbol: str, receiver: str, statements: tuple[ast.stmt, ...]) -> None:
     """Reject pushing statements that access undeclared `<receiver>.<attr>` members."""
     collector = _receiver_attr_access_collector(statements, receiver)
     if not collector:
@@ -1033,9 +1019,7 @@ def _validate_pushed_receiver_attributes(
             return
         if not cls_info.base_references_are_complete:
             return
-        non_stdlib_bases = [
-            b for b in cls_info.declared_base_names if b not in _KNOWN_STDLIB_BASES
-        ]
+        non_stdlib_bases = [b for b in cls_info.declared_base_names if b not in _KNOWN_STDLIB_BASES]
         if len(non_stdlib_bases) > len(cls_info.resolved_base_symbols):
             return
         declared.update(cls_info.method_names)
@@ -1053,12 +1037,7 @@ def _validate_pushed_receiver_attributes(
             stack.append(base_sym)
     for attr in collector:
         if attr not in declared:
-            target_qual = classes[target_symbol].qualname
-            raise NeedsInput(
-                f"pushed body accesses `{receiver}.{attr}` which is not declared on "
-                f"`{target_qual}` or its MRO",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'pushed body accesses `{receiver}.{attr}` which is not declared on `{classes[target_symbol].qualname}` or its MRO', NeededInput.SOURCE_CHANGE)
 
 
 @dataclass(frozen=True, kw_only=True)

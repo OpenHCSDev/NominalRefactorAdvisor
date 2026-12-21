@@ -48,10 +48,7 @@ class ClassMemberLookupProof:
         return tuple(namespaces)
 
     def owner_of(self, member_name: str) -> ClassNamespaceDeclaration | None:
-        for namespace in self.namespaces:
-            if member_name in namespace.member_binding_names:
-                return namespace.declaration
-        return None
+        return next((namespace.declaration for namespace in self.namespaces if member_name in namespace.member_binding_names), None)
 
     def require_owner(
         self, member_name: str, expected: ClassNamespaceDeclaration

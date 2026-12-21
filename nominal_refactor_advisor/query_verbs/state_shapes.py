@@ -1553,184 +1553,78 @@ def _prove_converter_call_executable(
     return (True, adjusted_loc)
 
 
-def find_converter_chains(
-    index: RepositoryQueryIndex,
-    subtrees: Sequence[str] = (),
-    *,
-    target_filter: str = "",
-    min_copied_fields: int = 3,
-) -> list[ConverterChainRow]:
+def find_converter_chains(index: RepositoryQueryIndex, subtrees: Sequence[str]=(), *, target_filter: str='', min_copied_fields: int=3) -> list[ConverterChainRow]:
     dto_short_names: dict[str, str] = {}
     for fqn, record in index.classes_by_fqn.items():
         if _dto_typed_fields(index, fqn):
             dto_short_names[record.short_name] = fqn
-
     if not dto_short_names:
         return []
-
     has_proj = index_has_project_dataclass(index)
     subtrees_tuple = tuple(subtrees)
     call_sites_by_path = index.call_sites_by_path
     scoped_modules: list[tuple[str, str, str]] = []
     for mod in index.modules:
         rel_path = index.relpath(mod.source_path)
-        if subtrees_tuple and not matches_subtrees(rel_path, subtrees_tuple):
+        if subtrees_tuple and (not matches_subtrees(rel_path, subtrees_tuple)):
             continue
         sites = call_sites_by_path.get(mod.source_path)
-        if sites is not None and not any(site[0] in dto_short_names for site in sites):
+        if sites is not None and (not any((site[0] in dto_short_names for site in sites))):
             continue
         scoped_modules.append((mod.source_path, mod.import_name, rel_path))
-
     if min_copied_fields < 2:
         calls_by_path: dict[str, tuple[_ConverterCallFact, ...]] = {}
         for src_path, import_name, _rel in scoped_modules:
             try:
-                tree = ast.parse(Path(src_path).read_text(encoding="utf-8"))
+                tree = ast.parse(Path(src_path).read_text(encoding='utf-8'))
             except (OSError, SyntaxError, UnicodeDecodeError):
                 calls_by_path[src_path] = ()
                 continue
-            scanner = _RawConverterCallScanner(
-                import_name=import_name,
-                module_context=_build_module_default_context(src_path, import_name, tree),
-                min_fields=min_copied_fields,
-            )
+            scanner = _RawConverterCallScanner(import_name=import_name, module_context=_build_module_default_context(src_path, import_name, tree), min_fields=min_copied_fields)
             scanner.visit(tree)
             calls_by_path[src_path] = tuple(scanner.facts)
     else:
-        facts_by_path = _load_file_ast_facts_batch(
-            [(src_path, import_name) for src_path, import_name, _rel in scoped_modules]
-        )
+        facts_by_path = _load_file_ast_facts_batch([(src_path, import_name) for src_path, import_name, _rel in scoped_modules])
         calls_by_path = {src_path: facts_by_path[src_path][1] for src_path, _imp, _rel in scoped_modules}
-
     rows: list[ConverterChainRow] = []
     for src_path, import_name, rel_path in scoped_modules:
         mod_rec = index.modules_by_name.get(import_name)
         mod_bindings = dict(mod_rec.top_import_bindings) if mod_rec is not None else {}
         candidates_by_fn: dict[int, list[ConverterChainRow]] = defaultdict(list)
-
-        for (
-            fn_id,
-            conv_fqn,
-            call_lineno,
-            copy_span_loc,
-            callee_parts,
-            src_parts,
-            is_self_root,
-            root_type_parts,
-            copied_names,
-            override_names,
-            is_sub,
-            has_pos_or_splat,
-            local_shadowed,
-        ) in calls_by_path[src_path]:
+        for fn_id, conv_fqn, call_lineno, copy_span_loc, callee_parts, src_parts, is_self_root, root_type_parts, copied_names, override_names, is_sub, has_pos_or_splat, local_shadowed in calls_by_path[src_path]:
             if len(copied_names) < min_copied_fields:
                 continue
             leaf_name = callee_parts[-1]
-            proved_target_fqn = _resolve_class_parts_in_module(
-                index, import_name, mod_bindings, callee_parts
-            )
-            target_fqn = proved_target_fqn or dto_short_names.get(leaf_name, "")
+            proved_target_fqn = _resolve_class_parts_in_module(index, import_name, mod_bindings, callee_parts)
+            target_fqn = proved_target_fqn or dto_short_names.get(leaf_name, '')
             if not target_fqn:
                 continue
-            if _is_imported_non_class_root(
-                index,
-                mod_bindings,
-                src_parts[0],
-                has_local_type=bool(is_self_root or root_type_parts),
-            ):
+            if _is_imported_non_class_root(index, mod_bindings, src_parts[0], has_local_type=bool(is_self_root or root_type_parts)):
                 continue
-
-            root_cls_fqn = _resolve_class_parts_in_module(
-                index, import_name, mod_bindings, root_type_parts, is_self=is_self_root
-            )
+            root_cls_fqn = _resolve_class_parts_in_module(index, import_name, mod_bindings, root_type_parts, is_self=is_self_root)
             if root_cls_fqn and len(src_parts) > 1:
-                chain = f"@T:{root_cls_fqn}|" + "|".join(f".{attr}" for attr in src_parts[1:])
+                chain = f'@T:{root_cls_fqn}|' + '|'.join((f'.{attr}' for attr in src_parts[1:]))
                 resolved_chain = index.resolve_receiver_chain(chain)
-                source_fqn = resolved_chain if resolved_chain in index.classes_by_fqn else ""
+                source_fqn = resolved_chain if resolved_chain in index.classes_by_fqn else ''
             else:
                 source_fqn = root_cls_fqn
-
             source_rec = index.classes_by_fqn.get(source_fqn) if source_fqn else None
-            if source_rec is not None:
-                source_label = source_rec.short_name
-            elif is_self_root and root_type_parts:
-                source_label = root_type_parts[-1]
-            else:
-                source_label = ".".join(src_parts)
-
-            if target_filter and not any(
-                target_filter in s for s in (conv_fqn, target_fqn, source_label)
-            ):
+            source_label = source_rec.short_name if source_rec is not None else root_type_parts[-1] if is_self_root and root_type_parts else '.'.join(src_parts)
+            if target_filter and (not any((target_filter in s for s in (conv_fqn, target_fqn, source_label)))):
                 continue
-
-            is_exec, effective_loc = _prove_converter_call_executable(
-                index,
-                target_source_path=src_path,
-                target_import_name=import_name,
-                proved_target_fqn=proved_target_fqn,
-                target_fqn=target_fqn,
-                source_fqn=source_fqn,
-                copied_names=copied_names,
-                override_names=override_names,
-                copy_span_loc=copy_span_loc,
-                min_copied_fields=min_copied_fields,
-                is_sub=is_sub,
-                has_pos_or_splat=has_pos_or_splat,
-                local_shadowed=local_shadowed,
-                mod_bindings=mod_bindings,
-                has_project_dataclass=has_proj,
-            )
-            local_qn = conv_fqn.removeprefix(f"{import_name}.")
-            candidates_by_fn[fn_id].append(
-                ConverterChainRow(
-                    location=f"{rel_path}:{call_lineno}",
-                    converter=conv_fqn,
-                    source_type=source_label,
-                    target_type=target_fqn,
-                    copied_fields=copied_names,
-                    estimated_removable_loc=effective_loc,
-                    file_path=src_path,
-                    local_qualname=local_qn,
-                    executable=is_exec,
-                )
-            )
-
+            is_exec, effective_loc = _prove_converter_call_executable(index, target_source_path=src_path, target_import_name=import_name, proved_target_fqn=proved_target_fqn, target_fqn=target_fqn, source_fqn=source_fqn, copied_names=copied_names, override_names=override_names, copy_span_loc=copy_span_loc, min_copied_fields=min_copied_fields, is_sub=is_sub, has_pos_or_splat=has_pos_or_splat, local_shadowed=local_shadowed, mod_bindings=mod_bindings, has_project_dataclass=has_proj)
+            local_qn = conv_fqn.removeprefix(f'{import_name}.')
+            candidates_by_fn[fn_id].append(ConverterChainRow(location=f'{rel_path}:{call_lineno}', converter=conv_fqn, source_type=source_label, target_type=target_fqn, copied_fields=copied_names, estimated_removable_loc=effective_loc, file_path=src_path, local_qualname=local_qn, executable=is_exec))
         for fn_rows in candidates_by_fn.values():
             proved_rows = [r for r in fn_rows if r.executable]
             if proved_rows:
-                best = max(
-                    proved_rows,
-                    key=lambda r: (r.estimated_removable_loc, len(r.copied_fields)),
-                )
-                total_loc = sum(r.estimated_removable_loc for r in proved_rows)
-                rows.append(
-                    ConverterChainRow(
-                        location=best.location,
-                        converter=best.converter,
-                        source_type=best.source_type,
-                        target_type=best.target_type,
-                        copied_fields=best.copied_fields,
-                        estimated_removable_loc=total_loc,
-                        file_path=best.file_path,
-                        local_qualname=best.local_qualname,
-                        executable=True,
-                    )
-                )
+                best = max(proved_rows, key=lambda r: (r.estimated_removable_loc, len(r.copied_fields)))
+                total_loc = sum((r.estimated_removable_loc for r in proved_rows))
+                rows.append(ConverterChainRow(location=best.location, converter=best.converter, source_type=best.source_type, target_type=best.target_type, copied_fields=best.copied_fields, estimated_removable_loc=total_loc, file_path=best.file_path, local_qualname=best.local_qualname, executable=True))
             else:
-                best_spec = max(
-                    fn_rows,
-                    key=lambda r: (r.estimated_removable_loc, len(r.copied_fields)),
-                )
+                best_spec = max(fn_rows, key=lambda r: (r.estimated_removable_loc, len(r.copied_fields)))
                 rows.append(best_spec)
-
-    rows.sort(
-        key=lambda r: (
-            0 if r.executable else 1,
-            -r.estimated_removable_loc,
-            -len(r.copied_fields),
-            r.location,
-        )
-    )
+    rows.sort(key=lambda r: (0 if r.executable else 1, -r.estimated_removable_loc, -len(r.copied_fields), r.location))
     return rows
 
 

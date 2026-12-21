@@ -353,33 +353,17 @@ class RepositoryChangeBudget(DataclassJsonReport):
         return cls(compare_ref=compare_ref, unavailable_reason=reason)
 
     @classmethod
-    def from_numstat_rows(
-        cls,
-        rows: Iterable[str],
-        *,
-        compare_ref: str = "HEAD",
-    ) -> RepositoryChangeBudget:
-        budgets = {
-            "advisor_backend": LineChangeBudget(),
-            "detectors": LineChangeBudget(),
-            "tests": LineChangeBudget(),
-            "docs": LineChangeBudget(),
-            "generated": LineChangeBudget(),
-            "other": LineChangeBudget(),
-        }
+    def from_numstat_rows(cls, rows: Iterable[str], *, compare_ref: str='HEAD') -> RepositoryChangeBudget:
+        budgets = {'advisor_backend': LineChangeBudget(), 'detectors': LineChangeBudget(), 'tests': LineChangeBudget(), 'docs': LineChangeBudget(), 'generated': LineChangeBudget(), 'other': LineChangeBudget()}
         for row in rows:
-            parts = row.rstrip("\n").split("\t")
-            if len(parts) < 3 or "-" in parts[:2]:
+            parts = row.rstrip('\n').split('\t')
+            if len(parts) < 3 or '-' in parts[:2]:
                 continue
             added = int(parts[0])
             deleted = int(parts[1])
-            path = parts[2]
-            category = cls.category_for_path(path)
+            category = cls.category_for_path(parts[2])
             current = budgets[category]
-            budgets[category] = LineChangeBudget(
-                added=current.added + added,
-                deleted=current.deleted + deleted,
-            )
+            budgets[category] = LineChangeBudget(added=current.added + added, deleted=current.deleted + deleted)
         return cls(compare_ref=compare_ref, **budgets)
 
     @classmethod

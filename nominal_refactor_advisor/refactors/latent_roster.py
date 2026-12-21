@@ -147,12 +147,7 @@ class _LatentRosterContainer(
 
     @classmethod
     def for_call_name(cls, name: str) -> type[_LatentRosterContainer] | None:
-        for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(
-            cls, registry_base=_LatentRosterContainer
-        ):
-            if member.builtin_type().__name__ == name:
-                return member
-        return None
+        return next((member for member in REGISTERED_TYPE_LINEAGE.direct_registered_types(cls, registry_base=_LatentRosterContainer) if member.builtin_type().__name__ == name), None)
 
     @classmethod
     def wrap(cls, tuple_expr: str, *, is_already_tuple: bool) -> str:

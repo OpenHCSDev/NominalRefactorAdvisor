@@ -120,15 +120,11 @@ GENERIC_CONSTRUCTOR_METHOD_NAMES: frozenset[str] = frozenset(
 )
 
 
-@sheddable_lru_cache(maxsize=8_192)
+@sheddable_lru_cache(maxsize=8192)
 def trailing_role_suffix(class_name: str) -> str | None:
     """Return the longest matching domain role suffix when `class_name` carries a prefix."""
-
-    stripped = class_name.lstrip("_")
-    for suffix in DOMAIN_ROLE_SUFFIXES:
-        if stripped.endswith(suffix) and len(stripped) > len(suffix):
-            return suffix
-    return None
+    stripped = class_name.lstrip('_')
+    return next((suffix for suffix in DOMAIN_ROLE_SUFFIXES if stripped.endswith(suffix) and len(stripped) > len(suffix)), None)
 
 
 def is_non_dunder_method(method_name: str) -> bool:

@@ -227,10 +227,7 @@ def _lookup_receiver(call: ast.Call) -> tuple[str, bool, str] | None:
 
 
 def _keyword_expr(stmt: ast.ClassDef, keyword_name: str) -> ast.expr | None:
-    for kw in stmt.keywords:
-        if kw.arg == keyword_name:
-            return kw.value
-    return None
+    return next((kw.value for kw in stmt.keywords if kw.arg == keyword_name), None)
 
 
 def _keyword_constant_equals(
@@ -387,8 +384,7 @@ class ShadowDeclaredFamilyModuleFamily(
                     declared_name, declared_name_is_none, affix, is_open_extension = _class_header_family_metadata(stmt)
                     base_names = tuple((_base_simple_name(base) for base in stmt.bases))
                     is_null_member = _NULL_MEMBER_NAME in base_names
-                    is_family_root = _DECLARED_FAMILY_NAME in base_names
-                    has_family_fact = any((declared_name, declared_name_is_none, is_null_member, is_family_root, affix, is_open_extension))
+                    has_family_fact = any((declared_name, declared_name_is_none, is_null_member, _DECLARED_FAMILY_NAME in base_names, affix, is_open_extension))
                     if has_family_fact:
                         members.append(DeclaredFamilyMemberRecord(class_symbol=class_symbol, simple_name=stmt.name, location=SourceLocation(parsed_module.file_path, stmt.lineno, stmt.name), declared_name=declared_name, declared_name_is_none=declared_name_is_none, is_null_member=is_null_member, affix=affix, is_open_extension=is_open_extension))
                     visit_body(stmt.body, next_stack)
@@ -708,75 +704,32 @@ class LowCardinalityDeclaredFamilyDetector(_DeclaredFamilyMetaInvariantDetector)
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_analysis(
-        self, analysis: DeclaredFamilyMetaAnalysis
-    ) -> tuple[str, tuple[SourceLocation, ...]] | None:
+    def _match_analysis(self, analysis: DeclaredFamilyMetaAnalysis) -> tuple[str, tuple[SourceLocation, ...]] | None:
         if analysis.is_open_extension:
             return None
-
         concrete_count = len(analysis.concrete_members)
         leaf_count = len(analysis.concrete_leaves)
-        is_single_member_dispatch = concrete_count == 1 and (
-            bool(analysis.lookup_sites) or analysis.has_sentinel_null_member
-        )
-        is_narrow_foreign_shadow = (
-            bool(analysis.null_members)
-            and 0 < leaf_count <= _MAX_NARROW_SHADOW_LEAVES
-            and bool(analysis.foreign_overlaps)
-        )
-        if not is_single_member_dispatch and not is_narrow_foreign_shadow:
+        is_single_member_dispatch = concrete_count == 1 and (bool(analysis.lookup_sites) or analysis.has_sentinel_null_member)
+        is_narrow_foreign_shadow = bool(analysis.null_members) and 0 < leaf_count <= _MAX_NARROW_SHADOW_LEAVES and bool(analysis.foreign_overlaps)
+        if not is_single_member_dispatch and (not is_narrow_foreign_shadow):
             return None
-
-        locations: list[SourceLocation] = [
-            SourceLocation(
-                analysis.family_root.file_path,
-                analysis.family_root.line,
-                analysis.family_root.qualname,
-            )
-        ]
+        locations: list[SourceLocation] = [SourceLocation(analysis.family_root.file_path, analysis.family_root.line, analysis.family_root.qualname)]
         for member in analysis.concrete_members:
-            locations.append(
-                SourceLocation(member.file_path, member.line, member.qualname)
-            )
+            locations.append(SourceLocation(member.file_path, member.line, member.qualname))
         for null_member in analysis.null_members:
             locations.append(null_member.location)
-
         reasons: list[str] = []
         if is_single_member_dispatch:
-            only_member = analysis.concrete_members[0].simple_name
-            reasons.append(
-                f"declares only 1 concrete non-null member (`{only_member}`) "
-                "on a lookup/sentinel `DeclaredFamily`"
-            )
+            reasons.append(f'declares only 1 concrete non-null member (`{analysis.concrete_members[0].simple_name}`) on a lookup/sentinel `DeclaredFamily`')
         if is_narrow_foreign_shadow:
             for overlap in analysis.foreign_overlaps:
-                locations.append(
-                    SourceLocation(
-                        overlap.foreign_family.file_path,
-                        overlap.foreign_family.line,
-                        overlap.foreign_family.qualname,
-                    )
-                )
-                leaf_names = ", ".join(
-                    f"`{leaf.simple_name}`" for leaf in analysis.concrete_leaves
-                )
-                null_names = ", ".join(
-                    f"`{null.simple_name}`" for null in analysis.null_members
-                )
-                keys = ", ".join(f"`{key}`" for key in overlap.overlapping_keys)
-                reasons.append(
-                    f"declares only {leaf_count} concrete leaf(s) ({leaf_names}) plus "
-                    f"`NullMember` fallback ({null_names}) re-keying "
-                    f"`{overlap.foreign_family.simple_name}` domain keys ({keys})"
-                )
-
-        summary = (
-            f"`{analysis.family_root.simple_name}` fails minimum real-axis cardinality "
-            f"({'; '.join(reasons)}): reject low-blast-radius `DeclaredFamily` wrappers "
-            "and fold this behavior into a capability mixin or default method on the "
-            "shared parent class."
-        )
-        return summary, tuple(locations)
+                locations.append(SourceLocation(overlap.foreign_family.file_path, overlap.foreign_family.line, overlap.foreign_family.qualname))
+                leaf_names = ', '.join((f'`{leaf.simple_name}`' for leaf in analysis.concrete_leaves))
+                null_names = ', '.join((f'`{null.simple_name}`' for null in analysis.null_members))
+                keys = ', '.join((f'`{key}`' for key in overlap.overlapping_keys))
+                reasons.append(f'declares only {leaf_count} concrete leaf(s) ({leaf_names}) plus `NullMember` fallback ({null_names}) re-keying `{overlap.foreign_family.simple_name}` domain keys ({keys})')
+        summary = f"`{analysis.family_root.simple_name}` fails minimum real-axis cardinality ({'; '.join(reasons)}): reject low-blast-radius `DeclaredFamily` wrappers and fold this behavior into a capability mixin or default method on the shared parent class."
+        return (summary, tuple(locations))
 
 
 class InvertedNullPolicyFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
@@ -803,56 +756,23 @@ class InvertedNullPolicyFamilyDetector(_DeclaredFamilyMetaInvariantDetector):
         (ObservationTag.CLASS_FAMILY,),
     )
 
-    def _match_analysis(
-        self, analysis: DeclaredFamilyMetaAnalysis
-    ) -> tuple[str, tuple[SourceLocation, ...]] | None:
+    def _match_analysis(self, analysis: DeclaredFamilyMetaAnalysis) -> tuple[str, tuple[SourceLocation, ...]] | None:
         if not analysis.null_members or not analysis.is_policy_or_capability_family:
             return None
-        has_domain_or_lookup_opt_out = any(
-            (
-                analysis.nominal_redecodes,
-                analysis.foreign_overlaps,
-                analysis.lookup_sites,
-                analysis.has_sentinel_null_member,
-            )
-        )
+        has_domain_or_lookup_opt_out = any((analysis.nominal_redecodes, analysis.foreign_overlaps, analysis.lookup_sites, analysis.has_sentinel_null_member))
         if not has_domain_or_lookup_opt_out:
             return None
-
-        locations: list[SourceLocation] = [
-            SourceLocation(
-                analysis.family_root.file_path,
-                analysis.family_root.line,
-                analysis.family_root.qualname,
-            )
-        ]
+        locations: list[SourceLocation] = [SourceLocation(analysis.family_root.file_path, analysis.family_root.line, analysis.family_root.qualname)]
         for null_member in analysis.null_members:
             locations.append(null_member.location)
         for overlap in analysis.foreign_overlaps:
-            locations.append(
-                SourceLocation(
-                    overlap.foreign_family.file_path,
-                    overlap.foreign_family.line,
-                    overlap.foreign_family.qualname,
-                )
-            )
+            locations.append(SourceLocation(overlap.foreign_family.file_path, overlap.foreign_family.line, overlap.foreign_family.qualname))
         for lookup, _ in analysis.nominal_redecodes:
             locations.append(lookup.location)
-
-        null_names = ", ".join(f"`{m.simple_name}`" for m in analysis.null_members)
-        target_names = ", ".join(
-            f"`{overlap.foreign_family.simple_name}`"
-            for overlap in analysis.foreign_overlaps
-        )
-        target_desc = f" over {target_names}" if target_names else ""
-        summary = (
-            f"`{analysis.family_root.simple_name}` uses an inverted `NullMember` fallback "
-            f"({null_names}){target_desc} for a policy/capability family, letting unmentioned "
-            "or newly added siblings silently opt out of the invariant: enforce "
-            "global-default plus explicit-exception polarity on the parent hierarchy so the "
-            "parent provides the fleet default and only genuine exceptions override/opt out."
-        )
-        return summary, tuple(locations)
+        null_names = ', '.join((f'`{m.simple_name}`' for m in analysis.null_members))
+        target_names = ', '.join((f'`{overlap.foreign_family.simple_name}`' for overlap in analysis.foreign_overlaps))
+        target_desc = f' over {target_names}' if target_names else ''
+        return (f'`{analysis.family_root.simple_name}` uses an inverted `NullMember` fallback ({null_names}){target_desc} for a policy/capability family, letting unmentioned or newly added siblings silently opt out of the invariant: enforce global-default plus explicit-exception polarity on the parent hierarchy so the parent provides the fleet default and only genuine exceptions override/opt out.', tuple(locations))
 
 
 __all__ = (

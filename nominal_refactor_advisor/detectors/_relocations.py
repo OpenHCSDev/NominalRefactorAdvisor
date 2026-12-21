@@ -231,32 +231,15 @@ class MemberFamilies:
 
     def family(self, symbol: str, member: str) -> str:
         """The topmost declarations of `member` above `symbol`, as one key."""
-
         key = (symbol, member)
         cached = self._family_cache.get(key)
         if cached is not None:
             return cached
         if self.is_open(symbol):
-            result = f"open {symbol}"
+            result = f'open {symbol}'
         else:
-            declaring = [
-                lineage
-                for lineage in (symbol, *self.class_index.ancestor_symbols(symbol))
-                if self.declares(lineage, member)
-            ]
-            if len(declaring) <= 1:
-                result = declaring[0] if declaring else ""
-            else:
-                result = ", ".join(
-                    sorted(
-                        lineage
-                        for lineage in declaring
-                        if not any(
-                            self.declares(ancestor, member)
-                            for ancestor in self.class_index.ancestor_symbols(lineage)
-                        )
-                    )
-                )
+            declaring = [lineage for lineage in (symbol, *self.class_index.ancestor_symbols(symbol)) if self.declares(lineage, member)]
+            result = (declaring[0] if declaring else '') if len(declaring) <= 1 else ', '.join(sorted((lineage for lineage in declaring if not any((self.declares(ancestor, member) for ancestor in self.class_index.ancestor_symbols(lineage))))))
         self._family_cache[key] = result
         return result
 
@@ -1341,10 +1324,7 @@ class ThreadedAbsenceDetector(
         local_sites = [site for m in modules if includes_path(m.path) for item in collect_family_items(m, ThreadedAbsenceSiteFamily) for site in item.sites]
         if not local_sites:
             return []
-        if any((site.detail[1] for site in local_sites)):
-            context = _family_class_symbols_from_index(CompactClassFamilyIndex.from_modules(tuple(modules)))
-        else:
-            context = frozenset()
+        context = _family_class_symbols_from_index(CompactClassFamilyIndex.from_modules(tuple(modules))) if any((site.detail[1] for site in local_sites)) else frozenset()
         return self.findings_from_sites(local_sites, context)
     restated = RestatedFact(
         fact="The caller already knows whether the value is there, yet passes it as `X | None` and the callee asks again, so absence is restated at every function the value is threaded through.",

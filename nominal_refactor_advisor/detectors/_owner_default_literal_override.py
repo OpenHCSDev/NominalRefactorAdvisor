@@ -251,20 +251,12 @@ class OwnerDefaultLiteralOverrideDetector(
                     defaults_by_symbol.setdefault(default.owner_symbol, {})[default.param_name] = default
         return [] if not defaults_by_symbol else self._findings_from_defaults_and_modules(defaults_by_symbol, proj_modules, class_resolver)
 
-    def _findings_from_defaults_and_modules(
-        self,
-        defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]],
-        proj_modules: Sequence[OwnerDefaultProjectionModule],
-        class_resolver: CompactClassReferenceResolver,
-    ) -> list[RefactorFinding]:
+    def _findings_from_defaults_and_modules(self, defaults_by_symbol: dict[str, dict[str, OwnerDefaultConstant]], proj_modules: Sequence[OwnerDefaultProjectionModule], class_resolver: CompactClassReferenceResolver) -> list[RefactorFinding]:
         sites: list[OwnerDefaultLiteralOverrideSite] = []
         for mod in proj_modules:
             for proj in mod.sites:
                 for call in proj.literal_calls:
-                    resolved = class_resolver.symbol_for(
-                        module_name=proj.module_name,
-                        reference_parts=call.func_parts,
-                    )
+                    resolved = class_resolver.symbol_for(module_name=proj.module_name, reference_parts=call.func_parts)
                     if not resolved or resolved in call.enclosing_classes:
                         continue
                     owner_defaults = defaults_by_symbol.get(resolved)
@@ -274,50 +266,12 @@ class OwnerDefaultLiteralOverrideDetector(
                         owner_default = owner_defaults.get(kw_arg)
                         if not owner_default:
                             continue
-                        sites.append(
-                            OwnerDefaultLiteralOverrideSite(
-                                call_file_path=call.file_path,
-                                caller_symbol=call.symbol,
-                                call_line=call.lineno,
-                                call_col=call.col_offset,
-                                owner_default=owner_default,
-                                arg_value=arg_value,
-                                arg_repr=arg_repr,
-                            )
-                        )
-
+                        sites.append(OwnerDefaultLiteralOverrideSite(call_file_path=call.file_path, caller_symbol=call.symbol, call_line=call.lineno, call_col=call.col_offset, owner_default=owner_default, arg_value=arg_value, arg_repr=arg_repr))
         findings: list[RefactorFinding] = []
         for site in sites:
             owner = site.owner_default
-            if site.matches_owner_default:
-                message = (
-                    f"`{site.caller_symbol}` passes redundant `{owner.param_name}={site.arg_repr}` "
-                    f"duplicating `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` "
-                    f"(TIME-7); drop the argument so the caller inherits the owner's default."
-                )
-            else:
-                message = (
-                    f"`{site.caller_symbol}` passes bare literal `{owner.param_name}={site.arg_repr}` "
-                    f"silently overriding `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` "
-                    f"(TIME-7 / Paper1 Thm 4.13); inherit the owner's default or declare a named constant/policy on `{owner.owner_qualname}`."
-                )
-            findings.append(
-                self.build_finding(
-                    message,
-                    (
-                        SourceLocation(
-                            site.call_file_path,
-                            site.call_line,
-                            f"{site.caller_symbol}:{owner.param_name}",
-                        ),
-                        SourceLocation(
-                            owner.owner_file_path,
-                            owner.constant_line,
-                            f"{owner.owner_qualname}.{owner.constant_name}",
-                        ),
-                    ),
-                )
-            )
+            message = f"`{site.caller_symbol}` passes redundant `{owner.param_name}={site.arg_repr}` duplicating `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` (TIME-7); drop the argument so the caller inherits the owner's default." if site.matches_owner_default else f"`{site.caller_symbol}` passes bare literal `{owner.param_name}={site.arg_repr}` silently overriding `{owner.owner_qualname}.{owner.constant_name} = {owner.literal_repr}` (TIME-7 / Paper1 Thm 4.13); inherit the owner's default or declare a named constant/policy on `{owner.owner_qualname}`."
+            findings.append(self.build_finding(message, (SourceLocation(site.call_file_path, site.call_line, f'{site.caller_symbol}:{owner.param_name}'), SourceLocation(owner.owner_file_path, owner.constant_line, f'{owner.owner_qualname}.{owner.constant_name}'))))
         return findings
 
     def action_keys_for_finding(

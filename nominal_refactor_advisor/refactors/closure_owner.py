@@ -201,44 +201,22 @@ class _Closure:
     @classmethod
     def of(cls, node: _Function, enclosing_locals: frozenset[str], where: str) -> _Closure:
         own = FunctionBindingProjection.from_function(node)
-        if "self" in own.local_names:
-            raise NeedsInput(f"{where}:{node.lineno} closure `{node.name}` binds `self` itself", NeededInput.SOURCE_CHANGE)
+        if 'self' in own.local_names:
+            raise NeedsInput(f'{where}:{node.lineno} closure `{node.name}` binds `self` itself', NeededInput.SOURCE_CHANGE)
         outside = own.nonlocal_names - enclosing_locals
         if outside:
-            raise NeedsInput(
-                f"{where}:{node.lineno} closure `{node.name}` rebinds {sorted(outside)} of a scope above the method",
-                NeededInput.SOURCE_CHANGE,
-            )
-        header = _CapturedReferences.under(
-            _expressions((*node.decorator_list, *node.args.defaults, *node.args.kw_defaults)), enclosing_locals
-        )
+            raise NeedsInput(f'{where}:{node.lineno} closure `{node.name}` rebinds {sorted(outside)} of a scope above the method', NeededInput.SOURCE_CHANGE)
+        header = _CapturedReferences.under(_expressions((*node.decorator_list, *node.args.defaults, *node.args.kw_defaults)), enclosing_locals)
         for reference in header.found:
-            raise NeedsInput(
-                f"{where}:{reference.name.lineno} closure `{node.name}`'s decorator or default reads the local "
-                f"`{reference.name.id}`, which a method's header cannot see",
-                NeededInput.SOURCE_CHANGE,
-            )
-        captured = (enclosing_locals - own.local_names - own.global_names) | own.nonlocal_names
-        references = _CapturedReferences.under(node.body, frozenset(captured | _CLASS_CELL_NAMES))
+            raise NeedsInput(f"{where}:{reference.name.lineno} closure `{node.name}`'s decorator or default reads the local `{reference.name.id}`, which a method's header cannot see", NeededInput.SOURCE_CHANGE)
+        references = _CapturedReferences.under(node.body, frozenset(enclosing_locals - own.local_names - own.global_names | own.nonlocal_names | _CLASS_CELL_NAMES))
         for line, name in references.unwritable:
-            raise NeedsInput(
-                f"{where}:{line} closure `{node.name}` binds the enclosing local `{name}` "
-                "in a way an attribute cannot (walrus, except-as, import, def, match capture or nested nonlocal)",
-                NeededInput.SOURCE_CHANGE,
-            )
-        sites = tuple(reference.name for reference in references.found)
+            raise NeedsInput(f'{where}:{line} closure `{node.name}` binds the enclosing local `{name}` in a way an attribute cannot (walrus, except-as, import, def, match capture or nested nonlocal)', NeededInput.SOURCE_CHANGE)
+        sites = tuple((reference.name for reference in references.found))
         for site in sites:
             if site.id in _CLASS_CELL_NAMES:
-                raise NeedsInput(
-                    f"{where}:{site.lineno} closure `{node.name}` uses `{site.id}`, which reads the enclosing class's cell",
-                    NeededInput.SOURCE_CHANGE,
-                )
-        return cls(
-            node=node,
-            reads=frozenset(site.id for site in sites) - own.nonlocal_names,
-            rebinds=frozenset(own.nonlocal_names),
-            references=sites,
-        )
+                raise NeedsInput(f"{where}:{site.lineno} closure `{node.name}` uses `{site.id}`, which reads the enclosing class's cell", NeededInput.SOURCE_CHANGE)
+        return cls(node=node, reads=frozenset((site.id for site in sites)) - own.nonlocal_names, rebinds=frozenset(own.nonlocal_names), references=sites)
 
 
 class _Enclosure(ABC):
@@ -362,58 +340,25 @@ class _Carve:
         )
 
     def _prove(self) -> None:
-        references, mark = self.references, self.mark
+        references, mark = (self.references, self.mark)
         attributes = [self.member(name) for name in (*self.fields, *sorted(self.closure_names))]
-        if "self" in attributes or len(set(attributes)) != len(attributes):
-            raise NeedsInput(
-                f"{self.where}:{self.enclosing.lineno} the owner's attributes {attributes} collide",
-                NeededInput.SOURCE_CHANGE,
-            )
-        bound_before = _parameter_names(self.enclosing) | {
-            reference.name.id for reference in references.own() if reference.binds and reference.before(mark)
-        }
+        if 'self' in attributes or len(set(attributes)) != len(attributes):
+            raise NeedsInput(f"{self.where}:{self.enclosing.lineno} the owner's attributes {attributes} collide", NeededInput.SOURCE_CHANGE)
+        bound_before = _parameter_names(self.enclosing) | {reference.name.id for reference in references.own() if reference.binds and reference.before(mark)}
         unbound = frozenset(self.fields) - bound_before
         if unbound:
-            readers = "; ".join(
-                f"`{closure.name}` reads {sorted(closure.reads & unbound)}"
-                for closure in self.closures
-                if closure.reads & unbound
-            )
-            raise NeedsInput(
-                f"{self.where}:{mark[0]} the owner is built here, at the first use of a closure, but "
-                f"`{self.enclosing.name}` binds {sorted(unbound)} later ({readers}); "
-                "carve those closures as a separate owner, or bind the names first",
-                NeededInput.SOURCE_CHANGE,
-            )
+            readers = '; '.join((f'`{closure.name}` reads {sorted(closure.reads & unbound)}' for closure in self.closures if closure.reads & unbound))
+            raise NeedsInput(f'{self.where}:{mark[0]} the owner is built here, at the first use of a closure, but `{self.enclosing.name}` binds {sorted(unbound)} later ({readers}); carve those closures as a separate owner, or bind the names first', NeededInput.SOURCE_CHANGE)
         early = [reference.name for reference in references.own() if reference.before(mark) and reference.name.id in self.closure_names]
-        refused: list[ValueError] = []
-        for site in early:
-            refused.append(
-                NeedsInput(
-                    f"{self.where}:{site.lineno} `{self.enclosing.name}` uses `{site.id}` before the owner is built",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            )
+        refused: list[ValueError] = [NeedsInput(f'{self.where}:{site.lineno} `{self.enclosing.name}` uses `{site.id}` before the owner is built', NeededInput.SOURCE_CHANGE) for site in early]
         for line, name in references.unwritable:
             if line < mark[0]:
                 continue
-            refused.append(
-                NeedsInput(
-                    f"{self.where}:{line} `{self.enclosing.name}` binds `{name}` after the owner is built, "
-                    "in a way an attribute cannot",
-                    NeededInput.SOURCE_CHANGE,
-                )
-            )
+            refused.append(NeedsInput(f'{self.where}:{line} `{self.enclosing.name}` binds `{name}` after the owner is built, in a way an attribute cannot', NeededInput.SOURCE_CHANGE))
         through_owner = self.closure_names | self.rebound
         for reference in references.found:
             if reference.nested and reference.name.id in through_owner:
-                refused.append(
-                    NeedsInput(
-                        f"{self.where}:{reference.name.lineno} a nested function outside --closures reads `{reference.name.id}`; "
-                        "add it to --closures",
-                        NeededInput.SOURCE_CHANGE,
-                    )
-                )
+                refused.append(NeedsInput(f'{self.where}:{reference.name.lineno} a nested function outside --closures reads `{reference.name.id}`; add it to --closures', NeededInput.SOURCE_CHANGE))
         NeedsInput.refuse_all(refused)
 
     def _construction(self, geometry: SourceTextGeometry, first_use: ast.stmt) -> tuple[int, int, str]:

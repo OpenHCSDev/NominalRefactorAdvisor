@@ -295,16 +295,9 @@ def _member_values(
     yield from _mro_owned_sites(class_index, literals, candidates, attr)
 
 
-def _collapses(
-    class_index: CompactClassFamilyIndex,
-    modules: Sequence[FlatteningModule],
-    *,
-    coercion_modules: Sequence[FlatteningModule] | None = None,
-) -> Iterator[CollapsedMembers]:
+def _collapses(class_index: CompactClassFamilyIndex, modules: Sequence[FlatteningModule], *, coercion_modules: Sequence[FlatteningModule] | None=None) -> Iterator[CollapsedMembers]:
     active_coercion_modules = modules if coercion_modules is None else coercion_modules
-    active_attrs = frozenset(
-        coercion.attr for module in active_coercion_modules for coercion in module.coercions
-    )
+    active_attrs = frozenset((coercion.attr for module in active_coercion_modules for coercion in module.coercions))
     if not active_attrs:
         return
     literals_by_attr: dict[str, list[FamilyLiteralSite]] = defaultdict(list)
@@ -312,16 +305,10 @@ def _collapses(
         for site in module.sites:
             if site.name in active_attrs:
                 literals_by_attr[site.name].append(site)
-    colliding_active_attrs = frozenset(
-        attr for attr, sites in literals_by_attr.items() if _has_coercion_collision(sites)
-    )
+    colliding_active_attrs = frozenset((attr for attr, sites in literals_by_attr.items() if _has_coercion_collision(sites)))
     if not colliding_active_attrs:
         return
-    literals = {
-        (site.class_symbol, site.name): site
-        for attr in colliding_active_attrs
-        for site in literals_by_attr[attr]
-    }
+    literals = {(site.class_symbol, site.name): site for attr in colliding_active_attrs for site in literals_by_attr[attr]}
     declared_by_attr: dict[str, set[str]] = defaultdict(set)
     for class_symbol, attr in literals:
         declared_by_attr[attr].add(class_symbol)
@@ -337,40 +324,24 @@ def _collapses(
             if class_symbol not in class_index.classes_by_symbol:
                 continue
             ancestors = class_index.ancestor_symbols(class_symbol)
-            if ancestors and any(anc in attr_symbols for anc in ancestors):
-                inherited = any(
-                    ancestor.symbol in attr_symbols
-                    for ancestor in authority.lookup_prefix(class_symbol)[1:]
-                )
-            else:
-                inherited = False
+            inherited = any((ancestor.symbol in attr_symbols for ancestor in authority.lookup_prefix(class_symbol)[1:])) if ancestors and any((anc in attr_symbols for anc in ancestors)) else False
             if not inherited:
                 roots[attr].append(class_symbol)
     symbols_by_leaf: dict[str, set[str]] = defaultdict(set)
     for symbol in class_index.classes_by_symbol:
-        symbols_by_leaf[symbol.rpartition(".")[2]].add(symbol)
-    active_fields = frozenset(
-        coercion.receiver_field
-        for module in active_coercion_modules
-        for coercion in module.coercions
-        if not coercion.receiver_class and coercion.receiver_field
-    )
+        symbols_by_leaf[symbol.rpartition('.')[2]].add(symbol)
+    active_fields = frozenset((coercion.receiver_field for module in active_coercion_modules for coercion in module.coercions if not coercion.receiver_class and coercion.receiver_field))
     field_classes: dict[str, set[str]] = defaultdict(set)
     if active_fields:
         for module in modules:
             for field in module.fields:
                 if field.name in active_fields:
                     field_classes[field.name] |= symbols_by_leaf.get(field.class_leaf, set())
-
     family_by_root: dict[str, frozenset[str]] = {}
     member_values_by_root_attr: dict[tuple[str, str], tuple[FamilyLiteralSite, ...]] = {}
     for module in active_coercion_modules:
         for coercion in module.coercions:
-            receivers = (
-                symbols_by_leaf.get(coercion.receiver_class, set())
-                if coercion.receiver_class
-                else field_classes.get(coercion.receiver_field, set())
-            )
+            receivers = symbols_by_leaf.get(coercion.receiver_class, set()) if coercion.receiver_class else field_classes.get(coercion.receiver_field, set())
             for root in roots.get(coercion.attr, ()):
                 family = family_by_root.get(root)
                 if family is None:
@@ -381,14 +352,8 @@ def _collapses(
                 cache_key = (root, coercion.attr)
                 cached_members = member_values_by_root_attr.get(cache_key)
                 if cached_members is None:
-                    resolved_members = tuple(
-                        _member_values(class_index, literals, root, coercion.attr)
-                    )
-                    cached_members = (
-                        resolved_members
-                        if len({type(member.value) for member in resolved_members}) > 1
-                        else ()
-                    )
+                    resolved_members = tuple(_member_values(class_index, literals, root, coercion.attr))
+                    cached_members = resolved_members if len({type(member.value) for member in resolved_members}) > 1 else ()
                     member_values_by_root_attr[cache_key] = cached_members
                 if not cached_members:
                     continue
@@ -398,7 +363,7 @@ def _collapses(
                         result = _COERCIONS[coercion.builtin](member.value)
                     except (TypeError, ValueError):
                         continue
-                    buckets[(type(result), result)].append(member)
+                    buckets[type(result), result].append(member)
                 for (_, result), members in sorted(buckets.items(), key=lambda item: repr(item[0])):
                     if len({type(member.value) for member in members}) > 1:
                         yield CollapsedMembers(coercion, root, result, tuple(members))

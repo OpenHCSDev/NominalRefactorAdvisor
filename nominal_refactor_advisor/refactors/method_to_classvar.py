@@ -191,86 +191,49 @@ class MethodToClassVarOperation(RepositorySourceReprovedOperation):
 
     def source_edits_from_snapshot(self, snapshot: CodemodSourceSnapshot) -> tuple[NominalSourceEdit, ...]:
         qualname = self.target.qualname
-        if qualname is None or "." not in qualname:
-            raise NeedsInput("method_to_classvar needs a Class.method target", NeededInput.OPERATION)
+        if qualname is None or '.' not in qualname:
+            raise NeedsInput('method_to_classvar needs a Class.method target', NeededInput.OPERATION)
         source_path = self.required_source_path(snapshot, self.operation_key())
-        class_name, name = qualname.rsplit(".", 1)
+        class_name, name = qualname.rsplit('.', 1)
         base = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(source_path, class_name))
-        base_method = self._declared(base.node, name, f"{source_path}:{base.node.lineno}")
+        base_method = self._declared(base.node, name, f'{source_path}:{base.node.lineno}')
         declared_type = base_method.returns
         if declared_type is None:
-            raise NeedsInput(
-                f"{source_path}:{base_method.lineno} `{qualname}` needs a return annotation to type the class attribute",
-                NeededInput.SOURCE_CHANGE,
-            )
+            raise NeedsInput(f'{source_path}:{base_method.lineno} `{qualname}` needs a return annotation to type the class attribute', NeededInput.SOURCE_CHANGE)
         base_definition = _ConstantMethod.of(snapshot, source_path, base.node, base_method)
         members = [base_definition]
         answered_family = AnsweredMethod(snapshot, base, base_method)
         classes = snapshot.required_class_family_index.classes_by_symbol
         for symbol in sorted(answered_family.descendants):
             declaration = classes[symbol]
-            member = ResolvedClassTarget.from_rewrite_target(
-                snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname)
-            )
+            member = ResolvedClassTarget.from_rewrite_target(snapshot, SourceRewriteTarget.for_symbol(declaration.file_path, declaration.qualname))
             if name not in {node.name for node in FunctionDefinition.within(member.node.body)}:
                 continue
-            definition = _ConstantMethod.of(
-                snapshot, declaration.file_path, member.node, self._declared(member.node, name, declaration.qualname)
-            )
+            definition = _ConstantMethod.of(snapshot, declaration.file_path, member.node, self._declared(member.node, name, declaration.qualname))
             definition.require_value()
             members.append(definition)
         if len({definition.accessor for definition in members}) != 1:
-            raise NeedsInput(
-                f"`{qualname}` is a method in some members and a property in others", NeededInput.SOURCE_CHANGE
-            )
+            raise NeedsInput(f'`{qualname}` is a method in some members and a property in others', NeededInput.SOURCE_CHANGE)
         if len(members) < 2:
-            raise NeedsInput(f"`{qualname}` has no member that overrides it", NeededInput.SOURCE_CHANGE)
-        answered = (AnsweredProperty if "property" in base_definition.accessor else AnsweredMethod)(
-            snapshot, base, base_method
-        )
+            raise NeedsInput(f'`{qualname}` has no member that overrides it', NeededInput.SOURCE_CHANGE)
+        answered = (AnsweredProperty if 'property' in base_definition.accessor else AnsweredMethod)(snapshot, base, base_method)
         require_none(answered)
         replacements: dict[str, list[tuple[tuple[int, int], str]]] = {}
-        base_source = snapshot.sources_by_file_path[source_path]
-        type_text = ast.get_source_segment(base_source, declared_type) or ast.unparse(declared_type)
+        type_text = ast.get_source_segment(snapshot.sources_by_file_path[source_path], declared_type) or ast.unparse(declared_type)
         for definition in members:
             source = snapshot.sources_by_file_path[definition.file_path]
-            replacements.setdefault(definition.file_path, []).append(
-                (
-                    definition.span(SourceTextGeometry(source)),
-                    definition.declaration(source, type_text)
-                    if definition is base_definition
-                    else definition.assignment(source),
-                )
-            )
-        if "property" not in base_definition.accessor:
+            replacements.setdefault(definition.file_path, []).append((definition.span(SourceTextGeometry(source)), definition.declaration(source, type_text) if definition is base_definition else definition.assignment(source)))
+        if 'property' not in base_definition.accessor:
             for use in answered.answering_calls():
                 call = ExpressionReference.decoded(use.node)
                 if call.arguments or call.keywords.entries:
-                    raise NeedsInput(f"{use.where} calls `{name}` with arguments", NeededInput.SOURCE_CHANGE)
+                    raise NeedsInput(f'{use.where} calls `{name}` with arguments', NeededInput.SOURCE_CHANGE)
                 source = snapshot.sources_by_file_path[use.file_path]
                 offsets = SourceTextGeometry(source).required_node_offsets(use.node)
-                replacements.setdefault(use.file_path, []).append(
-                    (offsets, ast.get_source_segment(source, use.attribute) or ast.unparse(use.attribute))
-                )
-        rationale = self.rationale or f"State `{qualname}` once as a class attribute."
-        edits: list[NominalSourceEdit] = [
-            SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(
-                file_path=file_path,
-                replacements=tuple(
-                    SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text)
-                    for (start, end), text in sorted(file_replacements)
-                ),
-                rationale=rationale,
-            )
-            for file_path, file_replacements in replacements.items()
-        ]
-        edits.extend(
-            self.required_import_mutations(
-                source_path,
-                import_source="from typing import ClassVar",
-                default_rationale="The base declares the attribute as a `ClassVar`.",
-            )
-        )
+                replacements.setdefault(use.file_path, []).append((offsets, ast.get_source_segment(source, use.attribute) or ast.unparse(use.attribute)))
+        rationale = self.rationale or f'State `{qualname}` once as a class attribute.'
+        edits: list[NominalSourceEdit] = [SourceTextGeometry(snapshot.sources_by_file_path[file_path]).nominal_edit(file_path=file_path, replacements=tuple((SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=text) for (start, end), text in sorted(file_replacements))), rationale=rationale) for file_path, file_replacements in replacements.items()]
+        edits.extend(self.required_import_mutations(source_path, import_source='from typing import ClassVar', default_rationale='The base declares the attribute as a `ClassVar`.'))
         return tuple(edits)
 
     @staticmethod

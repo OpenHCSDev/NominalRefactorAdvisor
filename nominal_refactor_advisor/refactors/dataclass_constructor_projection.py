@@ -104,10 +104,7 @@ class DataclassConstructorProjectionMethod:
         if not positional_parameters or len(method_node.args.posonlyargs) > 1:
             return None
         receiver = positional_parameters[0]
-        if method_node.args.posonlyargs:
-            keyword_parameters = (*method_node.args.args, *method_node.args.kwonlyargs)
-        else:
-            keyword_parameters = (*method_node.args.args[1:], *method_node.args.kwonlyargs)
+        keyword_parameters = (*method_node.args.args, *method_node.args.kwonlyargs) if method_node.args.posonlyargs else (*method_node.args.args[1:], *method_node.args.kwonlyargs)
         parameter_names = tuple((parameter.arg for parameter in keyword_parameters))
         if len(frozenset(parameter_names)) != len(parameter_names) or frozenset(parameter_names) != frozenset(remaining_keyword_names):
             return None

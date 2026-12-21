@@ -43,15 +43,9 @@ _StratumImportSite = declare_record('_StratumImportSite', [('target_module', 'st
 def _type_checking_test_probe(node: ast.AST):
     match node:
         case ast.Name():
-            _result = False
-            if node.id == 'TYPE_CHECKING':
-                _result = True
-            return _result
+            return True if node.id == 'TYPE_CHECKING' else False
         case ast.Attribute():
-            _result = False
-            if node.attr == 'TYPE_CHECKING':
-                _result = True
-            return _result
+            return True if node.attr == 'TYPE_CHECKING' else False
         case _:
             return False
 
@@ -211,23 +205,17 @@ class StratumBoundaryViolationDetector(IssueDetector):
         target_modules = frozenset((module.module_name for module in modules if includes_path(module.path)))
         return [] if not target_modules else self._scan_modules(modules, target_modules=target_modules)
 
-    def _scan_modules(
-        self,
-        modules: ParsedModuleSet,
-        *,
-        target_modules: frozenset[str],
-    ) -> list[RefactorFinding]:
+    def _scan_modules(self, modules: ParsedModuleSet, *, target_modules: frozenset[str]) -> list[RefactorFinding]:
         if not modules.modules:
             return []
         stratum_graph = DeclaredRoot.stratum_graph_for(modules.modules[0].path)
-        if not stratum_graph.has_strata and not stratum_graph.forbidden_imports:
+        if not stratum_graph.has_strata and (not stratum_graph.forbidden_imports):
             return []
-
         raw_violations: list[tuple[ParsedModule, _StratumImportSite, str]] = []
         for mod in modules.modules:
             if mod.module_name not in target_modules:
                 continue
-            if "import" not in mod.source:
+            if 'import' not in mod.source:
                 continue
             collector = _AllImportSitesCollector(mod)
             with mod.transient_ast() as tree:
@@ -242,60 +230,23 @@ class StratumBoundaryViolationDetector(IssueDetector):
                     continue
                 seen_keys.add(dedup)
                 raw_violations.append((mod, site, reason))
-
         if not raw_violations:
             return []
-
         sym_graph = SymbolDependencyGraph.from_parsed_modules(modules.modules)
-        bounds_map: dict[str, SymbolStratumBounds] = (
-            sym_graph.evaluate_strata(stratum_graph) if stratum_graph.has_strata else {}
-        )
-
+        bounds_map: dict[str, SymbolStratumBounds] = sym_graph.evaluate_strata(stratum_graph) if stratum_graph.has_strata else {}
         findings: list[RefactorFinding] = []
         for mod, site, reason in raw_violations:
             src_stratum = stratum_graph.stratum_for_module(mod.module_name)
             tgt_stratum = stratum_graph.stratum_for_module(site.target_module)
-            kind_label = (
-                f"{site.import_kind} import inside `{site.enclosing_symbol}`"
-                if site.enclosing_symbol
-                else f"{site.import_kind} import"
-            )
-            escape_note = (
-                " (`if TYPE_CHECKING:` and local imports count as real stratum edges — "
-                "hiding an upward import does not fix a stratum violation.)"
-                if site.import_kind != "top-level"
-                else ""
-            )
-            bounds_note = _format_symbol_bounds_note(
-                mod.module_name, site, sym_graph, bounds_map, stratum_graph
-            )
-            cmd_note = ""
+            kind_label = f'{site.import_kind} import inside `{site.enclosing_symbol}`' if site.enclosing_symbol else f'{site.import_kind} import'
+            escape_note = ' (`if TYPE_CHECKING:` and local imports count as real stratum edges — hiding an upward import does not fix a stratum violation.)' if site.import_kind != 'top-level' else ''
+            bounds_note = _format_symbol_bounds_note(mod.module_name, site, sym_graph, bounds_map, stratum_graph)
+            cmd_note = ''
             if src_stratum is not None and tgt_stratum is not None:
-                cmd_note = (
-                    f" Run `nra boundary --lower {src_stratum} --upper {tgt_stratum}` "
-                    "for the global hoist/split/min-cut plan."
-                )
+                cmd_note = f' Run `nra boundary --lower {src_stratum} --upper {tgt_stratum}` for the global hoist/split/min-cut plan.'
             elif src_stratum is not None:
-                cmd_note = (
-                    f" Run `nra boundary --lower {src_stratum}` "
-                    "for the global hoist/split/min-cut plan."
-                )
-            summary = (
-                f"`{mod.module_name}` has a {kind_label} of `{site.target_module}`: "
-                f"{reason}.{escape_note}{bounds_note}{cmd_note}"
-            )
-            findings.append(
-                self.build_finding(
-                    summary,
-                    (
-                        SourceLocation(
-                            file_path=str(mod.path),
-                            line=site.lineno,
-                            symbol=site.enclosing_symbol or mod.module_name,
-                        ),
-                    ),
-                )
-            )
+                cmd_note = f' Run `nra boundary --lower {src_stratum}` for the global hoist/split/min-cut plan.'
+            findings.append(self.build_finding(f'`{mod.module_name}` has a {kind_label} of `{site.target_module}`: {reason}.{escape_note}{bounds_note}{cmd_note}', (SourceLocation(file_path=str(mod.path), line=site.lineno, symbol=site.enclosing_symbol or mod.module_name),)))
         return findings
 
 

@@ -466,68 +466,16 @@ class ClassOverlapDetectorABC(
         return tuple((candidate for candidate in reportable if candidate.shape is type(self).shape))
 
     def _finding_for_candidate(self, candidate: ClassOverlapCandidate) -> RefactorFinding:
-        concept = "; ".join(
-            f"{receipt.weight:+.1f} {receipt.detail}"
-            for receipt in candidate.receipts
-            if not receipt.kind.guards
-        )
-        refusals = "; ".join(receipt.detail for receipt in candidate.refusals)
-        restating = ", ".join(
-            f"`{indexed_class.qualname}`" for indexed_class in candidate.restating_classes
-        )
-        inherited = tuple(
-            name for name in candidate.shared_names if name in candidate.inherited_names
-        )
+        concept = '; '.join((f'{receipt.weight:+.1f} {receipt.detail}' for receipt in candidate.receipts if not receipt.kind.guards))
+        refusals = '; '.join((receipt.detail for receipt in candidate.refusals))
+        restating = ', '.join((f'`{indexed_class.qualname}`' for indexed_class in candidate.restating_classes))
+        inherited = tuple((name for name in candidate.shared_names if name in candidate.inherited_names))
         if inherited:
             owned = candidate.owned_shared_names
-            if owned:
-                declarations_summary = (
-                    f"{len(owned)} direct declaration(s) of `{candidate.owner.qualname}` "
-                    f"({', '.join(owned)}) plus {len(inherited)} inherited ({', '.join(inherited)})"
-                )
-            else:
-                declarations_summary = (
-                    f"{len(inherited)} inherited declaration(s) of `{candidate.owner.qualname}` "
-                    f"({', '.join(inherited)})"
-                )
+            declarations_summary = f"{len(owned)} direct declaration(s) of `{candidate.owner.qualname}` ({', '.join(owned)}) plus {len(inherited)} inherited ({', '.join(inherited)})" if owned else f"{len(inherited)} inherited declaration(s) of `{candidate.owner.qualname}` ({', '.join(inherited)})"
         else:
-            declarations_summary = (
-                f"{len(candidate.overlap.shared)} declaration(s) "
-                f"of `{candidate.owner.qualname}` ({', '.join(candidate.shared_names)})"
-            )
-        return self.build_finding(
-            (
-                f"{restating} restate {declarations_summary}; "
-                f"concept score {candidate.confidence:.2f} (uncalibrated) from: "
-                f"{concept}. Move {candidate.move.value}: "
-                + (f"codemod-only block: {refusals} (not a design veto — trace callers; internal signatures can change or be removed)." if refusals else "permitted.")
-                + (
-                    " Owner to pick, confidence uncalibrated (see metrics.owner_candidates): "
-                    + "; ".join(
-                        f"{owner.confidence:.2f} {owner.describe()}"
-                        + (
-                            ""
-                            if owner.permitted
-                            else (
-                                " (codemod keyword-cure: "
-                                if owner.keyword_cure
-                                else " (codemod-only block: "
-                            )
-                            + ", ".join(
-                                dict.fromkeys(receipt.kind.value for receipt in owner.refusals)
-                            )
-                            + ")"
-                        )
-                        for owner in candidate.owner_candidates
-                    )
-                    + "."
-                    if candidate.owner_candidates
-                    else ""
-                )
-            ),
-            candidate.evidence,
-            metrics=ClassOverlapMetrics.of(candidate),
-        )
+            declarations_summary = f"{len(candidate.overlap.shared)} declaration(s) of `{candidate.owner.qualname}` ({', '.join(candidate.shared_names)})"
+        return self.build_finding(f'{restating} restate {declarations_summary}; concept score {candidate.confidence:.2f} (uncalibrated) from: {concept}. Move {candidate.move.value}: ' + (f'codemod-only block: {refusals} (not a design veto — trace callers; internal signatures can change or be removed).' if refusals else 'permitted.') + (' Owner to pick, confidence uncalibrated (see metrics.owner_candidates): ' + '; '.join((f'{owner.confidence:.2f} {owner.describe()}' + ('' if owner.permitted else (' (codemod keyword-cure: ' if owner.keyword_cure else ' (codemod-only block: ') + ', '.join(dict.fromkeys((receipt.kind.value for receipt in owner.refusals))) + ')') for owner in candidate.owner_candidates)) + '.' if candidate.owner_candidates else ''), candidate.evidence, metrics=ClassOverlapMetrics.of(candidate))
 
     @staticmethod
     def preferred_operations(metrics: ClassOverlapMetrics, context: CodemodSelectorContext) -> Iterator[RepositorySourceReprovedOperation]:

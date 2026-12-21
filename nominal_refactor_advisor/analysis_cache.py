@@ -608,23 +608,14 @@ class CachedDetectorRegistrySignatures:
         return None
 
     @classmethod
-    def store_for_detectors(
-        cls,
-        storage: AnalysisCacheStorage,
-        detector_types: tuple[type[IssueDetector], ...],
-        hashes_by_detector: Mapping[tuple[str, str], str],
-    ) -> None:
+    def store_for_detectors(cls, storage: AnalysisCacheStorage, detector_types: tuple[type[IssueDetector], ...], hashes_by_detector: Mapping[tuple[str, str], str]) -> None:
         merged_hashes: dict[tuple[str, str], str] = {}
         merged_reached_paths: dict[tuple[str, str], tuple[str, ...]] = {}
         stats: dict[str, tuple[int, int]] = {}
-        existing = storage.load_typed_payload(
-            storage.detector_registry_signature_path(), cls
-        )
+        existing = storage.load_typed_payload(storage.detector_registry_signature_path(), cls)
         if existing is not None and existing.python_version == PythonVersion.running():
             valid_existing_stats = existing._valid_tracked_stats()
-            for key, (digest, reached_paths) in existing._valid_reached_entries(
-                valid_existing_stats
-            ).items():
+            for key, (digest, reached_paths) in existing._valid_reached_entries(valid_existing_stats).items():
                 merged_hashes[key] = digest
                 merged_reached_paths[key] = reached_paths
                 for path_text in reached_paths:
@@ -635,12 +626,7 @@ class CachedDetectorRegistrySignatures:
             if new_digest is None:
                 continue
             cached = _PROCESS_DETECTOR_HASH_CACHE.get(key)
-            if cached is not None:
-                reached_modules = cached[1]
-            else:
-                reached_modules = tuple(
-                    sorted(detector_implementation_module_names(detector_type))
-                )
+            reached_modules = cached[1] if cached is not None else tuple(sorted(detector_implementation_module_names(detector_type)))
             detector_paths: list[str] = []
             seen_paths: set[str] = set()
             valid = True
@@ -667,20 +653,9 @@ class CachedDetectorRegistrySignatures:
             merged_reached_paths[key] = tuple(sorted(detector_paths))
         if not stats or not merged_hashes:
             return
-        tracked = tuple(
-            (path_text, mtime_ns, size)
-            for path_text, (mtime_ns, size) in sorted(stats.items())
-        )
+        tracked = tuple(((path_text, mtime_ns, size) for path_text, (mtime_ns, size) in sorted(stats.items())))
         try:
-            storage.store_typed_payload_atomic(
-                storage.detector_registry_signature_path(),
-                cls(
-                    python_version=PythonVersion.running(),
-                    tracked_module_stats=tracked,
-                    hashes_by_detector=merged_hashes,
-                    reached_paths_by_detector=merged_reached_paths,
-                ),
-            )
+            storage.store_typed_payload_atomic(storage.detector_registry_signature_path(), cls(python_version=PythonVersion.running(), tracked_module_stats=tracked, hashes_by_detector=merged_hashes, reached_paths_by_detector=merged_reached_paths))
         except OSError:
             pass
 
@@ -855,20 +830,10 @@ class DetectorRegistrySignature:
         return detector_id if detector_id is not None else detector_type.__qualname__
 
     @classmethod
-    def _detector_type_identity(
-        cls, detector_type: type[IssueDetector], registered_key: str
-    ) -> DetectorTypeSignature:
+    def _detector_type_identity(cls, detector_type: type[IssueDetector], registered_key: str) -> DetectorTypeSignature:
         class_dict = vars(detector_type)
-        first_lineno = 0
-        if "__firstlineno__" in class_dict:
-            first_lineno = int(class_dict["__firstlineno__"])
-        return DetectorTypeSignature(
-            registered_key=registered_key,
-            implementation_import_path=detector_type.__module__,
-            qualname=detector_type.__qualname__,
-            first_lineno=first_lineno,
-            implementation_source_hash=detector_implementation_hash(detector_type),
-        )
+        first_lineno = int(class_dict['__firstlineno__']) if '__firstlineno__' in class_dict else 0
+        return DetectorTypeSignature(registered_key=registered_key, implementation_import_path=detector_type.__module__, qualname=detector_type.__qualname__, first_lineno=first_lineno, implementation_source_hash=detector_implementation_hash(detector_type))
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -224,43 +224,20 @@ class DestinationTable:
 
         return "/".join(module.module_name.split(".")[1:-1])
 
-    def root_destinations(
-        self,
-        flat_modules: tuple[CompactModuleClassHeader, ...],
-        root_modules: tuple[CompactModuleClassHeader, ...],
-    ) -> tuple[FlatModuleDestination, ...]:
+    def root_destinations(self, flat_modules: tuple[CompactModuleClassHeader, ...], root_modules: tuple[CompactModuleClassHeader, ...]) -> tuple[FlatModuleDestination, ...]:
         """A class names the flat module declaring it, or, once relocated into
-        its row's package, the flat module of the same name it left behind. A
-        row's flat modules sit in its package's parent or a package above it,
-        nearest first; a module a row names by file that sits outside all of
-        them, and is not at its destination already, is refused by name."""
-
-        by_level = {
-            (self.level_of(module), PurePosixPath(module.file_path).stem): module
-            for module in flat_modules
-        }
+            its row's package, the flat module of the same name it left behind. A
+            row's flat modules sit in its package's parent or a package above it,
+            nearest first; a module a row names by file that sits outside all of
+            them, and is not at its destination already, is refused by name."""
+        by_level = {(self.level_of(module), PurePosixPath(module.file_path).stem): module for module in flat_modules}
         flat_paths = {module.file_path for module in flat_modules}
 
         def flat(row: DestinationRow, name: str) -> CompactModuleClassHeader | None:
-            for level in self.ancestors(row.package):
-                if (level, name) in by_level:
-                    return by_level[(level, name)]
-            return None
-
+            return next((by_level[level, name] for level in self.ancestors(row.package) if (level, name) in by_level), None)
         declaring = self.class_declarations(root_modules) if self.reads_classes else {}
-        packaged = {
-            ".".join(module.module_name.split(".")[1:]).replace(".", "/")
-            for module in root_modules
-        }
-        # A module of a row's name outside the row's levels is one the row cannot
-        # place; a name found nowhere was dissolved by an earlier stage.
-        stray = {
-            PurePosixPath(module.file_path).stem: (
-                ".".join(module.module_name.split(".")[1:]).replace(".", "/") + ".py"
-            )
-            for module in root_modules
-            if module.file_path not in flat_paths
-        }
+        packaged = {'.'.join(module.module_name.split('.')[1:]).replace('.', '/') for module in root_modules}
+        stray = {PurePosixPath(module.file_path).stem: '.'.join(module.module_name.split('.')[1:]).replace('.', '/') + '.py' for module in root_modules if module.file_path not in flat_paths}
         chosen: dict[str, str] = {}
         unplaced: list[str] = []
         for row in self.rows:
@@ -268,32 +245,21 @@ class DestinationTable:
                 if (module := flat(row, name)) is not None:
                     chosen.setdefault(module.file_path, destination)
                 elif destination not in packaged and (elsewhere := stray.get(name)):
-                    levels = " or ".join(
-                        f"`{level}`" if level else "the root" for level in self.ancestors(row.package)
-                    )
-                    unplaced.append(
-                        f"`{row.package}` names `{name}`, but `{elsewhere}` sits outside "
-                        f"{levels}, where the row reads its flat modules"
-                    )
-            packages = {level.replace("/", ".") for level in self.ancestors(row.package)}
-            packages.add(row.package.replace("/", "."))
+                    levels = ' or '.join((f'`{level}`' if level else 'the root' for level in self.ancestors(row.package)))
+                    unplaced.append(f'`{row.package}` names `{name}`, but `{elsewhere}` sits outside {levels}, where the row reads its flat modules')
+            packages = {level.replace('/', '.') for level in self.ancestors(row.package)}
+            packages.add(row.package.replace('/', '.'))
             for word in sorted(row.owner_words()):
-                owners = [
-                    module for package, module in declaring.get(word, ()) if package in packages
-                ]
+                owners = [module for package, module in declaring.get(word, ()) if package in packages]
                 if len(owners) != 1:
                     continue
                 stem = PurePosixPath(owners[0].file_path).stem
                 shell = owners[0] if owners[0].file_path in flat_paths else flat(row, stem)
                 if shell is not None:
-                    chosen.setdefault(shell.file_path, f"{row.package}/{stem}")
+                    chosen.setdefault(shell.file_path, f'{row.package}/{stem}')
         if unplaced:
-            raise ValueError("the table names modules NRA cannot place: " + "; ".join(unplaced))
-        declared = {
-            name: destination
-            for row in self.rows
-            for name, destination in row.module_destinations()
-        }
+            raise ValueError('the table names modules NRA cannot place: ' + '; '.join(unplaced))
+        declared = {name: destination for row in self.rows for name, destination in row.module_destinations()}
         merge_sources: set[str] = set()
         for row in self.rows:
             for name, target in row.module_merges():
@@ -305,26 +271,11 @@ class DestinationTable:
                 elif declared.get(target) in packaged:
                     chosen[source.file_path] = declared[target]
         level_by_path = {module.file_path: self.level_of(module) for module in flat_modules}
-        destination_paths = {
-            source_path: (
-                PurePosixPath(source_path).parents[len(PurePosixPath(level_by_path[source_path]).parts)]
-                / f"{destination}.py"
-            ).as_posix()
-            for source_path, destination in chosen.items()
-        }
+        destination_paths = {source_path: (PurePosixPath(source_path).parents[len(PurePosixPath(level_by_path[source_path]).parts)] / f'{destination}.py').as_posix() for source_path, destination in chosen.items()}
         cluster = tuple(sorted(chosen))
-        cluster_destinations = tuple(destination_paths[path] for path in cluster)
-        cluster_merge_sources = tuple(path for path in cluster if path in merge_sources)
-        return tuple(
-            FlatModuleDestination(
-                source_path=source_path,
-                destination_path=destination_paths[source_path],
-                cluster_paths=cluster,
-                cluster_destination_paths=cluster_destinations,
-                cluster_merge_source_paths=cluster_merge_sources,
-            )
-            for source_path in cluster
-        )
+        cluster_destinations = tuple((destination_paths[path] for path in cluster))
+        cluster_merge_sources = tuple((path for path in cluster if path in merge_sources))
+        return tuple((FlatModuleDestination(source_path=source_path, destination_path=destination_paths[source_path], cluster_paths=cluster, cluster_destination_paths=cluster_destinations, cluster_merge_source_paths=cluster_merge_sources) for source_path in cluster))
 
 
 @dataclass(frozen=True)

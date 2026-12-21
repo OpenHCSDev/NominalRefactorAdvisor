@@ -131,23 +131,21 @@ class DirectSubclassAttributeReads(ParsedModuleSetFact):
         truth_sites: set[tuple[str, int, int]] = set()
         custom_owners: set[str] = set()
         for parsed_module in modules:
-            if "__subclasses__" not in parsed_module.source:
+            if '__subclasses__' not in parsed_module.source:
                 continue
             index = parsed_module.syntax_index
             bindings = parsed_module.fact(GlobalTypeVariableSources).scope_bindings
             for node_index, declaration in index.indexed_nodes_of_type(ast.ClassDef):
-                if "__subclasses__" in bindings[declaration]:
-                    enclosing = index.scopes[index.scope_ids[node_index]].names
-                    custom_owners.add(".".join((parsed_module.module_name, *enclosing, declaration.name)))
+                if '__subclasses__' in bindings[declaration]:
+                    custom_owners.add('.'.join((parsed_module.module_name, *index.scopes[index.scope_ids[node_index]].names, declaration.name)))
             for node_index, attr in index.indexed_nodes_of_type(ast.Attribute):
-                if attr.attr != "__subclasses__":
+                if attr.attr != '__subclasses__':
                     continue
                 found.append((parsed_module, attr))
                 for call in ExpressionReference.decoded(index.parent_node(node_index)).argumentless_calls:
                     if call.func is not attr:
                         continue
-                    call_index = index.parent_indices[node_index]
-                    parent = index.parent_node(call_index)
+                    parent = index.parent_node(index.parent_indices[node_index])
                     if isinstance(parent, CONDITIONAL_BRANCH_NODES) and parent.test is call:
                         truth_sites.add((parsed_module.file_path, attr.lineno, attr.col_offset))
         return cls(tuple(found), frozenset(truth_sites), frozenset(custom_owners))
@@ -2287,11 +2285,10 @@ class CreationReads:
 
     def _init_subclass_kwarg_constants(self) -> dict[str, tuple[str | None, bool, bool]]:
         """Constant keyword arguments bound for `self.proof.composer` when `self.code`
-        is an `__init_subclass__` hook running at top level."""
-
+            is an `__init_subclass__` hook running at top level."""
         if self.depth != 0 or not self.code.is_method:
             return {}
-        if self.code.owner is None or self.code.node.name != "__init_subclass__":
+        if self.code.owner is None or self.code.node.name != '__init_subclass__':
             return {}
         composer_node = self.proof.class_node(self.proof.composer)
         explicit_keywords: dict[str, ast.expr] = {}
@@ -2299,13 +2296,13 @@ class CreationReads:
             match keyword.arg:
                 case None:
                     return {}
-                case kw_name if kw_name != "metaclass":
+                case kw_name if kw_name != 'metaclass':
                     explicit_keywords[kw_name] = keyword.value
         earlier_hooks: list[CreationCode] = []
         for ancestor in self.proof.ancestry:
             if ancestor.symbol == self.code.owner.symbol:
                 break
-            hook = self.proof.method(ancestor, "__init_subclass__")
+            hook = self.proof.method(ancestor, '__init_subclass__')
             if hook is not None:
                 earlier_hooks.append(hook)
         if earlier_hooks:
@@ -2313,9 +2310,7 @@ class CreationReads:
         reassigned: set[str] = set()
         for ast_node in ast.walk(self.code.node):
             for name_node in NameExpression.within((ast_node,)):
-                if self._in_own_function_scope(ast_node) and not any(
-                    NameRead.within(ast.iter_child_nodes(ast_node))
-                ):
+                if self._in_own_function_scope(ast_node) and (not any(NameRead.within(ast.iter_child_nodes(ast_node)))):
                     reassigned.add(name_node.id)
         composer_mod = self.proof.module(self.proof.composer)
         owner_mod = self.proof.module(self.code.owner)
@@ -2325,12 +2320,7 @@ class CreationReads:
             name = kwarg.arg
             if name in reassigned:
                 continue
-            if name in explicit_keywords:
-                entry = self._constant_kwarg_entry(explicit_keywords[name], composer_mod)
-            elif kw_default is not None:
-                entry = self._constant_kwarg_entry(kw_default, owner_mod)
-            else:
-                entry = None
+            entry = self._constant_kwarg_entry(explicit_keywords[name], composer_mod) if name in explicit_keywords else self._constant_kwarg_entry(kw_default, owner_mod) if kw_default is not None else None
             if entry is not None:
                 bound[name] = entry
         positional = (*args.posonlyargs, *args.args)
@@ -2339,14 +2329,7 @@ class CreationReads:
             name = pos_arg.arg
             if name in reassigned or name in bound:
                 continue
-            if name in explicit_keywords:
-                entry = self._constant_kwarg_entry(explicit_keywords[name], composer_mod)
-            elif idx >= first_default_idx:
-                entry = self._constant_kwarg_entry(
-                    args.defaults[idx - first_default_idx], owner_mod
-                )
-            else:
-                entry = None
+            entry = self._constant_kwarg_entry(explicit_keywords[name], composer_mod) if name in explicit_keywords else self._constant_kwarg_entry(args.defaults[idx - first_default_idx], owner_mod) if idx >= first_default_idx else None
             if entry is not None:
                 bound[name] = entry
         return bound

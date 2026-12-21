@@ -386,9 +386,7 @@ class SourceShape(metaclass=AutoRegisterMeta):
     @property
     def positional_parameters(self) -> tuple[ast.arg, ...]:
         """The positional parameters a call passes: every one after the leading self or cls."""
-
-        positional = self.moved.method.args.posonlyargs + self.moved.method.args.args
-        return tuple(positional[0 if self.leading_name is None else 1:])
+        return tuple((self.moved.method.args.posonlyargs + self.moved.method.args.args)[0 if self.leading_name is None else 1:])
 
     @property
     def call_parameters(self) -> tuple[ast.arg, ...]:
@@ -970,35 +968,26 @@ class ModuleBinding(NamedTuple):
 def _binding(snapshot: CodemodSourceSnapshot, file_path: str, name: str) -> ModuleBinding:
     source_file = snapshot.module_import_graph.source_file_for_path(file_path)
     if source_file is None:
-        raise ValueError(f"{file_path} is outside the scan")
+        raise ValueError(f'{file_path} is outside the scan')
     identity = source_file.module_path_identity
     module = snapshot.module_nodes_by_file_path[file_path]
 
     def imported(statement: ast.ImportFrom) -> tuple[str, str] | None:
         for alias in statement.names:
             if ImportBoundNameProjection(statement).alias_bound_name(alias) == name:
-                module_name = identity.resolve_import_from_module(
-                    imported_module=statement.module, level=statement.level,
-                )
-                return str(module_name), alias.name
+                module_name = identity.resolve_import_from_module(imported_module=statement.module, level=statement.level)
+                return (str(module_name), alias.name)
         return None
 
     def module_imported(statement: ast.Import) -> tuple[str, str] | None:
-        for alias in statement.names:
-            if ImportBoundNameProjection(statement).alias_bound_name(alias) == name:
-                return alias.name, ""
-        return None
-
+        return next(((alias.name, '') for alias in statement.names if ImportBoundNameProjection(statement).alias_bound_name(alias) == name), None)
     for statement in module.body:
         if isinstance(statement, ast.ImportFrom) and (declaration := imported(statement)):
             return ModuleBinding(declaration, ModuleImportScope.RUNTIME)
         if isinstance(statement, ast.Import) and (declaration := module_imported(statement)):
             return ModuleBinding(declaration, ModuleImportScope.RUNTIME)
         if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and statement.name == name:
-            return ModuleBinding(
-                (str(snapshot.module_import_graph.module_name_for_file_path(file_path)), name),
-                ModuleImportScope.RUNTIME,
-            )
+            return ModuleBinding((str(snapshot.module_import_graph.module_name_for_file_path(file_path)), name), ModuleImportScope.RUNTIME)
     for statement in ModuleImportScope.TYPE_CHECKING.import_statements(module):
         if isinstance(statement, ast.ImportFrom) and (declaration := imported(statement)):
             return ModuleBinding(declaration, ModuleImportScope.TYPE_CHECKING)

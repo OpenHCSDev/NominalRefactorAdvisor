@@ -641,118 +641,53 @@ class IfPresentProbeSite(SingleNodeProbeSite):
         geometry = authority.geometry
         statement = self.statement
         start, _ = geometry.required_node_offsets(statement)
-        is_elif = geometry.source.startswith("elif", start)
-        if not is_elif and not geometry.source.startswith("if", start):
-            raise authority.refusal(statement, "an `elif` cannot become a loop")
+        is_elif = geometry.source.startswith('elif', start)
+        if not is_elif and (not geometry.source.startswith('if', start)):
+            raise authority.refusal(statement, 'an `elif` cannot become a loop')
         if statement.body[0].lineno == statement.lineno:
-            raise authority.refusal(statement, "the body shares the `if` line")
+            raise authority.refusal(statement, 'the body shares the `if` line')
         for node in authority.escaping_loop_jumps(statement.body):
-            raise authority.refusal(node, "the body jumps an enclosing loop")
-        probed_names = {
-            part.id for part in ast.walk(self.subject) if isinstance(part, ast.Name)
-        }
+            raise authority.refusal(node, 'the body jumps an enclosing loop')
+        probed_names = {part.id for part in ast.walk(self.subject) if isinstance(part, ast.Name)}
         for node in ast.walk(statement):
             match node:
-                case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) if (
-                    bound in probed_names
-                ):
-                    raise authority.refusal(node, "the body rebinds the probed node")
-        header_end = geometry.line_offsets[statement.body[0].lineno - 1]
-        if geometry.span_contains_comment(SourceTextSpan(start, header_end)):
-            raise authority.refusal(statement, "the `if` header holds a comment")
-        reads = [
-            node
-            for body_statement in statement.body
-            for node in ast.walk(body_statement)
-            if isinstance(node, ast.Attribute)
-            and node.attr == self.field
-            and _same_expression(node.value, self.subject)
-        ]
-        post_reads = [
-            node
-            for guard in self.post_guards
-            for node in ast.walk(guard)
-            if isinstance(node, ast.Attribute)
-            and node.attr == self.field
-            and _same_expression(node.value, self.subject)
-        ]
+                case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) if bound in probed_names:
+                    raise authority.refusal(node, 'the body rebinds the probed node')
+        if geometry.span_contains_comment(SourceTextSpan(start, geometry.line_offsets[statement.body[0].lineno - 1])):
+            raise authority.refusal(statement, 'the `if` header holds a comment')
+        reads = [node for body_statement in statement.body for node in ast.walk(body_statement) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)]
+        post_reads = [node for guard in self.post_guards for node in ast.walk(guard) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)]
         decoded = self.decoder.single(authority.source_of(self.subject))
-        if not reads and not post_reads:
-            # Nothing reads the field: the probe only asks presence.
+        if not reads and (not post_reads):
             probe_start, probe_end = geometry.required_node_offsets(self.probe)
-            return (
-                SourceTextSpanReplacement.from_offsets(
-                    start_offset=probe_start,
-                    end_offset=probe_end,
-                    replacement_source=decoded,
-                ),
-            )
-        if not is_elif and not self.guards and not self.post_guards:
+            return (SourceTextSpanReplacement.from_offsets(start_offset=probe_start, end_offset=probe_end, replacement_source=decoded),)
+        if not is_elif and (not self.guards) and (not self.post_guards):
             match statement.body:
-                case [ast.Expr(value=ast.Yield(value=yielded))] if (
-                    yielded is not None and _same_expression(yielded, self.probe.left)
-                ):
+                case [ast.Expr(value=ast.Yield(value=yielded))] if yielded is not None and _same_expression(yielded, self.probe.left):
                     _, stmt_end = geometry.required_node_offsets(statement)
-                    return (
-                        SourceTextSpanReplacement.from_offsets(
-                            start_offset=start,
-                            end_offset=stmt_end,
-                            replacement_source=f"yield from {decoded}",
-                        ),
-                    )
+                    return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=stmt_end, replacement_source=f'yield from {decoded}'),)
         name = self.decoder.present_name()
-        if name in authority.bound_names or any(
-            isinstance(node, ast.Name) and node.id == name
-            for node in ast.walk(statement)
-        ):
-            raise authority.refusal(statement, f"`{name}` is already used here")
-        if not is_elif and not self.guards and not self.post_guards:
+        if name in authority.bound_names or any((isinstance(node, ast.Name) and node.id == name for node in ast.walk(statement))):
+            raise authority.refusal(statement, f'`{name}` is already used here')
+        if not is_elif and (not self.guards) and (not self.post_guards):
             _, test_end = geometry.required_node_offsets(statement.test)
-            header = SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=test_end,
-                replacement_source=f"for {name} in {decoded}",
-            )
-            return (
-                header,
-                *(authority.renamed(node, name) for node in reads),
-            )
+            header = SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=test_end, replacement_source=f'for {name} in {decoded}')
+            return (header, *(authority.renamed(node, name) for node in reads))
         return (self.nested(authority, name, decoded, reads, is_elif=is_elif),)
 
-    def nested(
-        self,
-        authority: OptionalAstFieldAuthority,
-        name: str,
-        decoded: str,
-        reads: list[ast.Attribute],
-        *,
-        is_elif: bool = False,
-    ) -> SourceTextSpanReplacement:
+    def nested(self, authority: OptionalAstFieldAuthority, name: str, decoded: str, reads: list[ast.Attribute], *, is_elif: bool=False) -> SourceTextSpanReplacement:
         """``[else:] [if GUARD:] for N in DECODED(V): [if POST:] BODY`` indented cleanly."""
-
         geometry = authority.geometry
         statement = self.statement
-        if any(
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and node.end_lineno != node.lineno
-            for node in ast.walk(statement)
-        ):
-            raise authority.refusal(statement, "the body holds a multi-line string")
+        if any((isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.end_lineno != node.lineno) for node in ast.walk(statement))):
+            raise authority.refusal(statement, 'the body holds a multi-line string')
         start, end = geometry.required_node_offsets(statement)
-        line_start = geometry.line_offsets[statement.lineno - 1]
-        indentation = geometry.source[line_start:start]
+        indentation = geometry.source[geometry.line_offsets[statement.lineno - 1]:start]
         body_start = geometry.line_offsets[statement.body[0].lineno - 1]
         body = geometry.source[body_start:end]
-        for node in sorted(
-            reads,
-            key=lambda read: geometry.required_node_offsets(read)[0],
-            reverse=True,
-        ):
+        for node in sorted(reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
             read_start, read_end = geometry.required_node_offsets(node)
-            body = (
-                body[: read_start - body_start] + name + body[read_end - body_start :]
-            )
+            body = body[:read_start - body_start] + name + body[read_end - body_start:]
 
         def _render_conjunction(parts: tuple[ast.expr, ...], rename: bool) -> str:
             rendered_parts: list[str] = []
@@ -760,83 +695,44 @@ class IfPresentProbeSite(SingleNodeProbeSite):
                 part_start, part_end = geometry.required_node_offsets(part)
                 text = geometry.source[part_start:part_end]
                 if rename:
-                    part_reads = [
-                        node
-                        for node in ast.walk(part)
-                        if isinstance(node, ast.Attribute)
-                        and node.attr == self.field
-                        and _same_expression(node.value, self.subject)
-                    ]
-                    for rnode in sorted(
-                        part_reads,
-                        key=lambda read: geometry.required_node_offsets(read)[0],
-                        reverse=True,
-                    ):
+                    part_reads = [node for node in ast.walk(part) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)]
+                    for rnode in sorted(part_reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
                         rs, re_ = geometry.required_node_offsets(rnode)
-                        text = text[: rs - part_start] + name + text[re_ - part_start :]
+                        text = text[:rs - part_start] + name + text[re_ - part_start:]
                 if isinstance(part, ast.BoolOp | ast.NamedExpr | ast.IfExp | ast.Lambda):
-                    text = f"({text})"
+                    text = f'({text})'
                 rendered_parts.append(text)
-            return " and ".join(rendered_parts)
+            return ' and '.join(rendered_parts)
 
         def _indent_lines(text: str, extra: str) -> str:
-            return "".join(
-                f"{extra}{line}" if line.strip() else line
-                for line in text.splitlines(keepends=True)
-            )
-
-        base_indent = f"{indentation}    " if is_elif else indentation
+            return ''.join((f'{extra}{line}' if line.strip() else line for line in text.splitlines(keepends=True)))
+        base_indent = f'{indentation}    ' if is_elif else indentation
         extra_levels = 1 if is_elif else 0
         if self.guards and self.post_guards:
             guard = _render_conjunction(self.guards, rename=False)
             post = _render_conjunction(self.post_guards, rename=True)
             guard_hdr = _format_if_header(base_indent, guard, authority.line_length)
-            post_hdr = _format_if_header(
-                f"{base_indent}        ", post, authority.line_length
-            )
-            indented = _indent_lines(body, "    " * (extra_levels + 2))
-            inner = (
-                f"{guard_hdr}\n"
-                f"{base_indent}    for {name} in {decoded}:\n"
-                f"{post_hdr}\n"
-                f"{indented}"
-            )
+            post_hdr = _format_if_header(f'{base_indent}        ', post, authority.line_length)
+            indented = _indent_lines(body, '    ' * (extra_levels + 2))
+            inner = f'{guard_hdr}\n{base_indent}    for {name} in {decoded}:\n{post_hdr}\n{indented}'
         elif self.guards:
             guard = _render_conjunction(self.guards, rename=False)
             guard_hdr = _format_if_header(base_indent, guard, authority.line_length)
-            indented = _indent_lines(body, "    " * (extra_levels + 1))
-            inner = (
-                f"{guard_hdr}\n"
-                f"{base_indent}    for {name} in {decoded}:\n"
-                f"{indented}"
-            )
+            indented = _indent_lines(body, '    ' * (extra_levels + 1))
+            inner = f'{guard_hdr}\n{base_indent}    for {name} in {decoded}:\n{indented}'
         elif self.post_guards:
             post = _render_conjunction(self.post_guards, rename=True)
-            post_hdr = _format_if_header(
-                f"{base_indent}    ", post, authority.line_length
-            )
-            indented = _indent_lines(body, "    " * (extra_levels + 1))
-            inner = (
-                f"{base_indent}for {name} in {decoded}:\n"
-                f"{post_hdr}\n"
-                f"{indented}"
-            )
+            post_hdr = _format_if_header(f'{base_indent}    ', post, authority.line_length)
+            indented = _indent_lines(body, '    ' * (extra_levels + 1))
+            inner = f'{base_indent}for {name} in {decoded}:\n{post_hdr}\n{indented}'
         else:
-            indented = _indent_lines(body, "    " * extra_levels)
-            inner = f"{base_indent}for {name} in {decoded}:\n{indented}"
-        rewritten = (
-            f"else:\n{inner}" if is_elif else inner[len(indentation) :]
-        )
-        header_lines = "\n".join(
-            line
-            for line in rewritten.splitlines()
-            if line.lstrip().startswith(("if ", "else:", "for "))
-        )
-        if header_lines and not authority.fit.fits(indentation, header_lines, ""):
-            raise authority.refusal(statement, "the nested loop overflows the line")
-        return SourceTextSpanReplacement.from_offsets(
-            start_offset=start, end_offset=end, replacement_source=rewritten
-        )
+            indented = _indent_lines(body, '    ' * extra_levels)
+            inner = f'{base_indent}for {name} in {decoded}:\n{indented}'
+        rewritten = f'else:\n{inner}' if is_elif else inner[len(indentation):]
+        header_lines = '\n'.join((line for line in rewritten.splitlines() if line.lstrip().startswith(('if ', 'else:', 'for '))))
+        if header_lines and (not authority.fit.fits(indentation, header_lines, '')):
+            raise authority.refusal(statement, 'the nested loop overflows the line')
+        return SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=rewritten)
 
 
 @dataclass(frozen=True)
@@ -1066,118 +962,62 @@ class EarlyExitAbsentProbeSite(SingleNodeProbeSite):
         geometry = authority.geometry
         statement = self.statement
         name = self.decoder.present_name()
-        if name in authority.bound_names or any(
-            isinstance(node, ast.Name) and node.id == name
-            for node in (statement, *self.tail)
-            for node in ast.walk(node)
-        ):
-            raise authority.refusal(statement, f"`{name}` is already used here")
+        if name in authority.bound_names or any((isinstance(node, ast.Name) and node.id == name for node in (statement, *self.tail) for node in ast.walk(node))):
+            raise authority.refusal(statement, f'`{name}` is already used here')
         start, _ = geometry.required_node_offsets(statement)
-        if not geometry.source.startswith("if", start):
-            raise authority.refusal(statement, "an `elif` cannot become a loop")
+        if not geometry.source.startswith('if', start):
+            raise authority.refusal(statement, 'an `elif` cannot become a loop')
         if any(authority.escaping_loop_jumps(list(self.tail))):
-            raise authority.refusal(statement, "the guarded tail jumps an enclosing loop")
-        if not self.is_loop_continue and any(
-            authority.escaping_loop_jumps(statement.body)
-        ):
-            raise authority.refusal(statement, "the absent branch jumps an enclosing loop")
-        probed_names = {
-            part.id for part in ast.walk(self.subject) if isinstance(part, ast.Name)
-        }
+            raise authority.refusal(statement, 'the guarded tail jumps an enclosing loop')
+        if not self.is_loop_continue and any(authority.escaping_loop_jumps(statement.body)):
+            raise authority.refusal(statement, 'the absent branch jumps an enclosing loop')
+        probed_names = {part.id for part in ast.walk(self.subject) if isinstance(part, ast.Name)}
         for stmt in self.tail:
             for node in ast.walk(stmt):
                 match node:
-                    case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) if (
-                        bound in probed_names
-                    ):
-                        raise authority.refusal(node, "the tail rebinds the probed node")
-                if (
-                    isinstance(node, ast.Constant)
-                    and isinstance(node.value, str)
-                    and node.end_lineno != node.lineno
-                ):
-                    raise authority.refusal(node, "the tail holds a multi-line string")
+                    case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) if bound in probed_names:
+                        raise authority.refusal(node, 'the tail rebinds the probed node')
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and (node.end_lineno != node.lineno):
+                    raise authority.refusal(node, 'the tail holds a multi-line string')
         _, tail_end = geometry.required_node_offsets(self.tail[-1])
         if geometry.span_contains_comment(SourceTextSpan(start, tail_end)):
-            raise authority.refusal(statement, "the early-exit region holds a comment")
-        line_start = geometry.line_offsets[statement.lineno - 1]
-        indentation = geometry.source[line_start:start]
+            raise authority.refusal(statement, 'the early-exit region holds a comment')
+        indentation = geometry.source[geometry.line_offsets[statement.lineno - 1]:start]
         tail_line_start = geometry.line_offsets[self.tail[0].lineno - 1]
         tail_source = geometry.source[tail_line_start:tail_end]
-        reads = [
-            node
-            for stmt in self.tail
-            for node in ast.walk(stmt)
-            if isinstance(node, ast.Attribute)
-            and node.attr == self.field
-            and _same_expression(node.value, self.subject)
-        ]
-        for rnode in sorted(
-            reads,
-            key=lambda read: geometry.required_node_offsets(read)[0],
-            reverse=True,
-        ):
+        reads = [node for stmt in self.tail for node in ast.walk(stmt) if isinstance(node, ast.Attribute) and node.attr == self.field and _same_expression(node.value, self.subject)]
+        for rnode in sorted(reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
             rs, re_ = geometry.required_node_offsets(rnode)
-            tail_source = (
-                tail_source[: rs - tail_line_start]
-                + name
-                + tail_source[re_ - tail_line_start :]
-            )
+            tail_source = tail_source[:rs - tail_line_start] + name + tail_source[re_ - tail_line_start:]
         extra_levels = 1 + bool(self.prefix_guards) + bool(self.suffix_guards)
-        extra_indent = "    " * extra_levels
-        indented_tail = "".join(
-            f"{extra_indent}{line}" if line.strip() else line
-            for line in tail_source.splitlines(keepends=True)
-        )
+        extra_indent = '    ' * extra_levels
+        indented_tail = ''.join((f'{extra_indent}{line}' if line.strip() else line for line in tail_source.splitlines(keepends=True)))
         decoded = self.decoder.single(authority.source_of(self.subject))
-        loop_indent = f"{indentation}    " if self.prefix_guards else indentation
+        loop_indent = f'{indentation}    ' if self.prefix_guards else indentation
         if self.suffix_guards:
-            suffix_negated = " and ".join(
-                _negated_guard_source(guard, authority) for guard in self.suffix_guards
-            )
-            suffix_hdr = _format_if_header(
-                f"{loop_indent}    ", suffix_negated, authority.line_length
-            )
-            inner_loop = (
-                f"{loop_indent}for {name} in {decoded}:\n"
-                f"{suffix_hdr}\n"
-                f"{indented_tail}"
-            )
+            suffix_negated = ' and '.join((_negated_guard_source(guard, authority) for guard in self.suffix_guards))
+            suffix_hdr = _format_if_header(f'{loop_indent}    ', suffix_negated, authority.line_length)
+            inner_loop = f'{loop_indent}for {name} in {decoded}:\n{suffix_hdr}\n{indented_tail}'
         else:
-            inner_loop = f"{loop_indent}for {name} in {decoded}:\n{indented_tail}"
+            inner_loop = f'{loop_indent}for {name} in {decoded}:\n{indented_tail}'
         if self.prefix_guards:
-            negated = " and ".join(
-                _negated_guard_source(guard, authority) for guard in self.prefix_guards
-            )
+            negated = ' and '.join((_negated_guard_source(guard, authority) for guard in self.prefix_guards))
             guard_hdr = _format_if_header(indentation, negated, authority.line_length)
-            loop_block = f"{guard_hdr[len(indentation) :]}\n{inner_loop}"
+            loop_block = f'{guard_hdr[len(indentation):]}\n{inner_loop}'
         else:
-            loop_block = inner_loop[len(indentation) :]
+            loop_block = inner_loop[len(indentation):]
         if self.is_loop_continue:
             rewritten = loop_block
         else:
             absent_start = geometry.line_offsets[statement.body[0].lineno - 1]
             _, absent_end = geometry.required_node_offsets(statement.body[-1])
             absent_raw = geometry.source[absent_start:absent_end]
-            dedented_absent = "".join(
-                line[4:] if line.startswith(f"{indentation}    ") else line
-                for line in absent_raw.splitlines(keepends=True)
-            )
-            rewritten = f"{loop_block}\n{dedented_absent}"
-        header_lines = "\n".join(
-            line
-            for line in loop_block.splitlines()
-            if line.lstrip().startswith(("if ", "for "))
-        )
-        if header_lines and not authority.fit.fits(indentation, header_lines, ""):
-            raise authority.refusal(statement, "the rewritten early-exit loop overflows the line")
-        return (
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=tail_end,
-                replacement_source=rewritten,
-            ),
-        )
+            dedented_absent = ''.join((line[4:] if line.startswith(f'{indentation}    ') else line for line in absent_raw.splitlines(keepends=True)))
+            rewritten = f'{loop_block}\n{dedented_absent}'
+        header_lines = '\n'.join((line for line in loop_block.splitlines() if line.lstrip().startswith(('if ', 'for '))))
+        if header_lines and (not authority.fit.fits(indentation, header_lines, '')):
+            raise authority.refusal(statement, 'the rewritten early-exit loop overflows the line')
+        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=tail_end, replacement_source=rewritten),)
 
 
 @dataclass(frozen=True)
@@ -1833,58 +1673,32 @@ class PairedIfPresentProbeSite(SingleNodeProbeSite):
     def replacements(self, authority):
         geometry = authority.geometry
         name = self.decoder.present_name()
-        if name in authority.bound_names or any(
-            isinstance(node, ast.Name) and node.id == name
-            for stmt in (self.first_stmt, self.second_stmt)
-            for node in ast.walk(stmt)
-        ):
-            raise authority.refusal(self.first_stmt, f"`{name}` is already used here")
+        if name in authority.bound_names or any((isinstance(node, ast.Name) and node.id == name for stmt in (self.first_stmt, self.second_stmt) for node in ast.walk(stmt))):
+            raise authority.refusal(self.first_stmt, f'`{name}` is already used here')
         start, _ = geometry.required_node_offsets(self.first_stmt)
         _, end = geometry.required_node_offsets(self.second_stmt)
-        if not geometry.source.startswith("if", start):
-            raise authority.refusal(self.first_stmt, "an `elif` cannot become a loop")
+        if not geometry.source.startswith('if', start):
+            raise authority.refusal(self.first_stmt, 'an `elif` cannot become a loop')
         if self.first_stmt.body[0].lineno == self.first_stmt.lineno:
-            raise authority.refusal(self.first_stmt, "the body shares the `if` line")
+            raise authority.refusal(self.first_stmt, 'the body shares the `if` line')
         if any(authority.escaping_loop_jumps(self.first_stmt.body)):
-            raise authority.refusal(self.first_stmt, "the body jumps an enclosing loop")
+            raise authority.refusal(self.first_stmt, 'the body jumps an enclosing loop')
         if geometry.span_contains_comment(SourceTextSpan(start, end)):
-            raise authority.refusal(self.first_stmt, "the paired `if` holds a comment")
-        probed_names = {
-            part.id for part in ast.walk(self.subject) if isinstance(part, ast.Name)
-        }
+            raise authority.refusal(self.first_stmt, 'the paired `if` holds a comment')
+        probed_names = {part.id for part in ast.walk(self.subject) if isinstance(part, ast.Name)}
         for node in ast.walk(self.first_stmt):
             match node:
                 case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) if bound in probed_names:
-                    raise authority.refusal(node, "the body rebinds the probed node")
+                    raise authority.refusal(node, 'the body rebinds the probed node')
         body_start = geometry.line_offsets[self.first_stmt.body[0].lineno - 1]
         _, first_end = geometry.required_node_offsets(self.first_stmt)
         body_source = geometry.source[body_start:first_end]
-        reads = [
-            node
-            for stmt in self.first_stmt.body
-            for node in ast.walk(stmt)
-            if isinstance(node, ast.Attribute)
-            and node.attr == self.first_field
-            and _same_expression(node.value, self.subject)
-        ]
-        for rnode in sorted(
-            reads,
-            key=lambda read: geometry.required_node_offsets(read)[0],
-            reverse=True,
-        ):
+        reads = [node for stmt in self.first_stmt.body for node in ast.walk(stmt) if isinstance(node, ast.Attribute) and node.attr == self.first_field and _same_expression(node.value, self.subject)]
+        for rnode in sorted(reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
             rs, re_ = geometry.required_node_offsets(rnode)
-            body_source = (
-                body_source[: rs - body_start] + name + body_source[re_ - body_start :]
-            )
+            body_source = body_source[:rs - body_start] + name + body_source[re_ - body_start:]
         decoded = self.decoder.single(authority.source_of(self.subject))
-        rewritten = f"for {name} in {decoded}:\n{body_source}"
-        return (
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end,
-                replacement_source=rewritten,
-            ),
-        )
+        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=f'for {name} in {decoded}:\n{body_source}'),)
 
 
 @dataclass(frozen=True)
@@ -1936,70 +1750,43 @@ class PairedAnyPresentProbeSite(SingleNodeProbeSite):
     def replacements(self, authority):
         geometry = authority.geometry
         name = self.decoder.present_name()
-        if name in authority.bound_names or any(
-            isinstance(node, ast.Name) and node.id == name
-            for branch in (self.first_branch, self.second_branch)
-            for node in ast.walk(branch)
-        ):
-            raise authority.refusal(self.first_branch, f"`{name}` is already used here")
+        if name in authority.bound_names or any((isinstance(node, ast.Name) and node.id == name for branch in (self.first_branch, self.second_branch) for node in ast.walk(branch))):
+            raise authority.refusal(self.first_branch, f'`{name}` is already used here')
         start, _ = geometry.required_node_offsets(self.first_branch)
         _, end = geometry.required_node_offsets(self.second_branch)
-        # Include surrounding parentheses around each BoolOp branch when present.
         src = geometry.source
-        while start > 0 and src[start - 1] == "(":
-            # Only consume matching outer parens on first_branch if second_branch ends with ")" or parens balance.
+        while start > 0 and src[start - 1] == '(':
             break
-        # Walk backwards/forwards cleanly for `(A and B)` parenthesized branches.
         open_idx = start - 1
-        while open_idx >= 0 and src[open_idx] in " \t":
+        while open_idx >= 0 and src[open_idx] in ' \t':
             open_idx -= 1
         close_first = geometry.required_node_offsets(self.first_branch)[1]
-        if open_idx >= 0 and src[open_idx] == "(":
+        if open_idx >= 0 and src[open_idx] == '(':
             probe_close = close_first
-            while probe_close < len(src) and src[probe_close] in " \t\n":
+            while probe_close < len(src) and src[probe_close] in ' \t\n':
                 probe_close += 1
-            if probe_close < len(src) and src[probe_close] == ")":
+            if probe_close < len(src) and src[probe_close] == ')':
                 start = open_idx
         close_idx = end
-        while close_idx < len(src) and src[close_idx] in " \t\n":
+        while close_idx < len(src) and src[close_idx] in ' \t\n':
             close_idx += 1
         sec_start = geometry.required_node_offsets(self.second_branch)[0] - 1
-        while sec_start >= 0 and src[sec_start] in " \t\n":
+        while sec_start >= 0 and src[sec_start] in ' \t\n':
             sec_start -= 1
-        if sec_start >= 0 and src[sec_start] == "(" and close_idx < len(src) and src[close_idx] == ")":
+        if sec_start >= 0 and src[sec_start] == '(' and (close_idx < len(src)) and (src[close_idx] == ')'):
             end = close_idx + 1
         if geometry.span_contains_comment(SourceTextSpan(start, end)):
-            raise authority.refusal(self.first_branch, "the paired `or` holds a comment")
+            raise authority.refusal(self.first_branch, 'the paired `or` holds a comment')
         rest_start = geometry.required_node_offsets(self.first_branch.values[1])[0]
         rest_end = geometry.required_node_offsets(self.first_branch.values[-1])[1]
         pred_source = src[rest_start:rest_end]
-        reads = [
-            node
-            for expr in self.first_branch.values[1:]
-            for node in ast.walk(expr)
-            if isinstance(node, ast.Attribute)
-            and node.attr == self.first_field
-            and _same_expression(node.value, self.subject)
-        ]
-        for rnode in sorted(
-            reads,
-            key=lambda read: geometry.required_node_offsets(read)[0],
-            reverse=True,
-        ):
+        reads = [node for expr in self.first_branch.values[1:] for node in ast.walk(expr) if isinstance(node, ast.Attribute) and node.attr == self.first_field and _same_expression(node.value, self.subject)]
+        for rnode in sorted(reads, key=lambda read: geometry.required_node_offsets(read)[0], reverse=True):
             rs, re_ = geometry.required_node_offsets(rnode)
-            pred_source = (
-                pred_source[: rs - rest_start] + name + pred_source[re_ - rest_start :]
-            )
+            pred_source = pred_source[:rs - rest_start] + name + pred_source[re_ - rest_start:]
         decoded = self.decoder.single(authority.source_of(self.subject))
-        candidate = f"any({pred_source} for {name} in {decoded})"
-        replacement = authority.fit.fitted(candidate, start, end)
-        return (
-            SourceTextSpanReplacement.from_offsets(
-                start_offset=start,
-                end_offset=end,
-                replacement_source=replacement,
-            ),
-        )
+        replacement = authority.fit.fitted(f'any({pred_source} for {name} in {decoded})', start, end)
+        return (SourceTextSpanReplacement.from_offsets(start_offset=start, end_offset=end, replacement_source=replacement),)
 
 
 class OptionalAstFieldDecoder(ABC, metaclass=AutoRegisterMeta):
@@ -2884,28 +2671,22 @@ class OptionalAstFieldAuthority(FunctionRewriteAuthority):
                 return inner
         return None
 
-    def _iterable_ast_classes(
-        self, iterable: ast.expr, at: ast.AST, seen: frozenset[str]
-    ) -> frozenset[str]:
+    def _iterable_ast_classes(self, iterable: ast.expr, at: ast.AST, seen: frozenset[str]) -> frozenset[str]:
         """AST classes of elements produced by `iterable`, when statically proved."""
-
         if self.iterates_elements(iterable):
             return self.decoder.collected_classes()
-        if declared := self._declared_iterable_ast_classes(iterable):
+        if (declared := self._declared_iterable_ast_classes(iterable)):
             return declared
         match iterable:
-            case ast.Call(func=ast.Name(id="reversed" | "tuple" | "list"), args=[inner], keywords=[]):
+            case ast.Call(func=ast.Name(id='reversed' | 'tuple' | 'list'), args=[inner], keywords=[]):
                 return self._iterable_ast_classes(inner, at, seen)
             case ast.Name(id=var_name):
-                if found := self._annotated_collection_classes(var_name):
+                if (found := self._annotated_collection_classes(var_name)):
                     return found
             case ast.Tuple(elts=items) if items:
                 combined: set[str] = set()
                 for item in items:
-                    if isinstance(item, ast.Starred):
-                        part = self._iterable_ast_classes(item.value, at, seen)
-                    else:
-                        part = self.classes_of(item, at, seen)
+                    part = self._iterable_ast_classes(item.value, at, seen) if isinstance(item, ast.Starred) else self.classes_of(item, at, seen)
                     if not part:
                         return frozenset()
                     combined.update(part)
