@@ -626,16 +626,19 @@ class ForkPointBaselineCache:
             anchor = self._load_anchor()
             if anchor is not None:
                 advanced = TypeErrors.advance_baseline_from_anchor(
-                    base, repo_root, anchor, max_changed=48
+                    base,
+                    repo_root,
+                    anchor,
+                    max_changed=48,
+                    destination_db=self.db_path,
                 )
                 if advanced is not None:
-                    anchor_db = Path(anchor.db_path)
-                    try:
-                        os.utime(anchor_db)
-                    except OSError:
-                        pass
-                    self._write_errors(advanced, db_path=anchor_db, anchor_meta=anchor)
-                    return StoredForkPointBaseline(self.key, advanced, anchor_db, anchor_meta=anchor)
+                    return self._store_advanced_anchor(
+                        base=base,
+                        repo_root=repo_root,
+                        anchor=anchor,
+                        advanced=advanced,
+                    )
             base_errors = TypeErrors.build_baseline_cache(
                 base,
                 self.db_path,
@@ -667,16 +670,19 @@ class ForkPointBaselineCache:
             anchor = self._load_anchor()
             if anchor is not None:
                 advanced = TypeErrors.in_child_advance_from_anchor(
-                    base, repo_root, anchor, max_changed=48
+                    base,
+                    repo_root,
+                    anchor,
+                    max_changed=48,
+                    destination_db=self.db_path,
                 )
                 if advanced is not None:
-                    anchor_db = Path(anchor.db_path)
-                    try:
-                        os.utime(anchor_db)
-                    except OSError:
-                        pass
-                    self._write_errors(advanced, db_path=anchor_db, anchor_meta=anchor)
-                    return StoredForkPointBaseline(self.key, advanced, anchor_db, anchor_meta=anchor)
+                    return self._store_advanced_anchor(
+                        base=base,
+                        repo_root=repo_root,
+                        anchor=anchor,
+                        advanced=advanced,
+                    )
             base_errors = TypeErrors.in_child_baseline(
                 base,
                 self.db_path,
@@ -694,6 +700,36 @@ class ForkPointBaselineCache:
             self._write_anchor(fresh_anchor)
             self._update_seed_link()
             return StoredForkPointBaseline(self.key, base_errors, self.db_path, anchor_meta=fresh_anchor)
+
+    def _store_advanced_anchor(
+        self,
+        *,
+        base: SourceState,
+        repo_root: Path,
+        anchor: AnchorBaselineMeta,
+        advanced: TypeErrors,
+    ) -> StoredForkPointBaseline:
+        if self.db_path.is_file():
+            fresh_anchor = AnchorBaselineMeta.from_build(
+                db_path=self.db_path,
+                namespace_scope=anchor.namespace_scope,
+                repo_root=repo_root,
+                base=base,
+                errors=advanced,
+            )
+            self._write_errors(advanced, db_path=self.db_path, anchor_meta=fresh_anchor)
+            self._write_anchor(fresh_anchor)
+            self._update_seed_link()
+            return StoredForkPointBaseline(
+                self.key, advanced, self.db_path, anchor_meta=fresh_anchor
+            )
+        anchor_db = Path(anchor.db_path)
+        try:
+            os.utime(anchor_db)
+        except OSError:
+            pass
+        self._write_errors(advanced, db_path=anchor_db, anchor_meta=anchor)
+        return StoredForkPointBaseline(self.key, advanced, anchor_db, anchor_meta=anchor)
 
     def _write_errors(
         self,
