@@ -120,21 +120,16 @@ def _has_kw_splat(keywords: Sequence[ast.keyword]) -> bool:
     return len(_iter_named_keywords(keywords)) != len(keywords)
 
 
-@singledispatch
 def extract_pure_attr_chain(node: ast.AST) -> tuple[str, ...]:
-    del node
-    return ()
-
-
-@extract_pure_attr_chain.register
-def _chain_name(node: ast.Name) -> tuple[str, ...]:
-    return (node.id,)
-
-
-@extract_pure_attr_chain.register
-def _chain_attr(node: ast.Attribute) -> tuple[str, ...]:
-    prefix = extract_pure_attr_chain(node.value)
-    return (*prefix, node.attr) if prefix else ()
+    match node:
+        case ast.Name():
+            return (node.id,)
+        case ast.Attribute():
+            prefix = extract_pure_attr_chain(node.value)
+            return (*prefix, node.attr) if prefix else ()
+        case _:
+            del node
+            return ()
 
 
 @singledispatch
@@ -218,66 +213,52 @@ def _parse_string_type_expr(node: ast.Constant) -> ast.expr | None:
         return None
 
 
-@singledispatch
 def extract_annotation_base(node: ast.AST) -> tuple[str, ...]:
+    match node:
+        case ast.Constant():
+            parsed = _parse_string_type_expr(node)
+            return () if parsed is None else extract_annotation_base(parsed)
+        case ast.Subscript():
+            head = extract_pure_attr_chain(node.value)
+            if head and head[-1] == 'Annotated':
+                elts = _tuple_elts(node.slice)
+                if elts:
+                    return extract_annotation_base(elts[0])
+            return head
     return extract_pure_attr_chain(node)
 
 
-@extract_annotation_base.register
-def _ann_base_const(node: ast.Constant) -> tuple[str, ...]:
-    parsed = _parse_string_type_expr(node)
-    return () if parsed is None else extract_annotation_base(parsed)
-
-
-@extract_annotation_base.register
-def _ann_base_sub(node: ast.Subscript) -> tuple[str, ...]:
-    head = extract_pure_attr_chain(node.value)
-    if head and head[-1] == "Annotated":
-        elts = _tuple_elts(node.slice)
-        if elts:
-            return extract_annotation_base(elts[0])
-    return head
-
-
-@singledispatch
 def extract_iterable_element_type(node: ast.AST) -> tuple[str, ...]:
-    del node
-    return ()
-
-
-@extract_iterable_element_type.register
-def _iter_elem_const(node: ast.Constant) -> tuple[str, ...]:
-    parsed = _parse_string_type_expr(node)
-    return () if parsed is None else extract_iterable_element_type(parsed)
-
-
-@extract_iterable_element_type.register
-def _iter_elem_binop(node: ast.BinOp) -> tuple[str, ...]:
-    if not _is_bitor_op(node.op):
-        return ()
-    non_none = [s for s in (node.left, node.right) if not _is_none_type_expr(s)]
-    return extract_iterable_element_type(non_none[0]) if len(non_none) == 1 else ()
-
-
-@extract_iterable_element_type.register
-def _iter_elem_sub(node: ast.Subscript) -> tuple[str, ...]:
-    head = extract_pure_attr_chain(node.value)
-    if not head:
-        return ()
-    tail = head[-1]
-    if tail in _UNWRAP_FIRST_ARG_WRAPPERS:
-        elts = _tuple_elts(node.slice)
-        return extract_iterable_element_type(elts[0] if elts else node.slice)
-    if tail in _UNION_WRAPPERS:
-        non_none = [e for e in _tuple_elts(node.slice) if not _is_none_type_expr(e)]
-        return extract_iterable_element_type(non_none[0]) if len(non_none) == 1 else ()
-    if tail in _SINGLE_ARG_ITERABLE_HEADS:
-        return () if _tuple_elts(node.slice) else extract_annotation_base(node.slice)
-    if tail in _TUPLE_HEADS:
-        elts = _tuple_elts(node.slice)
-        if len(elts) == 2 and _is_ellipsis(elts[1]):
-            return extract_annotation_base(elts[0])
-    return ()
+    match node:
+        case ast.Constant():
+            parsed = _parse_string_type_expr(node)
+            return () if parsed is None else extract_iterable_element_type(parsed)
+        case ast.BinOp():
+            if not _is_bitor_op(node.op):
+                return ()
+            non_none = [s for s in (node.left, node.right) if not _is_none_type_expr(s)]
+            return extract_iterable_element_type(non_none[0]) if len(non_none) == 1 else ()
+        case ast.Subscript():
+            head = extract_pure_attr_chain(node.value)
+            if not head:
+                return ()
+            tail = head[-1]
+            if tail in _UNWRAP_FIRST_ARG_WRAPPERS:
+                elts = _tuple_elts(node.slice)
+                return extract_iterable_element_type(elts[0] if elts else node.slice)
+            if tail in _UNION_WRAPPERS:
+                non_none = [e for e in _tuple_elts(node.slice) if not _is_none_type_expr(e)]
+                return extract_iterable_element_type(non_none[0]) if len(non_none) == 1 else ()
+            if tail in _SINGLE_ARG_ITERABLE_HEADS:
+                return () if _tuple_elts(node.slice) else extract_annotation_base(node.slice)
+            if tail in _TUPLE_HEADS:
+                elts = _tuple_elts(node.slice)
+                if len(elts) == 2 and _is_ellipsis(elts[1]):
+                    return extract_annotation_base(elts[0])
+            return ()
+        case _:
+            del node
+            return ()
 
 
 @singledispatch
@@ -291,22 +272,19 @@ def _extract_call_callee_node(node: ast.Call) -> tuple[str, ...]:
     return extract_pure_attr_chain(node.func)
 
 
-@singledispatch
 def _unwrap_for_iter(node: ast.AST) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return `(direct_iter_parts, enumerate_iter_parts)`."""
+    match node:
+        case ast.Call():
+            callee = extract_pure_attr_chain(node.func)
+            if callee in (('iter',), ('reversed',)):
+                has_single_pos = len(node.args) == 1 and (not node.keywords)
+                return (extract_pure_attr_chain(node.args[0]) if has_single_pos else (), ())
+            if callee == ('enumerate',) and node.args:
+                direct, _enum = _unwrap_for_iter(node.args[0])
+                return ((), direct)
+            return ((), ())
     return (extract_pure_attr_chain(node), ())
-
-
-@_unwrap_for_iter.register
-def _unwrap_for_iter_call(node: ast.Call) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    callee = extract_pure_attr_chain(node.func)
-    if callee in (("iter",), ("reversed",)):
-        has_single_pos = len(node.args) == 1 and not node.keywords
-        return (extract_pure_attr_chain(node.args[0]) if has_single_pos else (), ())
-    if callee == ("enumerate",) and node.args:
-        direct, _enum = _unwrap_for_iter(node.args[0])
-        return ((), direct)
-    return ((), ())
 
 
 def _extract_for_loop_binding(
@@ -368,45 +346,47 @@ def _collect_walrus_targets(node: ast.AST) -> set[str]:
     return names
 
 
-@singledispatch
 def _record_nonlocal_or_global(node: ast.AST, out: set[str]) -> None:
-    del node, out
+    match node:
+        case ast.Nonlocal() | ast.Global():
+            out.update(node.names)
+        case _:
+            del node, out
 
 
-@_record_nonlocal_or_global.register(ast.Nonlocal)
-@_record_nonlocal_or_global.register(ast.Global)
-def _record_scope_decl(node: ast.Nonlocal | ast.Global, out: set[str]) -> None:
-    out.update(node.names)
-
-
-@singledispatch
 def _collect_rebound_ast(node: ast.AST, out: set[str]) -> None:
-    for child in ast.iter_child_nodes(node):
-        _collect_rebound_ast(child, out)
-
-
-@_collect_rebound_ast.register
-def _collect_rebound_name(node: ast.Name, out: set[str]) -> None:
-    if not _is_load_ctx(node.ctx):
-        out.add(node.id)
-
-
-@_collect_rebound_ast.register(ast.FunctionDef)
-@_collect_rebound_ast.register(ast.AsyncFunctionDef)
-def _collect_rebound_fn(node: ast.FunctionDef | ast.AsyncFunctionDef, out: set[str]) -> None:
-    out.add(node.name)
-    for child in ast.walk(node):
-        _record_nonlocal_or_global(child, out)
-
-
-@_collect_rebound_ast.register
-def _collect_rebound_cls(node: ast.ClassDef, out: set[str]) -> None:
-    out.add(node.name)
-
-
-@_collect_rebound_ast.register
-def _collect_rebound_lambda(node: ast.Lambda, out: set[str]) -> None:
-    _collect_rebound_ast(node.body, out)
+    match node:
+        case ast.Name():
+            if not _is_load_ctx(node.ctx):
+                out.add(node.id)
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            out.add(node.name)
+            for child in ast.walk(node):
+                _record_nonlocal_or_global(child, out)
+        case ast.ClassDef():
+            out.add(node.name)
+        case ast.Lambda():
+            _collect_rebound_ast(node.body, out)
+        case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
+            _collect_comp_walrus(node.generators, out, node.elt)
+        case ast.DictComp():
+            _collect_comp_walrus(node.generators, out, node.key, node.value)
+        case ast.ExceptHandler():
+            out.update(capture_names(node))
+            for stmt in node.body:
+                _collect_rebound_ast(stmt, out)
+        case ast.Import():
+            for alias in node.names:
+                explicit = alias_names(alias)
+                out.add(explicit[0] if explicit else alias.name.split('.', 1)[0])
+        case ast.ImportFrom():
+            for alias in node.names:
+                if alias.name != '*':
+                    explicit = alias_names(alias)
+                    out.add(explicit[0] if explicit else alias.name)
+        case _:
+            for child in ast.iter_child_nodes(node):
+                _collect_rebound_ast(child, out)
 
 
 def _collect_comp_walrus(
@@ -417,42 +397,6 @@ def _collect_comp_walrus(
             out.update(_collect_walrus_targets(item))
     for item in exprs:
         out.update(_collect_walrus_targets(item))
-
-
-@_collect_rebound_ast.register(ast.ListComp)
-@_collect_rebound_ast.register(ast.SetComp)
-@_collect_rebound_ast.register(ast.GeneratorExp)
-def _collect_rebound_seq_comp(
-    node: ast.ListComp | ast.SetComp | ast.GeneratorExp, out: set[str]
-) -> None:
-    _collect_comp_walrus(node.generators, out, node.elt)
-
-
-@_collect_rebound_ast.register
-def _collect_rebound_dict_comp(node: ast.DictComp, out: set[str]) -> None:
-    _collect_comp_walrus(node.generators, out, node.key, node.value)
-
-
-@_collect_rebound_ast.register
-def _collect_rebound_except(node: ast.ExceptHandler, out: set[str]) -> None:
-    out.update(capture_names(node))
-    for stmt in node.body:
-        _collect_rebound_ast(stmt, out)
-
-
-@_collect_rebound_ast.register
-def _collect_rebound_import(node: ast.Import, out: set[str]) -> None:
-    for alias in node.names:
-        explicit = alias_names(alias)
-        out.add(explicit[0] if explicit else alias.name.split(".", 1)[0])
-
-
-@_collect_rebound_ast.register
-def _collect_rebound_import_from(node: ast.ImportFrom, out: set[str]) -> None:
-    for alias in node.names:
-        if alias.name != "*":
-            explicit = alias_names(alias)
-            out.add(explicit[0] if explicit else alias.name)
 
 
 def collect_scope_rebindings(nodes: Sequence[ast.AST]) -> frozenset[str]:
@@ -743,95 +687,46 @@ class ResolvedFieldDefault:
     needed_imports: tuple[str, ...]
 
 
-@singledispatch
 def _validate_pure_default_expr(node: ast.AST, free_names: list[str]) -> bool:
-    del node, free_names
-    return False
-
-
-@_validate_pure_default_expr.register
-def _valid_const(node: ast.Constant, free_names: list[str]) -> bool:
-    del node, free_names
-    return True
-
-
-@_validate_pure_default_expr.register
-def _valid_name(node: ast.Name, free_names: list[str]) -> bool:
-    if not _is_load_ctx(node.ctx):
-        return False
-    free_names.append(node.id)
-    return True
-
-
-@_validate_pure_default_expr.register
-def _valid_attr(node: ast.Attribute, free_names: list[str]) -> bool:
-    return _is_load_ctx(node.ctx) and _validate_pure_default_expr(node.value, free_names)
-
-
-@_validate_pure_default_expr.register
-def _valid_tuple(node: ast.Tuple, free_names: list[str]) -> bool:
-    if not _is_load_ctx(node.ctx):
-        return False
-    return all(_validate_pure_default_expr(elt, free_names) for elt in node.elts)
-
-
-@_validate_pure_default_expr.register
-def _valid_subscript(node: ast.Subscript, free_names: list[str]) -> bool:
-    if not _is_load_ctx(node.ctx):
-        return False
-    return _validate_pure_default_expr(node.value, free_names) and _validate_pure_default_expr(
-        node.slice, free_names
-    )
-
-
-@_validate_pure_default_expr.register(ast.UAdd)
-@_validate_pure_default_expr.register(ast.USub)
-@_validate_pure_default_expr.register(ast.Not)
-@_validate_pure_default_expr.register(ast.Invert)
-@_validate_pure_default_expr.register(ast.Add)
-@_validate_pure_default_expr.register(ast.Sub)
-@_validate_pure_default_expr.register(ast.Mult)
-@_validate_pure_default_expr.register(ast.Div)
-@_validate_pure_default_expr.register(ast.FloorDiv)
-@_validate_pure_default_expr.register(ast.Mod)
-@_validate_pure_default_expr.register(ast.BitOr)
-@_validate_pure_default_expr.register(ast.BitAnd)
-@_validate_pure_default_expr.register(ast.BitXor)
-@_validate_pure_default_expr.register(ast.LShift)
-@_validate_pure_default_expr.register(ast.RShift)
-def _valid_operator(node: ast.AST, free_names: list[str]) -> bool:
-    del node, free_names
-    return True
-
-
-@_validate_pure_default_expr.register
-def _valid_unary(node: ast.UnaryOp, free_names: list[str]) -> bool:
-    return _validate_pure_default_expr(node.op, free_names) and _validate_pure_default_expr(
-        node.operand, free_names
-    )
-
-
-@_validate_pure_default_expr.register
-def _valid_binop(node: ast.BinOp, free_names: list[str]) -> bool:
-    if not _validate_pure_default_expr(node.op, free_names):
-        return False
-    return _validate_pure_default_expr(node.left, free_names) and _validate_pure_default_expr(
-        node.right, free_names
-    )
-
-
-@_validate_pure_default_expr.register
-def _valid_call(node: ast.Call, free_names: list[str]) -> bool:
-    if _has_kw_splat(node.keywords):
-        return False
-    if not _validate_pure_default_expr(node.func, free_names):
-        return False
-    if not all(_validate_pure_default_expr(arg, free_names) for arg in node.args):
-        return False
-    return all(
-        _validate_pure_default_expr(kw.value, free_names)
-        for _name, kw in _iter_named_keywords(node.keywords)
-    )
+    match node:
+        case ast.Constant():
+            del node, free_names
+            return True
+        case ast.Name():
+            if not _is_load_ctx(node.ctx):
+                return False
+            free_names.append(node.id)
+            return True
+        case ast.Attribute():
+            return _is_load_ctx(node.ctx) and _validate_pure_default_expr(node.value, free_names)
+        case ast.Tuple():
+            if not _is_load_ctx(node.ctx):
+                return False
+            return all((_validate_pure_default_expr(elt, free_names) for elt in node.elts))
+        case ast.Subscript():
+            if not _is_load_ctx(node.ctx):
+                return False
+            return _validate_pure_default_expr(node.value, free_names) and _validate_pure_default_expr(node.slice, free_names)
+        case ast.UAdd() | ast.USub() | ast.Not() | ast.Invert() | ast.Add() | ast.Sub() | ast.Mult() | ast.Div() | ast.FloorDiv() | ast.Mod() | ast.BitOr() | ast.BitAnd() | ast.BitXor() | ast.LShift() | ast.RShift():
+            del node, free_names
+            return True
+        case ast.UnaryOp():
+            return _validate_pure_default_expr(node.op, free_names) and _validate_pure_default_expr(node.operand, free_names)
+        case ast.BinOp():
+            if not _validate_pure_default_expr(node.op, free_names):
+                return False
+            return _validate_pure_default_expr(node.left, free_names) and _validate_pure_default_expr(node.right, free_names)
+        case ast.Call():
+            if _has_kw_splat(node.keywords):
+                return False
+            if not _validate_pure_default_expr(node.func, free_names):
+                return False
+            if not all((_validate_pure_default_expr(arg, free_names) for arg in node.args)):
+                return False
+            return all((_validate_pure_default_expr(kw.value, free_names) for _name, kw in _iter_named_keywords(node.keywords)))
+        case _:
+            del node, free_names
+            return False
 
 
 def _format_validated_expr(expr: ast.expr) -> tuple[str, tuple[str, ...]] | None:
@@ -1437,24 +1332,16 @@ def _is_non_field_subscript(expr: ast.Subscript) -> bool:
     return bool(parts) and parts[-1] in _NON_DATACLASS_FIELD_WRAPPERS
 
 
-@singledispatch
-def _is_explicit_non_init_field_call(
-    rhs: ast.AST,
-    top_imports: Mapping[str, tuple[str, str]],
-) -> bool:
-    del rhs, top_imports
-    return False
-
-
-@_is_explicit_non_init_field_call.register
-def _check_call_non_init(
-    rhs: ast.Call,
-    top_imports: Mapping[str, tuple[str, str]],
-) -> bool:
-    if not _is_dataclasses_field_callee(extract_pure_attr_chain(rhs.func), top_imports):
-        return False
-    kw_map = {k: kw.value for k, kw in _iter_named_keywords(rhs.keywords)}
-    return _DC_INIT_KW in kw_map and ast.unparse(kw_map[_DC_INIT_KW]).strip() != "True"
+def _is_explicit_non_init_field_call(rhs: ast.AST, top_imports: Mapping[str, tuple[str, str]]) -> bool:
+    match rhs:
+        case ast.Call():
+            if not _is_dataclasses_field_callee(extract_pure_attr_chain(rhs.func), top_imports):
+                return False
+            kw_map = {k: kw.value for k, kw in _iter_named_keywords(rhs.keywords)}
+            return _DC_INIT_KW in kw_map and ast.unparse(kw_map[_DC_INIT_KW]).strip() != 'True'
+        case _:
+            del rhs, top_imports
+            return False
 
 
 def _init_and_all_dataclass_fields(

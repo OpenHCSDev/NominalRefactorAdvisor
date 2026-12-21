@@ -27,7 +27,6 @@ import ast
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from functools import singledispatch
 
 from nominal_refactor_advisor.codemod_reproof import RepositorySourceReprovedOperation
 from nominal_refactor_advisor.codemod_runtime import CodemodSourceSnapshot
@@ -1229,54 +1228,19 @@ def _stmt_suites_of(node: ast.AST) -> tuple[list[ast.stmt], ...]:
     return _stmt_suites_dispatch(node)
 
 
-@singledispatch
 def _stmt_suites_dispatch(node: ast.AST) -> tuple[list[ast.stmt], ...]:
-    del node
-    return ()
-
-
-@_stmt_suites_dispatch.register(ast.Module)
-@_stmt_suites_dispatch.register(ast.FunctionDef)
-@_stmt_suites_dispatch.register(ast.AsyncFunctionDef)
-@_stmt_suites_dispatch.register(ast.ClassDef)
-@_stmt_suites_dispatch.register(ast.With)
-@_stmt_suites_dispatch.register(ast.AsyncWith)
-@_stmt_suites_dispatch.register(ast.ExceptHandler)
-@_stmt_suites_dispatch.register(ast.match_case)
-def _suites_single(
-    node: (
-        ast.Module
-        | ast.FunctionDef
-        | ast.AsyncFunctionDef
-        | ast.ClassDef
-        | ast.With
-        | ast.AsyncWith
-        | ast.ExceptHandler
-        | ast.match_case
-    ),
-) -> tuple[list[ast.stmt], ...]:
-    return (node.body,)
-
-
-@_stmt_suites_dispatch.register(ast.If)
-@_stmt_suites_dispatch.register(ast.For)
-@_stmt_suites_dispatch.register(ast.AsyncFor)
-@_stmt_suites_dispatch.register(ast.While)
-def _suites_body_orelse(
-    node: ast.If | ast.For | ast.AsyncFor | ast.While,
-) -> tuple[list[ast.stmt], ...]:
-    return (node.body, node.orelse)
-
-
-@_stmt_suites_dispatch.register(ast.Try)
-@_stmt_suites_dispatch.register(ast.TryStar)
-def _suites_try(node: ast.Try | ast.TryStar) -> tuple[list[ast.stmt], ...]:
-    return (node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
-
-
-@_stmt_suites_dispatch.register(ast.Match)
-def _suites_match(node: ast.Match) -> tuple[list[ast.stmt], ...]:
-    return tuple(c.body for c in node.cases)
+    match node:
+        case ast.Module() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.With() | ast.AsyncWith() | ast.ExceptHandler() | ast.match_case():
+            return (node.body,)
+        case ast.If() | ast.For() | ast.AsyncFor() | ast.While():
+            return (node.body, node.orelse)
+        case ast.Try() | ast.TryStar():
+            return (node.body, *(h.body for h in node.handlers), node.orelse, node.finalbody)
+        case ast.Match():
+            return tuple((c.body for c in node.cases))
+        case _:
+            del node
+            return ()
 
 
 @dataclass(frozen=True)

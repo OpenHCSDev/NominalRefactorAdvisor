@@ -81,7 +81,6 @@ from nominal_refactor_advisor.observation_shapes import (
     LinenoSymbolObservationMixin,
     RestatingSite,
 )
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
@@ -1441,24 +1440,19 @@ class _OptionalTrampolineBodyVisitor(ShallowAstNodeProbe):
         )
 
 
-@singledispatch
 def _simple_trampoline_statement_probe(node: ast.AST, parameters: frozenset[str]):
-    del node, parameters
-    return False
-
-@_simple_trampoline_statement_probe.register(ast.Return)
-def _simple_trampoline_statement_probe_return(node: ast.Return, parameters: frozenset[str]):
-    del node
-    return True
-
-@_simple_trampoline_statement_probe.register(ast.Expr)
-def _simple_trampoline_statement_probe_expr(node: ast.Expr, parameters: frozenset[str]):
-    call = _call_or_none(node.value)
-    return call is not None and (callee := _name_id_or_none(call.func)) is not None and (callee in parameters)
-
-@_simple_trampoline_statement_probe.register(ast.If)
-def _simple_trampoline_statement_probe_if(node: ast.If, parameters: frozenset[str]):
-    return all((_is_simple_trampoline_statement(child, parameters) for child in (*node.body, *node.orelse)))
+    match node:
+        case ast.Return():
+            del node
+            return True
+        case ast.Expr():
+            call = _call_or_none(node.value)
+            return call is not None and (callee := _name_id_or_none(call.func)) is not None and (callee in parameters)
+        case ast.If():
+            return all((_is_simple_trampoline_statement(child, parameters) for child in (*node.body, *node.orelse)))
+        case _:
+            del node, parameters
+            return False
 
 
 def _is_simple_trampoline_statement(
@@ -1809,24 +1803,21 @@ def _is_direct_external_callback_closure(
     )
 
 
-@singledispatch
 def _return_or_if_stmt_probe(node: ast.AST):
-    del node
-    return ([], [])
-
-@_return_or_if_stmt_probe.register(ast.Return)
-def _return_or_if_stmt_probe_return(node: ast.Return):
-    _r_returns: list[ast.Return] = []
-    _r_ifs: list[ast.If] = []
-    _r_returns.append(node)
-    return (_r_returns, _r_ifs)
-
-@_return_or_if_stmt_probe.register(ast.If)
-def _return_or_if_stmt_probe_if(node: ast.If):
-    _r_returns: list[ast.Return] = []
-    _r_ifs: list[ast.If] = []
-    _r_ifs.append(node)
-    return (_r_returns, _r_ifs)
+    match node:
+        case ast.Return():
+            _r_returns: list[ast.Return] = []
+            _r_ifs: list[ast.If] = []
+            _r_returns.append(node)
+            return (_r_returns, _r_ifs)
+        case ast.If():
+            _r_returns: list[ast.Return] = []
+            _r_ifs: list[ast.If] = []
+            _r_ifs.append(node)
+            return (_r_returns, _r_ifs)
+        case _:
+            del node
+            return ([], [])
 
 
 class _CallFuncReceiverProbe(ShallowAstNodeProbe):
@@ -2365,33 +2356,30 @@ def _sequence_literal_arities(expr: ast.expr) -> frozenset[int]:
     return probe.arities
 
 
-@singledispatch
 def _iter_expr_arity_probe(node: ast.AST) -> frozenset[int]:
-    del node
-    return frozenset()
-
-@_iter_expr_arity_probe.register(ast.Call)
-def _iter_expr_arity_probe_call(node: ast.Call) -> frozenset[int]:
-    _result: frozenset[int] = frozenset()
-    if node.keywords:
-        return _result
-    if ExpressionReference.decoded(node.func).identifier == 'iter' and len(node.args) == 1:
-        _result = _sequence_literal_arities(node.args[0])
-        return _result
-    if not node.args:
-        _result = _iter_dunder_receiver_probe(node.func)
-    return _result
-
-@_iter_expr_arity_probe.register(ast.IfExp)
-def _iter_expr_arity_probe_ifexp(node: ast.IfExp) -> frozenset[int]:
-    _result: frozenset[int] = frozenset()
-    if not _is_none_comparison(node.test):
-        return _result
-    left = _expr_iter_arities(node.body)
-    right = _expr_iter_arities(node.orelse)
-    if left and right:
-        _result = left | right
-    return _result
+    match node:
+        case ast.Call():
+            _result: frozenset[int] = frozenset()
+            if node.keywords:
+                return _result
+            if ExpressionReference.decoded(node.func).identifier == 'iter' and len(node.args) == 1:
+                _result = _sequence_literal_arities(node.args[0])
+                return _result
+            if not node.args:
+                _result = _iter_dunder_receiver_probe(node.func)
+            return _result
+        case ast.IfExp():
+            _result: frozenset[int] = frozenset()
+            if not _is_none_comparison(node.test):
+                return _result
+            left = _expr_iter_arities(node.body)
+            right = _expr_iter_arities(node.orelse)
+            if left and right:
+                _result = left | right
+            return _result
+        case _:
+            del node
+            return frozenset()
 
 
 def _iter_dunder_receiver_probe(node: ast.AST) -> frozenset[int]:
@@ -2408,19 +2396,16 @@ def _expr_iter_arities(expr: ast.expr) -> frozenset[int]:
     return _iter_expr_arity_probe(expr)
 
 
-@singledispatch
 def _yield_expr_arity_probe(node: ast.AST) -> frozenset[int]:
-    del node
-    return frozenset()
-
-@_yield_expr_arity_probe.register(ast.Yield)
-def _yield_expr_arity_probe_yield(node: ast.Yield) -> frozenset[int]:
-    del node
-    return frozenset({1})
-
-@_yield_expr_arity_probe.register(ast.YieldFrom)
-def _yield_expr_arity_probe_yieldfrom(node: ast.YieldFrom) -> frozenset[int]:
-    return _sequence_literal_arities(node.value)
+    match node:
+        case ast.Yield():
+            del node
+            return frozenset({1})
+        case ast.YieldFrom():
+            return _sequence_literal_arities(node.value)
+        case _:
+            del node
+            return frozenset()
 
 
 def _false_constant_probe(node: ast.AST):
@@ -2428,38 +2413,33 @@ def _false_constant_probe(node: ast.AST):
     return False if node is None else (node.value is False)
 
 
-@singledispatch
 def _iter_stmt_arity_probe(node: ast.AST) -> frozenset[int]:
-    del node
-    return frozenset()
-
-@_iter_stmt_arity_probe.register(ast.Return)
-def _iter_stmt_arity_probe_return(node: ast.Return) -> frozenset[int]:
-    _result: frozenset[int] = frozenset()
-    values = optional_values(node)
-    if not values:
-        _result = frozenset({0})
-        return _result
-    _result = _expr_iter_arities(values[0])
-    return _result
-
-@_iter_stmt_arity_probe.register(ast.Expr)
-def _iter_stmt_arity_probe_expr(node: ast.Expr) -> frozenset[int]:
-    return _yield_expr_arity_probe(node.value)
-
-@_iter_stmt_arity_probe.register(ast.If)
-def _iter_stmt_arity_probe_if(node: ast.If) -> frozenset[int]:
-    _result: frozenset[int] = frozenset()
-    if _false_constant_probe(node.test) and (not node.orelse) and (_block_iter_arities(node.body) == frozenset({1})):
-        _result = frozenset({0})
-        return _result
-    if not _is_none_comparison(node.test):
-        return _result
-    then_arities = _block_iter_arities(node.body)
-    else_arities = _block_iter_arities(node.orelse) if node.orelse else frozenset({0})
-    if then_arities and else_arities:
-        _result = then_arities | else_arities
-    return _result
+    match node:
+        case ast.Return():
+            _result: frozenset[int] = frozenset()
+            values = optional_values(node)
+            if not values:
+                _result = frozenset({0})
+                return _result
+            _result = _expr_iter_arities(values[0])
+            return _result
+        case ast.Expr():
+            return _yield_expr_arity_probe(node.value)
+        case ast.If():
+            _result: frozenset[int] = frozenset()
+            if _false_constant_probe(node.test) and (not node.orelse) and (_block_iter_arities(node.body) == frozenset({1})):
+                _result = frozenset({0})
+                return _result
+            if not _is_none_comparison(node.test):
+                return _result
+            then_arities = _block_iter_arities(node.body)
+            else_arities = _block_iter_arities(node.orelse) if node.orelse else frozenset({0})
+            if then_arities and else_arities:
+                _result = then_arities | else_arities
+            return _result
+        case _:
+            del node
+            return frozenset()
 
 
 def _block_iter_arities(stmts: list[ast.stmt]) -> frozenset[int]:

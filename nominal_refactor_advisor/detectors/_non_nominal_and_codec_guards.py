@@ -43,7 +43,6 @@ from nominal_refactor_advisor.detectors._relocation_escapes import is_test_modul
 from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
@@ -242,22 +241,19 @@ def _constant_false_probe(node: ast.AST):
     return _result
 
 
-@singledispatch
 def _excluded_receiver_annotation_probe(node: ast.AST):
-    del node
-    return False
-
-@_excluded_receiver_annotation_probe.register(ast.BinOp)
-def _excluded_receiver_annotation_probe_binop(node: ast.BinOp):
-    del node
-    return True
-
-@_excluded_receiver_annotation_probe.register(ast.Subscript)
-def _excluded_receiver_annotation_probe_subscript(node: ast.Subscript):
-    _result = False
-    if _leaf_name(node.value) in _EXCLUDED_RECEIVER_CONTAINERS:
-        _result = True
-    return _result
+    match node:
+        case ast.BinOp():
+            del node
+            return True
+        case ast.Subscript():
+            _result = False
+            if _leaf_name(node.value) in _EXCLUDED_RECEIVER_CONTAINERS:
+                _result = True
+            return _result
+        case _:
+            del node
+            return False
 
 
 class _NameLoadProbe(AstNodeVisitor):
@@ -311,25 +307,22 @@ class _KwargsUnpackExprProbe(ShallowAstNodeProbe):
             self._out.add(callee)
 
 
-@singledispatch
 def _codec_value_arg_probe(node: ast.AST, local_var_types: dict[str, str]):
-    del node, local_var_types
-    return ''
-
-@_codec_value_arg_probe.register(ast.Call)
-def _codec_value_arg_probe_call(node: ast.Call, local_var_types: dict[str, str]):
-    _result = ''
-    ctor_name = _leaf_name(node.func)
-    if ctor_name and ctor_name[0].isupper():
-        _result = ctor_name
-    return _result
-
-@_codec_value_arg_probe.register(ast.Name)
-def _codec_value_arg_probe_name(node: ast.Name, local_var_types: dict[str, str]):
-    _result = ''
-    if node.id in local_var_types:
-        _result = local_var_types[node.id]
-    return _result
+    match node:
+        case ast.Call():
+            _result = ''
+            ctor_name = _leaf_name(node.func)
+            if ctor_name and ctor_name[0].isupper():
+                _result = ctor_name
+            return _result
+        case ast.Name():
+            _result = ''
+            if node.id in local_var_types:
+                _result = local_var_types[node.id]
+            return _result
+        case _:
+            del node, local_var_types
+            return ''
 
 
 def _codec_call_func_probe_fn(_target: ast.AST):

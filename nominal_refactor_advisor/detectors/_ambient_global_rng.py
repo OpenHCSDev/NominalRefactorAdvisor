@@ -28,7 +28,6 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from functools import singledispatch
 
 _GLOBAL_SEED_CALLS = frozenset(
     {
@@ -62,22 +61,17 @@ def _is_exempt_entrypoint(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return _takes_cli_namespace(fn)
 
 
-@singledispatch
 def _context_target_probe(node: ast.AST):
-    del node
-    return ''
-
-@_context_target_probe.register(ast.Call)
-def _context_target_probe_call(node: ast.Call):
-    return ExpressionReference.decoded(node.func).qualified_name or ''
-
-@_context_target_probe.register(ast.Attribute)
-def _context_target_probe_attribute(node: ast.Attribute):
-    return ExpressionReference.decoded(node).qualified_name or ''
-
-@_context_target_probe.register(ast.Name)
-def _context_target_probe_name(node: ast.Name):
-    return node.id
+    match node:
+        case ast.Call():
+            return ExpressionReference.decoded(node.func).qualified_name or ''
+        case ast.Attribute():
+            return ExpressionReference.decoded(node).qualified_name or ''
+        case ast.Name():
+            return node.id
+        case _:
+            del node
+            return ''
 
 
 def _is_scoped_rng_context(node: ast.With | ast.AsyncWith) -> bool:

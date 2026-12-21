@@ -72,32 +72,24 @@ from nominal_refactor_advisor.semantic_descent import (
     AuthorityClaim,
     SemanticAuthorityKind,
 )
-from functools import singledispatch
 
 
-@singledispatch
 def _class_body_member_name_probe(node: ast.AST) -> str | None:
-    del node
-    return None
-
-@_class_body_member_name_probe.register(ast.FunctionDef)
-def _class_body_member_name_probe_functiondef(node: ast.FunctionDef) -> str | None:
-    return node.name
-
-@_class_body_member_name_probe.register(ast.AsyncFunctionDef)
-def _class_body_member_name_probe_asyncfunctiondef(node: ast.AsyncFunctionDef) -> str | None:
-    return node.name
-
-@_class_body_member_name_probe.register(ast.AnnAssign)
-def _class_body_member_name_probe_annassign(node: ast.AnnAssign) -> str | None:
-    return ExpressionReference.decoded(node.target).identifier
-
-@_class_body_member_name_probe.register(ast.Assign)
-def _class_body_member_name_probe_assign(node: ast.Assign) -> str | None:
-    _result: str | None = None
-    if len(node.targets) == 1:
-        _result = ExpressionReference.decoded(node.targets[0]).identifier
-    return _result
+    match node:
+        case ast.FunctionDef():
+            return node.name
+        case ast.AsyncFunctionDef():
+            return node.name
+        case ast.AnnAssign():
+            return ExpressionReference.decoded(node.target).identifier
+        case ast.Assign():
+            _result: str | None = None
+            if len(node.targets) == 1:
+                _result = ExpressionReference.decoded(node.targets[0]).identifier
+            return _result
+        case _:
+            del node
+            return None
 
 
 _OBJECT_BASE_SPELLINGS = frozenset(

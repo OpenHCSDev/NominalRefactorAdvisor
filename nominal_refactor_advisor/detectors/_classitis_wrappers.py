@@ -10,7 +10,6 @@ and delegate final structural verification directly to the existing codemod auth
 from __future__ import annotations
 
 import ast
-from abc import abstractmethod
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -19,11 +18,9 @@ from pathlib import Path
 from nominal_refactor_advisor.ast_projection import AstNodeVisitor, ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    CollectedFamilyCacheContext,
     CompactModuleIdentity,
     ParsedModule,
     ParsedModuleSet,
-    collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -43,7 +40,6 @@ from nominal_refactor_advisor.detectors._base import (
     CandidateFindingRenderer,
     CompactClassRepositoryContext,
     SingleProjectionSpecDetector,
-    CompactProjectionGroups,
     DetectorConfig,
     finding_spec_template,
 )
@@ -63,14 +59,10 @@ from nominal_refactor_advisor.refactors.collapse_wrapper import (
     WrapperCollapseMode,
     screen_single_caller_wrapper_candidate,
 )
-from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
-from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.collapse_namespace_class import CollapseNamespaceClassOperation
 from nominal_refactor_advisor.refactors.collapse_wrapper import CollapseSingleCallerWrapperOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from functools import singledispatch
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
@@ -136,18 +128,15 @@ class ClassitisWrapperModuleProjection(CompactModuleIdentity):
     accessed_attrs: frozenset[str]
 
 
-@singledispatch
 def _method_def_probe(node: ast.AST):
-    del node
-    return ''
-
-@_method_def_probe.register(ast.FunctionDef)
-def _method_def_probe_functiondef(node: ast.FunctionDef):
-    return node.name
-
-@_method_def_probe.register(ast.AsyncFunctionDef)
-def _method_def_probe_asyncfunctiondef(node: ast.AsyncFunctionDef):
-    return node.name
+    match node:
+        case ast.FunctionDef():
+            return node.name
+        case ast.AsyncFunctionDef():
+            return node.name
+        case _:
+            del node
+            return ''
 
 
 class _AnnotationNameCollector(ast.NodeVisitor):

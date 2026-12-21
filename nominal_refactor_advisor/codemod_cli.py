@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from collections.abc import Iterator, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from functools import singledispatch, cached_property
+from functools import cached_property
 import gc
 import signal
 import json
@@ -2670,26 +2670,18 @@ class _CodemodCliExecution:
         return replace(self, result=result)
 
 
-@singledispatch
 def _base_root_name(base: ast.expr) -> str | None:
     """Return the root identifier of a class base expression, or None if complex."""
-    del base
-    return None
-
-
-@_base_root_name.register
-def _(base: ast.Name) -> str | None:
-    return base.id
-
-
-@_base_root_name.register
-def _(base: ast.Attribute) -> str | None:
-    return _base_root_name(base.value)
-
-
-@_base_root_name.register
-def _(base: ast.Subscript) -> str | None:
-    return _base_root_name(base.value)
+    match base:
+        case ast.Name():
+            return base.id
+        case ast.Attribute():
+            return _base_root_name(base.value)
+        case ast.Subscript():
+            return _base_root_name(base.value)
+        case _:
+            del base
+            return None
 
 
 class _ClassBaseTouchVisitor(ast.NodeVisitor):

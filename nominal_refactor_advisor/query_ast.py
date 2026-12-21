@@ -77,7 +77,6 @@ from nominal_refactor_advisor.query_records import (
     QuerySymbolRecord,
     TypeAliasDecl,
 )
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import is_classvar_annotation as _is_classvar_annotation
@@ -483,38 +482,27 @@ _CONSTANT_TYPE_NAMES: dict[type[object], str] = {
 }
 
 
-@singledispatch
 def _value_meaning_probe(node: ast.AST):
-    del node
-    return ''
-
-@_value_meaning_probe.register(ast.Constant)
-def _value_meaning_probe_constant(node: ast.Constant):
-    return _CONSTANT_TYPE_NAMES.get(type(node.value), '')
-
-@_value_meaning_probe.register(ast.List)
-def _value_meaning_probe_list(node: ast.List):
-    del node
-    return 'list'
-
-@_value_meaning_probe.register(ast.Dict)
-def _value_meaning_probe_dict(node: ast.Dict):
-    del node
-    return 'dict'
-
-@_value_meaning_probe.register(ast.Set)
-def _value_meaning_probe_set(node: ast.Set):
-    del node
-    return 'set'
-
-@_value_meaning_probe.register(ast.Tuple)
-def _value_meaning_probe_tuple(node: ast.Tuple):
-    del node
-    return 'tuple'
-
-@_value_meaning_probe.register(ast.Call)
-def _value_meaning_probe_call(node: ast.Call):
-    return ast.unparse(node.func)
+    match node:
+        case ast.Constant():
+            return _CONSTANT_TYPE_NAMES.get(type(node.value), '')
+        case ast.List():
+            del node
+            return 'list'
+        case ast.Dict():
+            del node
+            return 'dict'
+        case ast.Set():
+            del node
+            return 'set'
+        case ast.Tuple():
+            del node
+            return 'tuple'
+        case ast.Call():
+            return ast.unparse(node.func)
+        case _:
+            del node
+            return ''
 
 
 def _read_value_meaning(node: ast.AST) -> str:
@@ -643,27 +631,24 @@ def _extract_class_members(class_node: ast.ClassDef) -> tuple[ClassMemberTuple, 
     return tuple(members)
 
 
-@singledispatch
 def _family_body_name_probe(node: ast.AST):
-    del node
-    return ''
-
-@_family_body_name_probe.register(ast.Assign)
-def _family_body_name_probe_assign(node: ast.Assign):
-    _result = ''
-    if len(node.targets) == 1 and _bare_name_id(node.targets[0]) in _MEMBER_ROSTER_ATTR_NAMES:
-        for raw in _constant_str_values(node.value):
-            _result = raw
-    return _result
-
-@_family_body_name_probe.register(ast.AnnAssign)
-def _family_body_name_probe_annassign(node: ast.AnnAssign):
-    _result = ''
-    if _bare_name_id(node.target) in _MEMBER_ROSTER_ATTR_NAMES:
-        for val in optional_values(node):
-            for raw in _constant_str_values(val):
-                _result = raw
-    return _result
+    match node:
+        case ast.Assign():
+            _result = ''
+            if len(node.targets) == 1 and _bare_name_id(node.targets[0]) in _MEMBER_ROSTER_ATTR_NAMES:
+                for raw in _constant_str_values(node.value):
+                    _result = raw
+            return _result
+        case ast.AnnAssign():
+            _result = ''
+            if _bare_name_id(node.target) in _MEMBER_ROSTER_ATTR_NAMES:
+                for val in optional_values(node):
+                    for raw in _constant_str_values(val):
+                        _result = raw
+            return _result
+        case _:
+            del node
+            return ''
 
 
 def _enum_member_assign_probe(node: ast.AST) -> list[tuple[str, str]]:
@@ -889,24 +874,21 @@ class _DeclarationFreeNames:
 _STMT_CONTAINER_FIELDS = frozenset({"body", "orelse", "finalbody", "handlers", "cases"})
 
 
-@singledispatch
 def _type_checking_guard_test_probe(node: ast.AST):
-    del node
-    return False
-
-@_type_checking_guard_test_probe.register(ast.Name)
-def _type_checking_guard_test_probe_name(node: ast.Name):
-    _result = False
-    if node.id == 'TYPE_CHECKING':
-        _result = True
-    return _result
-
-@_type_checking_guard_test_probe.register(ast.Attribute)
-def _type_checking_guard_test_probe_attribute(node: ast.Attribute):
-    _result = False
-    if node.attr == 'TYPE_CHECKING':
-        _result = True
-    return _result
+    match node:
+        case ast.Name():
+            _result = False
+            if node.id == 'TYPE_CHECKING':
+                _result = True
+            return _result
+        case ast.Attribute():
+            _result = False
+            if node.attr == 'TYPE_CHECKING':
+                _result = True
+            return _result
+        case _:
+            del node
+            return False
 
 
 def _is_type_checking_guard_expr(expr: ast.expr) -> bool:
@@ -1120,31 +1102,20 @@ def _is_guard_test(test: ast.expr) -> bool:
     return _probe_is_guard
 
 
-@singledispatch
 def _pure_declaration_stmt_probe(node: ast.AST):
-    del node
-    return False
-
-@_pure_declaration_stmt_probe.register(ast.ClassDef)
-@_pure_declaration_stmt_probe.register(ast.FunctionDef)
-@_pure_declaration_stmt_probe.register(ast.AsyncFunctionDef)
-@_pure_declaration_stmt_probe.register(ast.TypeAlias)
-@_pure_declaration_stmt_probe.register(ast.Pass)
-def _pure_declaration_stmt_probe_classdef(node: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | ast.TypeAlias | ast.Pass):
-    del node
-    return True
-
-@_pure_declaration_stmt_probe.register(ast.AnnAssign)
-def _pure_declaration_stmt_probe_annassign(node: ast.AnnAssign):
-    return bool(_bare_name_id(node.target))
-
-@_pure_declaration_stmt_probe.register(ast.Assign)
-def _pure_declaration_stmt_probe_assign(node: ast.Assign):
-    return bool(node.targets) and all((bool((name := _bare_name_id(target))) and name != '__all__' for target in node.targets))
-
-@_pure_declaration_stmt_probe.register(ast.If)
-def _pure_declaration_stmt_probe_if(node: ast.If):
-    return _is_pure_declaration_if(node)
+    match node:
+        case ast.ClassDef() | ast.FunctionDef() | ast.AsyncFunctionDef() | ast.TypeAlias() | ast.Pass():
+            del node
+            return True
+        case ast.AnnAssign():
+            return bool(_bare_name_id(node.target))
+        case ast.Assign():
+            return bool(node.targets) and all((bool((name := _bare_name_id(target))) and name != '__all__' for target in node.targets))
+        case ast.If():
+            return _is_pure_declaration_if(node)
+        case _:
+            del node
+            return False
 
 
 def _is_pure_declaration_stmt(stmt: ast.stmt) -> bool:

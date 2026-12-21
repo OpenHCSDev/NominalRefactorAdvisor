@@ -12,15 +12,12 @@ from __future__ import annotations
 import ast
 from typing import cast
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from functools import singledispatch
-from pathlib import Path
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     ParsedModule,
-    ParsedModuleSet,
 )
 from nominal_refactor_advisor.codemod_runtime import (
     FindingRecipeEvaluation,
@@ -36,7 +33,6 @@ from nominal_refactor_advisor.codemod_target_selectors import (
     TargetSetExpressionSelector,
 )
 from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
     FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import (
@@ -94,24 +90,15 @@ _TRIVIAL_BASE_NAMES: frozenset[str] = frozenset(
 )
 
 
-@singledispatch
 def _base_class_simple_name(expr: ast.AST) -> str:
-    return ""
-
-
-@_base_class_simple_name.register
-def _(expr: ast.Name) -> str:
-    return expr.id
-
-
-@_base_class_simple_name.register
-def _(expr: ast.Attribute) -> str:
-    return expr.attr
-
-
-@_base_class_simple_name.register
-def _(expr: ast.Subscript) -> str:
-    return _base_class_simple_name(expr.value)
+    match expr:
+        case ast.Name():
+            return expr.id
+        case ast.Attribute():
+            return expr.attr
+        case ast.Subscript():
+            return _base_class_simple_name(expr.value)
+    return ''
 
 
 def _non_trivial_base_names(bases: Sequence[ast.expr]) -> tuple[str, ...]:

@@ -39,7 +39,6 @@ from nominal_refactor_advisor.installed_source import InstalledModule
 from nominal_refactor_advisor.lexical_bindings import LEXICAL_SCOPE_BINDING_AUTHORITY
 from nominal_refactor_advisor.needed_input import NeededInput, NeedsInput
 from nominal_refactor_advisor.source_identity import source_path_is_package_init
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast, name_id
 
 class _StdlibBasesReaderRule(Family, ABC, root=True, affix="BasesReaderRule"):
@@ -245,46 +244,40 @@ class _KeyExtractorAttributeReads(ParsedModuleSetFact):
         )
 
 
-@singledispatch
 def _module_expr_checker_probe(node: ast.AST, readers: ClassAttributeReaders, module: ParsedModule):
-    del node, readers, module
-    return False
-
-@_module_expr_checker_probe.register(ast.Call)
-def _module_expr_checker_probe_call(node: ast.Call, readers: ClassAttributeReaders, module: ParsedModule):
-    _result = False
-    witness = readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, node.func, line=node.lineno)
-    if witness is not None and witness.qualified_name in _MODULE_RETURNING_CALL_SYMBOLS:
-        _result = True
-    return _result
-
-@_module_expr_checker_probe.register(ast.Subscript)
-def _module_expr_checker_probe_subscript(node: ast.Subscript, readers: ClassAttributeReaders, module: ParsedModule):
-    _result = False
-    witness = readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, node.value, line=node.lineno)
-    if witness is not None and witness.qualified_name == 'sys.modules':
-        _result = True
-    return _result
+    match node:
+        case ast.Call():
+            _result = False
+            witness = readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, node.func, line=node.lineno)
+            if witness is not None and witness.qualified_name in _MODULE_RETURNING_CALL_SYMBOLS:
+                _result = True
+            return _result
+        case ast.Subscript():
+            _result = False
+            witness = readers.snapshot.module_binding_proof.reference_or_builtin_witness_at(module, node.value, line=node.lineno)
+            if witness is not None and witness.qualified_name == 'sys.modules':
+                _result = True
+            return _result
+        case _:
+            del node, readers, module
+            return False
 
 
-@singledispatch
 def _store_rhs_extractor_probe(node: ast.AST, target: ast.AST) -> ast.expr | None:
-    del node, target
-    return None
-
-@_store_rhs_extractor_probe.register(ast.Assign)
-def _store_rhs_extractor_probe_assign(node: ast.Assign, target: ast.AST) -> ast.expr | None:
-    _result: ast.expr | None = None
-    if len(node.targets) == 1 and node.targets[0] is target:
-        _result = node.value
-    return _result
-
-@_store_rhs_extractor_probe.register(ast.AnnAssign)
-def _store_rhs_extractor_probe_annassign(node: ast.AnnAssign, target: ast.AST) -> ast.expr | None:
-    _result: ast.expr | None = None
-    if node.target is target:
-        _result = node.value
-    return _result
+    match node:
+        case ast.Assign():
+            _result: ast.expr | None = None
+            if len(node.targets) == 1 and node.targets[0] is target:
+                _result = node.value
+            return _result
+        case ast.AnnAssign():
+            _result: ast.expr | None = None
+            if node.target is target:
+                _result = node.value
+            return _result
+        case _:
+            del node, target
+            return None
 
 
 def _staticmethod_wrapper_reader_probe(node: ast.AST, target: ast.AST) -> ast.expr | None:
@@ -297,24 +290,21 @@ def _staticmethod_wrapper_reader_probe(node: ast.AST, target: ast.AST) -> ast.ex
     return _result
 
 
-@singledispatch
 def _key_extractor_binding_checker_probe(node: ast.AST, value: ast.AST):
-    del node, value
-    return False
-
-@_key_extractor_binding_checker_probe.register(ast.Assign)
-def _key_extractor_binding_checker_probe_assign(node: ast.Assign, value: ast.AST):
-    _result = False
-    if node.value is value and len(node.targets) == 1 and (name_id(node.targets[0]) == _KEY_EXTRACTOR_ATTRIBUTE):
-        _result = True
-    return _result
-
-@_key_extractor_binding_checker_probe.register(ast.AnnAssign)
-def _key_extractor_binding_checker_probe_annassign(node: ast.AnnAssign, value: ast.AST):
-    _result = False
-    if node.value is value and name_id(node.target) == _KEY_EXTRACTOR_ATTRIBUTE:
-        _result = True
-    return _result
+    match node:
+        case ast.Assign():
+            _result = False
+            if node.value is value and len(node.targets) == 1 and (name_id(node.targets[0]) == _KEY_EXTRACTOR_ATTRIBUTE):
+                _result = True
+            return _result
+        case ast.AnnAssign():
+            _result = False
+            if node.value is value and name_id(node.target) == _KEY_EXTRACTOR_ATTRIBUTE:
+                _result = True
+            return _result
+        case _:
+            del node, value
+            return False
 
 
 @dataclass(frozen=True)

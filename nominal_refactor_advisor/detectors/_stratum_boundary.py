@@ -33,7 +33,6 @@ from nominal_refactor_advisor.models import (
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.stratum_contract import StratumGraph
 from nominal_refactor_advisor.symbol_graph import SymbolDependencyGraph, SymbolStratumBounds
-from functools import singledispatch
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 
@@ -45,24 +44,21 @@ class _StratumImportSite:
     enclosing_symbol: str
 
 
-@singledispatch
 def _type_checking_test_probe(node: ast.AST):
-    del node
-    return False
-
-@_type_checking_test_probe.register(ast.Name)
-def _type_checking_test_probe_name(node: ast.Name):
-    _result = False
-    if node.id == 'TYPE_CHECKING':
-        _result = True
-    return _result
-
-@_type_checking_test_probe.register(ast.Attribute)
-def _type_checking_test_probe_attribute(node: ast.Attribute):
-    _result = False
-    if node.attr == 'TYPE_CHECKING':
-        _result = True
-    return _result
+    match node:
+        case ast.Name():
+            _result = False
+            if node.id == 'TYPE_CHECKING':
+                _result = True
+            return _result
+        case ast.Attribute():
+            _result = False
+            if node.attr == 'TYPE_CHECKING':
+                _result = True
+            return _result
+        case _:
+            del node
+            return False
 
 
 class _AllImportSitesCollector(FunctionDefVisitorMixin, ast.NodeVisitor):

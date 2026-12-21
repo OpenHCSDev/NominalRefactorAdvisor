@@ -43,7 +43,6 @@ from nominal_refactor_advisor.refactors.severed_cooperative_super import (
     _MethodBodyDefaultProbe,
 )
 from nominal_refactor_advisor.source_identity import PythonSourcePathPolicy
-from functools import singledispatch
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
@@ -533,18 +532,15 @@ class DeleteOrphanedNoOpHookOperation(RepositorySourceReprovedOperation):
         return tuple(edits)
 
 
-@singledispatch
 def _import_error_handler_probe(node: ast.AST):
-    del node
-    return False
-
-@_import_error_handler_probe.register(ast.Name)
-def _import_error_handler_probe_name(node: ast.Name):
-    return node.id in _IMPORT_ERROR_NAMES
-
-@_import_error_handler_probe.register(ast.Tuple)
-def _import_error_handler_probe_tuple(node: ast.Tuple):
-    return bool(node.elts) and all((ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES for elt in node.elts))
+    match node:
+        case ast.Name():
+            return node.id in _IMPORT_ERROR_NAMES
+        case ast.Tuple():
+            return bool(node.elts) and all((ExpressionReference.decoded(elt).identifier in _IMPORT_ERROR_NAMES for elt in node.elts))
+        case _:
+            del node
+            return False
 
 
 def _catches_only_import_error(handlers: Sequence[ast.ExceptHandler]) -> bool:

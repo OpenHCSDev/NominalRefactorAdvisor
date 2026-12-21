@@ -29,7 +29,6 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.ast_tools import ModuleSyntaxIndex
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.semantic_match import is_ast
 
@@ -64,25 +63,22 @@ def _unordered_factory_call_probe(node: ast.AST, expected_arg: ast.AST, allowed:
     return _result
 
 
-@singledispatch
 def _unordered_comp_parent_probe(node: ast.AST, parents: Mapping[ast.AST, ast.AST]):
-    del node, parents
-    return False
-
-@_unordered_comp_parent_probe.register(ast.SetComp)
-def _unordered_comp_parent_probe_setcomp(node: ast.SetComp, parents: Mapping[ast.AST, ast.AST]):
-    return len(node.generators) == 1
-
-@_unordered_comp_parent_probe.register(ast.GeneratorExp)
-def _unordered_comp_parent_probe_generatorexp(node: ast.GeneratorExp, parents: Mapping[ast.AST, ast.AST]):
-    _result = False
-    if len(node.generators) != 1:
-        return _result
-    parent = parents.get(node)
-    if parent is None:
-        return _result
-    _result = _unordered_factory_call_probe(parent, node, UNORDERED_COLLECTION_FACTORIES)
-    return _result
+    match node:
+        case ast.SetComp():
+            return len(node.generators) == 1
+        case ast.GeneratorExp():
+            _result = False
+            if len(node.generators) != 1:
+                return _result
+            parent = parents.get(node)
+            if parent is None:
+                return _result
+            _result = _unordered_factory_call_probe(parent, node, UNORDERED_COLLECTION_FACTORIES)
+            return _result
+        case _:
+            del node, parents
+            return False
 
 
 class _UnorderedKeysUsageProbe(ShallowAstNodeProbe):

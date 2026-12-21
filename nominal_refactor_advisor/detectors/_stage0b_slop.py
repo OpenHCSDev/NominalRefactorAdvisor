@@ -50,24 +50,15 @@ _MIN_SIBLING_SHARED_SHINGLES = 6
 # ---------------------------------------------------------------------------
 
 
-@singledispatch
-def _leaf_name(_node: ast.AST) -> str:
-    return ""
-
-
-@_leaf_name.register
-def _leaf_name_name(node: ast.Name) -> str:
-    return node.id
-
-
-@_leaf_name.register
-def _leaf_name_attr(node: ast.Attribute) -> str:
-    return node.attr
-
-
-@_leaf_name.register
-def _leaf_name_call(node: ast.Call) -> str:
-    return _leaf_name(node.func)
+def _leaf_name(node: ast.AST) -> str:
+    match node:
+        case ast.Name():
+            return node.id
+        case ast.Attribute():
+            return node.attr
+        case ast.Call():
+            return _leaf_name(node.func)
+    return ''
 
 
 @singledispatch
@@ -80,8 +71,10 @@ def _is_docstring_stmt_expr(stmt: ast.Expr) -> bool:
     return _is_str_constant(stmt.value)
 
 
-@singledispatch
-def _is_str_constant(_expr: ast.expr) -> bool:
+def _is_str_constant(expr: ast.expr) -> bool:
+    match expr:
+        case ast.Constant():
+            return _is_str_value(expr.value)
     return False
 
 
@@ -95,60 +88,34 @@ def _is_str_value_str(_value: str) -> bool:
     return True
 
 
-@_is_str_constant.register
-def _is_str_constant_const(expr: ast.Constant) -> bool:
-    return _is_str_value(expr.value)
-
-
-@singledispatch
-def _is_not_implemented_raise(_stmt: ast.stmt) -> bool:
+def _is_not_implemented_raise(stmt: ast.stmt) -> bool:
+    match stmt:
+        case ast.Raise():
+            if stmt.exc is None:
+                return False
+            return _leaf_name(stmt.exc) == 'NotImplementedError'
     return False
 
 
-@_is_not_implemented_raise.register
-def _is_not_implemented_raise_stmt(stmt: ast.Raise) -> bool:
-    if stmt.exc is None:
-        return False
-    return _leaf_name(stmt.exc) == "NotImplementedError"
-
-
-@singledispatch
-def _collect_class_defs(_node: ast.AST, _prefix: tuple[str, ...], _out: list[tuple[str, ast.ClassDef]]) -> None:
+def _collect_class_defs(node: ast.AST, prefix: tuple[str, ...], out: list[tuple[str, ast.ClassDef]]) -> None:
+    match node:
+        case ast.Module():
+            for stmt in node.body:
+                _collect_class_defs(stmt, prefix, out)
+        case ast.ClassDef():
+            qual = '.'.join((*prefix, node.name))
+            out.append((qual, node))
+            next_prefix = (*prefix, node.name)
+            for stmt in node.body:
+                _collect_class_defs(stmt, next_prefix, out)
     return None
 
 
-@_collect_class_defs.register
-def _collect_class_defs_module(
-    node: ast.Module,
-    prefix: tuple[str, ...],
-    out: list[tuple[str, ast.ClassDef]],
-) -> None:
-    for stmt in node.body:
-        _collect_class_defs(stmt, prefix, out)
-
-
-@_collect_class_defs.register
-def _collect_class_defs_cls(
-    node: ast.ClassDef,
-    prefix: tuple[str, ...],
-    out: list[tuple[str, ast.ClassDef]],
-) -> None:
-    qual = ".".join((*prefix, node.name))
-    out.append((qual, node))
-    next_prefix = (*prefix, node.name)
-    for stmt in node.body:
-        _collect_class_defs(stmt, next_prefix, out)
-
-
-@singledispatch
-def _append_method(_stmt: ast.stmt, _out: list[_FunctionNode]) -> None:
+def _append_method(stmt: ast.stmt, out: list[_FunctionNode]) -> None:
+    match stmt:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            out.append(stmt)
     return None
-
-
-@_append_method.register(ast.FunctionDef)
-@_append_method.register(ast.AsyncFunctionDef)
-def _append_method_fn(stmt: _FunctionNode, out: list[_FunctionNode]) -> None:
-    out.append(stmt)
 
 
 def _class_methods(cls_node: ast.ClassDef) -> list[_FunctionNode]:
@@ -281,8 +248,15 @@ class PseudoAbstractMethodDetector(SingleFamilyRestatedFactDetector):
 # ---------------------------------------------------------------------------
 
 
-@singledispatch
-def _is_init_false_call(_expr: ast.expr) -> bool:
+def _is_init_false_call(expr: ast.expr) -> bool:
+    match expr:
+        case ast.Call():
+            if not _is_dc_field_call(expr):
+                return False
+            for kw in expr.keywords:
+                if kw.arg == 'init' and _is_false_constant(kw.value):
+                    return True
+            return False
     return False
 
 
@@ -297,100 +271,60 @@ def _is_dc_field_call(expr: ast.Call) -> bool:
     return _leaf_name(expr.func) == _DC_FIELD_FN
 
 
-@_is_init_false_call.register
-def _is_init_false_call_call(expr: ast.Call) -> bool:
-    if not _is_dc_field_call(expr):
-        return False
-    for kw in expr.keywords:
-        if kw.arg == "init" and _is_false_constant(kw.value):
-            return True
+def _is_false_constant(expr: ast.expr) -> bool:
+    match expr:
+        case ast.Constant():
+            return expr.value is False
     return False
 
 
-@singledispatch
-def _is_false_constant(_expr: ast.expr) -> bool:
-    return False
-
-
-@_is_false_constant.register
-def _is_false_constant_const(expr: ast.Constant) -> bool:
-    return expr.value is False
-
-
-@singledispatch
-def _field_has_default(_expr: ast.expr) -> bool:
+def _field_has_default(expr: ast.expr) -> bool:
+    match expr:
+        case ast.Call():
+            if not _is_dc_field_call(expr):
+                return True
+            return any((kw.arg in _DC_DEFAULT_KWS for kw in expr.keywords))
     return True
 
 
-@_field_has_default.register
-def _field_has_default_call(expr: ast.Call) -> bool:
-    if not _is_dc_field_call(expr):
-        return True
-    return any(kw.arg in _DC_DEFAULT_KWS for kw in expr.keywords)
+def _is_classvar_or_initvar(ann: ast.expr) -> bool:
+    match ann:
+        case ast.Subscript():
+            return _leaf_name(ann.value) in _DC_NON_FIELD_TYPES
+    return _leaf_name(ann) in _DC_NON_FIELD_TYPES
 
 
-@singledispatch
-def _is_classvar_or_initvar(_ann: ast.expr) -> bool:
-    return _leaf_name(_ann) in _DC_NON_FIELD_TYPES
-
-
-@_is_classvar_or_initvar.register
-def _is_classvar_or_initvar_sub(ann: ast.Subscript) -> bool:
-    return _leaf_name(ann.value) in _DC_NON_FIELD_TYPES
-
-
-@singledispatch
-def _record_dataclass_field(
-    _stmt: ast.stmt,
-    _required: list[str],
-    _defaulted: list[str],
-) -> None:
+def _record_dataclass_field(stmt: ast.stmt, required: list[str], defaulted: list[str]) -> None:
+    match stmt:
+        case ast.AnnAssign():
+            name = _leaf_name(stmt.target)
+            if not name or _is_classvar_or_initvar(stmt.annotation):
+                return
+            values = optional_values(stmt)
+            if not values:
+                required.append(name)
+                return
+            val = values[0]
+            if _is_init_false_call(val):
+                return
+            if _field_has_default(val):
+                defaulted.append(name)
+            else:
+                required.append(name)
     return None
 
 
-@_record_dataclass_field.register
-def _record_dataclass_field_ann(
-    stmt: ast.AnnAssign,
-    required: list[str],
-    defaulted: list[str],
-) -> None:
-    name = _leaf_name(stmt.target)
-    if not name or _is_classvar_or_initvar(stmt.annotation):
-        return
-    values = optional_values(stmt)
-    if not values:
-        required.append(name)
-        return
-    val = values[0]
-    if _is_init_false_call(val):
-        return
-    if _field_has_default(val):
-        defaulted.append(name)
-    else:
-        required.append(name)
-
-
-@singledispatch
-def _collect_same_type_calls(
-    node: ast.AST,
-    cls_name: str,
-    out: list[ast.Call],
-) -> None:
-    for child in ast.iter_child_nodes(node):
-        _collect_same_type_calls(child, cls_name, out)
-
-
-@_collect_same_type_calls.register
-def _collect_same_type_calls_call(
-    node: ast.Call,
-    cls_name: str,
-    out: list[ast.Call],
-) -> None:
-    callee = _leaf_name(node.func)
-    if callee in {"cls", cls_name}:
-        out.append(node)
-    for child in ast.iter_child_nodes(node):
-        _collect_same_type_calls(child, cls_name, out)
+def _collect_same_type_calls(node: ast.AST, cls_name: str, out: list[ast.Call]) -> None:
+    match node:
+        case ast.Call():
+            callee = _leaf_name(node.func)
+            if callee in {'cls', cls_name}:
+                out.append(node)
+            for child in ast.iter_child_nodes(node):
+                _collect_same_type_calls(child, cls_name, out)
+        case _:
+            for child in ast.iter_child_nodes(node):
+                _collect_same_type_calls(child, cls_name, out)
 
 
 class DataclassFactoryOmitsDefaultedFieldSiteFamily(RestatingSiteFamily):
@@ -492,26 +426,17 @@ class DataclassFactoryOmitsDefaultedFieldDetector(SingleFamilyRestatedFactDetect
 # ---------------------------------------------------------------------------
 
 
-@singledispatch
 def _node_shape_token(node: ast.AST) -> str:
+    match node:
+        case ast.Attribute():
+            return f'Attr:{node.attr}'
+        case ast.Call():
+            name = _leaf_name(node.func)
+            return f'Call:{name}' if name else 'Call'
+        case ast.Compare():
+            ops = ','.join((type(op).__name__ for op in node.ops))
+            return f'Cmp:{ops}'
     return type(node).__name__
-
-
-@_node_shape_token.register
-def _node_shape_token_attr(node: ast.Attribute) -> str:
-    return f"Attr:{node.attr}"
-
-
-@_node_shape_token.register
-def _node_shape_token_call(node: ast.Call) -> str:
-    name = _leaf_name(node.func)
-    return f"Call:{name}" if name else "Call"
-
-
-@_node_shape_token.register
-def _node_shape_token_cmp(node: ast.Compare) -> str:
-    ops = ",".join(type(op).__name__ for op in node.ops)
-    return f"Cmp:{ops}"
 
 
 def _method_shape_shingles(method: _FunctionNode) -> set[tuple[str, str, str]]:
@@ -659,60 +584,39 @@ class IntraClassNearDuplicateSiblingDetector(SingleFamilyRestatedFactDetector):
 # ---------------------------------------------------------------------------
 
 
-@singledispatch
-def _bound_source_pair(_expr: ast.AST) -> tuple[str, str] | None:
+def _bound_source_pair(expr: ast.AST) -> tuple[str, str] | None:
+    match expr:
+        case ast.Attribute():
+            recv = _leaf_name(expr.value)
+            if recv and recv not in {'self', 'cls'}:
+                return (recv, expr.attr)
+            return None
+        case ast.Call():
+            return _bound_source_pair(expr.func)
     return None
 
 
-@_bound_source_pair.register
-def _bound_source_pair_attr(expr: ast.Attribute) -> tuple[str, str] | None:
-    recv = _leaf_name(expr.value)
-    if recv and recv not in {"self", "cls"}:
-        return recv, expr.attr
+def _record_bound_binding(stmt: ast.AST, bindings: dict[str, tuple[str, str]]) -> None:
+    match stmt:
+        case ast.Assign():
+            pair = _bound_source_pair(stmt.value)
+            if pair is None:
+                return
+            for target in stmt.targets:
+                name = _leaf_name(target)
+                if name:
+                    bindings[name] = pair
+        case ast.AnnAssign():
+            values = optional_values(stmt)
+            if not values:
+                return
+            pair = _bound_source_pair(values[0])
+            if pair is None:
+                return
+            name = _leaf_name(stmt.target)
+            if name:
+                bindings[name] = pair
     return None
-
-
-@_bound_source_pair.register
-def _bound_source_pair_call(expr: ast.Call) -> tuple[str, str] | None:
-    return _bound_source_pair(expr.func)
-
-
-@singledispatch
-def _record_bound_binding(
-    _stmt: ast.AST,
-    _bindings: dict[str, tuple[str, str]],
-) -> None:
-    return None
-
-
-@_record_bound_binding.register
-def _record_bound_binding_assign(
-    stmt: ast.Assign,
-    bindings: dict[str, tuple[str, str]],
-) -> None:
-    pair = _bound_source_pair(stmt.value)
-    if pair is None:
-        return
-    for target in stmt.targets:
-        name = _leaf_name(target)
-        if name:
-            bindings[name] = pair
-
-
-@_record_bound_binding.register
-def _record_bound_binding_ann(
-    stmt: ast.AnnAssign,
-    bindings: dict[str, tuple[str, str]],
-) -> None:
-    values = optional_values(stmt)
-    if not values:
-        return
-    pair = _bound_source_pair(values[0])
-    if pair is None:
-        return
-    name = _leaf_name(stmt.target)
-    if name:
-        bindings[name] = pair
 
 
 def _collect_bound_sources_in_expr(
@@ -736,14 +640,11 @@ def _collect_bound_sources_in_expr(
                     out[recv].add(attr)
 
 
-@singledispatch
-def _is_order_compare(_node: ast.AST) -> bool:
+def _is_order_compare(node: ast.AST) -> bool:
+    match node:
+        case ast.Compare():
+            return any((type(op).__name__ in {'Gt', 'GtE', 'Lt', 'LtE'} for op in node.ops))
     return False
-
-
-@_is_order_compare.register
-def _is_order_compare_cmp(node: ast.Compare) -> bool:
-    return any(type(op).__name__ in {"Gt", "GtE", "Lt", "LtE"} for op in node.ops)
 
 
 def _contains_order_compare(
@@ -759,66 +660,39 @@ def _contains_order_compare(
     return False
 
 
-@singledispatch
-def _record_order_alias(
-    _stmt: ast.AST,
-    _bindings: dict[str, tuple[str, str]],
-    _order_aliases: dict[str, tuple[tuple[str, str], ...]],
-) -> None:
+def _record_order_alias(stmt: ast.AST, bindings: dict[str, tuple[str, str]], order_aliases: dict[str, tuple[tuple[str, str], ...]]) -> None:
+    match stmt:
+        case ast.Assign():
+            if not _contains_order_compare(stmt.value, order_aliases):
+                return
+            by_recv: dict[str, set[str]] = defaultdict(set)
+            _collect_bound_sources_in_expr(stmt.value, bindings, order_aliases, by_recv)
+            pairs = tuple(((recv, attr) for recv, attrs in sorted(by_recv.items()) for attr in sorted(attrs)))
+            if not pairs:
+                return
+            for target in stmt.targets:
+                name = _leaf_name(target)
+                if name:
+                    order_aliases[name] = pairs
     return None
 
 
-@_record_order_alias.register
-def _record_order_alias_assign(
-    stmt: ast.Assign,
-    bindings: dict[str, tuple[str, str]],
-    order_aliases: dict[str, tuple[tuple[str, str], ...]],
-) -> None:
-    if not _contains_order_compare(stmt.value, order_aliases):
-        return
-    by_recv: dict[str, set[str]] = defaultdict(set)
-    _collect_bound_sources_in_expr(stmt.value, bindings, order_aliases, by_recv)
-    pairs = tuple(
-        (recv, attr)
-        for recv, attrs in sorted(by_recv.items())
-        for attr in sorted(attrs)
-    )
-    if not pairs:
-        return
-    for target in stmt.targets:
-        name = _leaf_name(target)
-        if name:
-            order_aliases[name] = pairs
-
-
-@singledispatch
-def _collect_compound_predicates(
-    node: ast.AST,
-    bindings: dict[str, tuple[str, str]],
-    order_aliases: dict[str, tuple[tuple[str, str], ...]],
-    out: list[tuple[int, str, tuple[str, ...]]],
-) -> None:
-    for child in ast.iter_child_nodes(node):
-        _collect_compound_predicates(child, bindings, order_aliases, out)
-
-
-@_collect_compound_predicates.register
-def _collect_compound_predicates_boolop(
-    node: ast.BoolOp,
-    bindings: dict[str, tuple[str, str]],
-    order_aliases: dict[str, tuple[tuple[str, str], ...]],
-    out: list[tuple[int, str, tuple[str, ...]]],
-) -> None:
-    order_branches = [val for val in node.values if _contains_order_compare(val, order_aliases)]
-    if len(order_branches) >= 2:
-        by_recv: dict[str, set[str]] = defaultdict(set)
-        for branch_expr in order_branches:
-            _collect_bound_sources_in_expr(branch_expr, bindings, order_aliases, by_recv)
-        for recv, attrs in by_recv.items():
-            if len(attrs) >= 2:
-                out.append((node.lineno, recv, tuple(sorted(attrs))))
-    for child in ast.iter_child_nodes(node):
-        _collect_compound_predicates(child, bindings, order_aliases, out)
+def _collect_compound_predicates(node: ast.AST, bindings: dict[str, tuple[str, str]], order_aliases: dict[str, tuple[tuple[str, str], ...]], out: list[tuple[int, str, tuple[str, ...]]]) -> None:
+    match node:
+        case ast.BoolOp():
+            order_branches = [val for val in node.values if _contains_order_compare(val, order_aliases)]
+            if len(order_branches) >= 2:
+                by_recv: dict[str, set[str]] = defaultdict(set)
+                for branch_expr in order_branches:
+                    _collect_bound_sources_in_expr(branch_expr, bindings, order_aliases, by_recv)
+                for recv, attrs in by_recv.items():
+                    if len(attrs) >= 2:
+                        out.append((node.lineno, recv, tuple(sorted(attrs))))
+            for child in ast.iter_child_nodes(node):
+                _collect_compound_predicates(child, bindings, order_aliases, out)
+        case _:
+            for child in ast.iter_child_nodes(node):
+                _collect_compound_predicates(child, bindings, order_aliases, out)
 
 
 def _iter_module_functions(module: ast.Module) -> Iterator[tuple[str, _FunctionNode]]:

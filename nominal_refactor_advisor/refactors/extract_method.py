@@ -76,37 +76,28 @@ def _param_annotations(source: str, args: ast.arguments) -> dict[str, str]:
     return annotations
 
 
-@singledispatch
-def _decorator_leaf_name(_node: ast.AST) -> str:
-    return ""
-
-
-@_decorator_leaf_name.register
-def _decorator_leaf_name_name(node: ast.Name) -> str:
-    return node.id
-
-
-@_decorator_leaf_name.register
-def _decorator_leaf_name_attr(node: ast.Attribute) -> str:
-    return node.attr
+def _decorator_leaf_name(node: ast.AST) -> str:
+    match node:
+        case ast.Name():
+            return node.id
+        case ast.Attribute():
+            return node.attr
+    return ''
 
 
 def _decorator_leaf_names(fn: _FunctionNode) -> tuple[str, ...]:
     return tuple(name for dec in fn.decorator_list if (name := _decorator_leaf_name(dec)))
 
 
-@singledispatch
-def _record_local_annotation(_stmt: ast.stmt, _source: str, _out: dict[str, str]) -> None:
+def _record_local_annotation(stmt: ast.stmt, source: str, out: dict[str, str]) -> None:
+    match stmt:
+        case ast.AnnAssign():
+            target_name = _plain_name_id(stmt.target)
+            if target_name:
+                rendered = _source_segment_single_line(source, stmt.annotation)
+                if rendered:
+                    out[target_name] = rendered
     return None
-
-
-@_record_local_annotation.register
-def _record_local_annotation_ann(stmt: ast.AnnAssign, source: str, out: dict[str, str]) -> None:
-    target_name = _plain_name_id(stmt.target)
-    if target_name:
-        rendered = _source_segment_single_line(source, stmt.annotation)
-        if rendered:
-            out[target_name] = rendered
 
 
 def _collect_local_annotations(source: str, stmts: Sequence[ast.stmt]) -> dict[str, str]:
@@ -143,32 +134,22 @@ class _FunctionLocator(ast.NodeVisitor):
         self._class_stack.pop()
 
 
-@singledispatch
-def _record_sibling_member(_stmt: ast.stmt, _locator: _FunctionLocator) -> None:
+def _record_sibling_member(stmt: ast.stmt, locator: _FunctionLocator) -> None:
+    match stmt:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            locator.sibling_names.add(stmt.name)
+            if stmt.name == locator._method_name:
+                locator.matched.append(stmt)
+        case ast.ClassDef():
+            locator.sibling_names.add(stmt.name)
     return None
 
 
-@_record_sibling_member.register(ast.FunctionDef)
-@_record_sibling_member.register(ast.AsyncFunctionDef)
-def _record_sibling_member_fn(stmt: _FunctionNode, locator: _FunctionLocator) -> None:
-    locator.sibling_names.add(stmt.name)
-    if stmt.name == locator._method_name:
-        locator.matched.append(stmt)
-
-
-@_record_sibling_member.register
-def _record_sibling_member_cls(stmt: ast.ClassDef, locator: _FunctionLocator) -> None:
-    locator.sibling_names.add(stmt.name)
-
-
-@singledispatch
-def _descend_into_class(_stmt: ast.stmt, _locator: _FunctionLocator) -> None:
+def _descend_into_class(stmt: ast.stmt, locator: _FunctionLocator) -> None:
+    match stmt:
+        case ast.ClassDef():
+            locator.visit(stmt)
     return None
-
-
-@_descend_into_class.register
-def _descend_into_class_def(stmt: ast.ClassDef, locator: _FunctionLocator) -> None:
-    locator.visit(stmt)
 
 
 @singledispatch
@@ -182,52 +163,27 @@ def _collect_target_names_name(node: ast.Name, out: set[str]) -> None:
     out.add(node.id)
 
 
-@singledispatch
-def _record_name_access(
-    _ctx: ast.expr_context,
-    _name: str,
-    _collector: _ScopeBindingCollector,
-) -> None:
+def _record_name_access(_ctx: ast.expr_context, name: str, collector: _ScopeBindingCollector) -> None:
+    match _ctx:
+        case ast.Load():
+            collector._record_read(name)
+        case ast.Store() | ast.Del():
+            collector._record_store(name)
     return None
 
 
-@_record_name_access.register(ast.Load)
-def _record_name_access_load(
-    _ctx: ast.Load,
-    name: str,
-    collector: _ScopeBindingCollector,
-) -> None:
-    collector._record_read(name)
+def _plain_name_id(node: ast.AST) -> str:
+    match node:
+        case ast.Name():
+            return node.id
+    return ''
 
 
-@_record_name_access.register(ast.Store)
-@_record_name_access.register(ast.Del)
-def _record_name_access_store(
-    _ctx: ast.Store | ast.Del,
-    name: str,
-    collector: _ScopeBindingCollector,
-) -> None:
-    collector._record_store(name)
-
-
-@singledispatch
-def _plain_name_id(_node: ast.AST) -> str:
-    return ""
-
-
-@_plain_name_id.register
-def _plain_name_id_name(node: ast.Name) -> str:
-    return node.id
-
-
-@singledispatch
 def _is_async_fn(_node: ast.AST) -> bool:
+    match _node:
+        case ast.AsyncFunctionDef():
+            return True
     return False
-
-
-@_is_async_fn.register
-def _is_async_fn_def(_node: ast.AsyncFunctionDef) -> bool:
-    return True
 
 
 class _ScopeBindingCollector:
@@ -285,133 +241,74 @@ class _ScopeBindingCollector:
             self._shadow_scopes.pop()
 
 
-@singledispatch
 def _scan_scope_binding(node: ast.AST, collector: _ScopeBindingCollector) -> None:
-    for child in ast.iter_child_nodes(node):
-        _scan_scope_binding(child, collector)
-
-
-@_scan_scope_binding.register
-def _scan_scope_binding_name(node: ast.Name, collector: _ScopeBindingCollector) -> None:
-    _record_name_access(node.ctx, node.id, collector)
-
-
-@_scan_scope_binding.register
-def _scan_scope_binding_augassign(
-    node: ast.AugAssign,
-    collector: _ScopeBindingCollector,
-) -> None:
-    target_name = _plain_name_id(node.target)
-    if target_name:
-        collector._record_read(target_name)
-        collector.scan(node.value)
-        collector._record_store(target_name)
-        return
-    collector.scan(node.target)
-    collector.scan(node.value)
-
-
-@_scan_scope_binding.register
-def _scan_scope_binding_except(
-    node: ast.ExceptHandler,
-    collector: _ScopeBindingCollector,
-) -> None:
-    if node.type:
-        collector.scan(node.type)
-    if node.name:
-        collector._record_store(node.name)
-    for stmt in node.body:
-        collector.scan(stmt)
-
-
-@_scan_scope_binding.register
-def _scan_scope_binding_import(
-    node: ast.Import,
-    collector: _ScopeBindingCollector,
-) -> None:
-    for alias in node.names:
-        bound = alias.asname if alias.asname else alias.name.split(".", 1)[0]
-        collector._record_store(bound)
-
-
-@_scan_scope_binding.register
-def _scan_scope_binding_import_from(
-    node: ast.ImportFrom,
-    collector: _ScopeBindingCollector,
-) -> None:
-    for alias in node.names:
-        if alias.name == "*":
-            continue
-        bound = alias.asname if alias.asname else alias.name
-        collector._record_store(bound)
-
-
-@_scan_scope_binding.register(ast.FunctionDef)
-@_scan_scope_binding.register(ast.AsyncFunctionDef)
-def _scan_scope_binding_nested_fn(
-    node: _FunctionNode,
-    collector: _ScopeBindingCollector,
-) -> None:
-    for dec in node.decorator_list:
-        collector.scan(dec)
-    for default in (*node.args.defaults, *node.args.kw_defaults):
-        if default:
-            collector.scan(default)
-    collector._record_store(node.name)
-    nested_params = set(_all_param_names(node.args))
-    collector._shadow_scopes.append(nested_params)
-    try:
-        for stmt in node.body:
-            collector.scan(stmt)
-    finally:
-        collector._shadow_scopes.pop()
-
-
-@_scan_scope_binding.register
-def _scan_scope_binding_nested_class(
-    node: ast.ClassDef,
-    collector: _ScopeBindingCollector,
-) -> None:
-    for dec in node.decorator_list:
-        collector.scan(dec)
-    for base in node.bases:
-        collector.scan(base)
-    for kw in node.keywords:
-        collector.scan(kw.value)
-    collector._record_store(node.name)
-
-
-@_scan_scope_binding.register
-def _scan_scope_binding_lambda(
-    node: ast.Lambda,
-    collector: _ScopeBindingCollector,
-) -> None:
-    for default in (*node.args.defaults, *node.args.kw_defaults):
-        if default:
-            collector.scan(default)
-    collector._shadow_scopes.append(set(_all_param_names(node.args)))
-    try:
-        collector.scan(node.body)
-    finally:
-        collector._shadow_scopes.pop()
-
-
-@_scan_scope_binding.register(ast.ListComp)
-@_scan_scope_binding.register(ast.SetComp)
-@_scan_scope_binding.register(ast.GeneratorExp)
-def _scan_scope_binding_elt_comp(
-    node: ast.ListComp | ast.SetComp | ast.GeneratorExp,
-    collector: _ScopeBindingCollector,
-) -> None:
-    collector.scan_comprehension(node.generators, (node.elt,))
-
-
-@_scan_scope_binding.register
-def _scan_scope_binding_dict_comp(
-    node: ast.DictComp,
-    collector: _ScopeBindingCollector,
-) -> None:
-    collector.scan_comprehension(node.generators, (node.key, node.value))
+    match node:
+        case ast.Name():
+            _record_name_access(node.ctx, node.id, collector)
+        case ast.AugAssign():
+            target_name = _plain_name_id(node.target)
+            if target_name:
+                collector._record_read(target_name)
+                collector.scan(node.value)
+                collector._record_store(target_name)
+                return
+            collector.scan(node.target)
+            collector.scan(node.value)
+        case ast.ExceptHandler():
+            if node.type:
+                collector.scan(node.type)
+            if node.name:
+                collector._record_store(node.name)
+            for stmt in node.body:
+                collector.scan(stmt)
+        case ast.Import():
+            for alias in node.names:
+                bound = alias.asname if alias.asname else alias.name.split('.', 1)[0]
+                collector._record_store(bound)
+        case ast.ImportFrom():
+            for alias in node.names:
+                if alias.name == '*':
+                    continue
+                bound = alias.asname if alias.asname else alias.name
+                collector._record_store(bound)
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            for dec in node.decorator_list:
+                collector.scan(dec)
+            for default in (*node.args.defaults, *node.args.kw_defaults):
+                if default:
+                    collector.scan(default)
+            collector._record_store(node.name)
+            nested_params = set(_all_param_names(node.args))
+            collector._shadow_scopes.append(nested_params)
+            try:
+                for stmt in node.body:
+                    collector.scan(stmt)
+            finally:
+                collector._shadow_scopes.pop()
+        case ast.ClassDef():
+            for dec in node.decorator_list:
+                collector.scan(dec)
+            for base in node.bases:
+                collector.scan(base)
+            for kw in node.keywords:
+                collector.scan(kw.value)
+            collector._record_store(node.name)
+        case ast.Lambda():
+            for default in (*node.args.defaults, *node.args.kw_defaults):
+                if default:
+                    collector.scan(default)
+            collector._shadow_scopes.append(set(_all_param_names(node.args)))
+            try:
+                collector.scan(node.body)
+            finally:
+                collector._shadow_scopes.pop()
+        case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
+            collector.scan_comprehension(node.generators, (node.elt,))
+        case ast.DictComp():
+            collector.scan_comprehension(node.generators, (node.key, node.value))
+        case _:
+            for child in ast.iter_child_nodes(node):
+                _scan_scope_binding(child, collector)
 
 class _ControlFlowProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
     """Inspect returns, yields, scope escapes, and loop breaks within an extracted span."""
@@ -468,34 +365,20 @@ class _ControlFlowProbe(FunctionDefVisitorMixin, ast.NodeVisitor):
         return
 
 
-@singledispatch
 def _stmt_always_returns(_stmt: ast.stmt) -> bool:
+    match _stmt:
+        case ast.Return() | ast.Raise():
+            return True
+        case ast.If():
+            return bool(_stmt.orelse) and _stmts_always_return(_stmt.body) and _stmts_always_return(_stmt.orelse)
+        case ast.With() | ast.AsyncWith():
+            return _stmts_always_return(_stmt.body)
+        case ast.Try():
+            if _stmt.finalbody and _stmts_always_return(_stmt.finalbody):
+                return True
+            body_ok = _stmts_always_return(_stmt.body) or (bool(_stmt.orelse) and _stmts_always_return(_stmt.orelse))
+            return body_ok and all((_stmts_always_return(h.body) for h in _stmt.handlers))
     return False
-
-
-@_stmt_always_returns.register(ast.Return)
-@_stmt_always_returns.register(ast.Raise)
-def _stmt_always_returns_terminal(_stmt: ast.Return | ast.Raise) -> bool:
-    return True
-
-
-@_stmt_always_returns.register
-def _stmt_always_returns_if(stmt: ast.If) -> bool:
-    return bool(stmt.orelse) and _stmts_always_return(stmt.body) and _stmts_always_return(stmt.orelse)
-
-
-@_stmt_always_returns.register(ast.With)
-@_stmt_always_returns.register(ast.AsyncWith)
-def _stmt_always_returns_with(stmt: ast.With | ast.AsyncWith) -> bool:
-    return _stmts_always_return(stmt.body)
-
-
-@_stmt_always_returns.register
-def _stmt_always_returns_try(stmt: ast.Try) -> bool:
-    if stmt.finalbody and _stmts_always_return(stmt.finalbody):
-        return True
-    body_ok = _stmts_always_return(stmt.body) or (bool(stmt.orelse) and _stmts_always_return(stmt.orelse))
-    return body_ok and all(_stmts_always_return(h.body) for h in stmt.handlers)
 
 
 def _stmts_always_return(stmts: Sequence[ast.stmt]) -> bool:

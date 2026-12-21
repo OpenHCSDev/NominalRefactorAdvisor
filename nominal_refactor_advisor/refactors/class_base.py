@@ -82,7 +82,6 @@ from nominal_refactor_advisor.semantic_descent import (
     SemanticAuthorityKind,
 )
 from nominal_refactor_advisor.refactor_concepts import ClassFamilyAuthorityConcept
-from functools import singledispatch
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1735,21 +1734,18 @@ class _EllipsisConstantProbe(ShallowAstNodeProbe):
         self.is_ellipsis = node.value is Ellipsis
 
 
-@singledispatch
 def _memberless_statement_probe(node: ast.AST) -> bool:
-    del node
-    return False
-
-@_memberless_statement_probe.register(ast.Pass)
-def _memberless_statement_probe_pass(node: ast.Pass) -> bool:
-    del node
-    return True
-
-@_memberless_statement_probe.register(ast.Expr)
-def _memberless_statement_probe_expr(node: ast.Expr) -> bool:
-    probe = _EllipsisConstantProbe()
-    probe.visit(node.value)
-    return probe.is_ellipsis
+    match node:
+        case ast.Pass():
+            del node
+            return True
+        case ast.Expr():
+            probe = _EllipsisConstantProbe()
+            probe.visit(node.value)
+            return probe.is_ellipsis
+        case _:
+            del node
+            return False
 
 
 def _is_memberless_class_node(class_node: ast.ClassDef) -> bool:

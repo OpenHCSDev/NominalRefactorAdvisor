@@ -10,7 +10,7 @@ parametric factories (Paper 1 §2; `BOUND-4`).
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,9 +19,7 @@ from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     NonNestedScopeVisitor,
     ParsedModule,
-    ParsedModuleSet,
     PythonSourcePathPolicy,
-    collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
@@ -48,7 +46,6 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast
 
 _PARSE_METHOD_NAMES = frozenset(
@@ -90,77 +87,67 @@ def _is_string_literal_probe(node: ast.AST):
     return False if node is None else (ast.unparse(node).startswith(("'", '"')))
 
 
-@singledispatch
 def _bin_op_assembly_probe(node: ast.AST, left: ast.expr, right: ast.expr):
-    del node, left, right
-    return ''
-
-@_bin_op_assembly_probe.register(ast.Mod)
-def _bin_op_assembly_probe_mod(node: ast.Mod, left: ast.expr, right: ast.expr):
-    del node
-    _result = ''
-    if _is_string_literal_probe(left):
-        _result = '%-format'
-    return _result
-
-@_bin_op_assembly_probe.register(ast.Add)
-def _bin_op_assembly_probe_add(node: ast.Add, left: ast.expr, right: ast.expr):
-    del node
-    _result = ''
-    left_lit = _is_string_literal_probe(left)
-    right_lit = _is_string_literal_probe(right)
-    if left_lit and right_lit:
-        return _result
-    if left_lit or right_lit:
-        _result = 'str-concat'
-        return _result
-    if _string_assembly_probe(left, frozenset()):
-        _result = 'str-concat'
-        return _result
-    if _string_assembly_probe(right, frozenset()):
-        _result = 'str-concat'
-    return _result
+    match node:
+        case ast.Mod():
+            del node
+            _result = ''
+            if _is_string_literal_probe(left):
+                _result = '%-format'
+            return _result
+        case ast.Add():
+            del node
+            _result = ''
+            left_lit = _is_string_literal_probe(left)
+            right_lit = _is_string_literal_probe(right)
+            if left_lit and right_lit:
+                return _result
+            if left_lit or right_lit:
+                _result = 'str-concat'
+                return _result
+            if _string_assembly_probe(left, frozenset()):
+                _result = 'str-concat'
+                return _result
+            if _string_assembly_probe(right, frozenset()):
+                _result = 'str-concat'
+            return _result
+        case _:
+            del node, left, right
+            return ''
 
 
-@singledispatch
 def _string_assembly_probe(node: ast.AST, assembled_locals: frozenset[str]):
-    del node, assembled_locals
-    return ''
-
-@_string_assembly_probe.register(ast.JoinedStr)
-def _string_assembly_probe_joinedstr(node: ast.JoinedStr, assembled_locals: frozenset[str]):
-    del node
-    return 'f-string'
-
-@_string_assembly_probe.register(ast.Name)
-def _string_assembly_probe_name(node: ast.Name, assembled_locals: frozenset[str]):
-    _result = ''
-    if node.id in assembled_locals:
-        _result = 'local-formatted-string'
-    return _result
-
-@_string_assembly_probe.register(ast.BinOp)
-def _string_assembly_probe_binop(node: ast.BinOp, assembled_locals: frozenset[str]):
-    return _bin_op_assembly_probe(node.op, node.left, node.right)
-
-@_string_assembly_probe.register(ast.Call)
-def _string_assembly_probe_call(node: ast.Call, assembled_locals: frozenset[str]):
-    _result = ''
-    attr_probe = CallAttributeProbe()
-    attr_probe.visit(node.func)
-    receiver = attr_probe.receiver
-    if not receiver:
-        return _result
-    assembly_label = _CALL_ASSEMBLY_LABELS.get(attr_probe.attr)
-    if not assembly_label:
-        return _result
-    if _is_string_literal_probe(receiver):
-        _result = assembly_label
-        return _result
-    if attr_probe.attr == 'join':
-        if _string_assembly_probe(receiver, assembled_locals):
-            _result = assembly_label
-    return _result
+    match node:
+        case ast.JoinedStr():
+            del node
+            return 'f-string'
+        case ast.Name():
+            _result = ''
+            if node.id in assembled_locals:
+                _result = 'local-formatted-string'
+            return _result
+        case ast.BinOp():
+            return _bin_op_assembly_probe(node.op, node.left, node.right)
+        case ast.Call():
+            _result = ''
+            attr_probe = CallAttributeProbe()
+            attr_probe.visit(node.func)
+            receiver = attr_probe.receiver
+            if not receiver:
+                return _result
+            assembly_label = _CALL_ASSEMBLY_LABELS.get(attr_probe.attr)
+            if not assembly_label:
+                return _result
+            if _is_string_literal_probe(receiver):
+                _result = assembly_label
+                return _result
+            if attr_probe.attr == 'join':
+                if _string_assembly_probe(receiver, assembled_locals):
+                    _result = assembly_label
+            return _result
+        case _:
+            del node, assembled_locals
+            return ''
 
 
 _CALL_ASSEMBLY_LABELS: dict[str, str] = {

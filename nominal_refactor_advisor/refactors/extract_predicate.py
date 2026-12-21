@@ -269,53 +269,40 @@ def _ast_key(node: ast.AST) -> str:
     return ast.dump(node, include_attributes=False)
 
 
-@singledispatch
-def _is_none_literal(_node: ast.expr) -> bool:
+def _is_none_literal(node: ast.expr) -> bool:
+    match node:
+        case ast.Constant():
+            return node.value is None
     return False
-
-
-@_is_none_literal.register(ast.Constant)
-def _is_none_literal_const(node: ast.Constant) -> bool:
-    return node.value is None
 
 
 def _is_identity_cmp(_op: ast.cmpop) -> bool:
     return is_ast(_op, (ast.Is, ast.IsNot))
 
 
-@singledispatch
-def _is_isinstance_name(_expr: ast.expr) -> bool:
+def _is_isinstance_name(expr: ast.expr) -> bool:
+    match expr:
+        case ast.Name():
+            return expr.id == 'isinstance'
     return False
 
 
-@_is_isinstance_name.register(ast.Name)
-def _is_isinstance_name_ident(expr: ast.Name) -> bool:
-    return expr.id == "isinstance"
-
-
-@singledispatch
-def _record_narrowing_target(_node: ast.AST, _targets: dict[str, str]) -> None:
-    return
-
-
-@_record_narrowing_target.register(ast.Compare)
-def _record_narrowing_compare(node: ast.Compare, targets: dict[str, str]) -> None:
-    if len(node.ops) != 1 or len(node.comparators) != 1:
-        return
-    if not _is_identity_cmp(node.ops[0]):
-        return
-    left, right = node.left, node.comparators[0]
-    if _is_none_literal(right) and not _is_none_literal(left):
-        targets[_ast_key(left)] = ast.unparse(left)
-    elif _is_none_literal(left) and not _is_none_literal(right):
-        targets[_ast_key(right)] = ast.unparse(right)
-
-
-@_record_narrowing_target.register(ast.Call)
-def _record_narrowing_call(node: ast.Call, targets: dict[str, str]) -> None:
-    if node.args and _is_isinstance_name(node.func):
-        subject = node.args[0]
-        targets[_ast_key(subject)] = ast.unparse(subject)
+def _record_narrowing_target(node: ast.AST, targets: dict[str, str]) -> None:
+    match node:
+        case ast.Compare():
+            if len(node.ops) != 1 or len(node.comparators) != 1:
+                return
+            if not _is_identity_cmp(node.ops[0]):
+                return
+            left, right = (node.left, node.comparators[0])
+            if _is_none_literal(right) and (not _is_none_literal(left)):
+                targets[_ast_key(left)] = ast.unparse(left)
+            elif _is_none_literal(left) and (not _is_none_literal(right)):
+                targets[_ast_key(right)] = ast.unparse(right)
+        case ast.Call():
+            if node.args and _is_isinstance_name(node.func):
+                subject = node.args[0]
+                targets[_ast_key(subject)] = ast.unparse(subject)
 
 
 def _collect_narrowing_targets(predicate_ast: ast.expr) -> dict[str, str]:
@@ -325,20 +312,13 @@ def _collect_narrowing_targets(predicate_ast: ast.expr) -> dict[str, str]:
     return targets
 
 
-@singledispatch
-def _deref_base(_node: ast.AST) -> tuple[ast.expr, int] | None:
+def _deref_base(node: ast.AST) -> tuple[ast.expr, int] | None:
+    match node:
+        case ast.Attribute() | ast.Subscript():
+            return (node.value, node.lineno)
+        case ast.Call():
+            return (node.func, node.lineno)
     return None
-
-
-@_deref_base.register(ast.Attribute)
-@_deref_base.register(ast.Subscript)
-def _deref_base_value(node: ast.Attribute | ast.Subscript) -> tuple[ast.expr, int] | None:
-    return (node.value, node.lineno)
-
-
-@_deref_base.register(ast.Call)
-def _deref_base_call(node: ast.Call) -> tuple[ast.expr, int] | None:
-    return (node.func, node.lineno)
 
 
 def _find_deref_hit(
@@ -366,14 +346,11 @@ def _exits_block(stmts: list[ast.stmt]) -> bool:
     return bool(stmts) and _is_exit_stmt(stmts[-1])
 
 
-@singledispatch
-def _unwrap_not(_expr: ast.expr) -> ast.expr | None:
+def _unwrap_not(expr: ast.expr) -> ast.expr | None:
+    match expr:
+        case ast.UnaryOp():
+            return expr.operand if _is_not_op(expr.op) else None
     return None
-
-
-@_unwrap_not.register(ast.UnaryOp)
-def _unwrap_not_unary(expr: ast.UnaryOp) -> ast.expr | None:
-    return expr.operand if _is_not_op(expr.op) else None
 
 
 def _is_not_op(_op: ast.unaryop) -> bool:
@@ -387,33 +364,17 @@ def _test_matches_dump(test: ast.expr, target_dump: str) -> bool:
     return unwrapped is not None and _ast_key(unwrapped) == target_dump
 
 
-@singledispatch
-def _nested_stmt_lists(_stmt: ast.stmt) -> tuple[list[ast.stmt], ...]:
+def _nested_stmt_lists(stmt: ast.stmt) -> tuple[list[ast.stmt], ...]:
+    match stmt:
+        case ast.If() | ast.For() | ast.AsyncFor() | ast.While():
+            return tuple((part for part in (stmt.body, stmt.orelse) if part))
+        case ast.With() | ast.AsyncWith():
+            return (stmt.body,) if stmt.body else ()
+        case ast.Try() | ast.TryStar():
+            parts = [part for part in (stmt.body, stmt.orelse, stmt.finalbody) if part]
+            parts.extend((handler.body for handler in stmt.handlers if handler.body))
+            return tuple(parts)
     return ()
-
-
-@_nested_stmt_lists.register(ast.If)
-@_nested_stmt_lists.register(ast.For)
-@_nested_stmt_lists.register(ast.AsyncFor)
-@_nested_stmt_lists.register(ast.While)
-def _nested_stmt_lists_branch(
-    stmt: ast.If | ast.For | ast.AsyncFor | ast.While,
-) -> tuple[list[ast.stmt], ...]:
-    return tuple(part for part in (stmt.body, stmt.orelse) if part)
-
-
-@_nested_stmt_lists.register(ast.With)
-@_nested_stmt_lists.register(ast.AsyncWith)
-def _nested_stmt_lists_with(stmt: ast.With | ast.AsyncWith) -> tuple[list[ast.stmt], ...]:
-    return (stmt.body,) if stmt.body else ()
-
-
-@_nested_stmt_lists.register(ast.Try)
-@_nested_stmt_lists.register(ast.TryStar)
-def _nested_stmt_lists_try(stmt: ast.Try | ast.TryStar) -> tuple[list[ast.stmt], ...]:
-    parts = [part for part in (stmt.body, stmt.orelse, stmt.finalbody) if part]
-    parts.extend(handler.body for handler in stmt.handlers if handler.body)
-    return tuple(parts)
 
 
 def _as_if_stmt(_stmt: ast.stmt) -> ast.If | None:
@@ -744,55 +705,23 @@ class _DeclaredOwnerClass:
         return (self.module_name, self.owner_qualname)
 
 
-@singledispatch
-def _collect_classes_in_stmt(
-    _stmt: ast.stmt,
-    _prefix: tuple[str, ...],
-    _out: list[tuple[str, ast.ClassDef]],
-) -> None:
-    return
+def _collect_classes_in_stmt(stmt: ast.stmt, prefix: tuple[str, ...], out: list[tuple[str, ast.ClassDef]]) -> None:
+    match stmt:
+        case ast.ClassDef():
+            next_prefix = (*prefix, stmt.name)
+            out.append(('.'.join(next_prefix), stmt))
+            for child in stmt.body:
+                _collect_classes_in_stmt(child, next_prefix, out)
 
 
-@_collect_classes_in_stmt.register(ast.ClassDef)
-def _collect_classes_in_classdef(
-    stmt: ast.ClassDef,
-    prefix: tuple[str, ...],
-    out: list[tuple[str, ast.ClassDef]],
-) -> None:
-    next_prefix = (*prefix, stmt.name)
-    out.append((".".join(next_prefix), stmt))
-    for child in stmt.body:
-        _collect_classes_in_stmt(child, next_prefix, out)
-
-
-@singledispatch
-def _collect_consumer_funcs_in_stmt(
-    _stmt: ast.stmt,
-    _class_prefix: tuple[str, ...],
-    _out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]],
-) -> None:
-    return
-
-
-@_collect_consumer_funcs_in_stmt.register(ast.ClassDef)
-def _collect_consumer_funcs_in_classdef(
-    stmt: ast.ClassDef,
-    class_prefix: tuple[str, ...],
-    out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]],
-) -> None:
-    next_prefix = (*class_prefix, stmt.name)
-    for child in stmt.body:
-        _collect_consumer_funcs_in_stmt(child, next_prefix, out)
-
-
-@_collect_consumer_funcs_in_stmt.register(ast.FunctionDef)
-@_collect_consumer_funcs_in_stmt.register(ast.AsyncFunctionDef)
-def _collect_consumer_funcs_in_funcdef(
-    stmt: ast.FunctionDef | ast.AsyncFunctionDef,
-    class_prefix: tuple[str, ...],
-    out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]],
-) -> None:
-    out.append((".".join((*class_prefix, stmt.name)), stmt))
+def _collect_consumer_funcs_in_stmt(stmt: ast.stmt, class_prefix: tuple[str, ...], out: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]]) -> None:
+    match stmt:
+        case ast.ClassDef():
+            next_prefix = (*class_prefix, stmt.name)
+            for child in stmt.body:
+                _collect_consumer_funcs_in_stmt(child, next_prefix, out)
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            out.append(('.'.join((*class_prefix, stmt.name)), stmt))
 
 
 @singledispatch
@@ -805,14 +734,11 @@ def _as_str_hit(value: str) -> str | None:
     return value
 
 
-@singledispatch
-def _load_name_id(_node: ast.AST) -> str | None:
+def _load_name_id(node: ast.AST) -> str | None:
+    match node:
+        case ast.Name():
+            return node.id if _is_load_ctx(node.ctx) else None
     return None
-
-
-@_load_name_id.register(ast.Name)
-def _load_name_id_name(node: ast.Name) -> str | None:
-    return node.id if _is_load_ctx(node.ctx) else None
 
 
 def _is_load_ctx(_ctx: ast.expr_context) -> bool:
@@ -823,44 +749,32 @@ def _store_name_id(_node: ast.AST) -> str | None:
     return name_id(_node)
 
 
-@singledispatch
-def _call_func(_node: ast.AST) -> ast.expr | None:
+def _call_func(node: ast.AST) -> ast.expr | None:
+    match node:
+        case ast.Call():
+            return node.func
     return None
 
 
-@_call_func.register(ast.Call)
-def _call_func_hit(node: ast.Call) -> ast.expr | None:
-    return node.func
-
-
-@singledispatch
-def _dotted_expr_parts(_node: ast.AST) -> tuple[str, ...] | None:
+def _dotted_expr_parts(node: ast.AST) -> tuple[str, ...] | None:
+    match node:
+        case ast.Name():
+            return (node.id,)
+        case ast.Attribute():
+            base = _dotted_expr_parts(node.value)
+            if base is None:
+                return None
+            return (*base, node.attr)
+        case ast.Constant():
+            text = _as_str(node.value)
+            if text is None:
+                return None
+            try:
+                parsed = ast.parse(text, mode='eval')
+            except SyntaxError:
+                return None
+            return _dotted_expr_parts(parsed.body)
     return None
-
-
-@_dotted_expr_parts.register(ast.Name)
-def _dotted_expr_parts_name(node: ast.Name) -> tuple[str, ...] | None:
-    return (node.id,)
-
-
-@_dotted_expr_parts.register(ast.Attribute)
-def _dotted_expr_parts_attr(node: ast.Attribute) -> tuple[str, ...] | None:
-    base = _dotted_expr_parts(node.value)
-    if base is None:
-        return None
-    return (*base, node.attr)
-
-
-@_dotted_expr_parts.register(ast.Constant)
-def _dotted_expr_parts_constant(node: ast.Constant) -> tuple[str, ...] | None:
-    text = _as_str(node.value)
-    if text is None:
-        return None
-    try:
-        parsed = ast.parse(text, mode="eval")
-    except SyntaxError:
-        return None
-    return _dotted_expr_parts(parsed.body)
 
 
 class _AttributeBaseNameCollector(ast.NodeVisitor):
@@ -891,37 +805,27 @@ class _ModuleBindings:
     resolve_import_from: Callable[..., str | None] | None
 
 
-@singledispatch
-def _record_module_stmt(_stmt: ast.stmt, _bindings: _ModuleBindings) -> None:
-    return
-
-
-@_record_module_stmt.register(ast.ClassDef)
-def _record_module_classdef(stmt: ast.ClassDef, bindings: _ModuleBindings) -> None:
-    bindings.local_classes.add(stmt.name)
-
-
-@_record_module_stmt.register(ast.Import)
-def _record_module_import(stmt: ast.Import, bindings: _ModuleBindings) -> None:
-    for alias in stmt.names:
-        bound_alias = alias.asname or alias.name.split(".", 1)[0]
-        target_module = alias.name if alias.asname else bound_alias
-        bindings.module_aliases[bound_alias] = target_module
-
-
-@_record_module_stmt.register(ast.ImportFrom)
-def _record_module_import_from(stmt: ast.ImportFrom, bindings: _ModuleBindings) -> None:
-    resolver = bindings.resolve_import_from
-    if resolver is None:
-        return
-    resolved_module = resolver(imported_module=stmt.module, level=stmt.level)
-    if not resolved_module:
-        return
-    for alias in stmt.names:
-        if alias.name == "*":
-            continue
-        bound = alias.asname or alias.name
-        bindings.import_bindings[bound] = (resolved_module, alias.name)
+def _record_module_stmt(stmt: ast.stmt, bindings: _ModuleBindings) -> None:
+    match stmt:
+        case ast.ClassDef():
+            bindings.local_classes.add(stmt.name)
+        case ast.Import():
+            for alias in stmt.names:
+                bound_alias = alias.asname or alias.name.split('.', 1)[0]
+                target_module = alias.name if alias.asname else bound_alias
+                bindings.module_aliases[bound_alias] = target_module
+        case ast.ImportFrom():
+            resolver = bindings.resolve_import_from
+            if resolver is None:
+                return
+            resolved_module = resolver(imported_module=stmt.module, level=stmt.level)
+            if not resolved_module:
+                return
+            for alias in stmt.names:
+                if alias.name == '*':
+                    continue
+                bound = alias.asname or alias.name
+                bindings.import_bindings[bound] = (resolved_module, alias.name)
 
 
 class _ModuleTypeResolver:
@@ -1062,40 +966,25 @@ class _ReceiverBindingState:
         self.has_unproved_binding = True
 
 
-@singledispatch
 def _scan_receiver_stmt(_stmt: ast.stmt, _state: _ReceiverBindingState) -> None:
-    for nested in _nested_stmt_lists(_stmt):
-        for child in nested:
-            _scan_receiver_stmt(child, _state)
-
-
-@_scan_receiver_stmt.register(ast.FunctionDef)
-@_scan_receiver_stmt.register(ast.AsyncFunctionDef)
-@_scan_receiver_stmt.register(ast.ClassDef)
-def _scan_receiver_nested_def(
-    _stmt: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-    _state: _ReceiverBindingState,
-) -> None:
-    return
-
-
-@_scan_receiver_stmt.register(ast.AnnAssign)
-def _scan_receiver_ann_assign(
-    stmt: ast.AnnAssign, state: _ReceiverBindingState
-) -> None:
-    if _store_name_id(stmt.target) == state.receiver:
-        state.record_expr(stmt.annotation)
-
-
-@_scan_receiver_stmt.register(ast.Assign)
-def _scan_receiver_assign(stmt: ast.Assign, state: _ReceiverBindingState) -> None:
-    for target in stmt.targets:
-        if _store_name_id(target) == state.receiver:
-            callee = _call_func(stmt.value)
-            if callee is None:
-                state.record_unproved()
-            else:
-                state.record_expr(callee)
+    match _stmt:
+        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+            return
+        case ast.AnnAssign():
+            if _store_name_id(_stmt.target) == _state.receiver:
+                _state.record_expr(_stmt.annotation)
+        case ast.Assign():
+            for target in _stmt.targets:
+                if _store_name_id(target) == _state.receiver:
+                    callee = _call_func(_stmt.value)
+                    if callee is None:
+                        _state.record_unproved()
+                    else:
+                        _state.record_expr(callee)
+        case _:
+            for nested in _nested_stmt_lists(_stmt):
+                for child in nested:
+                    _scan_receiver_stmt(child, _state)
 
 
 def _collect_receiver_bindings(

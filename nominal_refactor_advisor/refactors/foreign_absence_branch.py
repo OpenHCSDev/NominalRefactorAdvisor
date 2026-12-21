@@ -145,7 +145,6 @@ from nominal_refactor_advisor.refactors.type_test_dispatch import (
     require_non_trampoline_dispatch,
     _trivial_pure_return,
 )
-from functools import singledispatch
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty, ConstantProperty
 
 NON_CONCRETE_OWNER_BASES = frozenset(
@@ -2888,25 +2887,20 @@ class _AbsenceTrampolineBodyAudit(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-@singledispatch
 def _simple_trampoline_stmt_probe(node: ast.AST, param_names: frozenset[str]):
-    del node, param_names
-    return False
-
-@_simple_trampoline_stmt_probe.register(ast.Return)
-def _simple_trampoline_stmt_probe_return(node: ast.Return, param_names: frozenset[str]):
-    del node
-    return True
-
-@_simple_trampoline_stmt_probe.register(ast.Expr)
-def _simple_trampoline_stmt_probe_expr(node: ast.Expr, param_names: frozenset[str]):
-    call = _expr_call(node.value)
-    callee = None if call is None else _expr_name_id(call.func)
-    return callee is not None and callee in param_names
-
-@_simple_trampoline_stmt_probe.register(ast.If)
-def _simple_trampoline_stmt_probe_if(node: ast.If, param_names: frozenset[str]):
-    return all((_is_simple_trampoline_stmt(child, param_names) for child in (*node.body, *node.orelse)))
+    match node:
+        case ast.Return():
+            del node
+            return True
+        case ast.Expr():
+            call = _expr_call(node.value)
+            callee = None if call is None else _expr_name_id(call.func)
+            return callee is not None and callee in param_names
+        case ast.If():
+            return all((_is_simple_trampoline_stmt(child, param_names) for child in (*node.body, *node.orelse)))
+        case _:
+            del node, param_names
+            return False
 
 
 def _is_simple_trampoline_stmt(stmt: ast.stmt, param_names: frozenset[str]) -> bool:

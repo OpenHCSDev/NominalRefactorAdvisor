@@ -15,34 +15,26 @@ from __future__ import annotations
 
 import ast
 import re
-from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Mapping, Callable, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import singledispatch
 from enum import Enum, IntEnum, StrEnum
-from pathlib import Path
 from typing import Protocol
 
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
-    CollectedFamilyCacheContext,
     ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
 )
 from nominal_refactor_advisor.declared_family import DeclaredFamily
 from nominal_refactor_advisor.class_index import (
     NoDataclassDeclaration,
     CompactClassFamilyIndex,
     CompactIndexedClass,
-    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
     SingleProjectionSpecDetector,
     path_outside_scope as _path_outside_scope,
-    CompactProjectionGroups,
-    DetectorConfig,
     finding_spec_template,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
@@ -52,9 +44,6 @@ from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorCo
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registration_facets import _string_constant
-from nominal_refactor_advisor.refactors.anti_cheat_codemods import (
-    evaluate_inline_delegating_wrapper_finding,
-)
 from nominal_refactor_advisor.refactors.collapse_mixin import (
     evaluate_collapse_mixin_finding,
 )
@@ -64,9 +53,7 @@ from nominal_refactor_advisor.refactors.finding_recipes import (
     FindingRecipeSynthesizer,
     PrimaryEvidenceActionKeysMixin,
 )
-from nominal_refactor_advisor.codemod_operations import RefactorRecipeOperation
 from nominal_refactor_advisor.codemod_selection_context import CodemodSelectorContext
-from nominal_refactor_advisor.codemod_selector_models import SourceRewriteTarget
 from nominal_refactor_advisor.refactors.collapse_mixin import CollapseSingleConsumerMixinOperation
 from nominal_refactor_advisor.refactors.false_distinctions import ClassTargetFindingRecipeSynthesizer
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
@@ -178,14 +165,11 @@ def _is_str_literal_value_str(_value: str) -> bool:
     return True
 
 
-@singledispatch
-def _is_str_constant_expr(_expr: ast.expr) -> bool:
+def _is_str_constant_expr(expr: ast.expr) -> bool:
+    match expr:
+        case ast.Constant():
+            return _is_str_literal_value(expr.value)
     return False
-
-
-@_is_str_constant_expr.register(ast.Constant)
-def _is_str_constant_expr_const(expr: ast.Constant) -> bool:
-    return _is_str_literal_value(expr.value)
 
 
 @singledispatch
@@ -221,15 +205,11 @@ def _method_has_substantive_body(method: ast.FunctionDef | ast.AsyncFunctionDef)
     )
 
 
-@singledispatch
-def _stmt_is_substantive_method(_stmt: ast.stmt) -> bool:
+def _stmt_is_substantive_method(stmt: ast.stmt) -> bool:
+    match stmt:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            return _method_has_substantive_body(stmt)
     return False
-
-
-@_stmt_is_substantive_method.register(ast.FunctionDef)
-@_stmt_is_substantive_method.register(ast.AsyncFunctionDef)
-def _stmt_is_substantive_method_fn(stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return _method_has_substantive_body(stmt)
 
 
 def _class_has_substantive_method(cls_node: ast.ClassDef) -> bool:

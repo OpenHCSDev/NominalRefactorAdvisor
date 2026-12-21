@@ -32,7 +32,6 @@ from nominal_refactor_advisor.diff_gate_findings import DiffGateFinding
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.query_ast_probes import _ConstantValueAdapter
 from nominal_refactor_advisor.string_identity import TextSite, TextSiteFinding
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
@@ -206,22 +205,19 @@ class RememberedFactSites(FunctionDefVisitorMixin, ast.NodeVisitor):
         return owner if node.attr == "__version__" and owner in self.imported else ""
 
 
-@singledispatch
 def _import_aliases_probe(node: ast.AST) -> list[ast.alias]:
-    del node
-    return []
-
-@_import_aliases_probe.register(ast.Import)
-def _import_aliases_probe_import(node: ast.Import) -> list[ast.alias]:
-    _result: list[ast.alias] = []
-    _result.extend(node.names)
-    return _result
-
-@_import_aliases_probe.register(ast.ImportFrom)
-def _import_aliases_probe_importfrom(node: ast.ImportFrom) -> list[ast.alias]:
-    _result: list[ast.alias] = []
-    _result.extend(node.names)
-    return _result
+    match node:
+        case ast.Import():
+            _result: list[ast.alias] = []
+            _result.extend(node.names)
+            return _result
+        case ast.ImportFrom():
+            _result: list[ast.alias] = []
+            _result.extend(node.names)
+            return _result
+        case _:
+            del node
+            return []
 
 
 @dataclass(frozen=True)

@@ -17,7 +17,6 @@ from nominal_refactor_advisor.ast_projection import (
     ShallowAstNodeProbe,
 )
 from nominal_refactor_advisor.query_records import ForeignValueAdapter
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast, is_ast
 
 _PASSTHROUGH_ITER_FUNCS: frozenset[str] = frozenset(
@@ -473,18 +472,15 @@ class _ConstructionAssignProbe(ShallowAstNodeProbe):
 
 
 
-@singledispatch
 def _statement_call_probe(node: ast.AST) -> ast.Call | None:
-    del node
-    return None
-
-@_statement_call_probe.register(ast.Call)
-def _statement_call_probe_call(node: ast.Call) -> ast.Call | None:
-    return node
-
-@_statement_call_probe.register(ast.Await)
-def _statement_call_probe_await(node: ast.Await) -> ast.Call | None:
-    return as_ast(node.value, ast.Call)
+    match node:
+        case ast.Call():
+            return node
+        case ast.Await():
+            return as_ast(node.value, ast.Call)
+        case _:
+            del node
+            return None
 
 
 class _ModuleSyntaxProbe(AstNodeVisitor):
@@ -691,34 +687,29 @@ def _self_call(node: ast.expr, leading: str) -> str:
 
 
 
-@singledispatch
 def _answered_value_probe(node: ast.AST, leading: str) -> tuple[str, str]:
-    del node, leading
-    return ('', '')
-
-@_answered_value_probe.register(ast.BoolOp)
-def _answered_value_probe_boolop(node: ast.BoolOp, leading: str) -> tuple[str, str]:
-    _result: tuple[str, str] = ('', '')
-    if is_ast(node.op, ast.Or) and len(node.values) == 2:
-        _result = (_self_call(node.values[0], leading), '`or` default')
-    return _result
-
-@_answered_value_probe.register(ast.IfExp)
-def _answered_value_probe_ifexp(node: ast.IfExp, leading: str) -> tuple[str, str]:
-    sibling = _self_call(node.body, leading) or _self_call(node.orelse, leading)
-    return (sibling, 'conditional default')
-
-@_answered_value_probe.register(ast.Call)
-def _answered_value_probe_call(node: ast.Call, leading: str) -> tuple[str, str]:
-    _result: tuple[str, str] = ('', '')
-    sibling = _self_call(node, leading)
-    convert = _bare_name_id(node.func)
-    if sibling and (not sibling.startswith('_')):
-        _result = (sibling, 'no fallback (an alias)')
-    elif convert and _passes_one_value(node):
-        inner = _self_call(node.args[0], leading)
-        _result = (inner, f'its result converted by `{convert}`') if inner else ('', '')
-    return _result
+    match node:
+        case ast.BoolOp():
+            _result: tuple[str, str] = ('', '')
+            if is_ast(node.op, ast.Or) and len(node.values) == 2:
+                _result = (_self_call(node.values[0], leading), '`or` default')
+            return _result
+        case ast.IfExp():
+            sibling = _self_call(node.body, leading) or _self_call(node.orelse, leading)
+            return (sibling, 'conditional default')
+        case ast.Call():
+            _result: tuple[str, str] = ('', '')
+            sibling = _self_call(node, leading)
+            convert = _bare_name_id(node.func)
+            if sibling and (not sibling.startswith('_')):
+                _result = (sibling, 'no fallback (an alias)')
+            elif convert and _passes_one_value(node):
+                inner = _self_call(node.args[0], leading)
+                _result = (inner, f'its result converted by `{convert}`') if inner else ('', '')
+            return _result
+        case _:
+            del node, leading
+            return ('', '')
 
 
 def _passes_one_value(call: ast.Call) -> bool:
@@ -726,26 +717,23 @@ def _passes_one_value(call: ast.Call) -> bool:
     return len(call.args) == 1 and not call.keywords
 
 
-@singledispatch
 def _answering_statement_probe(node: ast.AST, leading: str) -> tuple[str, str]:
-    del node, leading
-    return ('', '')
-
-@_answering_statement_probe.register(ast.Return)
-def _answering_statement_probe_return(node: ast.Return, leading: str) -> tuple[str, str]:
-    _result: tuple[str, str] = ('', '')
-    for value in optional_values(node):
-        _result = _answered_value_probe(value, leading)
-    return _result
-
-@_answering_statement_probe.register(ast.Try)
-def _answering_statement_probe_try(node: ast.Try, leading: str) -> tuple[str, str]:
-    _result: tuple[str, str] = ('', '')
-    returned = _ReturnedValueProbe.of(node.body)
-    handled = [_ReturnedValueProbe.returns(handler.body) for handler in node.handlers]
-    if returned is not None and handled == [True]:
-        _result = (_self_call(returned, leading), 'default on exception')
-    return _result
+    match node:
+        case ast.Return():
+            _result: tuple[str, str] = ('', '')
+            for value in optional_values(node):
+                _result = _answered_value_probe(value, leading)
+            return _result
+        case ast.Try():
+            _result: tuple[str, str] = ('', '')
+            returned = _ReturnedValueProbe.of(node.body)
+            handled = [_ReturnedValueProbe.returns(handler.body) for handler in node.handlers]
+            if returned is not None and handled == [True]:
+                _result = (_self_call(returned, leading), 'default on exception')
+            return _result
+        case _:
+            del node, leading
+            return ('', '')
 
 
 class _ReturnedValueProbe(ShallowAstNodeProbe):

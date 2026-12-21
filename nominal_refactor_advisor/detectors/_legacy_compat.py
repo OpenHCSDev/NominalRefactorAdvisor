@@ -22,11 +22,9 @@ from __future__ import annotations
 
 import ast
 import re
-from abc import abstractmethod
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import (
     ExpressionReference,
@@ -35,31 +33,24 @@ from nominal_refactor_advisor.ast_projection import (
 )
 from nominal_refactor_advisor.ast_tools import (
     AstFreeCollectedFamily,
-    CollectedFamilyCacheContext,
     ParsedModule,
-    ParsedModuleSet,
-    collect_family_items,
 )
 from nominal_refactor_advisor.class_index import (
     CompactClassFamilyIndex,
-    CompactModuleClassProjectionFamily,
 )
 from nominal_refactor_advisor.detectors._base import (
     SingleProjectionSpecDetector,
-    CompactProjectionGroups,
-    DetectorConfig,
     finding_spec_template,
 )
 from nominal_refactor_advisor.detectors._dispatch_tables import (
     _CaughtExceptionNamesProbe,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import is_test_module_path
-from nominal_refactor_advisor.models import RefactorFinding, SourceLocation
+from nominal_refactor_advisor.models import SourceLocation
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.registration_facets import _string_constant
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.value_graph import FastSlottedState
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import as_ast
@@ -451,21 +442,18 @@ class _MatchCaseStringCollector(ShallowAstNodeProbe):
             self.visit(node.pattern)
 
 
-@singledispatch
 def _class_field_probe(node: ast.AST) -> str:
-    del node
-    return ''
-
-@_class_field_probe.register(ast.AnnAssign)
-def _class_field_probe_annassign(node: ast.AnnAssign) -> str:
-    return _bare_identifier(node.target)
-
-@_class_field_probe.register(ast.Assign)
-def _class_field_probe_assign(node: ast.Assign) -> str:
-    _result: str = ''
-    if len(node.targets) == 1:
-        _result = _bare_identifier(node.targets[0])
-    return _result
+    match node:
+        case ast.AnnAssign():
+            return _bare_identifier(node.target)
+        case ast.Assign():
+            _result: str = ''
+            if len(node.targets) == 1:
+                _result = _bare_identifier(node.targets[0])
+            return _result
+        case _:
+            del node
+            return ''
 
 
 @dataclass(slots=True)

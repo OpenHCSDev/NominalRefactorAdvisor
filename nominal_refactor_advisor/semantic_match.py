@@ -944,33 +944,24 @@ def iter_ast_nodes(root: ast.AST, node_type: type[AstT]) -> Iterator[AstT]:
             stack.extend(reversed(children))
 
 
-@singledispatch
 def tuple_or_list_elts(node: object) -> tuple[ast.expr, ...] | None:
     """Return `.elts` of an `ast.Tuple` or `ast.List`, else `None`."""
-
-    del node
-    return None
-
-
-@tuple_or_list_elts.register(ast.Tuple)
-@tuple_or_list_elts.register(ast.List)
-def _tuple_or_list_elts_seq(node: ast.Tuple | ast.List) -> tuple[ast.expr, ...]:
-    return tuple(node.elts)
+    match node:
+        case ast.Tuple() | ast.List():
+            return tuple(node.elts)
+        case _:
+            del node
+            return None
 
 
-@singledispatch
 def sequence_elts(node: object) -> tuple[ast.expr, ...] | None:
     """Return `.elts` of an `ast.Tuple`, `ast.List`, or `ast.Set`, else `None`."""
-
-    del node
-    return None
-
-
-@sequence_elts.register(ast.Tuple)
-@sequence_elts.register(ast.List)
-@sequence_elts.register(ast.Set)
-def _sequence_elts_seq(node: ast.Tuple | ast.List | ast.Set) -> tuple[ast.expr, ...]:
-    return tuple(node.elts)
+    match node:
+        case ast.Tuple() | ast.List() | ast.Set():
+            return tuple(node.elts)
+        case _:
+            del node
+            return None
 
 
 def is_load_context(ctx: ast.expr_context) -> bool:

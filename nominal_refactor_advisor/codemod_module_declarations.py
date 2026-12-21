@@ -91,7 +91,6 @@ from nominal_refactor_advisor.public_exports import (
 from nominal_refactor_advisor.semantic_match import single_item
 from nominal_refactor_advisor.source_index import SourceFileDigest
 from typing import Any
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.descriptor_algebra import AliasProperty
 
@@ -1155,25 +1154,16 @@ class UnpackedAssignedSourceTopLevelDeclaration(
         )
 
 
-@singledispatch
 def _conditional_branch_statement_probe(node: ast.AST):
-    del node
-    return False
-
-@_conditional_branch_statement_probe.register(ast.FunctionDef)
-@_conditional_branch_statement_probe.register(ast.AsyncFunctionDef)
-@_conditional_branch_statement_probe.register(ast.ClassDef)
-@_conditional_branch_statement_probe.register(ast.Assign)
-@_conditional_branch_statement_probe.register(ast.AnnAssign)
-@_conditional_branch_statement_probe.register(ast.TypeAlias)
-@_conditional_branch_statement_probe.register(ast.Pass)
-def _conditional_branch_statement_probe_functiondef(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Assign | ast.AnnAssign | ast.TypeAlias | ast.Pass):
-    del node
-    return True
-
-@_conditional_branch_statement_probe.register(ast.If)
-def _conditional_branch_statement_probe_if(node: ast.If):
-    return _all_conditional_branch_declarations((*node.body, *node.orelse))
+    match node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Assign() | ast.AnnAssign() | ast.TypeAlias() | ast.Pass():
+            del node
+            return True
+        case ast.If():
+            return _all_conditional_branch_declarations((*node.body, *node.orelse))
+        case _:
+            del node
+            return False
 
 
 def _all_conditional_branch_declarations(statements: Iterable[ast.stmt]) -> bool:
@@ -2084,30 +2074,27 @@ _OPTIONAL_IMPORT_HELPER_NAMES: frozenset[str] = frozenset(
 )
 
 
-@singledispatch
 def _single_binding_assign_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
-    del node
-    return None
-
-@_single_binding_assign_probe.register(ast.Assign)
-def _single_binding_assign_probe_assign(node: ast.Assign) -> tuple[str, ast.expr] | None:
-    _result: tuple[str, ast.expr] | None = None
-    if len(node.targets) != 1:
-        return _result
-    name = ExpressionReference.decoded(node.targets[0]).identifier
-    if name is not None:
-        _result = (name, node.value)
-    return _result
-
-@_single_binding_assign_probe.register(ast.AnnAssign)
-def _single_binding_assign_probe_annassign(node: ast.AnnAssign) -> tuple[str, ast.expr] | None:
-    _result: tuple[str, ast.expr] | None = None
-    name = ExpressionReference.decoded(node.target).identifier
-    if name is None:
-        return _result
-    for value in optional_values(node):
-        _result = (name, value)
-    return _result
+    match node:
+        case ast.Assign():
+            _result: tuple[str, ast.expr] | None = None
+            if len(node.targets) != 1:
+                return _result
+            name = ExpressionReference.decoded(node.targets[0]).identifier
+            if name is not None:
+                _result = (name, node.value)
+            return _result
+        case ast.AnnAssign():
+            _result: tuple[str, ast.expr] | None = None
+            name = ExpressionReference.decoded(node.target).identifier
+            if name is None:
+                return _result
+            for value in optional_values(node):
+                _result = (name, value)
+            return _result
+        case _:
+            del node
+            return None
 
 
 class _OptionalImportCallProbe(ShallowAstNodeProbe):

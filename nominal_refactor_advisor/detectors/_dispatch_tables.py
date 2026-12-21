@@ -38,7 +38,6 @@ from nominal_refactor_advisor.detectors._restated_facts import (
     SingleFamilyRestatedFactDetector,
 )
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.finding_recipe_actions import FindingRecipeActionKey
 from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.needed_input import NeededInput
 from nominal_refactor_advisor.observation_shapes import RestatingSite
@@ -57,7 +56,6 @@ from nominal_refactor_advisor.restated_fact_observations import (
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
 from nominal_refactor_advisor.refactor_concepts import NominalBoundaryConcept
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import is_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
@@ -88,26 +86,23 @@ class _DictLiteralUnwrapProbe(ShallowAstNodeProbe):
         return probe.dict_node
 
 
-@singledispatch
 def _kind_key_label_probe(node: ast.AST) -> str | None:
-    del node
-    return None
-
-@_kind_key_label_probe.register(ast.Constant)
-def _kind_key_label_probe_constant(node: ast.Constant) -> str | None:
-    _result: str | None = None
-    if isinstance(node.value, str):
-        _result = node.value
-    return _result
-
-@_kind_key_label_probe.register(ast.Attribute)
-def _kind_key_label_probe_attribute(node: ast.Attribute) -> str | None:
-    _result: str | None = None
-    if node.attr == 'declared_name':
-        chain = ExpressionReference.decoded(node).attribute_chain
-        if chain:
-            _result = '.'.join(chain)
-    return _result
+    match node:
+        case ast.Constant():
+            _result: str | None = None
+            if isinstance(node.value, str):
+                _result = node.value
+            return _result
+        case ast.Attribute():
+            _result: str | None = None
+            if node.attr == 'declared_name':
+                chain = ExpressionReference.decoded(node).attribute_chain
+                if chain:
+                    _result = '.'.join(chain)
+            return _result
+        case _:
+            del node
+            return None
 
 
 class _HandlerValueProbe(ShallowAstNodeProbe):
@@ -140,30 +135,27 @@ class _HandlerValueProbe(ShallowAstNodeProbe):
         return probe.is_handler
 
 
-@singledispatch
 def _table_assignment_probe(node: ast.AST) -> tuple[str, ast.expr] | None:
-    del node
-    return None
-
-@_table_assignment_probe.register(ast.AnnAssign)
-def _table_assignment_probe_annassign(node: ast.AnnAssign) -> tuple[str, ast.expr] | None:
-    _result: tuple[str, ast.expr] | None = None
-    target_name = ExpressionReference.decoded(node.target).identifier
-    if target_name is None:
-        return _result
-    for val in optional_values(node):
-        _result = (target_name, val)
-    return _result
-
-@_table_assignment_probe.register(ast.Assign)
-def _table_assignment_probe_assign(node: ast.Assign) -> tuple[str, ast.expr] | None:
-    _result: tuple[str, ast.expr] | None = None
-    if len(node.targets) != 1:
-        return _result
-    target_name = ExpressionReference.decoded(node.targets[0]).identifier
-    if target_name is not None:
-        _result = (target_name, node.value)
-    return _result
+    match node:
+        case ast.AnnAssign():
+            _result: tuple[str, ast.expr] | None = None
+            target_name = ExpressionReference.decoded(node.target).identifier
+            if target_name is None:
+                return _result
+            for val in optional_values(node):
+                _result = (target_name, val)
+            return _result
+        case ast.Assign():
+            _result: tuple[str, ast.expr] | None = None
+            if len(node.targets) != 1:
+                return _result
+            target_name = ExpressionReference.decoded(node.targets[0]).identifier
+            if target_name is not None:
+                _result = (target_name, node.value)
+            return _result
+        case _:
+            del node
+            return None
 
 
 class _TableLookupProbe(ShallowAstNodeProbe):

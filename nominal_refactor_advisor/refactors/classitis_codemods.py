@@ -84,7 +84,6 @@ from nominal_refactor_advisor.refactors.horizontal_collapse import (
     _TextSpanEdit,
 )
 from nominal_refactor_advisor.refactors.record_contracts import RecordContractIndex
-from functools import singledispatch
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 from nominal_refactor_advisor.semantic_match import iter_ast_nodes
 
@@ -487,52 +486,44 @@ def _is_classvar_annotation_text(ann_src: str) -> bool:
     return ann_src == "ClassVar" or ann_src.startswith("ClassVar[") or ".ClassVar[" in ann_src
 
 
-@singledispatch
 def _constant_return_value_probe(node: ast.AST):
-    del node
-    return False
-
-@_constant_return_value_probe.register(ast.Constant)
-def _constant_return_value_probe_constant(node: ast.Constant):
-    del node
-    return True
-
-@_constant_return_value_probe.register(ast.Name)
-def _constant_return_value_probe_name(node: ast.Name):
-    return node.id not in ('self', 'cls')
-
-@_constant_return_value_probe.register(ast.Attribute)
-def _constant_return_value_probe_attribute(node: ast.Attribute):
-    return _constant_return_value_probe(node.value) and _simple_subject_expr(node)
+    match node:
+        case ast.Constant():
+            del node
+            return True
+        case ast.Name():
+            return node.id not in ('self', 'cls')
+        case ast.Attribute():
+            return _constant_return_value_probe(node.value) and _simple_subject_expr(node)
+        case _:
+            del node
+            return False
 
 
-@singledispatch
 def _trivial_return_stmt_probe(node: ast.AST):
-    del node
-    return (False, False, [])
-
-@_trivial_return_stmt_probe.register(ast.Expr)
-def _trivial_return_stmt_probe_expr(node: ast.Expr):
-    _r_is_docstring = False
-    _r_is_constant_return = False
-    _r_return_values: list[ast.expr] = []
-    if _constant_return_value_probe(node.value):
-        _r_is_docstring = True
-    return (_r_is_docstring, _r_is_constant_return, _r_return_values)
-
-@_trivial_return_stmt_probe.register(ast.Return)
-def _trivial_return_stmt_probe_return(node: ast.Return):
-    _r_is_docstring = False
-    _r_is_constant_return = False
-    _r_return_values: list[ast.expr] = []
-    opt_vals = optional_values(node)
-    if len(opt_vals) != 1:
-        return (_r_is_docstring, _r_is_constant_return, _r_return_values)
-    ret_val = opt_vals[0]
-    if _constant_return_value_probe(ret_val):
-        _r_is_constant_return = True
-        _r_return_values.append(ret_val)
-    return (_r_is_docstring, _r_is_constant_return, _r_return_values)
+    match node:
+        case ast.Expr():
+            _r_is_docstring = False
+            _r_is_constant_return = False
+            _r_return_values: list[ast.expr] = []
+            if _constant_return_value_probe(node.value):
+                _r_is_docstring = True
+            return (_r_is_docstring, _r_is_constant_return, _r_return_values)
+        case ast.Return():
+            _r_is_docstring = False
+            _r_is_constant_return = False
+            _r_return_values: list[ast.expr] = []
+            opt_vals = optional_values(node)
+            if len(opt_vals) != 1:
+                return (_r_is_docstring, _r_is_constant_return, _r_return_values)
+            ret_val = opt_vals[0]
+            if _constant_return_value_probe(ret_val):
+                _r_is_constant_return = True
+                _r_return_values.append(ret_val)
+            return (_r_is_docstring, _r_is_constant_return, _r_return_values)
+        case _:
+            del node
+            return (False, False, [])
 
 
 def _extract_trivial_tag_method_decl(

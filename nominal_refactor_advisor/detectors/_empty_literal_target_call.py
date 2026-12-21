@@ -8,18 +8,15 @@ targets silently turns the policy scope into a no-op (`IMPL-10`).
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 from nominal_refactor_advisor.ast_projection import ExpressionReference
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     ParsedModule,
-    ParsedModuleSet,
 )
 from nominal_refactor_advisor.detectors._base import (
-    DetectorConfig,
     FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import (
@@ -28,7 +25,6 @@ from nominal_refactor_advisor.detectors._relocation_escapes import (
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
 from nominal_refactor_advisor.foreign_family import FunctionDefinition
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import (
@@ -36,7 +32,6 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     ScanSiteFamily,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast
 
 
@@ -48,18 +43,15 @@ class TargetContextFacts:
     nonempty_first_arg_methods: frozenset[str]
 
 
-@singledispatch
 def _empty_collection_probe(node: ast.AST):
-    del node
-    return False
-
-@_empty_collection_probe.register(ast.Tuple)
-def _empty_collection_probe_tuple(node: ast.Tuple):
-    return len(node.elts) == 0
-
-@_empty_collection_probe.register(ast.List)
-def _empty_collection_probe_list(node: ast.List):
-    return len(node.elts) == 0
+    match node:
+        case ast.Tuple():
+            return len(node.elts) == 0
+        case ast.List():
+            return len(node.elts) == 0
+        case _:
+            del node
+            return False
 
 
 def _with_call_arg_probe(node: ast.AST):

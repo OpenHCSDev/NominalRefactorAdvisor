@@ -31,7 +31,6 @@ from nominal_refactor_advisor.restated_fact_observations import (
     RestatingSiteModule,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import is_ast
 
 _TRAMPOLINE_PREFIXES = ("handle_", "when_has_", "for_row_")
@@ -64,48 +63,38 @@ def _non_receiver_param_names(method: FunctionNode) -> tuple[str, ...]:
 
 
 
-@singledispatch
 def _noop_expr_probe(node: ast.AST, param_names: frozenset[str]):
-    del node, param_names
-    return False
-
-@_noop_expr_probe.register(ast.Constant)
-def _noop_expr_probe_constant(node: ast.Constant, param_names: frozenset[str]):
-    return node.value is None
-
-@_noop_expr_probe.register(ast.Name)
-def _noop_expr_probe_name(node: ast.Name, param_names: frozenset[str]):
-    return node.id in param_names
-
-@_noop_expr_probe.register(ast.Tuple)
-def _noop_expr_probe_tuple(node: ast.Tuple, param_names: frozenset[str]):
-    del param_names
-    return bool(node.elts) and all(_noop_expr_probe(elt, frozenset()) for elt in node.elts)
+    match node:
+        case ast.Constant():
+            return node.value is None
+        case ast.Name():
+            return node.id in param_names
+        case ast.Tuple():
+            del param_names
+            return bool(node.elts) and all((_noop_expr_probe(elt, frozenset()) for elt in node.elts))
+        case _:
+            del node, param_names
+            return False
 
 
-@singledispatch
 def _noop_stmt_probe(node: ast.AST, param_names: frozenset[str]):
-    del node, param_names
-    return False
-
-@_noop_stmt_probe.register(ast.Pass)
-def _noop_stmt_probe_pass(node: ast.Pass, param_names: frozenset[str]):
-    del node
-    return True
-
-@_noop_stmt_probe.register(ast.Expr)
-def _noop_stmt_probe_expr(node: ast.Expr, param_names: frozenset[str]):
-    return ast.unparse(node.value) == '...'
-
-@_noop_stmt_probe.register(ast.Return)
-def _noop_stmt_probe_return(node: ast.Return, param_names: frozenset[str]):
-    _result = False
-    returned = optional_values(node)
-    if not returned:
-        _result = True
-        return _result
-    _result = _noop_expr_probe(returned[0], param_names)
-    return _result
+    match node:
+        case ast.Pass():
+            del node
+            return True
+        case ast.Expr():
+            return ast.unparse(node.value) == '...'
+        case ast.Return():
+            _result = False
+            returned = optional_values(node)
+            if not returned:
+                _result = True
+                return _result
+            _result = _noop_expr_probe(returned[0], param_names)
+            return _result
+        case _:
+            del node, param_names
+            return False
 
 
 def _is_delete_stmt(stmt: ast.stmt) -> bool:

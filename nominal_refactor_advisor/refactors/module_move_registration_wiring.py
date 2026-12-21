@@ -49,7 +49,6 @@ from nominal_refactor_advisor.refactors.module_move_redirects import (
 )
 from nominal_refactor_advisor.value_expression import CompactValueExpression
 from nominal_refactor_advisor.source_identity import PACKAGE_INIT_FILE_NAME
-from functools import singledispatch
 from nominal_refactor_advisor.semantic_match import as_ast
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
@@ -127,44 +126,32 @@ _INERT_REGISTRATION_BASE_NAMES = frozenset(
 )
 
 
-@singledispatch
 def _empty_dict_or_none_probe(node: ast.AST) -> bool:
-    del node
-    return False
-
-@_empty_dict_or_none_probe.register(ast.Dict)
-def _empty_dict_or_none_probe_dict(node: ast.Dict) -> bool:
-    return not node.keys
-
-@_empty_dict_or_none_probe.register(ast.Constant)
-def _empty_dict_or_none_probe_constant(node: ast.Constant) -> bool:
-    return node.value is None
-
-@_empty_dict_or_none_probe.register(ast.Call)
-def _empty_dict_or_none_probe_call(node: ast.Call) -> bool:
-    return ExpressionReference.decoded(node.func).qualified_name == 'dict' and (not node.args) and (not node.keywords)
+    match node:
+        case ast.Dict():
+            return not node.keys
+        case ast.Constant():
+            return node.value is None
+        case ast.Call():
+            return ExpressionReference.decoded(node.func).qualified_name == 'dict' and (not node.args) and (not node.keywords)
+        case _:
+            del node
+            return False
 
 
-@singledispatch
 def _empty_sequence_or_none_probe(node: ast.AST) -> bool:
-    del node
-    return False
-
-@_empty_sequence_or_none_probe.register(ast.Constant)
-def _empty_sequence_or_none_probe_constant(node: ast.Constant) -> bool:
-    return node.value is None
-
-@_empty_sequence_or_none_probe.register(ast.List)
-def _empty_sequence_or_none_probe_list(node: ast.List) -> bool:
-    return not node.elts
-
-@_empty_sequence_or_none_probe.register(ast.Tuple)
-def _empty_sequence_or_none_probe_tuple(node: ast.Tuple) -> bool:
-    return not node.elts
-
-@_empty_sequence_or_none_probe.register(ast.Call)
-def _empty_sequence_or_none_probe_call(node: ast.Call) -> bool:
-    return ExpressionReference.decoded(node.func).qualified_name in {'list', 'tuple'} and (not node.args) and (not node.keywords)
+    match node:
+        case ast.Constant():
+            return node.value is None
+        case ast.List():
+            return not node.elts
+        case ast.Tuple():
+            return not node.elts
+        case ast.Call():
+            return ExpressionReference.decoded(node.func).qualified_name in {'list', 'tuple'} and (not node.args) and (not node.keywords)
+        case _:
+            del node
+            return False
 
 
 class _StarredExprProbe(ShallowAstNodeProbe):
@@ -182,38 +169,35 @@ class _StarredExprProbe(ShallowAstNodeProbe):
         return probe.is_starred
 
 
-@singledispatch
 def _self_owned_registry_config_probe(node: ast.AST) -> bool:
-    del node
-    return False
-
-@_self_owned_registry_config_probe.register(ast.Constant)
-def _self_owned_registry_config_probe_constant(node: ast.Constant) -> bool:
-    return node.value is None
-
-@_self_owned_registry_config_probe.register(ast.Call)
-def _self_owned_registry_config_probe_call(node: ast.Call) -> bool:
-    _result: bool = False
-    if ExpressionReference.decoded(node.func).terminal_name != 'RegistryConfig':
-        return _result
-    if any((_StarredExprProbe.matches(arg) for arg in node.args)):
-        return _result
-    keywords = CallKeywords.of(node.keywords)
-    if keywords.splats:
-        return _result
-    kw_map = {entry.name: entry.value for entry in keywords.named}
-    dict_expr = kw_map.get('registry_dict')
-    if dict_expr is None and node.args:
-        dict_expr = node.args[0]
-    if dict_expr is None or not _empty_dict_or_none_probe(dict_expr):
-        return _result
-    sec_expr = kw_map.get('secondary_registries')
-    if sec_expr is None and len(node.args) >= 5:
-        sec_expr = node.args[4]
-    if sec_expr is not None and (not _empty_sequence_or_none_probe(sec_expr)):
-        return _result
-    _result = True
-    return _result
+    match node:
+        case ast.Constant():
+            return node.value is None
+        case ast.Call():
+            _result: bool = False
+            if ExpressionReference.decoded(node.func).terminal_name != 'RegistryConfig':
+                return _result
+            if any((_StarredExprProbe.matches(arg) for arg in node.args)):
+                return _result
+            keywords = CallKeywords.of(node.keywords)
+            if keywords.splats:
+                return _result
+            kw_map = {entry.name: entry.value for entry in keywords.named}
+            dict_expr = kw_map.get('registry_dict')
+            if dict_expr is None and node.args:
+                dict_expr = node.args[0]
+            if dict_expr is None or not _empty_dict_or_none_probe(dict_expr):
+                return _result
+            sec_expr = kw_map.get('secondary_registries')
+            if sec_expr is None and len(node.args) >= 5:
+                sec_expr = node.args[4]
+            if sec_expr is not None and (not _empty_sequence_or_none_probe(sec_expr)):
+                return _result
+            _result = True
+            return _result
+        case _:
+            del node
+            return False
 
 
 class _SelfOwnedRegistryAttrRule(Family, ABC, root=True):
@@ -1147,18 +1131,15 @@ def _dunder_path_name_probe(node: ast.AST) -> bool:
     return False if node is None else (node.id == '__path__')
 
 
-@singledispatch
 def _callee_terminal_name_probe(node: ast.AST) -> str | None:
-    del node
-    return None
-
-@_callee_terminal_name_probe.register(ast.Name)
-def _callee_terminal_name_probe_name(node: ast.Name) -> str | None:
-    return node.id
-
-@_callee_terminal_name_probe.register(ast.Attribute)
-def _callee_terminal_name_probe_attribute(node: ast.Attribute) -> str | None:
-    return node.attr
+    match node:
+        case ast.Name():
+            return node.id
+        case ast.Attribute():
+            return node.attr
+        case _:
+            del node
+            return None
 
 
 class _PackageDynamicSubmoduleDiscoveryProbe(ast.NodeVisitor):

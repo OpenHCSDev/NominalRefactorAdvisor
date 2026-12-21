@@ -8,9 +8,8 @@ the first time the `try` block fails, silently turning an error boundary into a 
 from __future__ import annotations
 
 import ast
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 import re
 
 from nominal_refactor_advisor.ast_field_decoders import exception_types
@@ -21,11 +20,8 @@ from nominal_refactor_advisor.ast_projection import (
 from nominal_refactor_advisor.ast_tools import (
     CollectedFamily,
     ParsedModule,
-    ParsedModuleSet,
 )
 from nominal_refactor_advisor.detectors._base import (
-    cached_class_def_to_modules,
-    DetectorConfig,
     FocusedCompactScopeContext,
 )
 from nominal_refactor_advisor.detectors._relocation_escapes import (
@@ -33,7 +29,6 @@ from nominal_refactor_advisor.detectors._relocation_escapes import (
     is_test_module_path,
 )
 from nominal_refactor_advisor.detectors._restated_facts import RestatedFact, _listed
-from nominal_refactor_advisor.models import RefactorFinding
 from nominal_refactor_advisor.observation_shapes import RestatingSite
 from nominal_refactor_advisor.patterns import PatternId
 from nominal_refactor_advisor.relocation_escape_observations import (
@@ -41,7 +36,6 @@ from nominal_refactor_advisor.relocation_escape_observations import (
     ScanSiteFamily,
 )
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from functools import singledispatch
 
 _KNOWN_NON_EXCEPTION_BASES = frozenset(
     {
@@ -109,25 +103,22 @@ class _BaseLeafProbe(ShallowAstNodeProbe):
         return probe.leaf
 
 
-@singledispatch
 def _caught_names_probe(node: ast.AST) -> list[str]:
-    del node
-    return []
-
-@_caught_names_probe.register(ast.Name)
-def _caught_names_probe_name(node: ast.Name) -> list[str]:
-    _result: list[str] = []
-    _result.append(node.id)
-    return _result
-
-@_caught_names_probe.register(ast.Tuple)
-def _caught_names_probe_tuple(node: ast.Tuple) -> list[str]:
-    _result: list[str] = []
-    for elt in node.elts:
-        name = ExpressionReference.decoded(elt).identifier
-        if name:
-            _result.append(name)
-    return _result
+    match node:
+        case ast.Name():
+            _result: list[str] = []
+            _result.append(node.id)
+            return _result
+        case ast.Tuple():
+            _result: list[str] = []
+            for elt in node.elts:
+                name = ExpressionReference.decoded(elt).identifier
+                if name:
+                    _result.append(name)
+            return _result
+        case _:
+            del node
+            return []
 
 
 def _iter_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:

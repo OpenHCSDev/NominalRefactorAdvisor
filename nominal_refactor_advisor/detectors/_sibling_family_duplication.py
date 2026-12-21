@@ -88,7 +88,6 @@ from nominal_refactor_advisor.role_suffixes import (
 )
 from nominal_refactor_advisor.source_location import SourceLocation
 from nominal_refactor_advisor.taxonomy import CapabilityTag, ObservationTag
-from functools import singledispatch
 from nominal_refactor_advisor.ast_projection import FunctionDefVisitorMixin
 
 _MIN_SIBLING_METHOD_COUNT = 3
@@ -1008,25 +1007,20 @@ def _numeric_constant_probe_fn(node: ast.AST) -> int | float | None:
     return number
 
 
-@singledispatch
 def _halving_operator_kind_probe(node: ast.AST):
-    del node
-    return ''
-
-@_halving_operator_kind_probe.register(ast.FloorDiv)
-def _halving_operator_kind_probe_floordiv(node: ast.FloorDiv):
-    del node
-    return 'floordiv'
-
-@_halving_operator_kind_probe.register(ast.Mult)
-def _halving_operator_kind_probe_mult(node: ast.Mult):
-    del node
-    return 'mult'
-
-@_halving_operator_kind_probe.register(ast.RShift)
-def _halving_operator_kind_probe_rshift(node: ast.RShift):
-    del node
-    return 'rshift'
+    match node:
+        case ast.FloorDiv():
+            del node
+            return 'floordiv'
+        case ast.Mult():
+            del node
+            return 'mult'
+        case ast.RShift():
+            del node
+            return 'rshift'
+        case _:
+            del node
+            return ''
 
 
 def _except_type_is_oom(handler: ast.ExceptHandler) -> bool:

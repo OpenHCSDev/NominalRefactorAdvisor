@@ -22,7 +22,7 @@ from abc import ABC, abstractmethod
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import singledispatch, cached_property
+from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 
@@ -35,7 +35,6 @@ from nominal_refactor_advisor.lexical_bindings import (
 from nominal_refactor_advisor.name_algebra import CLASS_NAME_ALGEBRA
 from nominal_refactor_advisor.ast_projection import (
     CallKeywords,
-    LoadContextProbe,
     ShallowAstNodeProbe,
     StatementValues,
 )
@@ -183,34 +182,31 @@ class _NameBindingsNodeProbe(FunctionDefVisitorMixin, ShallowAstNodeProbe):
         self._record_annotation(node.annotation)
 
 
-@singledispatch
 def _top_level_uniform_import_probe(node: ast.AST, index: int, uniform_map: dict[str, str], uniform_names: frozenset[str], top_from: dict[str, tuple[int, str]], bound_in_stmt: list[tuple[int, frozenset[str]]]):
-    del node, index, uniform_map, uniform_names, top_from, bound_in_stmt
-    return False
-
-@_top_level_uniform_import_probe.register(ast.ImportFrom)
-def _top_level_uniform_import_probe_importfrom(node: ast.ImportFrom, index: int, uniform_map: dict[str, str], uniform_names: frozenset[str], top_from: dict[str, tuple[int, str]], bound_in_stmt: list[tuple[int, frozenset[str]]]):
-    _result = False
-    _result = True
-    if node.level == 0 and node.module:
-        for alias in node.names:
-            if alias.asname:
-                continue
-            if alias.name in uniform_map and alias.name not in top_from:
-                top_from[alias.name] = (index, f'{node.module}.{alias.name}')
-    stmt_bound = frozenset((b for b in ImportBoundNameProjection(node).names() if b in uniform_names))
-    if stmt_bound:
-        bound_in_stmt.append((index, stmt_bound))
-    return _result
-
-@_top_level_uniform_import_probe.register(ast.Import)
-def _top_level_uniform_import_probe_import(node: ast.Import, index: int, uniform_map: dict[str, str], uniform_names: frozenset[str], top_from: dict[str, tuple[int, str]], bound_in_stmt: list[tuple[int, frozenset[str]]]):
-    _result = False
-    _result = True
-    stmt_bound = frozenset((b for b in ModuleReferenceScope.bound_names(node) if b in uniform_names))
-    if stmt_bound:
-        bound_in_stmt.append((index, stmt_bound))
-    return _result
+    match node:
+        case ast.ImportFrom():
+            _result = False
+            _result = True
+            if node.level == 0 and node.module:
+                for alias in node.names:
+                    if alias.asname:
+                        continue
+                    if alias.name in uniform_map and alias.name not in top_from:
+                        top_from[alias.name] = (index, f'{node.module}.{alias.name}')
+            stmt_bound = frozenset((b for b in ImportBoundNameProjection(node).names() if b in uniform_names))
+            if stmt_bound:
+                bound_in_stmt.append((index, stmt_bound))
+            return _result
+        case ast.Import():
+            _result = False
+            _result = True
+            stmt_bound = frozenset((b for b in ModuleReferenceScope.bound_names(node) if b in uniform_names))
+            if stmt_bound:
+                bound_in_stmt.append((index, stmt_bound))
+            return _result
+        case _:
+            del node, index, uniform_map, uniform_names, top_from, bound_in_stmt
+            return False
 
 
 class _InstalledTopLevelClassCollector(ShallowAstNodeProbe):
@@ -490,14 +486,11 @@ def _is_ast_store(_ctx: ast.expr_context) -> bool:
     return is_ast(_ctx, ast.Store)
 
 
-@singledispatch
-def _bare_name_id(_expr: ast.expr) -> str:
-    return ""
-
-
-@_bare_name_id.register(ast.Name)
-def _bare_name_id_name(expr: ast.Name) -> str:
-    return expr.id
+def _bare_name_id(expr: ast.expr) -> str:
+    match expr:
+        case ast.Name():
+            return expr.id
+    return ''
 
 
 class _ModuleNameWriteScanner(ast.NodeVisitor):

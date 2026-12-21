@@ -822,87 +822,55 @@ class _RewriteToFactoryCtor(_CalleeCtorRewrite):
         return True
 
 
-@singledispatch
 def _call_type_arg_index(func: ast.AST) -> int | None:
-    del func
-    return None
+    match func:
+        case ast.Name():
+            if func.id in {'isinstance', 'issubclass'}:
+                return 1
+            if func.id == 'cast':
+                return 0
+            return None
+        case ast.Attribute():
+            return 0 if func.attr == 'cast' else None
+        case _:
+            del func
+            return None
 
 
-@_call_type_arg_index.register
-def _(func: ast.Name) -> int | None:
-    if func.id in {"isinstance", "issubclass"}:
-        return 1
-    if func.id == "cast":
-        return 0
-    return None
-
-
-@_call_type_arg_index.register
-def _(func: ast.Attribute) -> int | None:
-    return 0 if func.attr == "cast" else None
-
-
-@singledispatch
-def _parent_type_position(
-    parent: ast.AST,
-    child: ast.AST,
-    in_subscript_slice: bool,
-) -> bool | None:
+def _parent_type_position(parent: ast.AST, child: ast.AST, in_subscript_slice: bool) -> bool | None:
     """Return True if `child` is in a type-only position, False to mark subscript-slice descent, else None."""
-    del parent, child, in_subscript_slice
-    return None
-
-
-@_parent_type_position.register
-def _(parent: ast.AnnAssign, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.annotation is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.arg, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.annotation is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.FunctionDef, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.returns is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.AsyncFunctionDef, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.returns is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.TypeAlias, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return True if parent.value is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.Call, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    arg_index = _call_type_arg_index(parent.func)
-    if arg_index is None or len(parent.args) != 2:
-        return None
-    return True if parent.args[arg_index] is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.Subscript, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    del in_subscript_slice
-    return False if parent.slice is child else None
-
-
-@_parent_type_position.register
-def _(parent: ast.ClassDef, child: ast.AST, in_subscript_slice: bool) -> bool | None:
-    if in_subscript_slice and any(base is child for base in parent.bases):
-        return True
-    return None
+    match parent:
+        case ast.AnnAssign():
+            del in_subscript_slice
+            return True if parent.annotation is child else None
+        case ast.arg():
+            del in_subscript_slice
+            return True if parent.annotation is child else None
+        case ast.FunctionDef():
+            del in_subscript_slice
+            return True if parent.returns is child else None
+        case ast.AsyncFunctionDef():
+            del in_subscript_slice
+            return True if parent.returns is child else None
+        case ast.TypeAlias():
+            del in_subscript_slice
+            return True if parent.value is child else None
+        case ast.Call():
+            del in_subscript_slice
+            arg_index = _call_type_arg_index(parent.func)
+            if arg_index is None or len(parent.args) != 2:
+                return None
+            return True if parent.args[arg_index] is child else None
+        case ast.Subscript():
+            del in_subscript_slice
+            return False if parent.slice is child else None
+        case ast.ClassDef():
+            if in_subscript_slice and any((base is child for base in parent.bases)):
+                return True
+            return None
+        case _:
+            del parent, child, in_subscript_slice
+            return None
 
 
 def _is_in_annotation_or_type_check(node: ast.AST, parents: AstParentIndex) -> bool:
@@ -933,24 +901,19 @@ def _(node: ast.Name) -> str | None:
     return node.id
 
 
-@singledispatch
 def _assigned_attr_name(stmt: ast.AST, value: ast.AST) -> str | None:
-    del stmt, value
-    return None
-
-
-@_assigned_attr_name.register
-def _(stmt: ast.Assign, value: ast.AST) -> str | None:
-    if stmt.value is value and len(stmt.targets) == 1:
-        return _simple_name_id(stmt.targets[0])
-    return None
-
-
-@_assigned_attr_name.register
-def _(stmt: ast.AnnAssign, value: ast.AST) -> str | None:
-    if stmt.value is value:
-        return _simple_name_id(stmt.target)
-    return None
+    match stmt:
+        case ast.Assign():
+            if stmt.value is value and len(stmt.targets) == 1:
+                return _simple_name_id(stmt.targets[0])
+            return None
+        case ast.AnnAssign():
+            if stmt.value is value:
+                return _simple_name_id(stmt.target)
+            return None
+        case _:
+            del stmt, value
+            return None
 
 
 @singledispatch

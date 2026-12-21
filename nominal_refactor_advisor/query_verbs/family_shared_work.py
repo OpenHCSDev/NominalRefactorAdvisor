@@ -15,7 +15,7 @@ import hashlib
 import json
 import pickle
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from functools import singledispatch
 from pathlib import Path
@@ -27,7 +27,6 @@ from nominal_refactor_advisor.query_records import matches_subtrees
 from nominal_refactor_advisor.query_report_rows import QueryReportRow
 from nominal_refactor_advisor.query_summary_cache import load_many, store_many
 from nominal_refactor_advisor.refactors.converter_chain import (
-    _is_load_ctx,
     _node_end_line,
     collect_loaded_names,
     collect_scope_rebindings,
@@ -116,45 +115,23 @@ def _is_literal_bin_op(op: ast.AST) -> bool:
     return is_ast(op, (ast.Add, ast.Sub))
 
 
-@singledispatch
 def is_pure_literal_expr(node: ast.AST) -> bool:
     """True when `node` is built exclusively from constant literals and literal containers."""
-    del node
-    return False
-
-
-@is_pure_literal_expr.register
-def _literal_constant(node: ast.Constant) -> bool:
-    del node
-    return True
-
-
-@is_pure_literal_expr.register(ast.Tuple)
-@is_pure_literal_expr.register(ast.List)
-@is_pure_literal_expr.register(ast.Set)
-def _literal_sequence_container(node: ast.Tuple | ast.List | ast.Set) -> bool:
-    return all(is_pure_literal_expr(elt) for elt in node.elts)
-
-
-@is_pure_literal_expr.register
-def _literal_dict_container(node: ast.Dict) -> bool:
-    return all(is_pure_literal_expr(k or _NON_LITERAL_SENTINEL) for k in node.keys) and all(
-        is_pure_literal_expr(v) for v in node.values
-    )
-
-
-@is_pure_literal_expr.register
-def _literal_unary(node: ast.UnaryOp) -> bool:
-    return _is_literal_unary_op(node.op) and is_pure_literal_expr(node.operand)
-
-
-@is_pure_literal_expr.register
-def _literal_binop(node: ast.BinOp) -> bool:
-    return (
-        _is_literal_bin_op(node.op)
-        and is_pure_literal_expr(node.left)
-        and is_pure_literal_expr(node.right)
-    )
+    match node:
+        case ast.Constant():
+            del node
+            return True
+        case ast.Tuple() | ast.List() | ast.Set():
+            return all((is_pure_literal_expr(elt) for elt in node.elts))
+        case ast.Dict():
+            return all((is_pure_literal_expr(k or _NON_LITERAL_SENTINEL) for k in node.keys)) and all((is_pure_literal_expr(v) for v in node.values))
+        case ast.UnaryOp():
+            return _is_literal_unary_op(node.op) and is_pure_literal_expr(node.operand)
+        case ast.BinOp():
+            return _is_literal_bin_op(node.op) and is_pure_literal_expr(node.left) and is_pure_literal_expr(node.right)
+        case _:
+            del node
+            return False
 
 
 @singledispatch
@@ -174,27 +151,19 @@ def _strip_docstring(stmts: Sequence[ast.stmt]) -> Sequence[ast.stmt]:
     return stmts
 
 
-@singledispatch
 def _is_pure_literal_stmt(stmt: ast.AST) -> bool:
-    del stmt
-    return False
-
-
-@_is_pure_literal_stmt.register
-def _literal_return_stmt(stmt: ast.Return) -> bool:
-    vals = optional_values(stmt)
-    return not vals or is_pure_literal_expr(vals[0])
-
-
-@_is_pure_literal_stmt.register
-def _literal_assign_stmt(stmt: ast.Assign) -> bool:
-    return is_pure_literal_expr(stmt.value)
-
-
-@_is_pure_literal_stmt.register
-def _literal_ann_assign_stmt(stmt: ast.AnnAssign) -> bool:
-    vals = optional_values(stmt)
-    return bool(vals) and is_pure_literal_expr(vals[0])
+    match stmt:
+        case ast.Return():
+            vals = optional_values(stmt)
+            return not vals or is_pure_literal_expr(vals[0])
+        case ast.Assign():
+            return is_pure_literal_expr(stmt.value)
+        case ast.AnnAssign():
+            vals = optional_values(stmt)
+            return bool(vals) and is_pure_literal_expr(vals[0])
+        case _:
+            del stmt
+            return False
 
 
 def is_pure_literal_data_body(stmts: Sequence[ast.stmt]) -> bool:
@@ -239,23 +208,20 @@ class StatementRegionMatch:
 NO_STATEMENT_REGION_MATCH = StatementRegionMatch()
 
 
-@singledispatch
 def _record_call_op(node: ast.AST, out: list[str]) -> None:
-    del node, out
-
-
-@_record_call_op.register
-def _record_ast_call_op(node: ast.Call, out: list[str]) -> None:
-    parts = extract_pure_attr_chain(node.func)
-    if parts:
-        tail = parts[-1]
-        if tail not in _PLUMBING_OPS:
-            out.append(tail)
-        return
-    # Chained call e.g. `self.entry.layer_slot(idx).call(...)` -> capture `.call` and inner `.layer_slot`
-    tail_name = _attr_tail(node.func)
-    if tail_name and tail_name not in _PLUMBING_OPS:
-        out.append(tail_name)
+    match node:
+        case ast.Call():
+            parts = extract_pure_attr_chain(node.func)
+            if parts:
+                tail = parts[-1]
+                if tail not in _PLUMBING_OPS:
+                    out.append(tail)
+                return
+            tail_name = _attr_tail(node.func)
+            if tail_name and tail_name not in _PLUMBING_OPS:
+                out.append(tail_name)
+        case _:
+            del node, out
 
 
 @singledispatch
@@ -269,16 +235,13 @@ def _attr_tail_attribute(node: ast.Attribute) -> str:
     return node.attr
 
 
-@singledispatch
 def _node_start_line(node: ast.AST) -> int:
-    del node
-    return 1
-
-
-@_node_start_line.register(ast.stmt)
-@_node_start_line.register(ast.expr)
-def _node_start_line_located(node: ast.stmt | ast.expr) -> int:
-    return node.lineno
+    match node:
+        case ast.stmt() | ast.expr():
+            return node.lineno
+        case _:
+            del node
+            return 1
 
 
 def _collect_subtree_ops(node: ast.AST) -> tuple[str, ...]:
@@ -302,111 +265,80 @@ class _StmtDigest:
     else_children: tuple[_StmtDigest, ...] = ()
 
 
-@singledispatch
 def _digest_stmt(stmt: ast.AST) -> _StmtDigest:
-    start = _node_start_line(stmt)
-    end = max(_node_end_line(stmt), start)
-    ops = frozenset(_collect_subtree_ops(stmt))
-    return _StmtDigest("Other", start, end, end - start + 1, "", ops, ops, frozenset())
+    match stmt:
+        case ast.For() | ast.AsyncFor():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            hdr_ops = frozenset(_collect_subtree_ops(stmt.iter))
+            hdr_txt = f'for {ast.unparse(stmt.target)} in {ast.unparse(stmt.iter)}'
+            body_d = _digest_block(stmt.body)
+            else_d = _digest_block(stmt.orelse)
+            all_ops = hdr_ops | frozenset((op for c in (*body_d, *else_d) for op in c.all_ops))
+            lhs = collect_scope_rebindings([stmt.target])
+            return _StmtDigest('For', stmt.lineno, end, end - stmt.lineno + 1, hdr_txt, hdr_ops, all_ops, lhs, body_d, else_d)
+        case ast.While():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            hdr_ops = frozenset(_collect_subtree_ops(stmt.test))
+            hdr_txt = f'while {ast.unparse(stmt.test)}'
+            body_d = _digest_block(stmt.body)
+            else_d = _digest_block(stmt.orelse)
+            all_ops = hdr_ops | frozenset((op for c in (*body_d, *else_d) for op in c.all_ops))
+            return _StmtDigest('While', stmt.lineno, end, end - stmt.lineno + 1, hdr_txt, hdr_ops, all_ops, frozenset(), body_d, else_d)
+        case ast.If():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            hdr_ops = frozenset(_collect_subtree_ops(stmt.test))
+            hdr_txt = f'if {ast.unparse(stmt.test)}'
+            body_d = _digest_block(stmt.body)
+            else_d = _digest_block(stmt.orelse)
+            all_ops = hdr_ops | frozenset((op for c in (*body_d, *else_d) for op in c.all_ops))
+            return _StmtDigest('If', stmt.lineno, end, end - stmt.lineno + 1, hdr_txt, hdr_ops, all_ops, frozenset(), body_d, else_d)
+        case ast.With() | ast.AsyncWith():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            hdr_ops = frozenset((op for item in stmt.items for op in _collect_subtree_ops(item.context_expr)))
+            hdr_txt = 'with ' + ', '.join((ast.unparse(item.context_expr) for item in stmt.items))
+            body_d = _digest_block(stmt.body)
+            all_ops = hdr_ops | frozenset((op for c in body_d for op in c.all_ops))
+            return _StmtDigest('With', stmt.lineno, end, end - stmt.lineno + 1, hdr_txt, hdr_ops, all_ops, frozenset(), body_d)
+        case ast.Try():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            body_d = _digest_block(stmt.body)
+            else_d = _digest_block([*stmt.orelse, *stmt.finalbody])
+            all_ops = frozenset((op for c in (*body_d, *else_d) for op in c.all_ops))
+            return _StmtDigest('Try', stmt.lineno, end, end - stmt.lineno + 1, 'try', frozenset(), all_ops, frozenset(), body_d, else_d)
+        case ast.Assign():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            ops = frozenset(_collect_subtree_ops(stmt.value))
+            lhs = collect_scope_rebindings(stmt.targets)
+            return _StmtDigest('Assign', stmt.lineno, end, end - stmt.lineno + 1, '', ops, ops, lhs)
+        case ast.AnnAssign():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            vals = optional_values(stmt)
+            ops = frozenset(_collect_subtree_ops(vals[0])) if vals else frozenset()
+            lhs = collect_scope_rebindings([stmt.target])
+            return _StmtDigest('Assign', stmt.lineno, end, end - stmt.lineno + 1, '', ops, ops, lhs)
+        case ast.AugAssign():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            ops = frozenset(_collect_subtree_ops(stmt.value))
+            lhs = collect_scope_rebindings([stmt.target]) | collect_loaded_names(stmt.target)
+            return _StmtDigest('AugAssign', stmt.lineno, end, end - stmt.lineno + 1, '', ops, ops, lhs)
+        case ast.Return():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            vals = optional_values(stmt)
+            ops = frozenset(_collect_subtree_ops(vals[0])) if vals else frozenset()
+            return _StmtDigest('Return', stmt.lineno, end, end - stmt.lineno + 1, 'return', ops, ops, frozenset())
+        case ast.Expr():
+            end = max(_node_end_line(stmt), stmt.lineno)
+            ops = frozenset(_collect_subtree_ops(stmt.value))
+            return _StmtDigest('Expr', stmt.lineno, end, end - stmt.lineno + 1, '', ops, ops, frozenset())
+        case _:
+            start = _node_start_line(stmt)
+            end = max(_node_end_line(stmt), start)
+            ops = frozenset(_collect_subtree_ops(stmt))
+            return _StmtDigest('Other', start, end, end - start + 1, '', ops, ops, frozenset())
 
 
 def _digest_block(stmts: Sequence[ast.stmt]) -> tuple[_StmtDigest, ...]:
     return tuple(_digest_stmt(s) for s in stmts if not _is_docstring_stmt(s))
-
-
-@_digest_stmt.register(ast.For)
-@_digest_stmt.register(ast.AsyncFor)
-def _digest_for(stmt: ast.For | ast.AsyncFor) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    hdr_ops = frozenset(_collect_subtree_ops(stmt.iter))
-    hdr_txt = f"for {ast.unparse(stmt.target)} in {ast.unparse(stmt.iter)}"
-    body_d = _digest_block(stmt.body)
-    else_d = _digest_block(stmt.orelse)
-    all_ops = hdr_ops | frozenset(op for c in (*body_d, *else_d) for op in c.all_ops)
-    lhs = collect_scope_rebindings([stmt.target])
-    return _StmtDigest("For", stmt.lineno, end, end - stmt.lineno + 1, hdr_txt, hdr_ops, all_ops, lhs, body_d, else_d)
-
-
-@_digest_stmt.register
-def _digest_while(stmt: ast.While) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    hdr_ops = frozenset(_collect_subtree_ops(stmt.test))
-    hdr_txt = f"while {ast.unparse(stmt.test)}"
-    body_d = _digest_block(stmt.body)
-    else_d = _digest_block(stmt.orelse)
-    all_ops = hdr_ops | frozenset(op for c in (*body_d, *else_d) for op in c.all_ops)
-    return _StmtDigest("While", stmt.lineno, end, end - stmt.lineno + 1, hdr_txt, hdr_ops, all_ops, frozenset(), body_d, else_d)
-
-
-@_digest_stmt.register
-def _digest_if(stmt: ast.If) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    hdr_ops = frozenset(_collect_subtree_ops(stmt.test))
-    hdr_txt = f"if {ast.unparse(stmt.test)}"
-    body_d = _digest_block(stmt.body)
-    else_d = _digest_block(stmt.orelse)
-    all_ops = hdr_ops | frozenset(op for c in (*body_d, *else_d) for op in c.all_ops)
-    return _StmtDigest("If", stmt.lineno, end, end - stmt.lineno + 1, hdr_txt, hdr_ops, all_ops, frozenset(), body_d, else_d)
-
-
-@_digest_stmt.register(ast.With)
-@_digest_stmt.register(ast.AsyncWith)
-def _digest_with(stmt: ast.With | ast.AsyncWith) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    hdr_ops = frozenset(op for item in stmt.items for op in _collect_subtree_ops(item.context_expr))
-    hdr_txt = "with " + ", ".join(ast.unparse(item.context_expr) for item in stmt.items)
-    body_d = _digest_block(stmt.body)
-    all_ops = hdr_ops | frozenset(op for c in body_d for op in c.all_ops)
-    return _StmtDigest("With", stmt.lineno, end, end - stmt.lineno + 1, hdr_txt, hdr_ops, all_ops, frozenset(), body_d)
-
-
-@_digest_stmt.register
-def _digest_try(stmt: ast.Try) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    body_d = _digest_block(stmt.body)
-    else_d = _digest_block([*stmt.orelse, *stmt.finalbody])
-    all_ops = frozenset(op for c in (*body_d, *else_d) for op in c.all_ops)
-    return _StmtDigest("Try", stmt.lineno, end, end - stmt.lineno + 1, "try", frozenset(), all_ops, frozenset(), body_d, else_d)
-
-
-@_digest_stmt.register
-def _digest_assign(stmt: ast.Assign) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    ops = frozenset(_collect_subtree_ops(stmt.value))
-    lhs = collect_scope_rebindings(stmt.targets)
-    return _StmtDigest("Assign", stmt.lineno, end, end - stmt.lineno + 1, "", ops, ops, lhs)
-
-
-@_digest_stmt.register
-def _digest_ann_assign(stmt: ast.AnnAssign) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    vals = optional_values(stmt)
-    ops = frozenset(_collect_subtree_ops(vals[0])) if vals else frozenset()
-    lhs = collect_scope_rebindings([stmt.target])
-    return _StmtDigest("Assign", stmt.lineno, end, end - stmt.lineno + 1, "", ops, ops, lhs)
-
-
-@_digest_stmt.register
-def _digest_aug_assign(stmt: ast.AugAssign) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    ops = frozenset(_collect_subtree_ops(stmt.value))
-    lhs = collect_scope_rebindings([stmt.target]) | collect_loaded_names(stmt.target)
-    return _StmtDigest("AugAssign", stmt.lineno, end, end - stmt.lineno + 1, "", ops, ops, lhs)
-
-
-@_digest_stmt.register
-def _digest_return(stmt: ast.Return) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    vals = optional_values(stmt)
-    ops = frozenset(_collect_subtree_ops(vals[0])) if vals else frozenset()
-    return _StmtDigest("Return", stmt.lineno, end, end - stmt.lineno + 1, "return", ops, ops, frozenset())
-
-
-@_digest_stmt.register
-def _digest_expr(stmt: ast.Expr) -> _StmtDigest:
-    end = max(_node_end_line(stmt), stmt.lineno)
-    ops = frozenset(_collect_subtree_ops(stmt.value))
-    return _StmtDigest("Expr", stmt.lineno, end, end - stmt.lineno + 1, "", ops, ops, frozenset())
 
 
 _COMPOUND_KINDS: frozenset[str] = frozenset({"For", "While", "If", "With", "Try"})
@@ -592,27 +524,25 @@ def _select_dense_pair_window(
     return pairs[best_slice[0] : best_slice[1]]
 
 
-@singledispatch
 def _record_mutated_receiver(node: ast.AST, out: set[str]) -> None:
-    del node, out
-
-
-@_record_mutated_receiver.register
-def _record_aug_mutated(node: ast.AugAssign, out: set[str]) -> None:
-    parts = extract_pure_attr_chain(node.target)
-    if parts:
-        out.add(parts[0])
-    else:
-        out.update(collect_loaded_names(node.target))
-
-
-@_record_mutated_receiver.register
-def _record_assign_sub_mutated(node: ast.Assign, out: set[str]) -> None:
-    for tgt in node.targets:
-        parts = extract_pure_attr_chain(tgt)
-        if len(parts) != 1:
-            # Subscript or attribute mutation e.g. `layer_visits[:, :, idx] = ...`
-            out.update(collect_loaded_names(tgt))
+    match node:
+        case ast.AugAssign():
+            parts = extract_pure_attr_chain(node.target)
+            if parts:
+                out.add(parts[0])
+            else:
+                out.update(collect_loaded_names(node.target))
+        case ast.Assign():
+            for tgt in node.targets:
+                parts = extract_pure_attr_chain(tgt)
+                if len(parts) != 1:
+                    out.update(collect_loaded_names(tgt))
+        case ast.Call():
+            rec = _extract_mutated_attr_receiver(node.func)
+            if rec:
+                out.add(rec)
+        case _:
+            del node, out
 
 
 @singledispatch
@@ -643,37 +573,21 @@ def _mutated_attr_receiver(func: ast.Attribute) -> str:
     return sub[0] if sub else ""
 
 
-@_record_mutated_receiver.register
-def _record_call_mutated(node: ast.Call, out: set[str]) -> None:
-    rec = _extract_mutated_attr_receiver(node.func)
-    if rec:
-        out.add(rec)
-
-
-@singledispatch
-def _record_top_unconditional_kills(
-    stmt: ast.AST,
-    stmt_loads: frozenset[str],
-    killed: list[str],
-) -> None:
-    del stmt, stmt_loads, killed
-
-
-@_record_top_unconditional_kills.register
-def _kills_assign(stmt: ast.Assign, stmt_loads: frozenset[str], killed: list[str]) -> None:
-    for tgt in stmt.targets:
-        parts = extract_pure_attr_chain(tgt)
-        if len(parts) == 1 and parts[0] not in stmt_loads:
-            killed.append(parts[0])
-
-
-@_record_top_unconditional_kills.register
-def _kills_ann_assign(stmt: ast.AnnAssign, stmt_loads: frozenset[str], killed: list[str]) -> None:
-    if not optional_values(stmt):
-        return
-    parts = extract_pure_attr_chain(stmt.target)
-    if len(parts) == 1 and parts[0] not in stmt_loads:
-        killed.append(parts[0])
+def _record_top_unconditional_kills(stmt: ast.AST, stmt_loads: frozenset[str], killed: list[str]) -> None:
+    match stmt:
+        case ast.Assign():
+            for tgt in stmt.targets:
+                parts = extract_pure_attr_chain(tgt)
+                if len(parts) == 1 and parts[0] not in stmt_loads:
+                    killed.append(parts[0])
+        case ast.AnnAssign():
+            if not optional_values(stmt):
+                return
+            parts = extract_pure_attr_chain(stmt.target)
+            if len(parts) == 1 and parts[0] not in stmt_loads:
+                killed.append(parts[0])
+        case _:
+            del stmt, stmt_loads, killed
 
 
 @singledispatch
@@ -1270,24 +1184,32 @@ def _record_union_base(expr: ast.AST, out: list[str]) -> None:
         out.append(leaf)
 
 
-@singledispatch
 def _subscript_union_elts(node: ast.AST) -> tuple[ast.AST, ...]:
+    match node:
+        case ast.Tuple():
+            return tuple(node.elts)
     return (node,)
 
 
-@_subscript_union_elts.register
-def _subscript_union_tuple(node: ast.Tuple) -> tuple[ast.AST, ...]:
-    return tuple(node.elts)
-
-
-@singledispatch
 def _extract_union_types(expr: object, out: list[str]) -> None:
-    del expr, out
-
-
-@_extract_union_types.register
-def _extract_ast_union(expr: ast.AST, out: list[str]) -> None:
-    _record_union_base(expr, out)
+    match expr:
+        case ast.BinOp():
+            if _is_bitor_op(expr.op):
+                _extract_union_types(expr.left, out)
+                _extract_union_types(expr.right, out)
+                return
+            _record_union_base(expr, out)
+        case ast.Subscript():
+            head = extract_pure_attr_chain(expr.value)
+            if head and head[-1] == 'Union':
+                for elt in _subscript_union_elts(expr.slice):
+                    _extract_union_types(elt, out)
+                return
+            _record_union_base(expr, out)
+        case ast.AST():
+            _record_union_base(expr, out)
+        case _:
+            del expr, out
 
 
 @singledispatch
@@ -1302,85 +1224,43 @@ def _bitor_true(op: ast.BitOr) -> bool:
     return True
 
 
-@_extract_union_types.register
-def _extract_bitor_union(expr: ast.BinOp, out: list[str]) -> None:
-    if _is_bitor_op(expr.op):
-        _extract_union_types(expr.left, out)
-        _extract_union_types(expr.right, out)
-        return
-    _record_union_base(expr, out)
-
-
-@_extract_union_types.register
-def _extract_subscript_union(expr: ast.Subscript, out: list[str]) -> None:
-    head = extract_pure_attr_chain(expr.value)
-    if head and head[-1] == "Union":
-        for elt in _subscript_union_elts(expr.slice):
-            _extract_union_types(elt, out)
-        return
-    _record_union_base(expr, out)
-
-
 def _is_singledispatch_decorator(dec: ast.expr) -> bool:
     parts = extract_pure_attr_chain(dec)
     return bool(parts) and parts[-1] in ("singledispatch", "singledispatchmethod")
 
 
-@singledispatch
 def _extract_register_decorator(dec: ast.AST) -> tuple[str, tuple[str, ...]]:
     """Return `(base_op_name, explicit_type_names)` if `dec` is `@<op>.register` or `@<op>.register(T)`."""
-    del dec
-    return ("", ())
+    match dec:
+        case ast.Attribute():
+            parts = extract_pure_attr_chain(dec)
+            if len(parts) >= 2 and parts[-1] == 'register':
+                return (parts[-2], ())
+            return ('', ())
+        case ast.Call():
+            parts = extract_pure_attr_chain(dec.func)
+            if len(parts) >= 2 and parts[-1] == 'register':
+                types: list[str] = []
+                for arg in dec.args:
+                    _extract_union_types(arg, types)
+                return (parts[-2], tuple(types))
+            return ('', ())
+        case _:
+            del dec
+            return ('', ())
 
 
-@_extract_register_decorator.register
-def _extract_bare_register(dec: ast.Attribute) -> tuple[str, tuple[str, ...]]:
-    parts = extract_pure_attr_chain(dec)
-    if len(parts) >= 2 and parts[-1] == "register":
-        return (parts[-2], ())
-    return ("", ())
-
-
-@_extract_register_decorator.register
-def _extract_call_register(dec: ast.Call) -> tuple[str, tuple[str, ...]]:
-    parts = extract_pure_attr_chain(dec.func)
-    if len(parts) >= 2 and parts[-1] == "register":
-        types: list[str] = []
-        for arg in dec.args:
-            _extract_union_types(arg, types)
-        return (parts[-2], tuple(types))
-    return ("", ())
-
-
-@singledispatch
 def _count_single_stmt(stmt: ast.AST) -> int:
-    del stmt
-    return 1
-
-
-@_count_single_stmt.register(ast.For)
-@_count_single_stmt.register(ast.AsyncFor)
-@_count_single_stmt.register(ast.While)
-@_count_single_stmt.register(ast.If)
-def _count_branch_or_loop_stmt(stmt: ast.For | ast.AsyncFor | ast.While | ast.If) -> int:
-    return 1 + _count_ast_statements(stmt.body) + _count_ast_statements(stmt.orelse)
-
-
-@_count_single_stmt.register(ast.With)
-@_count_single_stmt.register(ast.AsyncWith)
-def _count_with_stmt(stmt: ast.With | ast.AsyncWith) -> int:
-    return 1 + _count_ast_statements(stmt.body)
-
-
-@_count_single_stmt.register
-def _count_try_stmt(stmt: ast.Try) -> int:
-    return (
-        1
-        + _count_ast_statements(stmt.body)
-        + _count_ast_statements(stmt.orelse)
-        + _count_ast_statements(stmt.finalbody)
-        + sum(1 + _count_ast_statements(h.body) for h in stmt.handlers)
-    )
+    match stmt:
+        case ast.For() | ast.AsyncFor() | ast.While() | ast.If():
+            return 1 + _count_ast_statements(stmt.body) + _count_ast_statements(stmt.orelse)
+        case ast.With() | ast.AsyncWith():
+            return 1 + _count_ast_statements(stmt.body)
+        case ast.Try():
+            return 1 + _count_ast_statements(stmt.body) + _count_ast_statements(stmt.orelse) + _count_ast_statements(stmt.finalbody) + sum((1 + _count_ast_statements(h.body) for h in stmt.handlers))
+        case _:
+            del stmt
+            return 1
 
 
 def _count_ast_statements(stmts: Sequence[ast.stmt]) -> int:
@@ -1471,44 +1351,23 @@ def _coalesce_line_spans(rel_file: str, intervals: Sequence[tuple[int, int]], *,
     return tuple(f"{rel_file}:{s}-{e}" for s, e in merged)
 
 
-@singledispatch
-def _collect_dispatch_candidate_fns(
-    node: ast.AST, out: list[ast.FunctionDef | ast.AsyncFunctionDef]
-) -> None:
-    del node, out
+def _collect_dispatch_candidate_fns(node: ast.AST, out: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
+    match node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            out.append(node)
+        case ast.ClassDef():
+            for member in node.body:
+                _collect_top_only_fn(member, out)
+        case _:
+            del node, out
 
 
-@_collect_dispatch_candidate_fns.register(ast.FunctionDef)
-@_collect_dispatch_candidate_fns.register(ast.AsyncFunctionDef)
-def _collect_top_fn(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-    out: list[ast.FunctionDef | ast.AsyncFunctionDef],
-) -> None:
-    out.append(node)
-
-
-@_collect_dispatch_candidate_fns.register
-def _collect_cls_fns(
-    node: ast.ClassDef, out: list[ast.FunctionDef | ast.AsyncFunctionDef]
-) -> None:
-    for member in node.body:
-        _collect_top_only_fn(member, out)
-
-
-@singledispatch
-def _collect_top_only_fn(
-    node: ast.AST, out: list[ast.FunctionDef | ast.AsyncFunctionDef]
-) -> None:
-    del node, out
-
-
-@_collect_top_only_fn.register(ast.FunctionDef)
-@_collect_top_only_fn.register(ast.AsyncFunctionDef)
-def _append_member_fn(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-    out: list[ast.FunctionDef | ast.AsyncFunctionDef],
-) -> None:
-    out.append(node)
+def _collect_top_only_fn(node: ast.AST, out: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> None:
+    match node:
+        case ast.FunctionDef() | ast.AsyncFunctionDef():
+            out.append(node)
+        case _:
+            del node, out
 
 
 def find_singledispatch_matrices(
